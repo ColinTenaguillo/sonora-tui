@@ -179,3 +179,16 @@ pub enum Chrome {
     /// nothing at all for a grid.
     Bare,
 }
+
+/// A box of the given size centred inside `area`, clamped so it always
+/// fits: where every modal is drawn.
+pub fn centred(area: Rect, width: u16, height: u16) -> Rect {
+    let w = width.min(area.width);
+    let h = height.min(area.height);
+    Rect {
+        x: area.x + (area.width.saturating_sub(w)) / 2,
+        y: area.y + (area.height.saturating_sub(h)) / 2,
+        width: w,
+        height: h,
+    }
+}

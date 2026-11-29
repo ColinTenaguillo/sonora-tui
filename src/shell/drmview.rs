@@ -14,6 +14,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
+use super::layout::centred;
 use super::theme::Palette;
 
 /// Where the module stands this run.
@@ -74,17 +75,6 @@ pub fn describe(origin: music::drm::Origin) -> &'static str {
         music::drm::Origin::Configured => "using the Widevine module the environment names",
         music::drm::Origin::Installed => "using a browser's Widevine module",
         music::drm::Origin::Fetched => "using the Widevine module from Google",
-    }
-}
-
-fn centred(area: Rect, width: u16, height: u16) -> Rect {
-    let w = width.min(area.width);
-    let h = height.min(area.height);
-    Rect {
-        x: area.x + (area.width.saturating_sub(w)) / 2,
-        y: area.y + (area.height.saturating_sub(h)) / 2,
-        width: w,
-        height: h,
     }
 }
 

@@ -13,6 +13,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
+use super::layout::centred;
 use super::theme::Palette;
 use crate::domain::{Track, TrackId};
 
@@ -156,18 +157,6 @@ async fn search_in(query: music::LyricsQuery, asked: Vec<Arc<dyn music::LyricsPr
         Some(hit) if !hit.lyrics.is_empty() => Found::Sheet(hit.lyrics),
         _ if unanswered => Found::Unanswered,
         _ => Found::Nothing,
-    }
-}
-
-/// Centre a box of the given size inside `area`, clamped so it always fits.
-fn centred(area: Rect, width: u16, height: u16) -> Rect {
-    let w = width.min(area.width);
-    let h = height.min(area.height);
-    Rect {
-        x: area.x + (area.width.saturating_sub(w)) / 2,
-        y: area.y + (area.height.saturating_sub(h)) / 2,
-        width: w,
-        height: h,
     }
 }
 
