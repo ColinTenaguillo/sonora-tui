@@ -5452,6 +5452,11 @@ impl App {
             self.save_config();
             return Some(Action::SettingChanged(settings::Setting::LocalFolders));
         }
+        // What is drawn, as for a move: a search over the playlist leaves
+        // it open underneath, and its highlighted track is a result.
+        if self.showing() != Showing::Tracks {
+            return None;
+        }
         let uuid = self.open_owned_playlist()?;
         let track = self.selected_track()?.id;
         Some(Action::RemoveFromPlaylist { uuid, track })

@@ -1235,6 +1235,23 @@ fn the_keys_leave_a_playlist_alone_under_a_search() {
     app.search = Some(SearchState::default());
     assert!(key(&mut app, KeyCode::Char('>')).is_none());
     assert_eq!(order(&app), "ABC");
+
+    // Nor is a result taken out of it: the highlighted track is one the
+    // search found, not one the playlist holds.
+    app.search = None;
+    app.update(Action::BeginSearch);
+    let results = some_results();
+    for c in results.query.chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    app.update(Action::SearchLoaded(Box::new(results)));
+    app.search.as_mut().unwrap().typing = false;
+    app.last_main_width = 100;
+    app.last_main_height = 24;
+    app.update(Action::NextSearchTab);
+    assert!(app.selected_track().is_some(), "a result is highlighted");
+    let x = key(&mut app, KeyCode::Char('x'));
+    assert!(x.is_none(), "got {x:?}");
 }
 
 #[test]
