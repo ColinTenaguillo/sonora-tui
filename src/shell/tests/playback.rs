@@ -32,6 +32,7 @@ fn no_view_paints_under_the_now_playing_bar() {
                     creator: "TIDAL".into(),
                     cover: None,
                     owned: false,
+                    takes_tracks: false,
                     public: Some(true),
                 })
                 .collect();
@@ -1274,6 +1275,52 @@ fn a_service_that_keeps_its_own_order_says_so() {
     assert_eq!(order(&app), "ABC");
     let said = app.status.clone().unwrap_or_default();
     assert!(said.contains("its own order"), "{said}");
+}
+
+#[test]
+fn a_smart_playlist_keeps_its_tracks_and_a_shared_one_takes_them() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.tracks = vec![crate::domain::Track::sample(
+        "A Song",
+        "Someone",
+        std::time::Duration::ZERO,
+    )];
+    let mut smart = owned_playlist("smart", "Smart", true);
+    smart.takes_tracks = false;
+    let mut shared = owned_playlist("shared", "Shared", false);
+    shared.takes_tracks = true;
+    app.playlists = vec![smart, shared, owned_playlist("mine", "Mine", true)];
+
+    // The pick list skips the smart one: its first playlist is the
+    // shared one, under the row that creates a new one.
+    key(&mut app, KeyCode::Char('P'));
+    key(&mut app, KeyCode::Down);
+    match key(&mut app, KeyCode::Enter) {
+        Some(Action::Edit(playlistedit::Edit::AddTo { uuid, .. })) => assert_eq!(uuid, "shared"),
+        other => panic!("expected an add to the shared playlist, got {other:?}"),
+    }
+
+    with_open_playlist(&mut app, "smart");
+    assert!(key(&mut app, KeyCode::Char('x')).is_none());
+    let text = super::drawn(&mut app);
+    assert!(text.contains("chooses this playlist's tracks"), "{text}");
+
+    with_open_playlist(&mut app, "shared");
+    assert!(matches!(
+        key(&mut app, KeyCode::Char('x')),
+        Some(Action::RemoveFromPlaylist { uuid, .. }) if uuid == "shared"
+    ));
+    key(&mut app, KeyCode::Char('m'));
+    assert!(app.prompt.is_none(), "renaming is the owner's alone");
+
+    // In the grid nothing is open, so x has nothing to take out, and
+    // nothing to say of the smart playlist under the cursor.
+    let mut app = signed_in(sidebar::Section::Playlists);
+    let mut smart = owned_playlist("smart", "Smart", true);
+    smart.takes_tracks = false;
+    app.playlists = vec![smart];
+    assert!(key(&mut app, KeyCode::Char('x')).is_none());
+    assert_eq!(app.status, None);
 }
 
 #[test]

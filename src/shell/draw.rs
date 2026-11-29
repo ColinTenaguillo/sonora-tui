@@ -652,10 +652,9 @@ fn draw_overlays(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layou
 
     // Last, so it covers whatever is underneath.
     if let Some(prompt) = &app.prompt {
-        let owned: Vec<crate::library::Playlist> =
-            app.playlists.iter().filter(|p| p.owned).cloned().collect();
+        let takers = app.playlists_taking_tracks();
         let mut art = app.artwork.take();
-        playlistedit::render(frame, frame.area(), &palette, prompt, &owned, art.as_mut());
+        playlistedit::render(frame, frame.area(), &palette, prompt, &takers, art.as_mut());
         app.artwork = art;
     }
     if let Some(edit) = &app.setting_edit {

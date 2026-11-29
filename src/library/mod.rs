@@ -14,8 +14,13 @@ pub struct Playlist {
     /// the web client shows "TIDAL" there and so do we.
     pub creator: String,
     pub cover: Option<String>,
-    /// The account's own, so it can be edited: the service says.
+    /// The account's own, so it can be renamed, deleted or made private:
+    /// the service says.
     pub owned: bool,
+    /// Whether tracks can be added, taken out or moved by hand: one of the
+    /// account's own or one shared with it, less one the service fills
+    /// itself, as a Navidrome smart playlist. sonora's rule.
+    pub takes_tracks: bool,
     /// Whether others can find it, which only the owner can change, with
     /// `V`. `None` where there is nothing to change: a playlist on disk.
     pub public: Option<bool>,
@@ -33,6 +38,7 @@ impl Playlist {
             creator: "Coco".into(),
             cover: None,
             owned: true,
+            takes_tracks: true,
             public: Some(true),
         }
     }

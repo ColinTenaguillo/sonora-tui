@@ -196,6 +196,7 @@ fn playlist(p: music::Playlist) -> Playlist {
     // its local library calls every one private.
     let public = (!music::is_local_id(&p.id)).then_some(p.public);
     Playlist {
+        takes_tracks: p.takes_tracks(),
         uuid: p.id,
         title: p.name,
         track_count: p.track_count,
@@ -1254,6 +1255,24 @@ mod tests {
         assert_eq!(listed("pl-1", true), Some(true));
         let on_disk = format!("{}mix.m3u", music::LOCAL_PLAYLIST_PREFIX);
         assert_eq!(listed(&on_disk, false), None);
+    }
+
+    #[test]
+    fn a_playlist_takes_tracks_when_it_is_yours_or_shared_and_the_service_does_not_fill_it() {
+        let takes = |owned, collaborative, read_only| {
+            playlist(music::Playlist {
+                id: "pl-1".into(),
+                owned,
+                collaborative,
+                read_only,
+                ..music::Playlist::default()
+            })
+            .takes_tracks
+        };
+        assert!(takes(true, false, false), "your own");
+        assert!(takes(false, true, false), "one shared with you");
+        assert!(!takes(true, false, true), "a smart playlist, yours or not");
+        assert!(!takes(false, false, false), "one you follow");
     }
 
     #[test]

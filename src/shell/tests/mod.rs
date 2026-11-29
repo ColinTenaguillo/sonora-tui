@@ -227,6 +227,7 @@ fn some_results() -> crate::search::Results {
                 creator: "TIDAL".into(),
                 cover: None,
                 owned: false,
+                takes_tracks: false,
                 public: Some(true),
             })
             .collect(),
@@ -357,6 +358,7 @@ fn owned_playlist(uuid: &str, title: &str, owned: bool) -> crate::library::Playl
     let mut p = crate::library::Playlist::sample(title, 3);
     p.uuid = uuid.into();
     p.owned = owned;
+    p.takes_tracks = owned;
     p
 }
 
