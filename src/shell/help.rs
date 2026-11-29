@@ -10,6 +10,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
+use super::layout::centred;
 use super::theme::Palette;
 
 /// One binding, or a heading when `keys` is empty.
@@ -272,18 +273,6 @@ fn footer(search: &Search, overhang: u16) -> (String, &'static str) {
 
 /// Width of the key column, so the descriptions line up.
 const KEY_WIDTH: usize = 7;
-
-/// Centre a box of the given size inside `area`, clamped so it always fits.
-fn centred(area: Rect, width: u16, height: u16) -> Rect {
-    let w = width.min(area.width);
-    let h = height.min(area.height);
-    Rect {
-        x: area.x + (area.width.saturating_sub(w)) / 2,
-        y: area.y + (area.height.saturating_sub(h)) / 2,
-        width: w,
-        height: h,
-    }
-}
 
 /// How many lines the list overhangs a terminal `height` rows tall: what
 /// `j` can scroll it by.

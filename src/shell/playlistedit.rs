@@ -24,6 +24,7 @@ use crate::domain::TrackId;
 use crate::library::Playlist;
 
 use super::artwork::{Artwork, Shape};
+use super::layout::centred;
 use super::theme::Palette;
 
 /// The question up, and what has been typed or picked so far.
@@ -237,17 +238,6 @@ fn typed(text: &mut String, key: KeyCode) -> Typed {
         KeyCode::Enter if !text.trim().is_empty() => Typed::Sent,
         KeyCode::Esc => Typed::Left,
         _ => Typed::Kept,
-    }
-}
-
-fn centred(area: Rect, width: u16, height: u16) -> Rect {
-    let w = width.min(area.width);
-    let h = height.min(area.height);
-    Rect {
-        x: area.x + (area.width.saturating_sub(w)) / 2,
-        y: area.y + (area.height.saturating_sub(h)) / 2,
-        width: w,
-        height: h,
     }
 }
 
