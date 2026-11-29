@@ -115,11 +115,11 @@ const BINDINGS: &[Binding] = &[
     Binding {
         keys: "x",
         what:
-            "in the queue or a playlist of yours, take the track out; in Settings, the last folder",
+            "in the queue or an editable playlist, take the track out; in Settings, the last folder",
     },
     Binding {
         keys: "< >",
-        what: "in a playlist of yours, in its own order: move the track up / down",
+        what: "in an editable playlist, in its own order: move the track up / down",
     },
     Binding {
         keys: "i",

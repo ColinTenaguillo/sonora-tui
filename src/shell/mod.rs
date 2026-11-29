@@ -1547,16 +1547,44 @@ impl App {
         self.playlists.iter().find(|p| p.uuid == uuid)
     }
 
-    /// The open playlist's id, when it is the account's own.
-    fn open_owned_playlist(&self) -> Option<String> {
+    /// The open playlist's id, when its tracks can be changed by hand.
+    fn open_playlist_taking_tracks(&self) -> Option<String> {
         match self.open.as_ref()?.target.as_ref()? {
             Collection::Playlist(uuid)
-                if self.playlists.iter().any(|p| &p.uuid == uuid && p.owned) =>
+                if self
+                    .playlists
+                    .iter()
+                    .any(|p| &p.uuid == uuid && p.takes_tracks) =>
             {
                 Some(uuid.clone())
             }
             _ => None,
         }
+    }
+
+    /// The same, for a key that changes them while they are drawn: saying
+    /// why not of one the user owns, which would otherwise look as if the
+    /// key did nothing.
+    fn open_playlist_to_change(&mut self) -> Option<String> {
+        // What is drawn: a search over the playlist leaves it open
+        // underneath, out of sight, and its highlighted track is a result.
+        if self.showing() != Showing::Tracks {
+            return None;
+        }
+        let uuid = self.open_playlist_taking_tracks();
+        if uuid.is_none() && self.playlist_in_hand().is_some_and(|p| p.owned) {
+            self.say("the service chooses this playlist's tracks");
+        }
+        uuid
+    }
+
+    /// The playlists a track can go into, as `P` lists them.
+    fn playlists_taking_tracks(&self) -> Vec<crate::library::Playlist> {
+        self.playlists
+            .iter()
+            .filter(|p| p.takes_tracks)
+            .cloned()
+            .collect()
     }
 
     /// Write the config where it was read from. Nowhere in a test, which
@@ -4750,9 +4778,8 @@ impl App {
     // and lets it through to the next when it is `None`.
 
     fn on_prompt_key(&mut self, code: KeyCode) -> Option<Action> {
-        let owned: Vec<crate::library::Playlist> =
-            self.playlists.iter().filter(|p| p.owned).cloned().collect();
-        let outcome = playlistedit::on_key(self.prompt.as_mut()?, code, &owned);
+        let takers = self.playlists_taking_tracks();
+        let outcome = playlistedit::on_key(self.prompt.as_mut()?, code, &takers);
         match outcome {
             playlistedit::Outcome::Kept => None,
             playlistedit::Outcome::Closed => {
@@ -5352,17 +5379,12 @@ impl App {
         None
     }
 
-    /// `<` and `>` move the highlighted track up or down a playlist of the
-    /// user's own, on a service that keeps the order. The list moves at
+    /// `<` and `>` move the highlighted track up or down a playlist that
+    /// takes tracks, on a service that keeps the order. The list moves at
     /// once; the service is told the new order when it has answered the
     /// last, so moves in a row are not refused for crossing each other.
     fn move_track(&mut self, later: bool) -> Option<Action> {
-        // What is drawn: a search over the playlist leaves it open
-        // underneath, out of sight.
-        if self.showing() != Showing::Tracks {
-            return None;
-        }
-        let uuid = self.open_owned_playlist()?;
+        let uuid = self.open_playlist_to_change()?;
         if let Some(why) = self.cannot_reorder() {
             self.say(why);
             return None;
@@ -5438,26 +5460,21 @@ impl App {
         };
         self.reorders.remove(uuid);
         self.say(format!("the playlist was not reordered: {why}"));
-        if self.open_owned_playlist().as_deref() == Some(uuid) {
+        if self.open_playlist_taking_tracks().as_deref() == Some(uuid) {
             self.refresh_open_playlist(uuid);
         }
         None
     }
 
     /// `x` takes the last folder off the list in Settings, and the
-    /// highlighted track out of a playlist of the user's own.
+    /// highlighted track out of a playlist that takes tracks.
     fn remove_key(&mut self) -> Option<Action> {
         if self.on_settings() && self.settings.current() == settings::Setting::LocalFolders {
             settings::remove_last_folder(&mut self.config)?;
             self.save_config();
             return Some(Action::SettingChanged(settings::Setting::LocalFolders));
         }
-        // What is drawn, as for a move: a search over the playlist leaves
-        // it open underneath, and its highlighted track is a result.
-        if self.showing() != Showing::Tracks {
-            return None;
-        }
-        let uuid = self.open_owned_playlist()?;
+        let uuid = self.open_playlist_to_change()?;
         let track = self.selected_track()?.id;
         Some(Action::RemoveFromPlaylist { uuid, track })
     }

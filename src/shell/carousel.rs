@@ -1499,6 +1499,7 @@ mod tests {
             creator: "Someone".into(),
             cover: None,
             owned: false,
+            takes_tracks: false,
             public: Some(true),
         };
         let card = playlist_card(&playlist);

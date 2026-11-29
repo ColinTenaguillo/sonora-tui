@@ -5,8 +5,10 @@
 //! making one private or public (`V`) ask nothing, as each is undone as
 //! easily, and live with the other keys.
 //!
-//! Only the account's own playlists are offered or touched: the service
-//! says which those are, and a followed playlist or a mix is read-only.
+//! A track goes into or out of a playlist that takes tracks: the
+//! account's own or one shared with it, never one it follows, a mix, or
+//! one the service fills itself. Renaming, deleting and visibility are the
+//! owner's alone. The service says which is which.
 //!
 //! The pick list is the one TIDAL's app shows: a search box, a "create"
 //! row, then each playlist with its cover, its name and its size.
@@ -28,7 +30,7 @@ use super::theme::Palette;
 #[derive(Debug, Clone)]
 pub enum Prompt {
     /// Which playlist takes the track. Row 0 creates one, named in place
-    /// once picked; the rest are the account's own that match `filter`.
+    /// once picked; the rest are those taking tracks that match `filter`.
     AddTo {
         track: TrackId,
         title: String,
@@ -99,16 +101,16 @@ pub enum Outcome {
 }
 
 /// The playlists the list shows for `filter`: all of them for none.
-fn shown<'a>(owned: &'a [Playlist], filter: &str) -> Vec<&'a Playlist> {
-    owned
+fn shown<'a>(takers: &'a [Playlist], filter: &str) -> Vec<&'a Playlist> {
+    takers
         .iter()
         .filter(|p| filter.trim().is_empty() || super::fuzzy::matches(filter, &[&p.title]))
         .collect()
 }
 
-/// One key into the prompt. `owned` is the account's own playlists, the
-/// ones `AddTo` lists.
-pub fn on_key(prompt: &mut Prompt, key: KeyCode, owned: &[Playlist]) -> Outcome {
+/// One key into the prompt. `takers` is the playlists that take tracks,
+/// the ones `AddTo` lists.
+pub fn on_key(prompt: &mut Prompt, key: KeyCode, takers: &[Playlist]) -> Outcome {
     match prompt {
         Prompt::AddTo {
             track,
@@ -117,7 +119,7 @@ pub fn on_key(prompt: &mut Prompt, key: KeyCode, owned: &[Playlist]) -> Outcome 
             filter,
             typing,
             ..
-        } => on_list_key(key, owned, track, selected, naming, filter, typing),
+        } => on_list_key(key, takers, track, selected, naming, filter, typing),
         Prompt::AddTo {
             track,
             naming: naming @ Some(_),
@@ -166,14 +168,14 @@ pub fn on_key(prompt: &mut Prompt, key: KeyCode, owned: &[Playlist]) -> Outcome 
 /// A key into the pick list, before a name is asked for.
 fn on_list_key(
     key: KeyCode,
-    owned: &[Playlist],
+    takers: &[Playlist],
     track: &TrackId,
     selected: &mut usize,
     naming: &mut Option<String>,
     filter: &mut String,
     typing: &mut bool,
 ) -> Outcome {
-    let listed = shown(owned, filter).len();
+    let listed = shown(takers, filter).len();
     match key {
         // The list moves from the box too: a search that leaves
         // three rows should not need a second mode to pick one.
@@ -192,7 +194,7 @@ fn on_list_key(
         }
         KeyCode::Enter if *selected == 0 => *naming = Some(String::new()),
         KeyCode::Enter => {
-            return match shown(owned, filter).get(*selected - 1) {
+            return match shown(takers, filter).get(*selected - 1) {
                 Some(p) => Outcome::Done(Edit::AddTo {
                     uuid: p.uuid.clone(),
                     title: p.title.clone(),
@@ -271,7 +273,7 @@ pub fn render(
     area: Rect,
     palette: &Palette,
     prompt: &Prompt,
-    owned: &[Playlist],
+    takers: &[Playlist],
     artwork: Option<&mut Artwork>,
 ) {
     let bold = Style::default().add_modifier(Modifier::BOLD);
@@ -285,7 +287,7 @@ pub fn render(
     } = prompt
     {
         return render_list(
-            frame, area, palette, title, *selected, filter, *typing, owned, artwork,
+            frame, area, palette, title, *selected, filter, *typing, takers, artwork,
         );
     }
     let field = |label: &str, text: &str| {
@@ -355,10 +357,10 @@ fn render_list(
     selected: usize,
     filter: &str,
     typing: bool,
-    owned: &[Playlist],
+    takers: &[Playlist],
     mut artwork: Option<&mut Artwork>,
 ) {
-    let listed = shown(owned, filter);
+    let listed = shown(takers, filter);
     let rows = 1 + listed.len();
     // As tall as the rows want, within the screen; the hint takes a line.
     let wanted = HEAD + rows as u16 * ROW + 1 + 2;
