@@ -3603,8 +3603,7 @@ impl App {
                 // well as an album.
                 let total: std::time::Duration = tracks.iter().map(|t| t.duration).sum();
                 let detail = carousel::collection_detail(tracks.len() as u32, Some(total));
-                self.tracks = tracks;
-                self.tracklist.selected = 0;
+                self.take_tracks_read_again(tracks);
                 if let Some(open) = self.open.as_mut() {
                     open.detail = detail;
                 }
@@ -3623,6 +3622,47 @@ impl App {
             _ => tracing::info!("dropping tracks for {request:?}, no longer open"),
         }
         None
+    }
+
+    /// Take `tracks` as the open view's list, keeping the selection where
+    /// the user left it.
+    ///
+    /// Opening put it at the top already, so this matters for a reload
+    /// after an edit. The selection follows its track wherever the service
+    /// now has it -- in its own order after it refused a move, under a
+    /// track added above it -- to the copy nearest where it was when the
+    /// playlist holds it twice. When the track has lost a copy, that one
+    /// was taken out, and the selection keeps its row, which the next track
+    /// has moved up into -- the one before it when that was the last.
+    fn take_tracks_read_again(&mut self, tracks: Vec<crate::domain::Track>) {
+        let copies = |list: &[&crate::domain::Track], id: &crate::domain::TrackId| {
+            list.iter().filter(|t| t.id == *id).count()
+        };
+        let before = tracklist::visible(&self.tracks, &self.tracklist);
+        let at = self.tracklist.selected;
+        let was = before.get(at).map(|t| t.id.clone());
+        let had = was.as_ref().map_or(0, |id| copies(&before, id));
+        self.tracks = tracks;
+        let shown = tracklist::visible(&self.tracks, &self.tracklist);
+        let len = shown.len();
+        let follow = was.filter(|id| copies(&shown, id) >= had).and_then(|id| {
+            shown
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.id == id)
+                .min_by_key(|(row, _)| row.abs_diff(at))
+                .map(|(row, _)| row)
+        });
+        match follow {
+            Some(row) => self.tracklist.selected = row,
+            None => self.tracklist.clamp(len),
+        }
+        // The list may have moved under the window drawn: a track put back
+        // near the top, or a list now shorter than where it was scrolled
+        // to, which would leave rows blank under its end.
+        let visible = self.list_visible();
+        self.tracklist.scroll_into_view(visible);
+        self.tracklist.offset = self.tracklist.offset.min(len.saturating_sub(visible));
     }
 
     /// The length of a playlist whose `held` tracks have arrived, kept on its
