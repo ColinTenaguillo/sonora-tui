@@ -1113,19 +1113,43 @@ fn a_late_reply_marks_its_own_track_not_the_selected_one() {
 /// Charlie, each with its title for an id.
 fn with_own_playlist_open() -> App {
     let mut app = signed_in(sidebar::Section::Tracks);
-    app.tracks = some_tracks(&["Alpha", "Bravo", "Charlie"])
-        .into_iter()
-        .map(|mut t| {
-            t.id = crate::domain::TrackId(t.title.clone());
-            t
-        })
-        .collect();
+    app.tracks = titled(&["Alpha", "Bravo", "Charlie"]);
     app.playlists = vec![
         owned_playlist("mine", "Mine", true),
         owned_playlist("theirs", "Theirs", false),
     ];
     with_open_playlist(&mut app, "mine");
     app
+}
+
+/// Tracks each with its title for an id, so that one can be told from
+/// another as a playlist is read again.
+fn titled(titles: &[&str]) -> Vec<crate::domain::Track> {
+    some_tracks(titles)
+        .into_iter()
+        .map(|mut t| {
+            t.id = crate::domain::TrackId(t.title.clone());
+            t
+        })
+        .collect()
+}
+
+/// The track list's highlighted row as drawn: its number and title.
+fn highlighted(app: &mut App) -> String {
+    let text = drawn(app);
+    text.lines()
+        .filter_map(|l| l.split_once('▐'))
+        .map(|(_, row)| {
+            let cells: Vec<&str> = row
+                .split("  ")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .take(2)
+                .collect();
+            cells.join(" ")
+        })
+        .find(|row| row.starts_with(|c: char| c.is_ascii_digit()))
+        .unwrap_or_else(|| panic!("no row highlighted\n{text}"))
 }
 
 /// The tracks' order, by their initials.
@@ -1196,16 +1220,18 @@ fn angle_brackets_move_a_track_in_a_playlist_of_yours_and_the_service_hears_one_
     assert_ne!(open_request(&app), asked, "the playlist is fetched again");
     let said = app.status.clone().unwrap_or_default();
     assert!(said.contains("changed elsewhere"), "{said}");
-    // What it reads is what the next move starts from.
+    // What it reads is what the next move starts from, with the track
+    // that was moving still the one highlighted.
     app.update(Action::CollectionLoaded {
         request: open_request(&app),
-        tracks: app.tracks.iter().rev().cloned().collect(),
+        tracks: titled(&["Charlie", "Alpha", "Bravo"]),
     });
-    assert_eq!(order(&app), "ACB");
+    assert_eq!(order(&app), "CAB");
+    assert_eq!(highlighted(&mut app), "2 Alpha");
     assert!(matches!(
         key(&mut app, KeyCode::Char('>')),
         Some(Action::ReorderPlaylist { seen, wanted, .. })
-            if seen == ids("ACB") && wanted == ids("CAB")
+            if seen == ids("CAB") && wanted == ids("CBA")
     ));
 
     // At the top there is nowhere further up to go.
@@ -1321,6 +1347,114 @@ fn a_smart_playlist_keeps_its_tracks_and_a_shared_one_takes_them() {
     app.playlists = vec![smart];
     assert!(key(&mut app, KeyCode::Char('x')).is_none());
     assert_eq!(app.status, None);
+}
+
+/// "Mine" open, holding `titles`.
+fn with_mine_holding(titles: &[&str]) -> App {
+    let mut app = signed_in(sidebar::Section::Playlists);
+    app.playlists = vec![owned_playlist("mine", "Mine", true)];
+    with_open_playlist(&mut app, "mine");
+    app.update(Action::CollectionLoaded {
+        request: open_request(&app),
+        tracks: titled(titles),
+    });
+    app
+}
+
+/// The service has answered an edit to "mine", `count_delta` tracks
+/// longer, and the playlist is read again as `titles`.
+fn read_again(app: &mut App, count_delta: i32, titles: &[&str]) {
+    app.update(Action::PlaylistEdited {
+        message: "done".into(),
+        uuid: "mine".into(),
+        deleted: false,
+        count_delta,
+    });
+    app.update(Action::CollectionLoaded {
+        request: open_request(app),
+        tracks: titled(titles),
+    });
+}
+
+/// `x` on the highlighted track, and the playlist read again as `left`.
+fn take_out(app: &mut App, left: &[&str]) {
+    assert!(matches!(
+        key(app, KeyCode::Char('x')),
+        Some(Action::RemoveFromPlaylist { .. })
+    ));
+    read_again(app, -1, left);
+}
+
+#[test]
+fn taking_a_track_out_of_a_playlist_leaves_the_selection_where_it_was() {
+    let mut app = with_mine_holding(&["One", "Two", "Three", "Four", "Five", "Six"]);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(highlighted(&mut app), "3 Three");
+
+    take_out(&mut app, &["One", "Two", "Four", "Five", "Six"]);
+    assert_eq!(
+        highlighted(&mut app),
+        "3 Four",
+        "the next one takes its row"
+    );
+
+    // Moved on before the service answered: the selection stays on the
+    // track moved to, which has come up a row.
+    assert!(key(&mut app, KeyCode::Char('x')).is_some());
+    press(&mut app, KeyCode::Down);
+    assert_eq!(highlighted(&mut app), "4 Five");
+    read_again(&mut app, -1, &["One", "Two", "Five", "Six"]);
+    assert_eq!(highlighted(&mut app), "3 Five");
+
+    press(&mut app, KeyCode::Down);
+    take_out(&mut app, &["One", "Two", "Five"]);
+    assert_eq!(
+        highlighted(&mut app),
+        "3 Five",
+        "the last gone, the one before"
+    );
+}
+
+#[test]
+fn a_playlist_read_again_stays_on_the_copy_highlighted_and_in_sight() {
+    let mut app = with_mine_holding(&["Echo", "Bravo", "Charlie", "Echo"]);
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Down);
+    }
+    assert_eq!(highlighted(&mut app), "4 Echo");
+
+    // Renamed: read again as it was, on the second copy still.
+    read_again(&mut app, 0, &["Echo", "Bravo", "Charlie", "Echo"]);
+    assert_eq!(highlighted(&mut app), "4 Echo");
+
+    // A track added above it: down a row with its copy.
+    read_again(&mut app, 1, &["Alpha", "Echo", "Bravo", "Charlie", "Echo"]);
+    assert_eq!(highlighted(&mut app), "5 Echo");
+
+    // A copy taken out, whichever the service takes: the selection keeps
+    // its row rather than going to the copy left.
+    take_out(&mut app, &["Alpha", "Echo", "Bravo", "Charlie"]);
+    assert_eq!(highlighted(&mut app), "4 Charlie");
+
+    // Scrolled to the end of a long list: the last taken out, the window
+    // comes up a row rather than leave one blank under the end.
+    let songs: Vec<String> = (1..=12).map(|i| format!("Song {i}")).collect();
+    let songs: Vec<&str> = songs.iter().map(String::as_str).collect();
+    read_again(&mut app, 8, &songs);
+    for _ in 0..12 {
+        press(&mut app, KeyCode::Down);
+    }
+    assert_eq!(highlighted(&mut app), "12 Song 12");
+    take_out(&mut app, &songs[..11]);
+    assert_eq!(highlighted(&mut app), "11 Song 11");
+    let top = 12 - app.list_visible();
+    let page = drawn(&mut app);
+    assert!(page.contains(&format!("Song {top} ")), "{page}");
+
+    // Then back short, changed elsewhere: the highlighted row is drawn.
+    take_out(&mut app, &songs[..2]);
+    assert_eq!(highlighted(&mut app), "2 Song 2");
 }
 
 #[test]
