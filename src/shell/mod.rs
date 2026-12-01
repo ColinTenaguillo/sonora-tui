@@ -1541,21 +1541,17 @@ impl App {
                 self.artists.iter().map(carousel::artist_card).collect(),
             ),
         ];
-        let mut old = std::mem::take(&mut self.home.rows);
-        self.home.rows = rows
+        let rows = rows
             .into_iter()
             .filter(|(_, cards)| !cards.is_empty())
             .map(|(heading, cards)| home::Row {
                 heading: heading.into(),
                 kind: crate::browse::RowKind::Carousel,
                 cards,
-                state: old
-                    .iter_mut()
-                    .find(|r| r.heading == heading)
-                    .map(|r| std::mem::take(&mut r.state))
-                    .unwrap_or_default(),
+                state: carousel::CarouselState::default(),
             })
             .collect();
+        self.home.replace_rows(rows);
     }
 
     /// The playlist the edit keys act on: the one open, else the one under
@@ -3080,19 +3076,34 @@ impl App {
         }
     }
 
+    fn on_explore_loaded(&mut self, home: crate::browse::Home) -> Option<Action> {
+        let list = self.explore_list()?;
+        list.replace_rows(home_rows(home.rows));
+        self.explore_empty = list.rows.is_empty();
+        self.explore_loaded = true;
+        None
+    }
+
+    /// Where Explore's own list is: on the level back returns to, once
+    /// anything was opened from it, else in the pane unless a genre has it.
+    /// Its reply, after `u`, can come once the user has opened a genre: put
+    /// in the pane, it took the genre's place under no heading, and back led
+    /// to the same list. A genre reached by forward leaves the list nowhere,
+    /// and the reply is not put over the genre either.
+    fn explore_list(&mut self) -> Option<&mut home::HomeState> {
+        let kept = self.back.iter_mut().find_map(|level| {
+            level
+                .explore
+                .as_mut()
+                .filter(|explore| explore.heading.is_none())
+        });
+        kept.or_else(|| Some(&mut self.explore).filter(|explore| explore.heading.is_none()))
+    }
+
     /// The account's lists and pages arriving.
     fn on_collection_action(&mut self, action: Action) -> Option<Action> {
         match action {
-            Action::ExploreLoaded(home) => {
-                // Explore's own list is named by the nav entry, not by a
-                // heading of its own -- a genre's name left over here would
-                // sit above the list of genres.
-                self.explore.heading = None;
-                self.explore.rows = home_rows(home.rows);
-                self.explore_empty = self.explore.rows.is_empty();
-                self.explore_loaded = true;
-                None
-            }
+            Action::ExploreLoaded(home) => self.on_explore_loaded(*home),
             Action::PlaylistsLoaded(playlists) => self.on_playlists_loaded(playlists),
             Action::AlbumsLoaded(albums) => {
                 self.albums = albums;
@@ -3110,7 +3121,11 @@ impl App {
             Action::HomeLoaded(home) => {
                 self.home_loaded = true;
                 self.home_from_collection = home.rows.is_empty();
-                self.home.rows = home_rows(home.rows);
+                // An empty page is drawn from the collection: replaced by
+                // nothing first, its selection went back to the top.
+                if !self.home_from_collection {
+                    self.home.replace_rows(home_rows(home.rows));
+                }
                 self.refresh_collection_home();
                 None
             }
@@ -5328,7 +5343,7 @@ impl App {
             KeyCode::Esc | KeyCode::Char('[' | '/') => self.on_back_key(code),
             KeyCode::Char('e' | 'E' | 'c' | 'a' | 'R') => self.on_track_key(code),
             KeyCode::Char('h' | 'l') | KeyCode::Left | KeyCode::Right => self.on_sideways_key(code),
-            KeyCode::Char('b' | 'O' | 'I' | 'x' | 'F' | 't' | '.' | ',') | KeyCode::Tab => {
+            KeyCode::Char('b' | 'O' | 'I' | 'x' | 'u' | 'F' | 't' | '.' | ',') | KeyCode::Tab => {
                 self.on_view_key(code)
             }
             KeyCode::Char('<') | KeyCode::Char('>') => self.move_track(code == KeyCode::Char('>')),
@@ -5461,6 +5476,32 @@ impl App {
         }
     }
 
+    /// `u` on the home page or Explore: the page read again, as a browser
+    /// reloads one, for what the service recommends since it was read.
+    /// They were read once, at sign-in, and an app left open all day kept
+    /// the morning's mixes.
+    fn refresh_key(&mut self) -> Option<Action> {
+        // Signed out, the loop has nothing to read it with.
+        self.session.as_ref()?;
+        let reload = match self.showing() {
+            // A home the service leaves empty is drawn from the collection,
+            // so the collection is read again, and the service's page with
+            // it, in case it has rows now.
+            Showing::Section(sidebar::Section::Music) if self.home_from_collection => {
+                Action::LoadFavourites
+            }
+            Showing::Section(sidebar::Section::Music) => Action::LoadHome,
+            Showing::Section(sidebar::Section::Explore) => Action::LoadExplore,
+            _ => return None,
+        };
+        let page = match reload {
+            Action::LoadExplore => "Explore",
+            _ => "the home page",
+        };
+        self.say(format!("refreshing {page}…"));
+        Some(reload)
+    }
+
     /// The keys only some views have a use for.
     fn on_view_key(&mut self, code: KeyCode) -> Option<Action> {
         match code {
@@ -5473,9 +5514,9 @@ impl App {
             }
             // Order a track list by the next column, or the other way round.
             // On top of the filter: it orders what the filter kept.
-            KeyCode::Char('O') => self.sort_key(false),
-            KeyCode::Char('I') => self.sort_key(true),
+            KeyCode::Char('O') | KeyCode::Char('I') => self.sort_key(code == KeyCode::Char('I')),
             KeyCode::Char('x') => self.remove_key(),
+            KeyCode::Char('u') => self.refresh_key(),
             // The collections' own `A`: the artist, album, playlist or mix
             // under the cursor. Not `A` itself: on an artist's page that
             // key still means the top track selected.
@@ -5487,8 +5528,9 @@ impl App {
             KeyCode::Char('t') | KeyCode::Tab if self.on_search() => Some(Action::NextSearchTab),
             // Along the track, in steps the ear can place. Only with a track
             // up: a seek with nothing playing has nowhere to go.
-            KeyCode::Char('.') if self.now_playing.track.is_some() => Some(Action::SeekForward),
-            KeyCode::Char(',') if self.now_playing.track.is_some() => Some(Action::SeekBack),
+            KeyCode::Char('.') | KeyCode::Char(',') if self.now_playing.track.is_some() => {
+                Some(seek_by(code == KeyCode::Char('.')))
+            }
             _ => None,
         }
     }
@@ -5812,6 +5854,15 @@ fn album_of(track: &crate::domain::Track) -> Option<(Collection, String)> {
         Collection::Album(track.album_id.clone()?),
         track.album.clone(),
     ))
+}
+
+/// `.` and `,`: along the track, or back.
+fn seek_by(forward: bool) -> Action {
+    if forward {
+        Action::SeekForward
+    } else {
+        Action::SeekBack
+    }
 }
 
 /// A page's rows as the rows view holds them, each scrolled to its start.

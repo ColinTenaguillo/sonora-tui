@@ -79,6 +79,28 @@ impl HomeState {
         super::cursor::scroll_into_view(&mut self.scroll, self.row, visible);
     }
 
+    /// Take `rows` in place of the page's. A row that was there already
+    /// keeps the card it had selected, and the selection stays on its row;
+    /// either comes back to the last when there are fewer now. A page read
+    /// again kept a row or a card past its end selected, and enter opened
+    /// nothing.
+    pub fn replace_rows(&mut self, mut rows: Vec<Row>) {
+        let mut old = std::mem::take(&mut self.rows);
+        for row in &mut rows {
+            // Taken out as it is matched, so two rows of one heading each
+            // find their own.
+            let Some(at) = old.iter().position(|r| r.heading == row.heading) else {
+                continue;
+            };
+            let was = old.remove(at).state;
+            row.state.selected = was.selected.min(row.cards.len().saturating_sub(1));
+            row.state.offset = was.offset.min(row.state.selected);
+        }
+        self.rows = rows;
+        self.row = self.row.min(self.rows.len().saturating_sub(1));
+        self.scroll = self.scroll.min(self.row);
+    }
+
     /// The carousel the user is currently moving through.
     pub fn current_row_mut(&mut self) -> Option<&mut Row> {
         self.rows.get_mut(self.row)
