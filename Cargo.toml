@@ -100,6 +100,10 @@ apple = { git = "https://github.com/sonorahq/sonora", rev = "170b746ff4bd4a3e169
 deezer = { git = "https://github.com/sonorahq/sonora", rev = "170b746ff4bd4a3e1698f84117f34a66c8603551" }
 jellyfin = { git = "https://github.com/sonorahq/sonora", rev = "170b746ff4bd4a3e1698f84117f34a66c8603551" }
 local = { git = "https://github.com/sonorahq/sonora", rev = "170b746ff4bd4a3e1698f84117f34a66c8603551" }
+# How Sonora runs a station, with no UI underneath: a collection's radio,
+# the service's own or blended from its songs' radios. The same workspace,
+# so the same commit.
+logic = { git = "https://github.com/sonorahq/sonora", rev = "170b746ff4bd4a3e1698f84117f34a66c8603551" }
 lyric-sources = { git = "https://github.com/sonorahq/sonora", rev = "170b746ff4bd4a3e1698f84117f34a66c8603551" }
 lyrics = { git = "https://github.com/sonorahq/sonora", rev = "170b746ff4bd4a3e1698f84117f34a66c8603551" }
 plex = { git = "https://github.com/sonorahq/sonora", rev = "170b746ff4bd4a3e1698f84117f34a66c8603551" }

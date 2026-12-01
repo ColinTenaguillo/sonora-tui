@@ -1240,9 +1240,9 @@ fn r_starts_the_radio_of_the_selected_track() {
 
 #[test]
 fn r_falls_back_to_what_is_playing_when_nothing_is_selected() {
-    // On the home page or in Settings there is no track selected, and
-    // continuing from what is in your ears is then the only thing the key
-    // could mean.
+    // On a home page with nothing on it, or in Settings, there is nothing
+    // under the cursor, and continuing from what is in your ears is then
+    // the only thing the key could mean.
     let mut app = app();
     while app.sidebar.section() != sonora_tui::shell::sidebar::Section::Music {
         app.sidebar.next();
