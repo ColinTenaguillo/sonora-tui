@@ -5,6 +5,7 @@ use super::*;
 /// Whether the account has what a card opens, for the heart on it.
 fn liked_in(
     target: &carousel::Target,
+    tracks: &std::collections::HashSet<crate::domain::TrackId>,
     followed: &std::collections::HashSet<String>,
     albums: &std::collections::HashSet<String>,
     playlists: &std::collections::HashSet<String>,
@@ -13,9 +14,8 @@ fn liked_in(
         carousel::Target::Artist(id) => followed.contains(id),
         carousel::Target::Album(id) => albums.contains(id),
         carousel::Target::Playlist(uuid) => playlists.contains(uuid),
-        carousel::Target::Track(_) | carousel::Target::Page(_) | carousel::Target::Section(_) => {
-            false
-        }
+        carousel::Target::Track(id) => tracks.contains(&crate::domain::TrackId::from(id.as_str())),
+        carousel::Target::Page(_) | carousel::Target::Section(_) => false,
     }
 }
 
@@ -98,6 +98,7 @@ fn liked(favourites: &Favourites) -> impl Fn(&carousel::Target) -> bool + '_ {
     move |t| {
         liked_in(
             t,
+            &favourites.tracks,
             &favourites.artists,
             &favourites.albums,
             &favourites.playlists,

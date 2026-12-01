@@ -825,6 +825,25 @@ fn closing_a_row_takes_its_cards_with_it() {
 }
 
 #[test]
+fn a_liked_track_on_the_home_page_carries_the_heart() {
+    let mut app = home_with_a_track_row();
+    app.favourites
+        .tracks
+        .insert(crate::domain::TrackId::from("2"));
+
+    let text = drawn(&mut app);
+    let heart = crate::shell::icons::favourite();
+    assert!(
+        text.contains(&format!("Track 2 {heart}")),
+        "the liked track has its heart:\n{text}"
+    );
+    assert!(
+        !text.contains(&format!("Track 1 {heart}")),
+        "the one beside it has none:\n{text}"
+    );
+}
+
+#[test]
 fn the_rows_tracks_arrive_under_its_heading() {
     let mut app = home_with_a_track_row();
     app.update(Action::SeeAll);
