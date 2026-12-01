@@ -62,8 +62,8 @@ impl Provider for spotify::SpotifyProvider {
     }
 }
 
-/// Subsonic's and Jellyfin's read the sign-in sonora stored, and answer
-/// only for the server's own tracks.
+/// Subsonic's, Jellyfin's and Plex's read the sign-in sonora stored, and
+/// answer only for the server's own tracks.
 impl Provider for subsonic::SubsonicProvider {
     fn own_lyrics(&self) -> Option<Arc<dyn music::LyricsProvider>> {
         Some(Arc::new(subsonic::SubsonicLyrics::new()))
@@ -73,6 +73,12 @@ impl Provider for subsonic::SubsonicProvider {
 impl Provider for jellyfin::JellyfinProvider {
     fn own_lyrics(&self) -> Option<Arc<dyn music::LyricsProvider>> {
         Some(Arc::new(jellyfin::JellyfinLyrics::new()))
+    }
+}
+
+impl Provider for plex::PlexProvider {
+    fn own_lyrics(&self) -> Option<Arc<dyn music::LyricsProvider>> {
+        Some(Arc::new(plex::PlexLyrics::new()))
     }
 }
 
@@ -135,6 +141,7 @@ pub fn provider_for(config: &Config) -> anyhow::Result<Arc<dyn Provider>> {
         ProviderKind::Tidal => Arc::new(tidal::TidalProvider::new()),
         ProviderKind::Subsonic => Arc::new(subsonic::SubsonicProvider::new()),
         ProviderKind::Jellyfin => Arc::new(jellyfin::JellyfinProvider::new()),
+        ProviderKind::Plex => Arc::new(plex::PlexProvider::new()),
         ProviderKind::Spotify => Arc::new(spotify::SpotifyProvider::from_env()),
         ProviderKind::Apple => Arc::new(apple::AppleProvider::new()),
         ProviderKind::Deezer => Arc::new(deezer::DeezerProvider::new()),
@@ -175,6 +182,7 @@ mod tests {
         assert_eq!(own(&spotify_away_from_home()), Some("Spotify"));
         assert_eq!(own(&subsonic::SubsonicProvider::new()), Some("Subsonic"));
         assert_eq!(own(&jellyfin::JellyfinProvider::new()), Some("Jellyfin"));
+        assert_eq!(own(&plex::PlexProvider::new()), Some("Plex"));
         for none in [
             own(&tidal::TidalProvider::new()),
             own(&apple::AppleProvider::new()),
@@ -182,5 +190,13 @@ mod tests {
         ] {
             assert_eq!(none, None);
         }
+    }
+
+    #[test]
+    fn the_service_the_config_names_is_the_one_built() {
+        let mut config = Config::default();
+        config.provider.kind = ProviderKind::Plex;
+        let provider = provider_for(&config).unwrap();
+        assert_eq!(provider.label(), "Plex");
     }
 }

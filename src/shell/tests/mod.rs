@@ -327,6 +327,13 @@ fn open_request(app: &App) -> RequestId {
     app.open.as_ref().expect("something is open").request
 }
 
+/// `prompt` from the sign-in under way, as the loop sends it; one is
+/// started for it when none is.
+fn prompted(app: &mut App, prompt: music::SignInPrompt) -> Option<Action> {
+    let sign_in = app.signing_in.unwrap_or_else(|| app.start_signing_in());
+    app.update(Action::LoginPrompt { sign_in, prompt })
+}
+
 fn with_artist_open() -> App {
     let mut app = signed_in(sidebar::Section::Profiles);
     app.open = Some(OpenCollection {

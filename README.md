@@ -23,7 +23,7 @@
 
 ### A terminal music player for your streaming services
 
-TIDAL, Spotify, Apple Music, Deezer, YouTube Music, Subsonic, Jellyfin and your own files —
+TIDAL, Spotify, Apple Music, Deezer, YouTube Music, Subsonic, Jellyfin, Plex and your own files —
 in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` crate.
 
 </div>
@@ -46,7 +46,7 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
 
 ## Features
 
-- **TIDAL, Spotify, Apple Music, Deezer, YouTube Music, Subsonic/Navidrome, Jellyfin**
+- **TIDAL, Spotify, Apple Music, Deezer, YouTube Music, Subsonic/Navidrome, Jellyfin, Plex**
   and local files — one service at a time, switched from Settings
 - The home page, Explore, search, album and artist pages, your playlists,
   albums, artists and favourites, each in its own view
@@ -130,7 +130,7 @@ The service comes from the config, and TIDAL is the default:
 
 ```toml
 [provider]
-kind = "tidal"   # spotify, apple, deezer, youtube, subsonic, jellyfin, local
+kind = "tidal"   # spotify, apple, deezer, youtube, subsonic, jellyfin, plex, local
 ```
 
 Settings (`8`) has the same choice as its first row: pick a service with
@@ -149,6 +149,7 @@ Each signs in from the same screen, its own way:
 | `youtube` | `g` to continue as a guest, or paste the `Cookie` header of a signed-in music.youtube.com tab; with several accounts on it, pick one. |
 | `subsonic` | Server and user asked on the login screen the first time, then kept in the config; the password is typed at sign-in, and the session is kept until the server changes. |
 | `jellyfin` | The same as `subsonic`; an account with no password signs in with an empty one, and an empty user signs in by Quick Connect. |
+| `plex` | A page on plex.tv opens in the browser: approve the sign-in there. With several servers or music libraries on the account, pick one. With a proxy set, the page is shown rather than opened: see [Proxy](#proxy). |
 | `local` | Nothing: the first run asks for a folder, and the folders in the config are read at each start. |
 
 In practice the service's own sign-in page opens in a window instead: sign
@@ -406,7 +407,7 @@ untouched, keep the volume full and the equaliser and normalisation off.
 line being sung in the middle; plain ones are a page to scroll. They come
 from the sources sonora asks — the file's own tags, YouTube Music, lrc.red,
 Musixmatch, LRCLIB, Kugou, NetEase, and the service you are signed in to
-where it keeps lyrics of its own: Spotify, Subsonic or Jellyfin — ranked its
+where it keeps lyrics of its own: Spotify, Subsonic, Jellyfin or Plex — ranked its
 way: synced over plain, a close match over a loose one.
 
 ## Scrobbling
@@ -551,6 +552,9 @@ What does not go through it:
   So with a proxy set they do not open on their own: the sign-in starts
   at the box the cookies are pasted in, and Enter on it, empty, opens the
   window for whoever wants it anyway.
+- **The browser**, where Plex is signed in to. With a proxy set, its page
+  on plex.tv is shown on the sign-in screen rather than opened, to open in
+  a browser that goes through the proxy.
 
 ## Where things live
 

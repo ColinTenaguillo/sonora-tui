@@ -382,7 +382,7 @@ fn tab_on_the_sign_in_screen_moves_to_the_next_service_without_signing_in() {
     ));
 
     // A folder of files already named is read at once.
-    app.config.provider.kind = crate::config::ProviderKind::Jellyfin;
+    app.config.provider.kind = crate::config::ProviderKind::Plex;
     app.config.local.folders = vec!["~".into()];
     assert!(matches!(
         app.update(Action::NextService),
@@ -610,7 +610,7 @@ fn the_cookie_prompt_opens_the_sign_in_window_and_closing_it_leaves_the_paste_bo
     app.config.provider.kind = crate::config::ProviderKind::Deezer;
 
     assert!(matches!(
-        app.update(Action::LoginPrompt(music::SignInPrompt::Secret)),
+        prompted(&mut app, music::SignInPrompt::Secret),
         Some(Action::OpenSignInWindow)
     ));
     app.update(Action::OpenSignInWindow);
@@ -641,9 +641,7 @@ fn behind_a_proxy_the_cookie_prompt_goes_to_the_paste_box_and_opens_no_window() 
     app.config.provider.kind = crate::config::ProviderKind::Deezer;
     app.config.network.proxy = " socks5h://127.0.0.1:1080 ".into();
 
-    assert!(app
-        .update(Action::LoginPrompt(music::SignInPrompt::Secret))
-        .is_none());
+    assert!(prompted(&mut app, music::SignInPrompt::Secret).is_none());
     assert!(matches!(app.login, login::LoginState::Secret { .. }));
     assert!(matches!(
         key(&mut app, KeyCode::Enter),
@@ -653,7 +651,7 @@ fn behind_a_proxy_the_cookie_prompt_goes_to_the_paste_box_and_opens_no_window() 
     // Blank is no proxy: the window opens as it does without the key.
     app.config.network.proxy = "  ".into();
     assert!(matches!(
-        app.update(Action::LoginPrompt(music::SignInPrompt::Secret)),
+        prompted(&mut app, music::SignInPrompt::Secret),
         Some(Action::OpenSignInWindow)
     ));
 }
@@ -703,12 +701,84 @@ fn a_cookie_sign_in_takes_what_is_pasted_and_sends_it_as_the_answer() {
 }
 
 #[test]
+fn plex_s_sign_in_page_is_opened_in_the_browser_and_shown_while_it_waits() {
+    // Plex hands its page to the app to open, where the other services
+    // open theirs themselves: the app has to, or the sign-in waits on a
+    // page nobody sees.
+    let mut app = App::default();
+    app.config.provider.kind = crate::config::ProviderKind::Plex;
+    let page = "https://app.plex.tv/auth#?clientID=abc&code=xyz";
+    let asked = prompted(&mut app, music::SignInPrompt::Window(page.into()));
+    assert!(
+        matches!(&asked, Some(Action::OpenInBrowser(url)) if url == page),
+        "{asked:?}"
+    );
+    let text = drawn(&mut app);
+    assert!(text.contains("app.plex.tv"), "{text}");
+    assert!(key(&mut app, KeyCode::Enter).is_none(), "nothing but wait");
+
+    // A page the service opens itself is not opened a second time.
+    let asked = prompted(&mut app, music::SignInPrompt::Url(page.into()));
+    assert!(asked.is_none(), "{asked:?}");
+
+    // Behind a proxy, which the browser does not go through, it is shown
+    // and not opened.
+    let mut app = App::default();
+    app.config.network.proxy = "socks5h://127.0.0.1:1080".into();
+    let asked = prompted(&mut app, music::SignInPrompt::Window(page.into()));
+    assert!(asked.is_none(), "{asked:?}");
+    assert!(matches!(&app.login, login::LoginState::Url(url) if url == page));
+}
+
+#[test]
+fn a_prompt_from_a_sign_in_that_was_left_is_dropped() {
+    let page = "https://app.plex.tv/auth#?clientID=abc&code=xyz";
+    let window = || music::SignInPrompt::Window(page.into());
+
+    // Cancelled with its prompt on the way: nothing opens, and the screen
+    // stays where Esc left it.
+    let mut app = App::default();
+    let left = app.start_signing_in();
+    app.update(Action::CancelLogin);
+    let asked = app.update(Action::LoginPrompt {
+        sign_in: left,
+        prompt: window(),
+    });
+    assert!(asked.is_none(), "{asked:?}");
+    assert!(
+        matches!(app.login, login::LoginState::Idle),
+        "{:?}",
+        app.login
+    );
+
+    // Nor is it taken for the sign-in that followed.
+    let next = app.start_signing_in();
+    app.login = login::LoginState::Busy("Contacting Local files…".into());
+    let asked = app.update(Action::LoginPrompt {
+        sign_in: left,
+        prompt: window(),
+    });
+    assert!(asked.is_none(), "{asked:?}");
+    assert!(
+        matches!(app.login, login::LoginState::Busy(_)),
+        "{:?}",
+        app.login
+    );
+    let asked = app.update(Action::LoginPrompt {
+        sign_in: next,
+        prompt: window(),
+    });
+    assert!(asked.is_some(), "its own still is");
+}
+
+#[test]
 fn a_link_prompt_waits_on_the_browser_and_a_guest_key_needs_a_guest_service() {
     let mut app = App::default();
     app.config.provider.kind = crate::config::ProviderKind::Spotify;
-    app.update(Action::LoginPrompt(music::SignInPrompt::Url(
-        "https://accounts.spotify.com/authorize".into(),
-    )));
+    prompted(
+        &mut app,
+        music::SignInPrompt::Url("https://accounts.spotify.com/authorize".into()),
+    );
     assert!(matches!(app.login, login::LoginState::Url(_)));
     assert!(
         key(&mut app, KeyCode::Enter).is_none(),

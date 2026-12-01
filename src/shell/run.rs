@@ -627,6 +627,13 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         }
         Action::Answer(text) => answer(app, text),
         Action::OpenSignInWindow => open_sign_in_window(app, action_tx),
+        // Not waited on; a machine with no browser to open, over SSH say,
+        // leaves the address on screen and a word in the log.
+        Action::OpenInBrowser(url) => {
+            if let Err(e) = open::that_detached(url) {
+                tracing::warn!("could not open the browser: {e}");
+            }
+        }
         Action::SessionReady => session_ready(app, out),
         // A card that opens something: a playlist, an album, an
         // artist, a mix, a genre page. Anything else falls through
@@ -1520,7 +1527,8 @@ fn start_sign_in(
     if let Some(provider) = app.provider.clone() {
         let (typed, input) = tokio::sync::mpsc::unbounded_channel();
         app.login_input = Some(typed);
-        let task = tokio::spawn(sign_in(provider, method, input, action_tx.clone()));
+        let asking = app.start_signing_in();
+        let task = tokio::spawn(sign_in(provider, method, input, asking, action_tx.clone()));
         app.login_task = Some(task.abort_handle());
     }
 }
@@ -1531,6 +1539,7 @@ async fn sign_in(
     provider: std::sync::Arc<dyn crate::catalogue::Provider>,
     method: music::SignIn,
     input: music::InputSource,
+    asking: RequestId,
     tx: tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
     let name = provider.label();
@@ -1559,9 +1568,13 @@ async fn sign_in(
     let prompt: music::PromptSink = {
         let tx = tx.clone();
         std::sync::Arc::new(move |prompt| {
-            // Nothing is opened from here: the provider opens its own
-            // link in the browser, and the screen shows it either way.
-            let _ = tx.send(Action::LoginPrompt(prompt));
+            // Opened from the app, if at all: most providers open their
+            // own link in the browser, and Plex leaves its page to the
+            // app, which opens it on `OpenInBrowser`.
+            let _ = tx.send(Action::LoginPrompt {
+                sign_in: asking,
+                prompt,
+            });
         })
     };
     match provider.sign_in(method, prompt, input).await {
