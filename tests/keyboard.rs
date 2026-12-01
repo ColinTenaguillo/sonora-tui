@@ -612,9 +612,9 @@ fn the_nav_comes_back_to_the_genres_rather_than_the_genre_last_opened() {
         "the genre's rows are not still standing in for Explore:\n{back}"
     );
     assert!(
-        app.explore.heading.is_none(),
+        app.opened_page.is_none(),
         "and nothing is left claiming to be a genre page, got {:?}",
-        app.explore.heading
+        app.opened_page.as_ref().map(|page| &page.heading)
     );
 }
 

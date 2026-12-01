@@ -1048,10 +1048,10 @@ pub struct Level {
     tracklist: tracklist::TrackListState,
     open_cards: Vec<carousel::Card>,
     open_grid: grid::GridState,
-    /// The rows the Explore pane held, when a genre page replaced them.
-    /// Without keeping them there was no way back to Explore to choose
-    /// another — going back left the genre's own rows on screen.
-    explore: Option<home::HomeState>,
+    /// The genre page the Explore pane showed. It is the pane's contents
+    /// rather than something drawn over it, so leaving one has to carry it
+    /// or there is nothing for back or forward to come back to.
+    opened_page: Option<home::HomeState>,
     /// Which list was up, when one was. The queue and the history are
     /// views of their own: back returns to them, and opening something
     /// from one is a step forward from it.
@@ -1234,6 +1234,11 @@ pub struct App {
     /// Explore's own rows. The same shape as the home page's, drawn by the
     /// same renderer — it is a page of card rows like any other.
     pub explore: home::HomeState,
+    /// A genre page opened from Explore, drawn in place of Explore's own
+    /// rows. Kept apart from them: when the two shared one place, every
+    /// step back or forward had to guess which it was carrying, and going
+    /// forward to a genre lost the list.
+    pub opened_page: Option<home::HomeState>,
     /// The service answered its home page with nothing -- Deezer does --
     /// so the Music page is built from the collection as it loads.
     pub home_from_collection: bool,
@@ -2451,17 +2456,10 @@ impl App {
             tracklist: std::mem::take(&mut self.tracklist),
             open_cards: std::mem::take(&mut self.open_cards),
             open_grid: std::mem::take(&mut self.open_grid),
-            // A genre page IS the Explore pane's contents rather than
-            // something drawn over it, so leaving one has to carry it or
-            // there is nothing for forward to come back to. Explore's own
-            // list is not taken: it is the section's contents, and emptying
-            // it here made arriving back on Explore fetch the page it
-            // already had.
-            explore: self
-                .explore
-                .heading
-                .is_some()
-                .then(|| std::mem::take(&mut self.explore)),
+            // Explore's own list is not taken: it is the section's
+            // contents, and emptying it here made arriving back on Explore
+            // fetch the page it already had.
+            opened_page: self.opened_page.take(),
         }
     }
 
@@ -2490,9 +2488,7 @@ impl App {
         if self.list.is_some() {
             self.repaint = Repaint::Wipe;
         }
-        if let Some(explore) = level.explore {
-            self.explore = explore;
-        }
+        self.opened_page = level.opened_page;
     }
 
     /// Step back one view, returning whether there was one to step to.
@@ -2800,7 +2796,7 @@ impl App {
         // under its own heading, and driven by the keys as the page of rows
         // it is. It carries no `open` -- setting one handed the pane to the
         // collection view, which drew an empty track list.
-        if self.explore.heading.is_some() && self.sidebar.section() == sidebar::Section::Explore {
+        if self.opened_page.is_some() && self.sidebar.section() == sidebar::Section::Explore {
             return Showing::Rows;
         }
         if self.open.is_some() {
@@ -3163,27 +3159,10 @@ impl App {
     }
 
     fn on_explore_loaded(&mut self, home: crate::browse::Home) -> Option<Action> {
-        let list = self.explore_list()?;
-        list.replace_rows(home_rows(home.rows));
-        self.explore_empty = list.rows.is_empty();
+        self.explore.replace_rows(home_rows(home.rows));
+        self.explore_empty = self.explore.rows.is_empty();
         self.explore_loaded = true;
         None
-    }
-
-    /// Where Explore's own list is: on the level back returns to, once
-    /// anything was opened from it, else in the pane unless a genre has it.
-    /// Its reply, after `u`, can come once the user has opened a genre: put
-    /// in the pane, it took the genre's place under no heading, and back led
-    /// to the same list. A genre reached by forward leaves the list nowhere,
-    /// and the reply is not put over the genre either.
-    fn explore_list(&mut self) -> Option<&mut home::HomeState> {
-        let kept = self.back.iter_mut().find_map(|level| {
-            level
-                .explore
-                .as_mut()
-                .filter(|explore| explore.heading.is_none())
-        });
-        kept.or_else(|| Some(&mut self.explore).filter(|explore| explore.heading.is_none()))
     }
 
     /// The account's lists and pages arriving.
@@ -4055,15 +4034,12 @@ impl App {
         // `open` as well, and that view draws `open_cards`, which
         // a page of rows never fills: the pane went empty and
         // opening a genre looked like it did nothing at all.
-        //
-        // The level was pushed when the card was activated, and
-        // Explore's own rows went onto it then, so back puts the
-        // genre list back.
         self.open = None;
-        self.explore.heading = Some(title);
-        self.explore.rows = home_rows(rows);
-        self.explore.row = 0;
-        self.explore.scroll = 0;
+        self.opened_page = Some(home::HomeState {
+            heading: Some(title),
+            rows: home_rows(rows),
+            ..Default::default()
+        });
         None
     }
 
@@ -4762,18 +4738,6 @@ impl App {
             // an opened album look like the favourites view and
             // highlighted the wrong nav entry.
             self.open_view(identity, Vec::new());
-            // A page opened from Explore replaces its rows, and the
-            // reply takes a moment to arrive. Left in place, the
-            // pane went on drawing the genres under the new
-            // heading, so pressing enter looked like nothing at
-            // all. They go on the level, which is what back
-            // restores.
-            if self.sidebar.section() == sidebar::Section::Explore {
-                let replaced = std::mem::take(&mut self.explore);
-                if let Some(level) = self.back.last_mut() {
-                    level.explore = Some(replaced);
-                }
-            }
         }
         None
     }
@@ -5080,14 +5044,14 @@ impl App {
     /// The page of rows on screen, whichever it is.
     fn rows_on_screen(&self) -> &home::HomeState {
         match self.sidebar.section() {
-            sidebar::Section::Explore => &self.explore,
+            sidebar::Section::Explore => self.opened_page.as_ref().unwrap_or(&self.explore),
             _ => &self.home,
         }
     }
 
     fn rows_on_screen_mut(&mut self) -> &mut home::HomeState {
         match self.sidebar.section() {
-            sidebar::Section::Explore => &mut self.explore,
+            sidebar::Section::Explore => self.opened_page.as_mut().unwrap_or(&mut self.explore),
             _ => &mut self.home,
         }
     }

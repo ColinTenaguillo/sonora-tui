@@ -275,11 +275,14 @@ fn draw_rows(
         true => (&app.explore, app.explore_loaded),
         false => (&app.home, app.home_loaded),
     };
+    // A genre opened from Explore is drawn in its place.
+    let page = app.opened_page.as_ref().filter(|_| explore);
+    let state = page.unwrap_or(state);
     // An empty page says why rather than staying blank: no such
     // page on this service, the reply still on its way, or
     // nothing in it. No early return: the bar below is drawn
     // after this match.
-    if explore && app.explore_empty {
+    if explore && page.is_none() && app.explore_empty {
         notice(
             frame,
             area,
