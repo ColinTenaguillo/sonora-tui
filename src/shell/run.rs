@@ -7,8 +7,11 @@ use super::*;
 
 /// The tail of every playlist edit: the word for the status line, and
 /// the playlists again when the list itself changed -- made, renamed,
-/// deleted. A track in or out only moves a count, applied in place: the
-/// fetch of every playlist was most of the wait.
+/// deleted, or a batch added, which the service may have left tracks
+/// out of. A track in or out only moves a count, applied in place: the
+/// fetch of every playlist was most of the wait. A refusal reads them
+/// again too: part of a long add, or the playlist made for it, may be in
+/// before the service refused the rest.
 async fn finish_edit(
     client: &std::sync::Arc<crate::catalogue::Session>,
     tx: &tokio::sync::mpsc::UnboundedSender<Action>,
@@ -17,15 +20,7 @@ async fn finish_edit(
     match done {
         Ok((message, uuid, deleted, count_delta)) => {
             if count_delta == 0 {
-                if let Ok(p) = client.playlists().await {
-                    let _ = tx.send(Action::PlaylistsLoaded(p));
-                }
-                // The hearts too: a new playlist of the account's own is
-                // among its favourites on TIDAL, and the grid draws it
-                // from this list, which was still the one from sign-in.
-                if let Ok(ids) = client.favourite_ids().await {
-                    let _ = tx.send(Action::FavouriteIdsLoaded(ids));
-                }
+                read_playlists_again(client, tx).await;
             }
             let _ = tx.send(Action::PlaylistEdited {
                 message,
@@ -36,7 +31,23 @@ async fn finish_edit(
         }
         Err(e) => {
             let _ = tx.send(Action::Error(e.to_string()));
+            read_playlists_again(client, tx).await;
         }
+    }
+}
+
+async fn read_playlists_again(
+    client: &crate::catalogue::Session,
+    tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    if let Ok(p) = client.playlists().await {
+        let _ = tx.send(Action::PlaylistsLoaded(p));
+    }
+    // The hearts too: a new playlist of the account's own is among its
+    // favourites on TIDAL, and the grid draws it from this list, which was
+    // still the one from sign-in.
+    if let Ok(ids) = client.favourite_ids().await {
+        let _ = tx.send(Action::FavouriteIdsLoaded(ids));
     }
 }
 
@@ -995,26 +1006,93 @@ fn edit_playlist(
     }
 }
 
+/// The tracks `P` adds: the one selected, or those of the album or the
+/// playlist, read as `e` reads them to queue. One with no id -- a local
+/// file in a Spotify playlist -- is left out: it would fail the call it
+/// went in with.
+async fn ids_of(
+    client: &crate::catalogue::Session,
+    what: &playlistedit::Addable,
+) -> crate::catalogue::Result<Vec<crate::domain::TrackId>> {
+    let target = match what {
+        playlistedit::Addable::Track(id) => return Ok(vec![id.clone()]),
+        playlistedit::Addable::Tracks(target) => target,
+    };
+    let ids: Vec<_> = tracks_of(client, target)
+        .await?
+        .into_iter()
+        .map(|track| track.id)
+        .filter(|id| !id.0.is_empty())
+        .collect();
+    if ids.is_empty() {
+        return Err(crate::catalogue::Error::Other("no tracks to add".into()));
+    }
+    Ok(ids)
+}
+
+/// How many tracks go to the service in one call. Jellyfin names every
+/// track of a call in its address, which a long album or playlist would
+/// make longer than a server takes.
+const ADD_CHUNK: usize = 100;
+
+async fn add_all(
+    client: &crate::catalogue::Session,
+    uuid: &str,
+    ids: &[crate::domain::TrackId],
+) -> crate::catalogue::Result<()> {
+    for chunk in ids.chunks(ADD_CHUNK) {
+        client.add_tracks_to_playlist(uuid, chunk).await?;
+    }
+    Ok(())
+}
+
+/// `what` into the playlist `uuid`. A track alone is counted into its
+/// size in place; after a batch the sizes are read back, as the service
+/// may have left out what it could not add.
+async fn add_to(
+    client: &crate::catalogue::Session,
+    uuid: String,
+    title: &str,
+    what: &playlistedit::Addable,
+) -> crate::catalogue::Result<(String, String, bool, i32)> {
+    let ids = ids_of(client, what).await?;
+    add_all(client, &uuid, &ids).await?;
+    let counted = match what {
+        playlistedit::Addable::Track(_) => 1,
+        playlistedit::Addable::Tracks(_) => 0,
+    };
+    Ok((format!("added to {title}"), uuid, false, counted))
+}
+
+/// A new playlist named `name`, with `then_add` in it. What goes in is
+/// read first: a playlist made for an album that could not be read, or
+/// that holds nothing, would be left there empty.
+async fn create(
+    client: &crate::catalogue::Session,
+    name: &str,
+    then_add: Option<&playlistedit::Addable>,
+) -> crate::catalogue::Result<(String, String, bool, i32)> {
+    let ids = match then_add {
+        Some(what) => Some(ids_of(client, what).await?),
+        None => None,
+    };
+    let uuid = client.create_playlist(name).await?;
+    let Some(ids) = ids else {
+        return Ok((format!("created {name}"), uuid, false, 0));
+    };
+    add_all(client, &uuid, &ids)
+        .await
+        .map(|()| (format!("added to {name}"), uuid, false, 0))
+}
+
 async fn apply_edit(
     client: &crate::catalogue::Session,
     edit: playlistedit::Edit,
 ) -> crate::catalogue::Result<(String, String, bool, i32)> {
     use playlistedit::Edit;
     match edit {
-        Edit::AddTo { uuid, title, track } => client
-            .add_track_to_playlist(&uuid, &track)
-            .await
-            .map(|()| (format!("added to {title}"), uuid, false, 1)),
-        Edit::Create { name, then_add } => match client.create_playlist(&name).await {
-            Ok(uuid) => match then_add {
-                Some(track) => client
-                    .add_track_to_playlist(&uuid, &track)
-                    .await
-                    .map(|()| (format!("added to {name}"), uuid, false, 0)),
-                None => Ok((format!("created {name}"), uuid, false, 0)),
-            },
-            Err(e) => Err(e),
-        },
+        Edit::AddTo { uuid, title, what } => add_to(client, uuid, &title, &what).await,
+        Edit::Create { name, then_add } => create(client, &name, then_add.as_ref()).await,
         Edit::Rename { uuid, name } => client
             .rename_playlist(&uuid, &name)
             .await
@@ -1691,6 +1769,109 @@ mod tests {
         assert!(matches!(
             rx.try_recv(),
             Ok(Action::CollectionQueued { request, tracks: Err(_) }) if request == asked
+        ));
+    }
+
+    #[tokio::test]
+    async fn p_adds_an_album_a_hundred_tracks_at_a_time_and_reads_it_before_making_a_playlist() {
+        use crate::shell::playlistedit::{Addable, Edit};
+        use crate::shell::Queueable;
+        let track = |id: Option<&str>| music::Track {
+            id: id.map(str::to_owned),
+            ..Default::default()
+        };
+        let long = (0..150).map(|i| track(Some(&i.to_string()))).collect();
+        let shelf = std::sync::Arc::new(crate::catalogue::Shelf {
+            tracks: [
+                (
+                    "album",
+                    vec![track(Some("1")), track(None), track(Some("2"))],
+                ),
+                ("long", long),
+                ("empty", Vec::new()),
+                ("road", vec![track(Some("3"))]),
+            ]
+            .map(|(id, tracks)| (id.to_string(), tracks))
+            .into(),
+            ..Default::default()
+        });
+        let client = crate::catalogue::Session::sample_with(std::sync::Arc::clone(&shelf));
+        let edits = || shelf.edits.lock().expect("edits").clone();
+        let into_mine = |what| Edit::AddTo {
+            uuid: "mine".into(),
+            title: "Mine".into(),
+            what,
+        };
+
+        let album = |id: &str| Addable::Tracks(Queueable::Album(id.into()));
+
+        // Each track with an id -- one without would fail the call it went
+        // in with -- and nothing counted: the sizes are read back, as a
+        // service may leave out what it cannot add.
+        let done = super::apply_edit(&client, into_mine(album("album"))).await;
+        let added = ("added to Mine".to_string(), "mine".to_string(), false);
+        assert_eq!(
+            done.ok(),
+            Some((added.0.clone(), added.1.clone(), added.2, 0))
+        );
+        assert_eq!(edits(), ["add 1 2 to mine"]);
+
+        // A long one a hundred at a time, never in one request too big.
+        assert!(super::apply_edit(&client, into_mine(album("long")))
+            .await
+            .is_ok());
+        let sizes: Vec<usize> = edits()[1..]
+            .iter()
+            .map(|e| e.split(' ').count() - 3)
+            .collect();
+        assert_eq!(sizes, [100, 50]);
+
+        // One that cannot be read, or that holds nothing, leaves no empty
+        // playlist behind.
+        let new = |then_add| Edit::Create {
+            name: "New".into(),
+            then_add: Some(then_add),
+        };
+        assert!(super::apply_edit(&client, new(album("gone")))
+            .await
+            .is_err());
+        let empty = super::apply_edit(&client, new(album("empty"))).await;
+        let said = empty.err().map(|e| e.to_string()).unwrap_or_default();
+        assert_eq!(said, "no tracks to add");
+        assert_eq!(edits().len(), 3, "{:?}", edits());
+
+        // A playlist's tracks into a new one, and a track alone, counted in.
+        let road = Addable::Tracks(Queueable::Playlist("road".into()));
+        assert!(super::apply_edit(&client, new(road)).await.is_ok());
+        let one = Addable::Track(crate::domain::TrackId("9".into()));
+        let done = super::apply_edit(&client, into_mine(one)).await;
+        assert_eq!(done.ok(), Some((added.0, added.1, added.2, 1)));
+        assert_eq!(
+            edits()[3..],
+            ["create New", "add 3 to New", "add 9 to mine"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_edit_says_why_and_reads_the_playlists_again() {
+        // Part of a long add may be in before the service refused the rest,
+        // or the playlist made for it.
+        let shelf = std::sync::Arc::new(crate::catalogue::Shelf {
+            playlists: vec![music::Playlist {
+                id: "mine".into(),
+                name: "Mine".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let client = crate::catalogue::Session::sample_with(shelf);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let refused = crate::catalogue::Error::Other("refused".into());
+        super::finish_edit(&client, &tx, Err(refused)).await;
+        assert!(matches!(rx.try_recv(), Ok(Action::Error(said)) if said == "refused"));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Action::PlaylistsLoaded(lists)) if lists.len() == 1
         ));
     }
 

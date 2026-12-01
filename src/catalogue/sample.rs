@@ -20,14 +20,16 @@ pub(super) struct Sample {
     shelf: Option<Arc<Shelf>>,
 }
 
-/// What a sample session holds once a test puts it there: tracks under an
-/// album's or a playlist's id, and every playlist edit it was asked for,
-/// in order, written down as "create {name}", "add {track} to {playlist}",
-/// "rename {playlist} to {name}", "delete {playlist}" or "{playlist}
-/// public: {bool}". The rest fails as it does without one.
+/// What a sample session holds once a test puts it there: the account's
+/// playlists, tracks under an album's or a playlist's id, and every
+/// playlist edit it was asked for, in order, written down as "create
+/// {name}", "add {track} to {playlist}" -- each track a call sends, apart
+/// by spaces -- "rename {playlist} to {name}", "delete {playlist}" or
+/// "{playlist} public: {bool}". The rest fails as it does without one.
 #[doc(hidden)]
 #[derive(Default)]
 pub struct Shelf {
+    pub playlists: Vec<Playlist>,
     pub tracks: HashMap<String, Vec<Track>>,
     pub edits: std::sync::Mutex<Vec<String>>,
 }
@@ -134,7 +136,10 @@ impl MusicApi for Sample {
         nothing!()
     }
     async fn playlists(&self) -> Result<Vec<Playlist>> {
-        nothing!()
+        match &self.shelf {
+            Some(shelf) => Ok(shelf.playlists.clone()),
+            None => nothing!(),
+        }
     }
     async fn create_playlist(&self, name: &str) -> Result<String> {
         self.note(format!("create {name}"))
@@ -157,6 +162,9 @@ impl MusicApi for Sample {
     }
     async fn add_track_to_playlist(&self, playlist: &str, track: &str) -> Result<()> {
         self.note(format!("add {track} to {playlist}"))
+    }
+    async fn add_tracks_to_playlist(&self, playlist: &str, tracks: &[String]) -> Result<()> {
+        self.note(format!("add {} to {playlist}", tracks.join(" ")))
     }
     async fn remove_track_from_playlist(&self, _: &str, _: &str) -> Result<()> {
         nothing!()

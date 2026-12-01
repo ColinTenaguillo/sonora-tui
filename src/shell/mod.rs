@@ -907,7 +907,8 @@ pub enum Sleep {
 /// the track, then off.
 const SLEEP_STEPS: [u64; 4] = [15, 30, 45, 60];
 
-/// What `e` and `E` queue whole: a card that has tracks of its own.
+/// What `e` and `E` queue whole, and `P` adds whole: a card that has
+/// tracks of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Queueable {
     Album(String),
@@ -1674,11 +1675,19 @@ impl App {
         uuid
     }
 
-    /// The playlists a track can go into, as `P` lists them.
+    /// The playlists what `P` adds can go into, as it lists them: never a
+    /// playlist into itself, which would hold all its tracks twice.
     fn playlists_taking_tracks(&self) -> Vec<crate::library::Playlist> {
+        let source = match &self.prompt {
+            Some(playlistedit::Prompt::AddTo {
+                what: playlistedit::Addable::Tracks(Queueable::Playlist(uuid)),
+                ..
+            }) => Some(uuid),
+            _ => None,
+        };
         self.playlists
             .iter()
-            .filter(|p| p.takes_tracks)
+            .filter(|p| p.takes_tracks && source != Some(&p.uuid))
             .cloned()
             .collect()
     }
@@ -5666,11 +5675,7 @@ impl App {
         // Nothing is fetched signed out, and "queueing" would stay up with
         // nothing behind it.
         self.session.as_ref()?;
-        let target = match self.selected_collection()? {
-            Collection::Album(id) => Queueable::Album(id),
-            Collection::Playlist(uuid) => Queueable::Playlist(uuid),
-            _ => return None,
-        };
+        let target = self.selected_queueable()?;
         // Held down, the key repeats: one fetch of it on its way is enough.
         let fetching =
             |a: &Asked| a.tracks.is_none() && a.whole.as_ref().is_some_and(|(_, t)| *t == target);
@@ -5684,6 +5689,30 @@ impl App {
             title,
             next,
         })
+    }
+
+    /// The album or playlist card selected, which has tracks of its own; an
+    /// artist or a page has none.
+    fn selected_queueable(&self) -> Option<Queueable> {
+        match self.selected_collection()? {
+            Collection::Album(id) => Some(Queueable::Album(id)),
+            Collection::Playlist(uuid) => Some(Queueable::Playlist(uuid)),
+            _ => None,
+        }
+    }
+
+    /// What `P` adds to a playlist, under the title its pick list names:
+    /// the selected track, else all the tracks of the card selected, as `e`
+    /// takes them.
+    fn what_p_adds(&self) -> Option<(playlistedit::Addable, String)> {
+        if let Some(track) = self.selected_track() {
+            return Some((playlistedit::Addable::Track(track.id), track.title));
+        }
+        let target = self.selected_queueable()?;
+        Some((
+            playlistedit::Addable::Tracks(target),
+            self.selected_card()?.title,
+        ))
     }
 
     /// The radio of what is under the selection: an album, a playlist or
@@ -5996,8 +6025,8 @@ impl App {
             // one that is already a favourite takes it out again.
             // Playlist edits. Each opens its question; `x` asks none.
             KeyCode::Char('P') => {
-                if let Some(track) = self.selected_track() {
-                    self.prompt = Some(playlistedit::Prompt::add_to(track.id, track.title));
+                if let Some((what, title)) = self.what_p_adds() {
+                    self.prompt = Some(playlistedit::Prompt::add_to(what, title));
                 }
                 None
             }

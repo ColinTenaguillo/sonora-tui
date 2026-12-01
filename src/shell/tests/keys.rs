@@ -788,3 +788,52 @@ fn enter_signs_in_only_when_signed_out_and_h_steps_back_only_when_signed_in() {
         Some(Action::CarouselPrevious)
     ));
 }
+
+#[test]
+fn p_on_an_album_or_a_playlist_adds_all_its_tracks_to_the_playlist_picked() {
+    use playlistedit::{Addable, Edit};
+    let mut app = with_albums(1);
+    app.playlists = vec![owned_playlist("mine", "Mine", true)];
+    press(&mut app, KeyCode::Char('P'));
+    let text = drawn(&mut app);
+    assert!(text.contains("Add \"Album 0\" to a playlist"), "{text}");
+    press(&mut app, KeyCode::Down);
+    match key(&mut app, KeyCode::Enter) {
+        Some(Action::Edit(Edit::AddTo {
+            uuid,
+            what: Addable::Tracks(Queueable::Album(id)),
+            ..
+        })) => assert_eq!((uuid.as_str(), id.as_str()), ("mine", "1")),
+        other => panic!("expected the album into Mine, got {other:?}"),
+    }
+
+    // A playlist's card the same way, never into itself, which would hold
+    // all its tracks twice: the list skips it.
+    let mut app = signed_in(sidebar::Section::Playlists);
+    app.playlists = vec![
+        owned_playlist("road", "Road", true),
+        owned_playlist("mine", "Mine", true),
+    ];
+    press(&mut app, KeyCode::Char('P'));
+    press(&mut app, KeyCode::Down);
+    match key(&mut app, KeyCode::Enter) {
+        Some(Action::Edit(Edit::AddTo {
+            uuid,
+            what: Addable::Tracks(Queueable::Playlist(road)),
+            ..
+        })) => assert_eq!((uuid.as_str(), road.as_str()), ("mine", "road")),
+        other => panic!("expected Road into Mine, got {other:?}"),
+    }
+
+    // Into a new playlist, named in place.
+    press(&mut app, KeyCode::Char('P'));
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('x'));
+    match key(&mut app, KeyCode::Enter) {
+        Some(Action::Edit(Edit::Create {
+            name,
+            then_add: Some(Addable::Tracks(Queueable::Playlist(uuid))),
+        })) => assert_eq!((name.as_str(), uuid.as_str()), ("x", "road")),
+        other => panic!("expected Road into a new playlist, got {other:?}"),
+    }
+}
