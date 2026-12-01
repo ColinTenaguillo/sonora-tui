@@ -1,4 +1,5 @@
-//! Editing playlists: a track into one (`P`), a new one (`N`), a rename
+//! Editing playlists: a track, or an album's or a playlist's tracks, into
+//! one (`P`), a new one (`N`), a rename
 //! (`m`), a deletion (`D`). Each asks something first -- which playlist,
 //! what name, are you sure -- and the question is a small modal over the
 //! view that takes the keys while it is up. Taking a track out (`x`) and
@@ -26,14 +27,24 @@ use crate::library::Playlist;
 use super::artwork::{Artwork, Shape};
 use super::layout::centred;
 use super::theme::Palette;
+use super::Queueable;
+
+/// What `P` puts into a playlist: the selected track, or every track of
+/// the album or playlist whose card is selected, which the card does not
+/// carry and the loop fetches once a playlist is picked.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Addable {
+    Track(TrackId),
+    Tracks(Queueable),
+}
 
 /// The question up, and what has been typed or picked so far.
 #[derive(Debug, Clone)]
 pub enum Prompt {
-    /// Which playlist takes the track. Row 0 creates one, named in place
+    /// Which playlist takes `what`. Row 0 creates one, named in place
     /// once picked; the rest are those taking tracks that match `filter`.
     AddTo {
-        track: TrackId,
+        what: Addable,
         title: String,
         selected: usize,
         naming: Option<String>,
@@ -55,10 +66,10 @@ pub enum Prompt {
 }
 
 impl Prompt {
-    /// The pick list for `track`, as `P` opens it.
-    pub fn add_to(track: TrackId, title: String) -> Self {
+    /// The pick list for `what`, as `P` opens it.
+    pub fn add_to(what: Addable, title: String) -> Self {
         Prompt::AddTo {
-            track,
+            what,
             title,
             selected: 0,
             naming: None,
@@ -74,11 +85,11 @@ pub enum Edit {
     AddTo {
         uuid: String,
         title: String,
-        track: TrackId,
+        what: Addable,
     },
     Create {
         name: String,
-        then_add: Option<TrackId>,
+        then_add: Option<Addable>,
     },
     Rename {
         uuid: String,
@@ -114,15 +125,15 @@ fn shown<'a>(takers: &'a [Playlist], filter: &str) -> Vec<&'a Playlist> {
 pub fn on_key(prompt: &mut Prompt, key: KeyCode, takers: &[Playlist]) -> Outcome {
     match prompt {
         Prompt::AddTo {
-            track,
+            what,
             selected,
             naming: naming @ None,
             filter,
             typing,
             ..
-        } => on_list_key(key, takers, track, selected, naming, filter, typing),
+        } => on_list_key(key, takers, what, selected, naming, filter, typing),
         Prompt::AddTo {
-            track,
+            what,
             naming: naming @ Some(_),
             ..
         } => {
@@ -130,7 +141,7 @@ pub fn on_key(prompt: &mut Prompt, key: KeyCode, takers: &[Playlist]) -> Outcome
             match typed(name, key) {
                 Typed::Sent => Outcome::Done(Edit::Create {
                     name: name.trim().to_owned(),
-                    then_add: Some(track.clone()),
+                    then_add: Some(what.clone()),
                 }),
                 // Back to the list rather than out: the name was a
                 // second step, so Esc undoes one.
@@ -170,7 +181,7 @@ pub fn on_key(prompt: &mut Prompt, key: KeyCode, takers: &[Playlist]) -> Outcome
 fn on_list_key(
     key: KeyCode,
     takers: &[Playlist],
-    track: &TrackId,
+    what: &Addable,
     selected: &mut usize,
     naming: &mut Option<String>,
     filter: &mut String,
@@ -199,7 +210,7 @@ fn on_list_key(
                 Some(p) => Outcome::Done(Edit::AddTo {
                     uuid: p.uuid.clone(),
                     title: p.title.clone(),
-                    track: track.clone(),
+                    what: what.clone(),
                 }),
                 None => Outcome::Closed,
             };
@@ -475,7 +486,7 @@ mod tests {
     }
 
     fn adding() -> Prompt {
-        Prompt::add_to(TrackId("t1".into()), "A Song".into())
+        Prompt::add_to(Addable::Track(TrackId("t1".into())), "A Song".into())
     }
 
     #[test]
@@ -513,10 +524,10 @@ mod tests {
             "stops at the last row"
         );
         match on_key(&mut p, KeyCode::Enter, &lists) {
-            Outcome::Done(Edit::AddTo { uuid, title, track }) => {
+            Outcome::Done(Edit::AddTo { uuid, title, what }) => {
                 assert_eq!(
-                    (uuid.as_str(), title.as_str(), track.as_str()),
-                    ("b", "Also mine", "t1")
+                    (uuid.as_str(), title.as_str(), what),
+                    ("b", "Also mine", Addable::Track(TrackId("t1".into())))
                 );
             }
             other => panic!("expected an add, got {other:?}"),
@@ -542,7 +553,7 @@ mod tests {
         match on_key(&mut p, KeyCode::Enter, &lists) {
             Outcome::Done(Edit::Create { name, then_add }) => {
                 assert_eq!(name, "Road");
-                assert_eq!(then_add.as_ref().map(|t| t.as_str()), Some("t1"));
+                assert_eq!(then_add, Some(Addable::Track(TrackId("t1".into()))));
             }
             other => panic!("expected a create, got {other:?}"),
         }

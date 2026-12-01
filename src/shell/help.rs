@@ -145,7 +145,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "P",
-        what: "add the selected track to one, or to a new one",
+        what: "add the selected track, album or playlist to one, or to a new one",
     },
     Binding {
         keys: "N",

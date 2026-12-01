@@ -664,9 +664,12 @@ impl Session {
             .map_err(error)
     }
 
-    pub async fn add_track_to_playlist(&self, uuid: &str, id: &TrackId) -> Result<()> {
+    /// In one call, which a service with a batch endpoint sends as one
+    /// request; sonora sends the rest a track at a time.
+    pub async fn add_tracks_to_playlist(&self, uuid: &str, ids: &[TrackId]) -> Result<()> {
+        let ids: Vec<String> = ids.iter().map(|id| id.0.clone()).collect();
         self.api
-            .add_track_to_playlist(uuid, &id.0)
+            .add_tracks_to_playlist(uuid, &ids)
             .await
             .map_err(error)
     }
