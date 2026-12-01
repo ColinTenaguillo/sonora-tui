@@ -826,6 +826,7 @@ fn closing_a_row_takes_its_cards_with_it() {
 
 #[test]
 fn a_liked_track_on_the_home_page_carries_the_heart() {
+    let _plain = crate::shell::icons::Fixed::at(false);
     let mut app = home_with_a_track_row();
     app.favourites
         .tracks

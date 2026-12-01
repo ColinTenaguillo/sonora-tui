@@ -1263,6 +1263,7 @@ mod tests {
 
     #[test]
     fn a_liked_card_carries_the_heart_after_its_title() {
+        let _plain = crate::shell::icons::Fixed::at(false);
         let mut liked = Card::new("Discovery", "Daft Punk");
         liked.target = Some(Target::Album("9".into()));
         let mut other = Card::new("Homework", "Daft Punk");
