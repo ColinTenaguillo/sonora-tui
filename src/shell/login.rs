@@ -32,7 +32,8 @@ pub enum LoginState {
         typed: String,
     },
     /// The service wants authorising in the browser, at this link, and
-    /// will hear back on its own -- Spotify's callback port.
+    /// will hear back on its own: Spotify's callback port, or Plex's pin,
+    /// which it asks plex.tv about until the page is approved.
     Url(String),
     /// The service wants the cookies of a signed-in browser tab, pasted
     /// out of the devtools: what is left once the sign-in window is closed,

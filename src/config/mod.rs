@@ -97,6 +97,9 @@ pub enum ProviderKind {
     Subsonic,
     /// A Jellyfin server's music libraries.
     Jellyfin,
+    /// A Plex Media Server's music library: approved on plex.tv in the
+    /// browser, then a server and a library of the account picked.
+    Plex,
     /// Spotify Premium: authorised in the browser, which calls back to a
     /// port the provider listens on.
     Spotify,
@@ -116,7 +119,7 @@ pub enum ProviderKind {
 
 impl ProviderKind {
     /// Every service, in the order the Settings row steps through them.
-    pub const ALL: [ProviderKind; 8] = [
+    pub const ALL: [ProviderKind; 9] = [
         ProviderKind::Tidal,
         ProviderKind::Spotify,
         ProviderKind::Apple,
@@ -124,6 +127,7 @@ impl ProviderKind {
         ProviderKind::Youtube,
         ProviderKind::Subsonic,
         ProviderKind::Jellyfin,
+        ProviderKind::Plex,
         ProviderKind::Local,
     ];
 
@@ -137,6 +141,7 @@ impl ProviderKind {
             ProviderKind::Youtube => "YouTube Music",
             ProviderKind::Subsonic => "Subsonic server",
             ProviderKind::Jellyfin => "Jellyfin",
+            ProviderKind::Plex => "Plex",
             ProviderKind::Local => "Local files",
         }
     }
@@ -881,5 +886,18 @@ mod tests {
         let c: Config = toml::from_str(text).unwrap();
         assert_eq!(c.audio.volume, 0.5);
         assert_eq!(c.audio.quality, "HI_RES_LOSSLESS");
+    }
+
+    #[test]
+    fn plex_is_read_as_the_readme_writes_it_and_asks_for_no_server_address() {
+        let c: Config = toml::from_str("[provider]\nkind = \"plex\"").unwrap();
+        assert_eq!(c.provider.kind, ProviderKind::Plex);
+        assert_eq!(c.provider.kind.label(), "Plex");
+        assert!(
+            ProviderKind::ALL.contains(&ProviderKind::Plex),
+            "in Settings"
+        );
+        // The account names its servers on plex.tv: none is typed in.
+        assert_eq!(ProviderKind::Plex.server(), None);
     }
 }

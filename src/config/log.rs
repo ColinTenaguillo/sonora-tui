@@ -9,12 +9,12 @@ use tracing_subscriber::EnvFilter;
 /// What is logged when `RUST_LOG` does not say. sonora's crates are in it
 /// at `warn`, each under its own name: the engine tells the shell only that
 /// a track could not play, and writes why here. A crate added to
-/// `Cargo.toml` from sonora's workspace is added here too, or what it
-/// warns of is dropped.
+/// `Cargo.toml` from sonora's workspace goes here too, or what it warns of
+/// is dropped: a test checks it.
 const DEFAULT_FILTER: &str = "sonora_tui=info,music=warn,storage=warn,webview=warn,rodio=warn,\
     engine=warn,sound=warn,soloist=warn,spotify=warn,spotifyapis=warn,tidal=warn,apple=warn,\
-    deezer=warn,youtube=warn,jellyfin=warn,subsonic=warn,local=warn,scrobble=warn,lyrics=warn,\
-    lyric_sources=warn,widevine=warn";
+    deezer=warn,youtube=warn,jellyfin=warn,plex=warn,subsonic=warn,local=warn,scrobble=warn,\
+    lyrics=warn,lyric_sources=warn,widevine=warn";
 
 /// The subscriber that writes the log to `file`, to be installed by `main`.
 pub fn to<M>(file: M) -> impl Subscriber + Send + Sync
@@ -144,6 +144,33 @@ mod tests {
         tracing::subscriber::with_default(to(move || Sink(sink.clone())), emit);
         let written = file.lock().unwrap().clone();
         String::from_utf8(written).unwrap()
+    }
+
+    #[test]
+    fn every_crate_taken_from_sonora_s_workspace_logs_its_warnings() {
+        let manifest = include_str!("../../Cargo.toml");
+        // By whole name: `lyrics=` holds `ics=` too.
+        let filtered: Vec<&str> = DEFAULT_FILTER
+            .split(',')
+            .filter_map(|directive| directive.split('=').next())
+            .map(str::trim)
+            .collect();
+        let missing: Vec<String> = manifest
+            .lines()
+            .filter(|line| line.contains("github.com/sonorahq/sonora\""))
+            .map(|line| {
+                let named = line.split(" = ").next().unwrap_or(line);
+                // A crate renamed here logs under its own name.
+                let name = line
+                    .split("package = \"")
+                    .nth(1)
+                    .and_then(|rest| rest.split('"').next())
+                    .unwrap_or(named);
+                name.trim().replace('-', "_")
+            })
+            .filter(|name| !filtered.contains(&name.as_str()))
+            .collect();
+        assert!(missing.is_empty(), "not in the filter: {missing:?}");
     }
 
     #[test]

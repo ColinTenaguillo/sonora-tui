@@ -76,7 +76,12 @@ pub enum Action {
     Error(String),
     /// What the service wants on the way in: a code to confirm in the
     /// browser, a link to authorise at, cookies pasted, an account picked.
-    LoginPrompt(music::SignInPrompt),
+    /// Stamped with the sign-in that asks, as one left can still have a
+    /// prompt on its way.
+    LoginPrompt {
+        sign_in: RequestId,
+        prompt: music::SignInPrompt,
+    },
     /// What the user typed or picked for the prompt up: the cookies, or
     /// the id of the account.
     Answer(String),
@@ -84,6 +89,9 @@ pub enum Action {
     /// cookie prompt itself: what the prompt does first, and Enter on an
     /// empty paste box after.
     OpenSignInWindow,
+    /// Open a sign-in page in the browser, for a service that leaves it to
+    /// the app rather than opening it itself.
+    OpenInBrowser(String),
     /// The window closed without cookies, or could not open: the box to
     /// paste a `Cookie` header copied out of the devtools instead.
     PasteCookies,
@@ -1141,6 +1149,9 @@ pub struct App {
     /// The sign-in task under way, to stop when the service is left: a
     /// session it opened afterwards would be the wrong service's.
     pub login_task: Option<tokio::task::AbortHandle>,
+    /// The sign-in whose prompts are answered: none once it is cancelled,
+    /// and a new one when another starts.
+    pub signing_in: Option<RequestId>,
     /// The equaliser the engine reads: a preset's curve, or flat and off.
     /// Shared with the engine, so a change reaches the output at once.
     pub equalizer: Equaliser,
@@ -2853,7 +2864,7 @@ impl App {
             | Action::SessionReady
             | Action::SwitchProvider
             | Action::NextService
-            | Action::LoginPrompt(..)
+            | Action::LoginPrompt { .. }
             | Action::ReloadSession
             | Action::ScrobblersLinked(..)) => self.on_session_action(a),
             a @ (Action::CdmFound(..)
@@ -2955,7 +2966,8 @@ impl App {
             | Action::ListOutputs
             | Action::UseOutput
             | Action::RemoveQueued(_)
-            | Action::JumpInQueue(_) => None,
+            | Action::JumpInQueue(_)
+            | Action::OpenInBrowser(_) => None,
         }
     }
 
@@ -3039,7 +3051,7 @@ impl App {
                 Some(Action::SessionReady)
             }
             Action::SessionExpired => self.on_session_expired(),
-            Action::LoginPrompt(prompt) => self.on_login_prompt(prompt),
+            Action::LoginPrompt { sign_in, prompt } => self.on_login_prompt(sign_in, prompt),
             // A service whose streams are encrypted needs the module, and
             // the machine is searched once an account is in -- never for
             // a service that does not need it.
@@ -3657,6 +3669,7 @@ impl App {
         if let Some(provider) = &self.provider {
             provider.abandon();
         }
+        self.signing_in = None;
         self.login_input = None;
         self.login = login::LoginState::Idle;
         None
@@ -3702,22 +3715,56 @@ impl App {
         None
     }
 
-    fn on_login_prompt(&mut self, prompt: music::SignInPrompt) -> Option<Action> {
+    /// A prompt of the sign-in under way. One cancelled, or left for
+    /// another service, can have had one on its way already: taken, it put
+    /// its screen up over the next one's, and Plex's opened the browser on
+    /// a sign-in nobody waits on.
+    fn on_login_prompt(
+        &mut self,
+        sign_in: RequestId,
+        prompt: music::SignInPrompt,
+    ) -> Option<Action> {
+        if self.signing_in != Some(sign_in) {
+            return None;
+        }
+        self.prompted(prompt)
+    }
+
+    /// A sign-in under way, from now: the prompts it sends carry this.
+    fn start_signing_in(&mut self) -> RequestId {
+        let sign_in = self.next_request();
+        self.signing_in = Some(sign_in);
+        sign_in
+    }
+
+    /// Whether `[network]` names a proxy, which the browser and the sign-in
+    /// window do not go through: opened unasked, either would leave
+    /// directly.
+    fn behind_proxy(&self) -> bool {
+        !self.config.network.proxy.trim().is_empty()
+    }
+
+    fn prompted(&mut self, prompt: music::SignInPrompt) -> Option<Action> {
         self.login = match prompt {
             music::SignInPrompt::Code { code, url } => login::LoginState::Waiting { code, url },
-            // A page the service ends its sign-in on, shown as an address to
-            // open. Only Plex asks for one, which is not offered here.
+            // Plex's page, where the sign-in is approved: sonora leaves it to
+            // the app to open. The browser rather than the sign-in window,
+            // whose throwaway store holds no plex.tv sign-in, where the
+            // browser may well. Behind a proxy it is only shown, below.
+            music::SignInPrompt::Window(url) if !self.behind_proxy() => {
+                self.login = login::LoginState::Url(url.clone());
+                return Some(Action::OpenInBrowser(url));
+            }
+            // A page the service opened in the browser itself, shown as an
+            // address in case it did not, or one to open by hand.
             music::SignInPrompt::Url(url) | music::SignInPrompt::Window(url) => {
                 login::LoginState::Url(url)
             }
             // Behind a proxy the paste box comes first: the window is the
-            // system's web view, which the proxy of `[network]` does not
-            // reach, and opened unasked it would leave directly.
-            music::SignInPrompt::Secret if !self.config.network.proxy.trim().is_empty() => {
-                login::LoginState::Secret {
-                    typed: login::Secret::default(),
-                }
-            }
+            // system's web view.
+            music::SignInPrompt::Secret if self.behind_proxy() => login::LoginState::Secret {
+                typed: login::Secret::default(),
+            },
             // The service's own page answers it, with no key to press; the
             // paste box only comes up if that window is closed.
             music::SignInPrompt::Secret => return Some(Action::OpenSignInWindow),

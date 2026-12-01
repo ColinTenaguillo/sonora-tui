@@ -3,7 +3,7 @@ name = "sonora-tui"
 version = "0.22.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "A terminal music player for TIDAL, Spotify, Apple Music, Deezer, YouTube Music, Subsonic, Jellyfin and your own files"
+description = "A terminal music player for TIDAL, Spotify, Apple Music, Deezer, YouTube Music, Subsonic, Jellyfin, Plex and your own files"
 repository = "https://github.com/ColinTenaguillo/sonora-tui"
 homepage = "https://github.com/ColinTenaguillo/sonora-tui"
 readme = "README.md"
@@ -47,6 +47,10 @@ directories = "6.0.0"
 discord-rich-presence = "1.1"
 futures = "0.3"
 image = "0.25"
+# Plex's sign-in page, in the browser: the other services open theirs
+# themselves, and Plex leaves it to the app. sonora's crates already pull
+# it in, so this adds nothing to the build.
+open = "5"
 # `unstable-rendered-line-info` is for Paragraph::line_count, which is how
 # far an open biography can scroll. Unstable in name; pinned here.
 ratatui = { version = "0.30.2", features = ["unstable-rendered-line-info"] }
@@ -98,6 +102,7 @@ jellyfin = { git = "https://github.com/sonorahq/sonora", rev = "170b746ff4bd4a3e
 local = { git = "https://github.com/sonorahq/sonora", rev = "170b746ff4bd4a3e1698f84117f34a66c8603551" }
 lyric-sources = { git = "https://github.com/sonorahq/sonora", rev = "170b746ff4bd4a3e1698f84117f34a66c8603551" }
 lyrics = { git = "https://github.com/sonorahq/sonora", rev = "170b746ff4bd4a3e1698f84117f34a66c8603551" }
+plex = { git = "https://github.com/sonorahq/sonora", rev = "170b746ff4bd4a3e1698f84117f34a66c8603551" }
 scrobbling = { package = "scrobble", git = "https://github.com/sonorahq/sonora", rev = "170b746ff4bd4a3e1698f84117f34a66c8603551" }
 spotify = { git = "https://github.com/sonorahq/sonora", rev = "170b746ff4bd4a3e1698f84117f34a66c8603551" }
 subsonic = { git = "https://github.com/sonorahq/sonora", rev = "170b746ff4bd4a3e1698f84117f34a66c8603551" }
