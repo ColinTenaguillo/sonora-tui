@@ -161,6 +161,66 @@ fn open_collection(
     });
 }
 
+/// The tracks of the album or playlist `e` or `E` queues, which its card
+/// does not carry.
+///
+/// Always answered: what was asked to queue after it waits on the answer.
+fn queue_collection(
+    app: &App,
+    request: RequestId,
+    target: &crate::shell::Queueable,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    let Some(session) = &app.session else {
+        let tracks = Err("not signed in".to_string());
+        let _ = action_tx.send(Action::CollectionQueued { request, tracks });
+        return;
+    };
+    let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
+    let target = target.clone();
+    tokio::spawn(async move {
+        let fetch = tracks_of(&client, &target);
+        let tracks = tokio::time::timeout(QUEUE_FETCH_LIMIT, fetch)
+            .await
+            .unwrap_or_else(|_| Err(crate::catalogue::Error::Other("no answer in time".into())));
+        for action in queued(request, tracks) {
+            let _ = tx.send(action);
+        }
+    });
+}
+
+/// How long the tracks of an album or a playlist to queue are waited for.
+/// Long enough for a playlist of thousands read a page at a time; a fetch
+/// that never answers would hold everything asked to queue after it.
+const QUEUE_FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+async fn tracks_of(
+    client: &crate::catalogue::Session,
+    target: &crate::shell::Queueable,
+) -> crate::catalogue::Result<Vec<crate::domain::Track>> {
+    match target {
+        crate::shell::Queueable::Album(id) => client.album_tracks(id).await,
+        crate::shell::Queueable::Playlist(uuid) => client.playlist_tracks(uuid).await,
+    }
+}
+
+/// What the loop is told of tracks fetched to queue, always with an answer
+/// to `request`; a session the service no longer takes signs out too, as
+/// a load does.
+fn queued(
+    request: RequestId,
+    tracks: crate::catalogue::Result<Vec<crate::domain::Track>>,
+) -> Vec<Action> {
+    let expired = matches!(tracks, Err(crate::catalogue::Error::Unauthorized));
+    let tracks = tracks.map_err(|e| e.to_string());
+    let answer = Action::CollectionQueued { request, tracks };
+    if expired {
+        vec![answer, Action::SessionExpired]
+    } else {
+        vec![answer]
+    }
+}
+
 /// Fetch a track's stream and hand it to the player.
 ///
 /// Shared by starting a track by hand and by the queue moving on, so the two
@@ -600,6 +660,9 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         Action::RemoveFromPlaylist { uuid, track } => {
             remove_from_playlist(app, uuid, track, action_tx);
         }
+        Action::QueueCollection {
+            request, target, ..
+        } => queue_collection(app, *request, target, action_tx),
         Action::ToggleFavourite => toggle_favourite(app, action_tx),
         Action::ActivateSelection => activate_selection(app, cmd_tx),
         // The queue decided which track; this fetches it. Same path
@@ -1581,6 +1644,40 @@ mod tests {
         assert!(rx.try_recv().is_err(), "nothing is opened again");
         let said = app.status.clone().unwrap_or_default();
         assert!(said.contains("no such library"), "{said}");
+    }
+
+    #[test]
+    fn tracks_fetched_to_queue_are_queued_and_an_expired_session_signs_out() {
+        use crate::shell::RequestId;
+        let one = crate::domain::Track::sample("One", "A", std::time::Duration::ZERO);
+        let asked = RequestId(7);
+        assert!(matches!(
+            super::queued(asked, Ok(vec![one])).as_slice(),
+            [Action::CollectionQueued { request, tracks: Ok(tracks) }] if *request == asked && tracks.len() == 1
+        ));
+        // Answered all the same, then signed out.
+        let expired = Err(crate::catalogue::Error::Unauthorized);
+        assert!(matches!(
+            super::queued(asked, expired).as_slice(),
+            [
+                Action::CollectionQueued { request, tracks: Err(_) },
+                Action::SessionExpired
+            ] if *request == asked
+        ));
+        let gone = Err(crate::catalogue::Error::Other("no such album".into()));
+        assert!(matches!(
+            super::queued(asked, gone).as_slice(),
+            [Action::CollectionQueued { tracks: Err(said), .. }] if said == "no such album"
+        ));
+
+        // Signed out, still answered: what was asked after it waits on it.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let album = crate::shell::Queueable::Album("1".into());
+        super::queue_collection(&App::default(), asked, &album, &tx);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Action::CollectionQueued { request, tracks: Err(_) }) if request == asked
+        ));
     }
 
     #[tokio::test]

@@ -199,6 +199,19 @@ pub enum Action {
     QueueTrackNext,
     /// Put it at the end of what the user has asked for.
     QueueTrackLast,
+    /// `e` or `E` on an album or a playlist: the loop fetches its tracks
+    /// to queue them, `next` or after the rest.
+    QueueCollection {
+        request: RequestId,
+        target: Queueable,
+        title: String,
+        next: bool,
+    },
+    /// The tracks `request` fetched to queue, or why there are none.
+    CollectionQueued {
+        request: RequestId,
+        tracks: Result<Vec<crate::domain::Track>, String>,
+    },
     /// Take the queued track at this position out of the queue.
     RemoveQueued(usize),
     /// Play the queued track at this position, skipping what is between.
@@ -883,6 +896,25 @@ pub enum Sleep {
 /// the track, then off.
 const SLEEP_STEPS: [u64; 4] = [15, 30, 45, 60];
 
+/// What `e` and `E` queue whole: a card that has tracks of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Queueable {
+    Album(String),
+    Playlist(String),
+}
+
+/// What `e` or `E` asked to queue, waiting for its turn.
+#[derive(Debug)]
+pub struct Asked {
+    /// The album or playlist it is, and the fetch of its tracks; none for
+    /// a track already in hand.
+    whole: Option<(RequestId, Queueable)>,
+    title: String,
+    next: bool,
+    /// What goes in once it is known: the tracks, or why there are none.
+    tracks: Option<Result<Vec<crate::domain::Track>, String>>,
+}
+
 /// What opening a card in a grid loads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Collection {
@@ -924,6 +956,17 @@ pub struct Reorder {
     pub confirmed: Vec<String>,
     pub latest: Vec<String>,
     pub sending: bool,
+}
+
+/// What queueing `title` says: a track by its name, an album or a
+/// playlist with its count.
+fn queued_said(title: &str, next: bool, whole: bool, count: usize) -> String {
+    let when = if next { "next" } else { "queued" };
+    match (whole, count) {
+        (false, _) => format!("{title} — {when}"),
+        (true, 1) => format!("{title} — 1 track {when}"),
+        (true, _) => format!("{title} — {count} tracks {when}"),
+    }
 }
 
 fn track_ids(tracks: &[crate::domain::Track]) -> Vec<String> {
@@ -1245,6 +1288,11 @@ pub struct App {
     /// Where in the queue the user is. The selection is set to what is
     /// playing each time the view opens, since that is where the eye goes.
     pub queue_list: tracklist::TrackListState,
+    /// What `e` and `E` asked to queue, oldest first, while an album or a
+    /// playlist among it is still being fetched. Each goes in once all
+    /// asked before it has, so the queue keeps the order things were
+    /// asked for in, whichever fetch answers first.
+    pub asked: std::collections::VecDeque<Asked>,
     /// Where in the history the user is, as for the queue.
     pub history_list: tracklist::TrackListState,
     /// Set when something drew over the artwork and the next frame has to
@@ -2872,7 +2920,9 @@ impl App {
             | Action::ToggleAutoplay
             | Action::QueueRadio(..)
             | Action::QueueTrackNext
-            | Action::QueueTrackLast) => self.on_queue_action(a),
+            | Action::QueueTrackLast
+            | Action::QueueCollection { .. }
+            | Action::CollectionQueued { .. }) => self.on_queue_action(a),
             a @ (Action::FollowChanged { .. }
             | Action::RadioNamed { .. }
             | Action::Edit(..)
@@ -3325,12 +3375,113 @@ impl App {
             }
             Action::ToggleAutoplay => self.toggle_autoplay(),
             Action::QueueRadio(tracks) => self.on_queue_radio(tracks),
-            // These only add to the queue, so nothing has to reach the
-            // audio thread: what is playing carries on.
-            Action::QueueTrackNext => self.queue_track(true),
-            Action::QueueTrackLast => self.queue_track(false),
+            by_hand @ (Action::QueueTrackNext
+            | Action::QueueTrackLast
+            | Action::QueueCollection { .. }
+            | Action::CollectionQueued { .. }) => self.queue_by_hand(by_hand),
             other => unreachable!("{other:?} is routed elsewhere by update"),
         }
+    }
+
+    /// What `e` and `E` queue. These only add to the queue, so nothing has
+    /// to reach the audio thread: what is playing carries on.
+    fn queue_by_hand(&mut self, action: Action) -> Option<Action> {
+        match action {
+            Action::QueueTrackNext => self.queue_track(true),
+            Action::QueueTrackLast => self.queue_track(false),
+            // Said now: the tracks are fetched first, which takes a moment.
+            Action::QueueCollection {
+                request,
+                target,
+                title,
+                next,
+            } => {
+                self.say(format!("queueing {title}…"));
+                self.asked.push_back(Asked {
+                    whole: Some((request, target)),
+                    title,
+                    next,
+                    tracks: None,
+                });
+            }
+            Action::CollectionQueued { request, tracks } => {
+                let waiting = self
+                    .asked
+                    .iter_mut()
+                    .find(|a| a.whole.as_ref().is_some_and(|(r, _)| *r == request));
+                if let Some(asked) = waiting {
+                    asked.tracks = Some(tracks);
+                }
+                self.queue_what_was_asked();
+            }
+            other => unreachable!("{other:?} is routed elsewhere by on_queue_action"),
+        }
+        None
+    }
+
+    /// What was asked to queue whose turn has come: in order, up to the
+    /// first album or playlist whose tracks are still on their way. Said
+    /// on one line, so one that could not go in is not hidden by the next.
+    fn queue_what_was_asked(&mut self) {
+        let mut said = Vec::new();
+        while let Some(Asked {
+            whole,
+            title,
+            next,
+            tracks: Some(tracks),
+        }) = self.asked.pop_front_if(|a| a.tracks.is_some())
+        {
+            said.push(self.queue_asked(&title, next, whole.is_some(), tracks));
+        }
+        if !said.is_empty() {
+            self.say(said.join(" · "));
+        }
+    }
+
+    /// Tracks into the queue, `next` or after the rest, and what to say of
+    /// it: as a track, or as the `whole` album or playlist `title`.
+    fn queue_asked(
+        &mut self,
+        title: &str,
+        next: bool,
+        whole: bool,
+        tracks: Result<Vec<crate::domain::Track>, String>,
+    ) -> String {
+        let tracks = match tracks {
+            Ok(tracks) if !tracks.is_empty() => tracks,
+            Ok(_) => return format!("{title} has no tracks to queue"),
+            Err(why) => return format!("{title} could not be queued: {}", music::redact(&why)),
+        };
+        let count = tracks.len();
+        let cursor = self.queue_cursor_track();
+        let at = if next {
+            self.queue.play_next_all(tracks)
+        } else {
+            self.queue.play_last_all(tracks)
+        };
+        self.follow_queue_cursor(cursor, at, count);
+        queued_said(title, next, whole, count)
+    }
+
+    /// The track the open queue's cursor is on, by its place in the list.
+    fn queue_cursor_track(&self) -> Option<usize> {
+        let open = self.list == Some(List::Queue);
+        open.then(|| self.queue.track_at_row(self.queue_list.selected))
+            .flatten()
+    }
+
+    /// The open queue's cursor back on its `track` once `count` tracks went
+    /// in at `at`, and in sight. Its row now shows another track, and `x`
+    /// and enter act on the row; an insert also drops the shuffle, which
+    /// moves every row.
+    fn follow_queue_cursor(&mut self, track: Option<usize>, at: usize, count: usize) {
+        let Some(track) = track else {
+            return;
+        };
+        let moved = if track >= at { track + count } else { track };
+        self.queue_list.selected = self.queue.row_of_track(moved);
+        let visible = self.over_list_visible();
+        self.queue_list.scroll_into_view(visible);
     }
 
     /// Writes to the account: favourites, follows, playlist edits.
@@ -4560,17 +4711,24 @@ impl App {
         None
     }
 
-    fn queue_track(&mut self, next: bool) -> Option<Action> {
-        let track = self.selected_track()?;
+    /// The highlighted track, in its turn: after an album asked for before
+    /// it, even one whose tracks are still on their way.
+    fn queue_track(&mut self, next: bool) {
+        let Some(track) = self.selected_track() else {
+            return;
+        };
         let title = track.title.clone();
-        if next {
-            self.queue.play_next(track);
-            self.say(format!("{title} — next"));
-        } else {
-            self.queue.play_last(track);
-            self.say(format!("{title} — queued"));
+        self.asked.push_back(Asked {
+            whole: None,
+            title: title.clone(),
+            next,
+            tracks: Some(Ok(vec![track])),
+        });
+        self.queue_what_was_asked();
+        // Still behind it, or the key would look as if it did nothing.
+        if let Some(first) = self.asked.front() {
+            self.say(format!("{title} — waiting for {}", first.title));
         }
-        None
     }
 
     fn play_track_radio(&mut self) -> Option<Action> {
@@ -5384,6 +5542,7 @@ impl App {
             // asking for a track by name rather than playing its list.
             KeyCode::Char('e') if self.selected_track().is_some() => Some(Action::QueueTrackNext),
             KeyCode::Char('E') if self.selected_track().is_some() => Some(Action::QueueTrackLast),
+            KeyCode::Char('e' | 'E') => self.queue_collection_key(code == KeyCode::Char('e')),
             KeyCode::Char('c') => self.album_key(),
             KeyCode::Char('a') => self.artist_key(),
             KeyCode::Char('R') => self.radio_key(),
@@ -5424,6 +5583,33 @@ impl App {
         let target = Collection::TrackArtist(track.id.clone());
         (!self.already_showing(&target, &first_artist(&track.artist)))
             .then_some(Action::FetchTrackArtist(track.id))
+    }
+
+    /// `e` and `E` on an album or a playlist card: all its tracks, which a
+    /// card does not carry, so the loop fetches them first. An artist or a
+    /// page has no tracks of its own to queue.
+    fn queue_collection_key(&mut self, next: bool) -> Option<Action> {
+        // Nothing is fetched signed out, and "queueing" would stay up with
+        // nothing behind it.
+        self.session.as_ref()?;
+        let target = match self.selected_collection()? {
+            Collection::Album(id) => Queueable::Album(id),
+            Collection::Playlist(uuid) => Queueable::Playlist(uuid),
+            _ => return None,
+        };
+        // Held down, the key repeats: one fetch of it on its way is enough.
+        let fetching =
+            |a: &Asked| a.tracks.is_none() && a.whole.as_ref().is_some_and(|(_, t)| *t == target);
+        if self.asked.iter().any(fetching) {
+            return None;
+        }
+        let title = self.selected_card()?.title;
+        Some(Action::QueueCollection {
+            request: self.next_request(),
+            target,
+            title,
+            next,
+        })
     }
 
     /// The radio around the selected track, or whatever is playing.
