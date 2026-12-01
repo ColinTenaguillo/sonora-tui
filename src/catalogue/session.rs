@@ -72,7 +72,17 @@ impl Session {
     #[doc(hidden)]
     pub fn sample() -> Arc<Self> {
         use super::sample::Sample;
-        Arc::new(Self::open(Arc::new(Sample), Sample::session()))
+        Arc::new(Self::open(Arc::new(Sample::default()), Sample::session()))
+    }
+
+    /// The same, answering from `shelf` and writing its edits down there.
+    #[doc(hidden)]
+    pub fn sample_with(shelf: Arc<super::Shelf>) -> Arc<Self> {
+        use super::sample::Sample;
+        Arc::new(Self::open(
+            Arc::new(Sample::default()),
+            Sample::shelved(shelf),
+        ))
     }
 
     /// The same, signed in through `provider`, for what a session takes
@@ -88,7 +98,7 @@ impl Session {
         use super::sample::Sample;
         let mut session = Sample::session();
         session.capabilities.playlist_order = false;
-        Arc::new(Self::open(Arc::new(Sample), session))
+        Arc::new(Self::open(Arc::new(Sample::default()), session))
     }
 
     /// The same, on a service with no radio at all.
@@ -97,7 +107,7 @@ impl Session {
         use super::sample::Sample;
         let mut session = Sample::session();
         session.capabilities.radio = false;
-        Arc::new(Self::open(Arc::new(Sample), session))
+        Arc::new(Self::open(Arc::new(Sample::default()), session))
     }
 
     /// Whether a track, or a whole collection, can start a radio.
@@ -934,7 +944,7 @@ mod tests {
         };
         let spotify = crate::catalogue::tests::spotify_away_from_home();
         assert_eq!(on(Arc::new(spotify)), Some("Spotify"));
-        assert_eq!(on(Arc::new(Sample)), None);
+        assert_eq!(on(Arc::new(Sample::default())), None);
     }
 
     fn session_with(extras: Radio) -> super::Session {
@@ -942,7 +952,7 @@ mod tests {
         let signed_in = Sample::session();
         super::Session {
             name: "Sample",
-            provider: std::sync::Arc::new(Sample),
+            provider: std::sync::Arc::new(Sample::default()),
             api: signed_in.api,
             extras: std::sync::Arc::new(extras),
             playback: signed_in.playback,
