@@ -179,12 +179,15 @@ fn the_keys_and_the_pane_agree_about_what_is_on_screen() {
     // question, so a state that draws rows is a state the keys treat as
     // rows.
     let mut app = signed_in(sidebar::Section::Explore);
-    app.explore.heading = Some("Hip-Hop".into());
-    app.explore.rows.push(home::Row {
-        heading: "Playlists".into(),
-        kind: crate::browse::RowKind::Carousel,
-        cards: vec![carousel::Card::new("A Playlist", "TIDAL")],
-        state: carousel::CarouselState::default(),
+    app.opened_page = Some(home::HomeState {
+        heading: Some("Hip-Hop".into()),
+        rows: vec![home::Row {
+            heading: "Playlists".into(),
+            kind: crate::browse::RowKind::Carousel,
+            cards: vec![carousel::Card::new("A Playlist", "TIDAL")],
+            state: carousel::CarouselState::default(),
+        }],
+        ..Default::default()
     });
 
     assert_eq!(

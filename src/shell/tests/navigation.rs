@@ -164,20 +164,66 @@ fn enter_on_an_explore_link_opens_its_page() {
         "a page of rows is not an opened collection, got {:?}",
         app.open
     );
-    assert_eq!(
-        app.explore.heading.as_deref(),
-        Some("Hip-Hop"),
-        "headed by the genre the user pressed enter on"
-    );
-    assert_eq!(
-        app.explore.rows.first().map(|r| r.heading.as_str()),
-        Some("Playlists"),
-        "with the page's own rows in it"
+    // Headed by the genre the user pressed enter on, with the page's own
+    // rows in it.
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("Hip-Hop") && text.contains("Playlists") && !text.contains("Genres"),
+        "{text}"
     );
     assert!(
         app.on_home(),
         "and the keys drive the rows, as they do on Explore itself"
     );
+}
+
+#[test]
+fn back_after_forward_to_a_genre_finds_explore_s_list_as_it_was() {
+    // Forward to a genre left Explore's list nowhere: the next back drew a
+    // blank pane, fetched the list again and put the selection on its
+    // first card instead of the genre that was opened.
+    let mut app = signed_in(sidebar::Section::Explore);
+    let genre = |name: &str| {
+        let mut card = carousel::Card::new(name, "");
+        card.target = Some(carousel::Target::Page(format!("pages/{name}")));
+        card
+    };
+    app.explore.rows.push(home::Row {
+        heading: "Genres".into(),
+        kind: crate::browse::RowKind::Carousel,
+        cards: vec![genre("Pop"), genre("Hip-Hop")],
+        state: carousel::CarouselState::default(),
+    });
+    press(&mut app, KeyCode::Char('l'));
+    app.update(Action::ActivateSelection);
+    app.update(Action::PageLoaded {
+        request: open_request(&app),
+        title: "Hip-Hop".into(),
+        home: rows_of(&["Hip-Hop playlists", "Mixes"]),
+    });
+    let back_to_explore = |app: &mut App| {
+        let asked = app.update(Action::GoBack);
+        assert!(asked.is_none(), "nothing fetched: {asked:?}");
+        let text = drawn(app);
+        assert!(
+            text.contains("Genres") && !text.contains("Hip-Hop playlists"),
+            "{text}"
+        );
+        assert_eq!(
+            app.selected_card().map(|c| c.title).as_deref(),
+            Some("Hip-Hop")
+        );
+    };
+    back_to_explore(&mut app);
+    app.update(Action::GoForward);
+    assert!(drawn(&mut app).contains("Hip-Hop playlists"));
+    // The keys move through the genre's rows, not the list under it.
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(
+        app.selected_card().map(|c| c.title).as_deref(),
+        Some("Mixes album")
+    );
+    back_to_explore(&mut app);
 }
 
 #[test]
@@ -875,12 +921,15 @@ fn a_page_read_again_keeps_each_row_on_its_card_and_explore_comes_back_refreshed
         "{text}"
     );
 
-    // Genres in the pane and on a level, with Explore's list on none, as
-    // forward leaves it: the reply is put over neither.
+    // A genre in the pane and one on a level: Explore's reply goes to its
+    // own list, and over neither.
     let mut app = signed_in(sidebar::Section::Explore);
     let genre = |app: &mut App, name: &str| {
-        app.explore.heading = Some(name.into());
-        app.explore.rows = crate::shell::home_rows(rows_of(&[&format!("{name} playlists")]).rows);
+        app.opened_page = Some(home::HomeState {
+            heading: Some(name.into()),
+            rows: crate::shell::home_rows(rows_of(&[&format!("{name} playlists")]).rows),
+            ..Default::default()
+        });
     };
     genre(&mut app, "Hip-Hop");
     let level = app.take_level();
@@ -896,6 +945,14 @@ fn a_page_read_again_keeps_each_row_on_its_card_and_explore_comes_back_refreshed
     let text = drawn(&mut app);
     assert!(
         text.contains("Hip-Hop playlists") && !text.contains("Decades"),
+        "{text}"
+    );
+
+    // An Explore that comes back empty says so on Explore, not over a genre.
+    app.update(Action::ExploreLoaded(rows_of(&[])));
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("Hip-Hop playlists") && !text.contains("no Explore page"),
         "{text}"
     );
 }
