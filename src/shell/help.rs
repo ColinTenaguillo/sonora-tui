@@ -95,7 +95,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "R",
-        what: "radio from the selected track",
+        what: "radio from the selected track, album, playlist or artist",
     },
     Binding {
         keys: "t",

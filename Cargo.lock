@@ -2429,6 +2429,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
+name = "logic"
+version = "0.50.3"
+source = "git+https://github.com/sonorahq/sonora?rev=170b746ff4bd4a3e1698f84117f34a66c8603551#170b746ff4bd4a3e1698f84117f34a66c8603551"
+dependencies = [
+ "anyhow",
+ "fastrand",
+ "futures",
+ "log",
+ "lyrics",
+ "music",
+ "serde",
+ "tokio",
+]
+
+[[package]]
 name = "loop9"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4810,6 +4825,7 @@ dependencies = [
  "jellyfin",
  "libc",
  "local",
+ "logic",
  "lyric-sources",
  "lyrics",
  "mediaplayer",

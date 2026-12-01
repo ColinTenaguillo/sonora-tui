@@ -91,6 +91,20 @@ impl Session {
         Arc::new(Self::open(Arc::new(Sample), session))
     }
 
+    /// The same, on a service with no radio at all.
+    #[doc(hidden)]
+    pub fn sample_without_radio() -> Arc<Self> {
+        use super::sample::Sample;
+        let mut session = Sample::session();
+        session.capabilities.radio = false;
+        Arc::new(Self::open(Arc::new(Sample), session))
+    }
+
+    /// Whether a track, or a whole collection, can start a radio.
+    pub fn has_radio(&self) -> bool {
+        self.capabilities.radio
+    }
+
     /// What the service is called, for the log and the status line.
     pub fn name(&self) -> &'static str {
         self.name
@@ -131,6 +145,52 @@ impl Session {
         }
         Ok((self.track_radio(seed).await?, None))
     }
+
+    /// The radio `R` opens on a whole album, playlist or artist: the
+    /// service's own where it builds one, else blended from the radios of
+    /// a few of its songs, as Sonora does.
+    pub async fn collection_radio(&self, seed: music::RadioSeed, id: &str) -> Result<Vec<Track>> {
+        let api = self.api.as_ref();
+        let native = self.capabilities.collection_radio.contains(&seed);
+        let (tracks, next) = logic::station::collection_radio(api, seed, id, native, None)
+            .await
+            .map_err(error)?;
+        let tracks = topped_up(tracks, next, |from| async move {
+            logic::station::collection_radio(api, seed, id, native, Some(&from)).await
+        })
+        .await;
+        Ok(tracks.into_iter().map(track).collect())
+    }
+}
+
+/// A station's first stretch, with the next one after it when it is too
+/// short to open as a list: a blended radio opens with one song alone, for
+/// a queue that asks for more as it plays, where `R` opens a page of it.
+/// A next stretch that fails leaves the first to play. Only what plays is
+/// kept, as Sonora keeps it: the shell's tracks carry no mark of a song the
+/// service will not stream, and a service's own radio can list some.
+async fn topped_up<F, Fut>(
+    mut tracks: Vec<music::Track>,
+    next: Option<String>,
+    more: F,
+) -> Vec<music::Track>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<(Vec<music::Track>, Option<String>)>>,
+{
+    tracks.retain(|track| track.playable);
+    let Some(from) = next.filter(|_| tracks.len() < logic::station::LOOKAHEAD) else {
+        return tracks;
+    };
+    match more(from).await {
+        Ok((mut after, _)) => {
+            let heard = tracks.iter().filter_map(|t| t.id.clone()).collect();
+            logic::station::unheard(&mut after, &heard);
+            tracks.extend(after);
+        }
+        Err(e) => tracing::warn!("the radio's next stretch did not come: {e:#}"),
+    }
+    tracks
 }
 
 /// sonora reports with `anyhow`; the shell matches on `Error`. The one
@@ -939,6 +999,75 @@ mod tests {
             ],
             "its own picture is kept"
         );
+    }
+
+    #[test]
+    fn a_collection_radio_too_short_for_a_list_is_topped_up_with_its_next_stretch() {
+        let song = |id: &str| music::Track {
+            id: Some(id.into()),
+            playable: true,
+            ..Default::default()
+        };
+        let ids = |tracks: Vec<music::Track>| -> Vec<String> {
+            tracks.into_iter().filter_map(|t| t.id).collect()
+        };
+        let asked = std::cell::RefCell::new(Vec::new());
+        let more = |answer: anyhow::Result<Vec<music::Track>>| {
+            let asked = &asked;
+            move |from: String| {
+                asked.borrow_mut().push(from);
+                async move { answer.map(|tracks| (tracks, None)) }
+            }
+        };
+
+        // A blended radio opens with one song: the stretch after it comes
+        // too, the song not twice.
+        let tracks = wait(super::topped_up(
+            vec![song("1")],
+            Some("next".into()),
+            more(Ok(vec![song("1"), song("2"), song("3")])),
+        ));
+        assert_eq!(ids(tracks), ["1", "2", "3"]);
+        assert_eq!(asked.take(), ["next"]);
+
+        // Long enough already, or with nothing after it: nothing more asked.
+        let long: Vec<_> = (0..logic::station::LOOKAHEAD)
+            .map(|i| song(&i.to_string()))
+            .collect();
+        let tracks = wait(super::topped_up(
+            long,
+            Some("next".into()),
+            more(Ok(vec![song("x")])),
+        ));
+        assert_eq!(tracks.len(), logic::station::LOOKAHEAD);
+        let tracks = wait(super::topped_up(
+            vec![song("1")],
+            None,
+            more(Ok(vec![song("x")])),
+        ));
+        assert_eq!(ids(tracks), ["1"]);
+        assert!(asked.take().is_empty());
+
+        // A next stretch that fails leaves the first one to play.
+        let tracks = wait(super::topped_up(
+            vec![song("1")],
+            Some("next".into()),
+            more(Err(anyhow::anyhow!("down"))),
+        ));
+        assert_eq!(ids(tracks), ["1"]);
+
+        // A song the service lists and will not stream is left out of the
+        // first stretch as of the next.
+        let locked = music::Track {
+            playable: false,
+            ..song("locked")
+        };
+        let tracks = wait(super::topped_up(
+            vec![locked, song("1")],
+            None,
+            more(Ok(Vec::new())),
+        ));
+        assert_eq!(ids(tracks), ["1"]);
     }
 
     #[test]

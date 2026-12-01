@@ -13,8 +13,8 @@ use tracing_subscriber::EnvFilter;
 /// is dropped: a test checks it.
 const DEFAULT_FILTER: &str = "sonora_tui=info,music=warn,storage=warn,webview=warn,rodio=warn,\
     engine=warn,sound=warn,soloist=warn,spotify=warn,spotifyapis=warn,tidal=warn,apple=warn,\
-    deezer=warn,youtube=warn,jellyfin=warn,plex=warn,subsonic=warn,local=warn,scrobble=warn,\
-    lyrics=warn,lyric_sources=warn,widevine=warn";
+    deezer=warn,youtube=warn,jellyfin=warn,plex=warn,subsonic=warn,local=warn,logic=warn,\
+    scrobble=warn,lyrics=warn,lyric_sources=warn,widevine=warn";
 
 /// The subscriber that writes the log to `file`, to be installed by `main`.
 pub fn to<M>(file: M) -> impl Subscriber + Send + Sync

@@ -367,6 +367,76 @@ fn r_in_the_queue_starts_the_radio_of_the_selected_entry() {
 }
 
 #[test]
+fn r_on_an_album_a_playlist_or_an_artist_starts_its_radio() {
+    let radio_of = |app: &App| match app.open.as_ref().and_then(|o| o.target.clone()) {
+        Some(Collection::CollectionRadio { seed, id }) => Some((seed, id)),
+        _ => None,
+    };
+
+    // An album: its radio, under its name and cover.
+    let mut app = with_albums(2);
+    app.albums[0].cover = Some("https://covers.example/1.jpg".into());
+    let asked = key(&mut app, KeyCode::Char('R'));
+    assert!(
+        matches!(asked, Some(Action::PlayCollectionRadio)),
+        "{asked:?}"
+    );
+    app.update(Action::PlayCollectionRadio);
+    let text = drawn(&mut app);
+    assert!(text.contains("Album 0 Radio"), "{text}");
+    let open = app.open.as_ref().expect("a radio is open");
+    assert_eq!(open.cover.as_deref(), Some("https://covers.example/1.jpg"));
+    assert!(!open.round_cover);
+    assert_eq!(radio_of(&app), Some((music::RadioSeed::Album, "1".into())));
+
+    // On the home page, the card under the cursor before the track that
+    // is playing, as for every other key.
+    let mut app = home_with_a_carousel_row();
+    app.now_playing.track = Some(crate::domain::Track::sample(
+        "Playing",
+        "Someone",
+        std::time::Duration::from_secs(60),
+    ));
+    let asked = key(&mut app, KeyCode::Char('R')).expect("R offers it");
+    app.update(asked);
+    assert_eq!(radio_of(&app), Some((music::RadioSeed::Album, "0".into())));
+
+    // A service with no radio: nothing to open, for a card or a track.
+    let mut app = home_with_a_carousel_row();
+    app.session = Some(crate::catalogue::Session::sample_without_radio());
+    app.now_playing.track = Some(crate::domain::Track::sample(
+        "Playing",
+        "Someone",
+        std::time::Duration::from_secs(60),
+    ));
+    assert!(key(&mut app, KeyCode::Char('R')).is_none());
+    app.home.rows.clear();
+    assert!(key(&mut app, KeyCode::Char('R')).is_none());
+
+    // A playlist.
+    let mut app = signed_in(sidebar::Section::Playlists);
+    app.playlists = vec![crate::library::Playlist::sample("Road", 3)];
+    let uuid = app.playlists[0].uuid.clone();
+    let asked = key(&mut app, KeyCode::Char('R')).expect("R offers it");
+    app.update(asked);
+    assert_eq!(radio_of(&app), Some((music::RadioSeed::Playlist, uuid)));
+
+    // An artist, round as the artist's picture is.
+    let mut app = signed_in(sidebar::Section::Profiles);
+    app.artists = vec![crate::library::Artist {
+        id: "7".into(),
+        name: "Daft Punk".into(),
+        picture: None,
+    }];
+    let asked = key(&mut app, KeyCode::Char('R')).expect("R offers it");
+    app.update(asked);
+    assert_eq!(radio_of(&app), Some((music::RadioSeed::Artist, "7".into())));
+    let text = drawn(&mut app);
+    assert!(text.contains("Daft Punk Radio"), "{text}");
+    assert!(app.open.as_ref().is_some_and(|o| o.round_cover));
+}
+
+#[test]
 fn back_and_forward_walk_the_history_both_ways() {
     // Escape only ever went back. These are the two arrows: a run of
     // sections and opened views, stepped through in both directions.

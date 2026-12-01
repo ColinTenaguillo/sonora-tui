@@ -230,6 +230,8 @@ pub enum Action {
     OpenTrackArtist,
     /// The radio built around the track that is playing.
     PlayTrackRadio,
+    /// The radio of the album, playlist or artist under the selection.
+    PlayCollectionRadio,
     /// The selected track's album or artist, when the row in hand names
     /// both and carries the id of neither -- a card from the home page.
     /// Fetch the track, which does carry them, then open what it names.
@@ -881,6 +883,7 @@ impl Favourable {
             Collection::Album(id) => Some(Favourable::Album(id)),
             Collection::Playlist(uuid) => Some(Favourable::Playlist(uuid)),
             Collection::Radio(_)
+            | Collection::CollectionRadio { .. }
             | Collection::Page { .. }
             | Collection::TrackAlbum(_)
             | Collection::TrackArtist(_) => None,
@@ -933,6 +936,12 @@ pub enum Collection {
     /// A station built on a track: what `R` opens, and what autoplay
     /// appends when the queue runs out.
     Radio(crate::domain::TrackId),
+    /// A station built on a whole album, playlist or artist: what `R` opens
+    /// on its card.
+    CollectionRadio {
+        seed: music::RadioSeed,
+        id: String,
+    },
     /// Another page of rows: a genre, a mood, a decade. What an Explore
     /// link opens.
     Page {
@@ -2136,12 +2145,26 @@ impl App {
     /// The track `R` builds a station on: the selected one, or else what
     /// is playing.
     ///
-    /// The fall-back is what keeps the obvious case working: on the home
-    /// page or in Settings nothing is selected, and continuing from what is
-    /// in your ears is then the only thing the key could mean.
+    /// The fall-back is what keeps the obvious case working: in Settings,
+    /// or on a page with nothing under the cursor, nothing is selected, and
+    /// continuing from what is in your ears is then the only thing the key
+    /// could mean. An album, a playlist or an artist under the cursor goes
+    /// first, as it does for every other key: see `radio_key`.
     pub fn track_radio(&self) -> Option<crate::domain::TrackId> {
         self.selected_track_id()
             .or_else(|| self.now_playing.track.as_ref().map(|t| t.id.clone()))
+    }
+
+    /// The station built on the card under the selection, when it is an
+    /// album, a playlist or an artist.
+    fn selected_collection_radio(&self) -> Option<Collection> {
+        let (seed, id) = match self.selected_collection()? {
+            Collection::Album(id) => (music::RadioSeed::Album, id),
+            Collection::Playlist(id) => (music::RadioSeed::Playlist, id),
+            Collection::Artist(id) => (music::RadioSeed::Artist, id),
+            _ => return None,
+        };
+        Some(Collection::CollectionRadio { seed, id })
     }
 
     /// Whether the main pane is already the station on this seed.
@@ -2645,10 +2668,10 @@ impl App {
     /// take one from and the page came up with a blank square where every
     /// other opened view has a picture.
     ///
-    /// The seed goes in as the target, which is what the loop fetches.
+    /// The station goes in as the target, which is what the loop fetches.
     fn heading_with_cover(
         &self,
-        seed: crate::domain::TrackId,
+        station: Collection,
         title: String,
         cover: Option<String>,
         round: bool,
@@ -2661,7 +2684,7 @@ impl App {
             round_cover: round,
             came_from: self.sidebar.section(),
             request: RequestId::default(),
-            target: Some(Collection::Radio(seed)),
+            target: Some(station),
         })
     }
 
@@ -2908,7 +2931,8 @@ impl App {
             | Action::GoHome
             | Action::GoBack
             | Action::GoForward
-            | Action::PlayTrackRadio) => self.on_navigation_action(a),
+            | Action::PlayTrackRadio
+            | Action::PlayCollectionRadio) => self.on_navigation_action(a),
             a @ (Action::BeginSearch
             | Action::RunSearch(..)
             | Action::SearchLoaded(..)
@@ -3316,6 +3340,7 @@ impl App {
             Action::FetchTrackAlbum(id) => self.fetch_track_album(id),
             Action::FetchTrackArtist(id) => self.fetch_track_artist(id),
             Action::PlayTrackRadio => self.play_track_radio(),
+            Action::PlayCollectionRadio => self.play_collection_radio(),
             Action::GoToSection(section) => self.go_to(section),
             Action::GoHome => {
                 // A step in the history like any other, so `[` returns to
@@ -4805,7 +4830,23 @@ impl App {
             .selected_track()
             .or_else(|| self.now_playing.track.clone())
             .and_then(|t| t.cover);
-        let identity = self.heading_with_cover(seed, format!("{title} Radio"), cover, false);
+        let identity = self.heading_with_cover(
+            Collection::Radio(seed),
+            format!("{title} Radio"),
+            cover,
+            false,
+        );
+        self.open_view(identity, Vec::new());
+        None
+    }
+
+    /// The radio of the album, playlist or artist card under the selection,
+    /// headed by its name and its artwork, round where the card is.
+    fn play_collection_radio(&mut self) -> Option<Action> {
+        let station = self.selected_collection_radio()?;
+        let card = self.selected_card()?;
+        let title = format!("{} Radio", card.title);
+        let identity = self.heading_with_cover(station, title, card.cover_url, card.round);
         self.open_view(identity, Vec::new());
         None
     }
@@ -5674,10 +5715,18 @@ impl App {
         })
     }
 
-    /// The radio around the selected track, or whatever is playing.
-    /// `R` reaches this from anywhere, which is where the user is
-    /// when the thought occurs.
+    /// The radio of what is under the selection: an album, a playlist or
+    /// an artist's card, as `e` and `F` take it, else the selected track,
+    /// or whatever is playing. `R` reaches this from anywhere, which is
+    /// where the user is when the thought occurs. Nothing on a service
+    /// with no radio, where all it could open is a page saying so.
     fn radio_key(&self) -> Option<Action> {
+        if !self.session.as_ref().is_some_and(|s| s.has_radio()) {
+            return None;
+        }
+        if self.selected_collection_radio().is_some() {
+            return Some(Action::PlayCollectionRadio);
+        }
         let seed = self.track_radio()?;
         // Already in that radio: nothing to open.
         (!self.radio_is_open(&seed)).then_some(Action::PlayTrackRadio)
