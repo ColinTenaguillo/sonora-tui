@@ -11,7 +11,8 @@ use super::*;
 /// out of. A track in or out only moves a count, applied in place: the
 /// fetch of every playlist was most of the wait. A refusal reads them
 /// again too: part of a long add, or the playlist made for it, may be in
-/// before the service refused the rest.
+/// before the service refused the rest. A session the service no longer
+/// takes signs out instead, as a load does.
 async fn finish_edit(
     client: &std::sync::Arc<crate::catalogue::Session>,
     tx: &tokio::sync::mpsc::UnboundedSender<Action>,
@@ -30,8 +31,13 @@ async fn finish_edit(
             });
         }
         Err(e) => {
+            let expired = matches!(e, crate::catalogue::Error::Unauthorized);
             let _ = tx.send(Action::Error(e.to_string()));
-            read_playlists_again(client, tx).await;
+            if expired {
+                let _ = tx.send(Action::SessionExpired);
+            } else {
+                read_playlists_again(client, tx).await;
+            }
         }
     }
 }
@@ -1850,6 +1856,16 @@ mod tests {
             edits()[3..],
             ["create New", "add 3 to New", "add 9 to mine"]
         );
+    }
+
+    #[tokio::test]
+    async fn an_edit_the_service_no_longer_takes_the_session_for_signs_out() {
+        let client = crate::catalogue::Session::sample();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let expired = crate::catalogue::Error::Unauthorized;
+        super::finish_edit(&client, &tx, Err(expired)).await;
+        assert!(matches!(rx.try_recv(), Ok(Action::Error(_))));
+        assert!(matches!(rx.try_recv(), Ok(Action::SessionExpired)));
     }
 
     #[tokio::test]
