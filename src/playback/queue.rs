@@ -173,19 +173,38 @@ impl Queue {
     /// Several in a row keep the order they were asked for, which is what
     /// "play next" means everywhere else.
     pub fn play_next(&mut self, track: Track) {
-        let after = self.insert_point();
-        self.tracks.insert(after, track);
-        self.sources.insert(after, Source::User);
-        self.reindex(after);
+        self.play_next_all(vec![track]);
     }
 
     /// Put a track at the end of what the user asked for, before the
     /// context carries on. "Play last" in every other player.
     pub fn play_last(&mut self, track: Track) {
+        self.play_last_all(vec![track]);
+    }
+
+    /// Put several tracks next, in their order, and say where the first
+    /// went. In one go: one at a time, a playlist of thousands moved the
+    /// rest of the queue and rebuilt its order once for each.
+    pub fn play_next_all(&mut self, tracks: Vec<Track>) -> usize {
+        let at = self.insert_point();
+        self.insert_by_hand(at, tracks);
+        at
+    }
+
+    /// Put several tracks last, in their order, and say where the first
+    /// went.
+    pub fn play_last_all(&mut self, tracks: Vec<Track>) -> usize {
         let at = self.tracks.len();
-        self.tracks.push(track);
-        self.sources.push(Source::User);
-        self.reindex(at);
+        self.insert_by_hand(at, tracks);
+        at
+    }
+
+    fn insert_by_hand(&mut self, at: usize, tracks: Vec<Track>) {
+        let added = tracks.len();
+        self.tracks.splice(at..at, tracks);
+        self.sources
+            .splice(at..at, std::iter::repeat_n(Source::User, added));
+        self.reindex(at, added);
     }
 
     /// Where a "play next" track goes: after the current one, and after any
@@ -199,19 +218,19 @@ impl Queue {
         at.min(self.tracks.len())
     }
 
-    /// Rebuild `order` after an insert at `at`, keeping the cursor on the
-    /// track that is playing.
+    /// Rebuild `order` after `added` tracks went in at `at`, keeping the
+    /// cursor on the track that is playing.
     ///
     /// Shuffle is dropped on insert: a shuffled order is a permutation of
     /// the old length, and there is no honest place to put a new index in
     /// one. The alternative is silently playing the wrong track.
-    fn reindex(&mut self, at: usize) {
+    fn reindex(&mut self, at: usize, added: usize) {
         let playing = self.order.get(self.at).copied();
         self.order = (0..self.tracks.len()).collect();
         self.shuffled = false;
         if let Some(track) = playing {
-            // Everything at or past the insert shifted up by one.
-            let moved = if track >= at { track + 1 } else { track };
+            // Everything at or past the insert shifted up.
+            let moved = if track >= at { track + added } else { track };
             self.at = self.position_of_track(moved);
         }
     }
@@ -446,6 +465,16 @@ impl Queue {
     }
 
     /// Where a track index sits in the current order.
+    /// The track a row of the queue shows, by its place in the list.
+    pub fn track_at_row(&self, row: usize) -> Option<usize> {
+        self.order.get(row).copied()
+    }
+
+    /// The row a track of the list is shown at.
+    pub fn row_of_track(&self, track: usize) -> usize {
+        self.position_of_track(track)
+    }
+
     fn position_of_track(&self, track: usize) -> usize {
         self.order.iter().position(|i| *i == track).unwrap_or(0)
     }
@@ -691,6 +720,23 @@ mod tests {
             "the order they were asked for, not reversed"
         );
         assert_eq!(q.current().map(|t| t.title.as_str()), Some("Track 0"));
+    }
+
+    #[test]
+    fn several_tracks_go_next_or_last_in_one_go_and_in_their_order() {
+        let mut q = Queue::new(tracks(3), 1);
+        assert_eq!(q.play_next_all(vec![named("A", 90), named("B", 91)]), 2);
+        assert_eq!(q.play_last_all(vec![named("C", 92)]), 5);
+
+        let titles: Vec<&str> = q.entries().iter().map(|(t, _)| t.title.as_str()).collect();
+        assert_eq!(titles, ["Track 0", "Track 1", "A", "B", "Track 2", "C"]);
+        assert_eq!(q.current().map(|t| t.title.as_str()), Some("Track 1"));
+        let by_hand = q
+            .entries()
+            .iter()
+            .filter(|(_, s)| *s == Source::User)
+            .count();
+        assert_eq!(by_hand, 3, "all three asked for by hand");
     }
 
     #[test]

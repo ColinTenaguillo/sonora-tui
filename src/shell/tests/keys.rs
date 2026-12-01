@@ -485,6 +485,199 @@ fn shift_e_queues_the_highlighted_track_last_and_says_so() {
     assert_eq!(app.status.as_deref(), Some("Alpha — queued"));
 }
 
+/// The title on the queue's highlighted row, as drawn.
+fn cursor_title(app: &mut App) -> String {
+    let text = drawn(app);
+    text.lines()
+        .filter_map(|l| l.split_once('▐'))
+        .filter(|(_, row)| row.starts_with(|c: char| c.is_ascii_digit()))
+        .find_map(|(_, row)| {
+            row.split("  ")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .nth(1)
+        })
+        .map(str::to_owned)
+        .unwrap_or_else(|| panic!("no row highlighted\n{text}"))
+}
+
+#[test]
+fn the_open_queue_keeps_its_cursor_on_its_track_as_an_album_goes_in() {
+    // Shuffled, and long enough that what goes in takes the cursor's track
+    // past the rows drawn.
+    let mut app = with_albums(1);
+    let songs: Vec<String> = (1..=8).map(|i| format!("Song {i}")).collect();
+    let songs: Vec<&str> = songs.iter().map(String::as_str).collect();
+    app.queue.start_context(some_tracks(&songs), 0, None);
+    app.queue.set_shuffled(true, &mut |n| n / 2);
+    let request = ask_to_queue(&mut app, KeyCode::Char('e'));
+    press(&mut app, KeyCode::Char('Q'));
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    let before = cursor_title(&mut app);
+    let album: Vec<String> = (1..=30).map(|i| format!("New {i}")).collect();
+    let album: Vec<&str> = album.iter().map(String::as_str).collect();
+    app.update(Action::CollectionQueued {
+        request,
+        tracks: Ok(some_tracks(&album)),
+    });
+    assert_eq!(cursor_title(&mut app), before);
+
+    // An empty queue: the cursor on the first of what went in.
+    let mut app = with_albums(1);
+    let request = ask_to_queue(&mut app, KeyCode::Char('e'));
+    press(&mut app, KeyCode::Char('Q'));
+    app.update(Action::CollectionQueued {
+        request,
+        tracks: Ok(some_tracks(&["One", "Two"])),
+    });
+    assert_eq!(cursor_title(&mut app), "One");
+}
+
+/// `code` on the album or playlist highlighted, carried out: the request
+/// its tracks are fetched under.
+fn ask_to_queue(app: &mut App, code: KeyCode) -> RequestId {
+    let asked = key(app, code).expect("the key queues what is highlighted");
+    let Action::QueueCollection { request, .. } = asked else {
+        panic!("{asked:?}");
+    };
+    app.update(asked);
+    request
+}
+
+#[test]
+fn e_on_an_album_or_a_playlist_queues_all_its_tracks_and_shift_e_after_the_rest() {
+    // An album playing, with a track of its own still to come, and a track
+    // asked for by name.
+    let mut app = with_albums(2);
+    app.tracks = some_tracks(&["Single"]);
+    app.queue
+        .start_context(some_tracks(&["Playing", "Later"]), 0, None);
+    app.queue.play_next(crate::domain::Track::sample(
+        "Asked for",
+        "Someone",
+        std::time::Duration::from_secs(100),
+    ));
+    let first = ask_to_queue(&mut app, KeyCode::Char('e'));
+    assert_eq!(app.status.as_deref(), Some("queueing Album 0…"));
+    assert!(
+        key(&mut app, KeyCode::Char('e')).is_none(),
+        "held down, it is fetched once"
+    );
+    press(&mut app, KeyCode::Char('l'));
+    let second = ask_to_queue(&mut app, KeyCode::Char('e'));
+
+    // The second answers first, and waits for the first; so does a track
+    // asked for meanwhile.
+    app.update(Action::CollectionQueued {
+        request: second,
+        tracks: Ok(some_tracks(&["Three"])),
+    });
+    assert_eq!(app.status.as_deref(), Some("queueing Album 1…"));
+    press(&mut app, KeyCode::Char('5'));
+    press(&mut app, KeyCode::Char('e'));
+    assert_eq!(app.queue.len(), 3, "nothing goes in out of turn");
+    assert_eq!(app.status.as_deref(), Some("Single — waiting for Album 0"));
+
+    // The queue open on "Later" when the first answers: all go in, in the
+    // order asked for, and the cursor stays on its track.
+    press(&mut app, KeyCode::Char('Q'));
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    app.update(Action::CollectionQueued {
+        request: first,
+        tracks: Ok(some_tracks(&["One", "Two"])),
+    });
+    assert_eq!(
+        app.status.as_deref(),
+        Some("Album 0 — 2 tracks next · Album 1 — 1 track next · Single — next")
+    );
+    let text = drawn(&mut app);
+    // Below the column headings, as the status line names a title too.
+    let rows = text.split_once("TITLE").map_or("", |(_, rows)| rows);
+    let at = |title: &str| {
+        rows.find(title)
+            .unwrap_or_else(|| panic!("{title}:\n{text}"))
+    };
+    for (earlier, later) in [
+        ("Asked for", "One"),
+        ("One", "Two"),
+        ("Two", "Three"),
+        ("Three", "Single"),
+        ("Single", "Later"),
+    ] {
+        assert!(at(earlier) < at(later), "{earlier} before {later}:\n{text}");
+    }
+    let cursor = text.lines().filter(|l| l.contains('▐'));
+    assert!(cursor.clone().any(|l| l.contains("Later")), "{text}");
+
+    // A playlist the same way, last with E; one with nothing in it, or that
+    // could not be read, says so.
+    let mut app = signed_in(sidebar::Section::Playlists);
+    app.playlists = vec![crate::library::Playlist::sample("Road", 3)];
+    app.queue
+        .start_context(some_tracks(&["Playing", "Later"]), 0, None);
+    let uuid = app.playlists[0].uuid.clone();
+    let asked = key(&mut app, KeyCode::Char('E'));
+    assert!(matches!(
+        &asked,
+        Some(Action::QueueCollection { target: Queueable::Playlist(id), next: false, .. }) if *id == uuid
+    ));
+    for (tracks, said) in [
+        (Ok(some_tracks(&["On the road"])), "Road — 1 track queued"),
+        (Ok(some_tracks(&["Up", "Down"])), "Road — 2 tracks queued"),
+        (Ok(Vec::new()), "Road has no tracks to queue"),
+        (Err("gone".to_string()), "Road could not be queued: gone"),
+    ] {
+        let request = ask_to_queue(&mut app, KeyCode::Char('E'));
+        app.update(Action::CollectionQueued { request, tracks });
+        assert_eq!(app.status.as_deref(), Some(said));
+    }
+    let titles: Vec<String> = app
+        .queue
+        .entries()
+        .iter()
+        .map(|(t, _)| t.title.clone())
+        .collect();
+    assert_eq!(
+        titles,
+        ["Playing", "Later", "On the road", "Up", "Down"],
+        "after the rest"
+    );
+
+    // Signed out on the way: the fetch still answers, and what was asked
+    // after it goes in then, the failure said beside it.
+    let request = ask_to_queue(&mut app, KeyCode::Char('E'));
+    app.update(Action::SessionExpired);
+    app.session = Some(sample_session());
+    app.tracks = some_tracks(&["After"]);
+    press(&mut app, KeyCode::Char('5'));
+    press(&mut app, KeyCode::Char('e'));
+    assert_eq!(app.status.as_deref(), Some("After — waiting for Road"));
+    app.update(Action::CollectionQueued {
+        request,
+        tracks: Err("the session expired".into()),
+    });
+    assert_eq!(
+        app.status.as_deref(),
+        Some("Road could not be queued: the session expired · After — next")
+    );
+
+    // Nor is anything fetched signed out.
+    press(&mut app, KeyCode::Char('3'));
+    app.session = None;
+    assert!(key(&mut app, KeyCode::Char('e')).is_none());
+
+    // An artist has no tracks of its own to queue.
+    let mut app = signed_in(sidebar::Section::Profiles);
+    app.artists = vec![crate::library::Artist {
+        id: "7".into(),
+        name: "Daft Punk".into(),
+        picture: None,
+    }];
+    assert!(key(&mut app, KeyCode::Char('e')).is_none());
+}
+
 #[test]
 fn a_playlist_edit_says_what_it_is_doing_while_it_waits() {
     let mut app = signed_in(sidebar::Section::Playlists);

@@ -697,6 +697,12 @@ impl Session {
         Ok(tracks.into_iter().map(track).collect())
     }
 
+    /// The album's tracks alone, without the rail a page of it draws.
+    pub async fn album_tracks(&self, id: &str) -> Result<Vec<Track>> {
+        let tracks = self.api.album_tracks(id).await.map_err(error)?;
+        Ok(tracks.into_iter().map(track).collect())
+    }
+
     /// The album's tracks, and under them the rail the service draws:
     /// related records and artists. The rail is extra, so a service that
     /// cannot answer for it leaves it empty rather than failing the page.

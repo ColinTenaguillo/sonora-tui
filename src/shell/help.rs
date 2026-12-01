@@ -128,7 +128,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "e",
-        what: "queue the selected track next",
+        what: "queue the selected track, album or playlist next",
     },
     Binding {
         keys: "E",

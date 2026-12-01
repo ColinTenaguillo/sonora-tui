@@ -299,7 +299,7 @@ Press `?` in the app for the full list.
 | `<` `>` | In a playlist of yours or one shared with you, in its own order: move the highlighted track up / down (Spotify, Subsonic, local files) |
 | `n` / `p` | Next / previous in the queue |
 | `.` / `,` | Ten seconds forward / back in the track |
-| `e` / `E` | Queue the selected track next, or after the rest |
+| `e` / `E` | Queue the selected track, or a whole album or playlist, next or after the rest |
 | `Q` | What is playing next — `j`/`k` to move, `x` to remove, enter to play, `i` to switch autoplay off or on |
 | `H` | What has been played |
 | `z` | Shuffle the queue |
