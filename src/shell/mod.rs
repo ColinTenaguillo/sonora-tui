@@ -1048,9 +1048,10 @@ pub struct Level {
     tracklist: tracklist::TrackListState,
     open_cards: Vec<carousel::Card>,
     open_grid: grid::GridState,
-    /// The genre page the Explore pane showed. It is the pane's contents
-    /// rather than something drawn over it, so leaving one has to carry it
-    /// or there is nothing for back or forward to come back to.
+    /// The page of rows the pane showed, a genre opened from a card. It is
+    /// the pane's contents rather than something drawn over it, so leaving
+    /// one has to carry it or there is nothing for back or forward to come
+    /// back to.
     opened_page: Option<home::HomeState>,
     /// Which list was up, when one was. The queue and the history are
     /// views of their own: back returns to them, and opening something
@@ -1234,10 +1235,11 @@ pub struct App {
     /// Explore's own rows. The same shape as the home page's, drawn by the
     /// same renderer — it is a page of card rows like any other.
     pub explore: home::HomeState,
-    /// A genre page opened from Explore, drawn in place of Explore's own
-    /// rows. Kept apart from them: when the two shared one place, every
-    /// step back or forward had to guess which it was carrying, and going
-    /// forward to a genre lost the list.
+    /// A page of rows opened from a card, a genre on Explore or on the home
+    /// page, drawn in place of the section's own rows. Kept apart from
+    /// them: when a genre shared Explore's place, every step back or
+    /// forward had to guess which it was carrying, going forward to a genre
+    /// lost the list, and one opened from the home page was never drawn.
     pub opened_page: Option<home::HomeState>,
     /// The service answered its home page with nothing -- Deezer does --
     /// so the Music page is built from the collection as it loads.
@@ -2792,11 +2794,12 @@ impl App {
             Some(List::Zen) => return Showing::Zen,
             None => {}
         }
-        // A page of rows opened from Explore: drawn by the rows renderer
-        // under its own heading, and driven by the keys as the page of rows
-        // it is. It carries no `open` -- setting one handed the pane to the
-        // collection view, which drew an empty track list.
-        if self.opened_page.is_some() && self.sidebar.section() == sidebar::Section::Explore {
+        // A page of rows opened from a card, on Explore or the home page:
+        // drawn by the rows renderer under its own heading, and driven by
+        // the keys as the page of rows it is. It carries no `open` --
+        // setting one handed the pane to the collection view, which drew an
+        // empty track list.
+        if self.opened_page.is_some() {
             return Showing::Rows;
         }
         if self.open.is_some() {
@@ -4816,7 +4819,7 @@ impl App {
     }
 
     fn go_to(&mut self, section: sidebar::Section) -> Option<Action> {
-        if self.sidebar.section() == section && self.open.is_none() {
+        if self.sidebar.section() == section && self.open.is_none() && self.opened_page.is_none() {
             // Already there and nothing over it: pressing the number
             // again should not fill the history with the same place.
             return None;
@@ -5041,19 +5044,23 @@ impl App {
         }
     }
 
-    /// The page of rows on screen, whichever it is.
+    /// The page of rows on screen, whichever it is: one opened from a card,
+    /// else the section's own.
     fn rows_on_screen(&self) -> &home::HomeState {
-        match self.sidebar.section() {
-            sidebar::Section::Explore => self.opened_page.as_ref().unwrap_or(&self.explore),
-            _ => &self.home,
-        }
+        self.opened_page
+            .as_ref()
+            .unwrap_or(match self.sidebar.section() {
+                sidebar::Section::Explore => &self.explore,
+                _ => &self.home,
+            })
     }
 
     fn rows_on_screen_mut(&mut self) -> &mut home::HomeState {
-        match self.sidebar.section() {
-            sidebar::Section::Explore => self.opened_page.as_mut().unwrap_or(&mut self.explore),
+        let section = match self.sidebar.section() {
+            sidebar::Section::Explore => &mut self.explore,
             _ => &mut self.home,
-        }
+        };
+        self.opened_page.as_mut().unwrap_or(section)
     }
 
     /// Public so a test can drive the app the way a person does: keys in,
