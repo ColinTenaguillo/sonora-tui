@@ -117,6 +117,13 @@ pub enum Action {
         uuid: String,
         track: crate::domain::TrackId,
     },
+    /// The service kept the track `x` asked to take out of `uuid`, and
+    /// said why. Named apart from any other error so that playlist alone
+    /// takes `x` again.
+    RemovalRefused {
+        uuid: String,
+        why: String,
+    },
     /// What was typed into a text setting's box, on Enter.
     SettingTyped(settings::Setting, String),
     /// A setting changed, by key or by box, for whatever reads it live:
@@ -952,6 +959,12 @@ pub struct OpenCollection {
     pub request: RequestId,
 }
 
+impl OpenCollection {
+    fn is_playlist(&self, uuid: &str) -> bool {
+        matches!(&self.target, Some(Collection::Playlist(id)) if id == uuid)
+    }
+}
+
 /// A view escape goes back to.
 ///
 /// Opening a collection replaces what the main pane holds, and an artist
@@ -983,8 +996,10 @@ pub struct Level {
     /// views of their own: back returns to them, and opening something
     /// from one is a step forward from it.
     list: Option<List>,
-    /// Whether the view was still waiting on its reply when it was left.
-    /// That reply is dropped as a late one, so coming back asks again.
+    /// Whether the view was still waiting on its reply when it was left,
+    /// the one that fills it or a read after an edit, or has been edited
+    /// since. That reply is dropped as a late one, and a playlist left
+    /// still holds the tracks it had, so coming back asks again.
     awaiting: bool,
 }
 
@@ -1136,6 +1151,16 @@ pub struct App {
     pub libraries: Option<settings::Libraries>,
     /// The playlists being put in a new order, by uuid, a move at a time.
     pub reorders: std::collections::HashMap<String, Reorder>,
+    /// The playlists a track is being taken out of, by uuid, and whether
+    /// the service has answered: the next read of the playlist then shows
+    /// the track gone, where any read before still holds it. Every read
+    /// taken is the open view's latest request, which the answer stamps
+    /// afresh. `x` takes out one track at a time.
+    pub removing: std::collections::HashMap<String, bool>,
+    /// Whether the open view is being read again after an edit. It has
+    /// what it shows, so it is not loading as `awaiting` draws it, but it
+    /// is left waiting all the same.
+    pub reading_again: bool,
     /// Where the settings are written. `None` in tests, which must not
     /// touch the real file — one that did left this machine on LOW.
     pub config_path: Option<std::path::PathBuf>,
@@ -2327,7 +2352,8 @@ impl App {
         Level {
             section: self.sidebar.section(),
             list: self.list.take(),
-            awaiting: std::mem::take(&mut self.awaiting),
+            // Both taken: what was waiting is the view's, not the next one's.
+            awaiting: std::mem::take(&mut self.awaiting) | std::mem::take(&mut self.reading_again),
             // Taken, not cloned: a search left open would draw over the
             // view being opened, which is what made the Albums and Profils
             // tabs look as though enter did nothing at all.
@@ -2851,6 +2877,7 @@ impl App {
             | Action::RadioNamed { .. }
             | Action::Edit(..)
             | Action::RemoveFromPlaylist { .. }
+            | Action::RemovalRefused { .. }
             | Action::PlaylistEdited { .. }
             | Action::PlaylistReordered { .. }
             | Action::FavouriteChanged { .. }) => self.on_library_action(a),
@@ -3323,9 +3350,8 @@ impl App {
             // for the service -- several round trips on TIDAL -- is not
             // silence.
             Action::Edit(edit) => self.on_edit(edit),
-            Action::RemoveFromPlaylist { .. } => {
-                self.say("taking the track out…");
-                None
+            removal @ (Action::RemoveFromPlaylist { .. } | Action::RemovalRefused { .. }) => {
+                self.on_removal(removal)
             }
             Action::PlaylistEdited {
                 message,
@@ -3426,6 +3452,15 @@ impl App {
         if let Some(state) = self.search.as_mut() {
             state.pending = false;
         }
+        // Likewise the read of the open playlist after a removal's answer,
+        // the one request left that `x` waits on there: failed, it would
+        // hold `x` until the playlist was left. One still waiting on the
+        // service's answer keeps waiting.
+        if let Some(uuid) = self.open_playlist_taking_tracks() {
+            if self.removing.get(&uuid) == Some(&true) {
+                self.removing.remove(&uuid);
+            }
+        }
         // The login modal paints over `status`, so while it is
         // showing (no session yet) an error must go where it is
         // actually visible.
@@ -3495,6 +3530,9 @@ impl App {
         self.login =
             login::LoginState::Failed("your session expired — press Enter to sign in again".into());
         self.tracks.clear();
+        // A removal on its way went out on the session that ended, and its
+        // answer may never come: `x` would wait on that playlist for good.
+        self.removing.clear();
         None
     }
 
@@ -3597,6 +3635,7 @@ impl App {
                 // waiting. A stray one for a view already left
                 // must not end the wait of the view on screen.
                 self.awaiting = false;
+                self.reading_again = false;
                 // The banner's own line, from the tracks that just
                 // arrived: they carry their durations, so it needs
                 // no second request and works for a playlist as
@@ -3613,6 +3652,11 @@ impl App {
                     // one on its way still has its answer to come.
                     if !self.reorders.get(&uuid).is_some_and(|r| r.sending) {
                         self.reorders.remove(&uuid);
+                    }
+                    // The track `x` took out is gone from what was just
+                    // drawn, so the next can go.
+                    if self.removing.get(&uuid) == Some(&true) {
+                        self.removing.remove(&uuid);
                     }
                     self.note_playlist_length(&uuid, self.tracks.len(), total);
                 }
@@ -4106,6 +4150,27 @@ impl App {
         None
     }
 
+    /// A track `x` sends out of `uuid`, or the service's refusal of it,
+    /// which says why and lets `x` try again.
+    fn on_removal(&mut self, removal: Action) -> Option<Action> {
+        match removal {
+            // The loop sends nothing without a session, and a removal no
+            // answer comes to would hold `x` on that playlist for good.
+            Action::RemoveFromPlaylist { uuid, .. } if self.session.is_some() => {
+                self.say("taking the track out…");
+                self.removing.insert(uuid, false);
+            }
+            Action::RemoveFromPlaylist { .. } => {}
+            Action::RemovalRefused { uuid, why } => {
+                self.removing.remove(&uuid);
+                let why = music::redact(&why).into_owned();
+                self.say(format!("the track was not taken out: {why}"));
+            }
+            other => unreachable!("{other:?} is routed elsewhere by update"),
+        }
+        None
+    }
+
     fn on_playlist_edited(
         &mut self,
         message: String,
@@ -4122,34 +4187,54 @@ impl App {
                 p.duration = None;
             }
         }
-        let open_is_it = matches!(
-            self.open.as_ref().and_then(|o| o.target.as_ref()),
-            Some(Collection::Playlist(open)) if *open == uuid
-        );
-        // The playlists arrived just before this; the open view's
-        // heading takes what they now say, so a rename or a change of
-        // visibility shows without reopening.
-        if open_is_it && !deleted {
-            self.refresh_open_playlist(&uuid);
+        if deleted {
+            let open_is_it = self.open.as_ref().is_some_and(|o| o.is_playlist(&uuid));
+            return open_is_it.then_some(Action::CloseCollection);
         }
-        (deleted && open_is_it).then_some(Action::CloseCollection)
+        // The answer to the track `x` sent out, which the list drawn shows
+        // once the read asked for below lands.
+        if count_delta < 0 {
+            if let Some(answered) = self.removing.get_mut(&uuid) {
+                *answered = true;
+            }
+        }
+        self.read_playlist_again(&uuid);
+        None
     }
 
-    fn refresh_open_playlist(&mut self, uuid: &str) {
+    /// Every view of the playlist `uuid` reads it again, as the service
+    /// has changed it.
+    ///
+    /// The one on screen at once; one left in the history once it is come
+    /// back to, as a view left before its reply is. Back showed the tracks
+    /// it had when it was left: a track since taken out with `x`, or put
+    /// in from elsewhere.
+    fn read_playlist_again(&mut self, uuid: &str) {
         let card = self
             .playlists
             .iter()
             .find(|p| p.uuid == uuid)
             .map(carousel::playlist_card);
-        // A fresh request: its tracks are fetched again, so
-        // the edit shows.
-        let request = self.next_request();
-        if let Some(open) = self.open.as_mut() {
-            if let Some(card) = card {
-                open.title = card.title;
-                open.subtitle = card.subtitle;
+        // The heading takes what the playlists say: after a rename or a
+        // change of visibility the loop has just read them again, so that
+        // shows without reopening.
+        let retitle = |open: &mut OpenCollection| {
+            if let Some(card) = &card {
+                open.title.clone_from(&card.title);
+                open.subtitle.clone_from(&card.subtitle);
             }
+        };
+        for level in self.back.iter_mut().chain(&mut self.forward) {
+            if let Some(open) = level.open.as_mut().filter(|o| o.is_playlist(uuid)) {
+                retitle(open);
+                level.awaiting = true;
+            }
+        }
+        let request = self.next_request();
+        if let Some(open) = self.open.as_mut().filter(|o| o.is_playlist(uuid)) {
+            retitle(open);
             open.request = request;
+            self.reading_again = true;
         }
     }
 
@@ -5429,6 +5514,9 @@ impl App {
             self.say(why);
             return None;
         }
+        if self.still_taking_out(&uuid) {
+            return None;
+        }
         let from = self.tracklist.selected;
         let to = if later {
             from + 1
@@ -5451,6 +5539,18 @@ impl App {
         self.tracklist
             .step(later, self.tracks.len(), self.list_visible());
         self.send_order(&uuid)
+    }
+
+    /// Whether a track `x` sent is still on its way out of `uuid`, saying
+    /// so. Until the playlist is read again the list drawn still holds it,
+    /// under the cursor: a second `x` sent it again, and a move was made
+    /// from an order the service no longer has.
+    fn still_taking_out(&mut self, uuid: &str) -> bool {
+        let busy = self.removing.contains_key(uuid);
+        if busy {
+            self.say("still taking the last track out…");
+        }
+        busy
     }
 
     /// Why the open playlist cannot be put in a new order now.
@@ -5500,9 +5600,7 @@ impl App {
         };
         self.reorders.remove(uuid);
         self.say(format!("the playlist was not reordered: {why}"));
-        if self.open_playlist_taking_tracks().as_deref() == Some(uuid) {
-            self.refresh_open_playlist(uuid);
-        }
+        self.read_playlist_again(uuid);
         None
     }
 
@@ -5515,6 +5613,9 @@ impl App {
             return Some(Action::SettingChanged(settings::Setting::LocalFolders));
         }
         let uuid = self.open_playlist_to_change()?;
+        if self.still_taking_out(&uuid) {
+            return None;
+        }
         let track = self.selected_track()?.id;
         Some(Action::RemoveFromPlaylist { uuid, track })
     }

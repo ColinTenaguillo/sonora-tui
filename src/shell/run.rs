@@ -972,12 +972,34 @@ fn remove_from_playlist(
         let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
         let (uuid, track) = (uuid.to_owned(), track.clone());
         tokio::spawn(async move {
-            let done = client
-                .remove_track_from_playlist(&uuid, &track)
-                .await
-                .map(|()| ("taken out of the playlist".to_string(), uuid, false, -1));
-            finish_edit(&client, &tx, done).await;
+            let done = client.remove_track_from_playlist(&uuid, &track).await;
+            tell_removal(&client, &tx, uuid, done).await;
         });
+    }
+}
+
+/// The service's answer to a track taken out of `uuid`. A refusal names
+/// the playlist, rather than going out as any other error: `x` waits on
+/// that playlist until its removal has an answer. A session the service
+/// no longer takes signs out, as a load does.
+async fn tell_removal(
+    client: &std::sync::Arc<crate::catalogue::Session>,
+    tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+    uuid: String,
+    done: crate::catalogue::Result<()>,
+) {
+    match done {
+        Ok(()) => {
+            let done = ("taken out of the playlist".to_string(), uuid, false, -1);
+            finish_edit(client, tx, Ok(done)).await;
+        }
+        Err(crate::catalogue::Error::Unauthorized) => {
+            let _ = tx.send(Action::SessionExpired);
+        }
+        Err(e) => {
+            let why = e.to_string();
+            let _ = tx.send(Action::RemovalRefused { uuid, why });
+        }
     }
 }
 
@@ -1559,6 +1581,26 @@ mod tests {
         assert!(rx.try_recv().is_err(), "nothing is opened again");
         let said = app.status.clone().unwrap_or_default();
         assert!(said.contains("no such library"), "{said}");
+    }
+
+    #[tokio::test]
+    async fn a_removal_answers_with_the_edit_or_with_the_playlist_that_kept_its_track() {
+        let client = crate::catalogue::Session::sample();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        super::tell_removal(&client, &tx, "mine".into(), Ok(())).await;
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Action::PlaylistEdited { uuid, deleted: false, count_delta: -1, .. }) if uuid == "mine"
+        ));
+        let refused = Err(crate::catalogue::Error::Other("not yours".into()));
+        super::tell_removal(&client, &tx, "mine".into(), refused).await;
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Action::RemovalRefused { uuid, why }) if uuid == "mine" && why == "not yours"
+        ));
+        let expired = Err(crate::catalogue::Error::Unauthorized);
+        super::tell_removal(&client, &tx, "mine".into(), expired).await;
+        assert!(matches!(rx.try_recv(), Ok(Action::SessionExpired)));
     }
 
     #[tokio::test]

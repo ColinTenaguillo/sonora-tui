@@ -1364,12 +1364,7 @@ fn with_mine_holding(titles: &[&str]) -> App {
 /// The service has answered an edit to "mine", `count_delta` tracks
 /// longer, and the playlist is read again as `titles`.
 fn read_again(app: &mut App, count_delta: i32, titles: &[&str]) {
-    app.update(Action::PlaylistEdited {
-        message: "done".into(),
-        uuid: "mine".into(),
-        deleted: false,
-        count_delta,
-    });
+    app.update(edited(count_delta));
     app.update(Action::CollectionLoaded {
         request: open_request(app),
         tracks: titled(titles),
@@ -1455,6 +1450,156 @@ fn a_playlist_read_again_stays_on_the_copy_highlighted_and_in_sight() {
     // Then back short, changed elsewhere: the highlighted row is drawn.
     take_out(&mut app, &songs[..2]);
     assert_eq!(highlighted(&mut app), "2 Song 2");
+}
+
+/// The service has taken a track out of "mine", or put one in.
+fn edited(count_delta: i32) -> Action {
+    Action::PlaylistEdited {
+        message: "done".into(),
+        uuid: "mine".into(),
+        deleted: false,
+        count_delta,
+    }
+}
+
+/// Back to "mine" after going to another section: it is asked for again,
+/// and read as `titles`.
+fn come_back_to_mine(app: &mut App, left: RequestId, titles: &[&str]) {
+    press(app, KeyCode::Esc);
+    let asked = open_request(app);
+    assert_ne!(asked, left, "the playlist is asked for again");
+    app.update(Action::CollectionLoaded {
+        request: asked,
+        tracks: titled(titles),
+    });
+}
+
+#[test]
+fn a_playlist_changed_while_it_was_left_is_read_again_on_coming_back() {
+    // Renamed, and left before it was read again.
+    let mut app = with_mine_holding(&["One", "Two", "Three", "Four"]);
+    app.update(edited(0));
+    let left = open_request(&app);
+    press(&mut app, KeyCode::Char('J'));
+    come_back_to_mine(&mut app, left, &["One", "Two", "Three", "Four"]);
+
+    // Read again on screen, and nothing changed since: not asked for again.
+    read_again(&mut app, 0, &["One", "Two", "Three", "Four"]);
+    let read = open_request(&app);
+    press(&mut app, KeyCode::Char('J'));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(open_request(&app), read);
+
+    // Left once the service had taken the track out, before the playlist
+    // was read again: that reply lands on another section and is dropped.
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('x'));
+    app.update(edited(-1));
+    let left = open_request(&app);
+    press(&mut app, KeyCode::Char('J'));
+    app.update(Action::CollectionLoaded {
+        request: left,
+        tracks: titled(&["One", "Three", "Four"]),
+    });
+    come_back_to_mine(&mut app, left, &["One", "Three", "Four"]);
+    assert_eq!(highlighted(&mut app), "2 Three");
+
+    // Left before the service answered.
+    press(&mut app, KeyCode::Char('x'));
+    let left = open_request(&app);
+    press(&mut app, KeyCode::Char('J'));
+    app.update(edited(-1));
+    come_back_to_mine(&mut app, left, &["One", "Four"]);
+    assert_eq!(highlighted(&mut app), "2 Four");
+
+    // A track put in from another view while it was left.
+    let left = open_request(&app);
+    press(&mut app, KeyCode::Char('J'));
+    app.update(edited(1));
+    come_back_to_mine(&mut app, left, &["One", "Four", "Five"]);
+    assert_eq!(highlighted(&mut app), "2 Four");
+    assert!(drawn(&mut app).contains("Five"));
+}
+
+#[test]
+fn x_takes_out_one_track_at_a_time() {
+    let mut app = with_mine_holding(&["One", "Two", "Three"]);
+    press(&mut app, KeyCode::Char('x'));
+    for (code, why) in [
+        ('x', "the first is on its way"),
+        ('>', "a move of a list about to change"),
+    ] {
+        assert!(key(&mut app, KeyCode::Char(code)).is_none(), "{why}");
+        assert_eq!(
+            app.status.as_deref(),
+            Some("still taking the last track out…")
+        );
+    }
+
+    // Neither a rename answered meanwhile, with the read that shows it and
+    // still holds the track, nor another error ends it.
+    app.update(edited(0));
+    app.update(Action::CollectionLoaded {
+        request: open_request(&app),
+        tracks: titled(&["One", "Two", "Three"]),
+    });
+    app.update(Action::Error("the radio could not be found".into()));
+    assert!(key(&mut app, KeyCode::Char('x')).is_none());
+    app.update(edited(-1));
+    assert!(
+        key(&mut app, KeyCode::Char('x')).is_none(),
+        "the track drawn under the cursor is the one just taken out"
+    );
+    app.update(Action::CollectionLoaded {
+        request: open_request(&app),
+        tracks: titled(&["Two", "Three"]),
+    });
+    assert!(matches!(
+        key(&mut app, KeyCode::Char('x')),
+        Some(Action::RemoveFromPlaylist { track, .. }) if track.0 == "Two"
+    ));
+
+    // Refused: the track is still there, and x can try again.
+    press(&mut app, KeyCode::Char('x'));
+    app.update(Action::RemovalRefused {
+        uuid: "mine".into(),
+        why: "not yours".into(),
+    });
+    assert_eq!(
+        app.status.as_deref(),
+        Some("the track was not taken out: not yours")
+    );
+    assert!(key(&mut app, KeyCode::Char('x')).is_some());
+
+    // Taken out, and the read after it failed: x does not wait on a read
+    // that will not come.
+    press(&mut app, KeyCode::Char('x'));
+    app.update(edited(-1));
+    app.update(Action::Error("timed out".into()));
+    assert!(key(&mut app, KeyCode::Char('x')).is_some());
+}
+
+#[test]
+fn x_waits_on_nothing_the_loop_never_sent() {
+    // Without a session the loop sends no removal, so none is waited on.
+    let mut app = with_mine_holding(&["One", "Two"]);
+    let session = app.session.take();
+    app.update(Action::RemoveFromPlaylist {
+        uuid: "mine".into(),
+        track: crate::domain::TrackId("One".into()),
+    });
+    app.session = session;
+    assert!(key(&mut app, KeyCode::Char('x')).is_some());
+
+    // Nor one sent on a session that has since ended, once signed in again.
+    press(&mut app, KeyCode::Char('x'));
+    app.update(Action::SessionExpired);
+    app.session = Some(sample_session());
+    app.update(Action::CollectionLoaded {
+        request: open_request(&app),
+        tracks: titled(&["One", "Two"]),
+    });
+    assert!(key(&mut app, KeyCode::Char('x')).is_some());
 }
 
 #[test]
