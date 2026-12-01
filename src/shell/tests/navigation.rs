@@ -706,6 +706,200 @@ fn see_all_on_a_home_row_opens_what_is_already_held() {
     );
 }
 
+/// A page of rows headed `headings`, an album card in each.
+fn rows_of(headings: &[&str]) -> Box<crate::browse::Home> {
+    let row = |heading: &&str| {
+        let mut card = carousel::Card::new(format!("{heading} album"), "Someone");
+        card.target = Some(carousel::Target::Album((*heading).into()));
+        crate::browse::HomeRow {
+            heading: (*heading).into(),
+            kind: crate::browse::RowKind::Carousel,
+            cards: vec![card],
+            more: None,
+        }
+    };
+    Box::new(crate::browse::Home {
+        rows: headings.iter().map(row).collect(),
+    })
+}
+
+#[test]
+fn u_reads_the_home_page_or_explore_again_and_keeps_the_selection_on_it() {
+    let mut app = signed_in(sidebar::Section::Music);
+    app.update(Action::HomeLoaded(rows_of(&[
+        "Quick picks",
+        "Mixes",
+        "New",
+    ])));
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('j'));
+    let asked = key(&mut app, KeyCode::Char('u'));
+    assert!(matches!(asked, Some(Action::LoadHome)), "{asked:?}");
+    assert_eq!(app.status.as_deref(), Some("refreshing the home page…"));
+
+    // Fewer rows this time: the selection comes up to the last, which
+    // enter opens.
+    app.update(Action::HomeLoaded(rows_of(&["Fresh picks"])));
+    let text = drawn(&mut app);
+    assert!(text.contains("Fresh picks"), "{text}");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        app.open.as_ref().map(|o| o.title.as_str()),
+        Some("Fresh picks album")
+    );
+
+    // A home the service leaves empty is drawn from the collection, so
+    // that is what is read again.
+    let mut app = signed_in(sidebar::Section::Music);
+    app.update(Action::HomeLoaded(rows_of(&[])));
+    assert!(matches!(
+        key(&mut app, KeyCode::Char('u')),
+        Some(Action::LoadFavourites)
+    ));
+
+    // Explore the same way.
+    let mut app = signed_in(sidebar::Section::Explore);
+    app.update(Action::ExploreLoaded(rows_of(&["Genres", "Moods"])));
+    press(&mut app, KeyCode::Char('j'));
+    assert!(matches!(
+        key(&mut app, KeyCode::Char('u')),
+        Some(Action::LoadExplore)
+    ));
+    assert_eq!(app.status.as_deref(), Some("refreshing Explore…"));
+    app.update(Action::ExploreLoaded(rows_of(&["Decades"])));
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        app.open.as_ref().map(|o| o.title.as_str()),
+        Some("Decades album")
+    );
+
+    // Anywhere else it means nothing, nor signed out, where there is
+    // nothing to read it with.
+    let mut app = signed_in(sidebar::Section::Albums);
+    assert!(key(&mut app, KeyCode::Char('u')).is_none());
+    let mut app = signed_in(sidebar::Section::Music);
+    app.session = None;
+    assert!(key(&mut app, KeyCode::Char('u')).is_none());
+    assert_eq!(app.status, None);
+}
+
+/// A home page of one row, "Mixes", of `n` album cards.
+fn mixes(n: usize) -> Box<crate::browse::Home> {
+    let card = |i: usize| {
+        let mut card = carousel::Card::new(format!("Mix {i}"), "Someone");
+        card.target = Some(carousel::Target::Album(i.to_string()));
+        card
+    };
+    Box::new(crate::browse::Home {
+        rows: vec![crate::browse::HomeRow {
+            heading: "Mixes".into(),
+            kind: crate::browse::RowKind::Carousel,
+            cards: (0..n).map(card).collect(),
+            more: None,
+        }],
+    })
+}
+
+#[test]
+fn a_page_read_again_keeps_each_row_on_its_card_and_explore_comes_back_refreshed() {
+    let selected = |app: &App| app.selected_card().map(|c| c.title);
+
+    // A row keeps the card it had selected, or its last when it has fewer.
+    let mut app = signed_in(sidebar::Section::Music);
+    app.update(Action::HomeLoaded(mixes(4)));
+    drawn(&mut app);
+    press(&mut app, KeyCode::Char('l'));
+    press(&mut app, KeyCode::Char('l'));
+    app.update(Action::HomeLoaded(mixes(4)));
+    assert_eq!(selected(&app).as_deref(), Some("Mix 2"));
+    app.update(Action::HomeLoaded(mixes(2)));
+    assert_eq!(selected(&app).as_deref(), Some("Mix 1"));
+
+    // Scrolled along a long row that comes back short: drawn from its
+    // start again, its last card in sight.
+    app.update(Action::HomeLoaded(mixes(12)));
+    drawn(&mut app);
+    for _ in 0..10 {
+        press(&mut app, KeyCode::Char('l'));
+    }
+    assert!(!drawn(&mut app).contains("Mix 1 "), "scrolled past it");
+    app.update(Action::HomeLoaded(mixes(2)));
+    let text = drawn(&mut app);
+    assert!(text.contains("Mix 1"), "{text}");
+
+    // A home drawn from the collection: the service's empty page arriving
+    // again leaves the selection on its row, and a row gone brings it up
+    // to the last.
+    let mut app = signed_in(sidebar::Section::Music);
+    app.update(Action::HomeLoaded(rows_of(&[])));
+    app.update(Action::PlaylistsLoaded(vec![
+        crate::library::Playlist::sample("Mine", 3),
+    ]));
+    app.update(Action::AlbumsLoaded(vec![crate::library::Album {
+        id: "a1".into(),
+        title: "Blue".into(),
+        artist: "Miles".into(),
+        year: None,
+        cover: None,
+        track_count: 5,
+        duration: None,
+    }]));
+    app.update(Action::ArtistsLoaded(vec![crate::library::Artist {
+        id: "7".into(),
+        name: "Daft Punk".into(),
+        picture: None,
+    }]));
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('j'));
+    key(&mut app, KeyCode::Char('u'));
+    app.update(Action::HomeLoaded(rows_of(&[])));
+    assert_eq!(selected(&app).as_deref(), Some("Daft Punk"));
+    app.update(Action::ArtistsLoaded(Vec::new()));
+    assert_eq!(selected(&app).as_deref(), Some("Blue"));
+
+    // Explore's list, read again while an album opened from it is up: the
+    // album stays, and back finds the new list.
+    let mut app = signed_in(sidebar::Section::Explore);
+    app.update(Action::ExploreLoaded(rows_of(&["Genres", "Moods"])));
+    key(&mut app, KeyCode::Char('u'));
+    press(&mut app, KeyCode::Enter);
+    app.update(Action::ExploreLoaded(rows_of(&["Decades"])));
+    assert_eq!(
+        app.open.as_ref().map(|o| o.title.as_str()),
+        Some("Genres album")
+    );
+    app.update(Action::GoBack);
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("Decades") && !text.contains("Moods"),
+        "{text}"
+    );
+
+    // Genres in the pane and on a level, with Explore's list on none, as
+    // forward leaves it: the reply is put over neither.
+    let mut app = signed_in(sidebar::Section::Explore);
+    let genre = |app: &mut App, name: &str| {
+        app.explore.heading = Some(name.into());
+        app.explore.rows = crate::shell::home_rows(rows_of(&[&format!("{name} playlists")]).rows);
+    };
+    genre(&mut app, "Hip-Hop");
+    let level = app.take_level();
+    app.remember(level);
+    genre(&mut app, "Jazz");
+    app.update(Action::ExploreLoaded(rows_of(&["Decades"])));
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("Jazz playlists") && !text.contains("Decades"),
+        "{text}"
+    );
+    app.update(Action::GoBack);
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("Hip-Hop playlists") && !text.contains("Decades"),
+        "{text}"
+    );
+}
+
 #[test]
 fn an_empty_home_is_built_from_the_collection_as_it_loads() {
     // Deezer answers its home page with no rows at all, so the Music

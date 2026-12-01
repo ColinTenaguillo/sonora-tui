@@ -106,6 +106,10 @@ const BINDINGS: &[Binding] = &[
         what: "playlists and albums as covers or as a list",
     },
     Binding {
+        keys: "u",
+        what: "on the home page or Explore: read it again for what is new",
+    },
+    Binding {
         keys: "Q",
         what: "what is playing next",
     },

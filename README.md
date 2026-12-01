@@ -288,6 +288,7 @@ Press `?` in the app for the full list.
 | `R` | Radio from the selected track, or the one playing |
 | `t`, `Tab` | Next tab in search; on the sign-in screen, the next service |
 | `v` | Playlists and Albums as covers, or as rows like a track list's (year, or count, and length beside each); kept for next time |
+| `u` | On the home page or Explore, read it again for what the service recommends now |
 | `Space` | Pause / resume |
 | `A` | Favourite the track, or take it out again |
 | `F` | Favourite the artist, album, playlist or mix under the cursor, or the one whose view is open; again to take it out |
