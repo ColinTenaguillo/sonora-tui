@@ -1,5 +1,6 @@
 //! A service with nothing behind it, for tests and examples: it signs in
-//! to no account, every request fails, and nothing touches the network.
+//! to no account, every request fails, and nothing touches the network --
+//! but for the little a test puts on its [`Shelf`].
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -14,7 +15,22 @@ use music::{
     UserProfile,
 };
 
-pub(super) struct Sample;
+#[derive(Default)]
+pub(super) struct Sample {
+    shelf: Option<Arc<Shelf>>,
+}
+
+/// What a sample session holds once a test puts it there: tracks under an
+/// album's or a playlist's id, and every playlist edit it was asked for,
+/// in order, written down as "create {name}", "add {track} to {playlist}",
+/// "rename {playlist} to {name}", "delete {playlist}" or "{playlist}
+/// public: {bool}". The rest fails as it does without one.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct Shelf {
+    pub tracks: HashMap<String, Vec<Track>>,
+    pub edits: std::sync::Mutex<Vec<String>>,
+}
 
 /// What every request answers with.
 macro_rules! nothing {
@@ -25,10 +41,18 @@ macro_rules! nothing {
 
 impl Sample {
     pub(super) fn session() -> ProviderSession {
+        Self::on(None)
+    }
+
+    pub(super) fn shelved(shelf: Arc<Shelf>) -> ProviderSession {
+        Self::on(Some(shelf))
+    }
+
+    fn on(shelf: Option<Arc<Shelf>>) -> ProviderSession {
         ProviderSession {
             profile: UserProfile::default(),
-            api: Arc::new(Sample),
-            playback: Arc::new(Sample),
+            api: Arc::new(Sample { shelf }),
+            playback: Arc::new(Sample::default()),
             shape: Shape::Saved,
             authenticated: true,
             // Everything offered, nothing done; the order of a playlist
@@ -38,6 +62,23 @@ impl Sample {
                 ..Capabilities::ALL
             },
         }
+    }
+}
+
+impl Sample {
+    fn tracks_under(&self, id: &str) -> Result<Vec<Track>> {
+        match self.shelf.as_ref().and_then(|shelf| shelf.tracks.get(id)) {
+            Some(tracks) => Ok(tracks.clone()),
+            None => nothing!(),
+        }
+    }
+
+    fn note(&self, edit: String) -> Result<()> {
+        let Some(shelf) = &self.shelf else { nothing!() };
+        if let Ok(mut edits) = shelf.edits.lock() {
+            edits.push(edit);
+        }
+        Ok(())
     }
 }
 
@@ -95,14 +136,15 @@ impl MusicApi for Sample {
     async fn playlists(&self) -> Result<Vec<Playlist>> {
         nothing!()
     }
-    async fn create_playlist(&self, _: &str) -> Result<String> {
-        nothing!()
+    async fn create_playlist(&self, name: &str) -> Result<String> {
+        self.note(format!("create {name}"))
+            .map(|()| name.to_owned())
     }
-    async fn rename_playlist(&self, _: &str, _: &str) -> Result<()> {
-        nothing!()
+    async fn rename_playlist(&self, id: &str, name: &str) -> Result<()> {
+        self.note(format!("rename {id} to {name}"))
     }
-    async fn delete_playlist(&self, _: &str) -> Result<()> {
-        nothing!()
+    async fn delete_playlist(&self, id: &str) -> Result<()> {
+        self.note(format!("delete {id}"))
     }
     async fn remove_playlist_from_library(&self, _: &str) -> Result<()> {
         nothing!()
@@ -110,11 +152,11 @@ impl MusicApi for Sample {
     async fn add_playlist_to_library(&self, _: &str) -> Result<()> {
         nothing!()
     }
-    async fn set_playlist_public(&self, _: &str, _: bool) -> Result<()> {
-        nothing!()
+    async fn set_playlist_public(&self, id: &str, public: bool) -> Result<()> {
+        self.note(format!("{id} public: {public}"))
     }
-    async fn add_track_to_playlist(&self, _: &str, _: &str) -> Result<()> {
-        nothing!()
+    async fn add_track_to_playlist(&self, playlist: &str, track: &str) -> Result<()> {
+        self.note(format!("add {track} to {playlist}"))
     }
     async fn remove_track_from_playlist(&self, _: &str, _: &str) -> Result<()> {
         nothing!()
@@ -134,14 +176,14 @@ impl MusicApi for Sample {
     async fn album(&self, _: &str) -> Result<AlbumDetail> {
         nothing!()
     }
-    async fn album_tracks(&self, _: &str) -> Result<Vec<Track>> {
-        nothing!()
+    async fn album_tracks(&self, id: &str) -> Result<Vec<Track>> {
+        self.tracks_under(id)
     }
     async fn playlist(&self, _: &str) -> Result<PlaylistDetail> {
         nothing!()
     }
-    async fn playlist_tracks(&self, _: &str) -> Result<Vec<Track>> {
-        nothing!()
+    async fn playlist_tracks(&self, id: &str) -> Result<Vec<Track>> {
+        self.tracks_under(id)
     }
     async fn playlist_covers(&self, _: &str, _: usize) -> Result<Vec<String>> {
         nothing!()
@@ -157,7 +199,7 @@ impl MusicApi for Sample {
 /// An engine that plays nothing and says nothing.
 impl PlaybackFactory for Sample {
     fn start(&self, _: PlaybackConfig) -> (Box<dyn Player>, Box<dyn PlaybackEvents>) {
-        (Box::new(Sample), Box::new(Sample))
+        (Box::new(Sample::default()), Box::new(Sample::default()))
     }
 }
 

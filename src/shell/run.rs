@@ -1695,6 +1695,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_other_playlist_edits_reach_the_service_and_say_what_they_did() {
+        use crate::shell::playlistedit::Edit;
+        let shelf = std::sync::Arc::new(crate::catalogue::Shelf::default());
+        let client = crate::catalogue::Session::sample_with(std::sync::Arc::clone(&shelf));
+        let p = || "p".to_string();
+        for (edit, said, deleted) in [
+            (
+                Edit::Rename {
+                    uuid: p(),
+                    name: "Road".into(),
+                },
+                "renamed to Road",
+                false,
+            ),
+            (Edit::Delete { uuid: p() }, "playlist deleted", true),
+            (
+                Edit::Visibility {
+                    uuid: p(),
+                    public: true,
+                },
+                "the playlist is public now",
+                false,
+            ),
+            (
+                Edit::Create {
+                    name: "p".into(),
+                    then_add: None,
+                },
+                "created p",
+                false,
+            ),
+        ] {
+            let done = super::apply_edit(&client, edit).await;
+            assert_eq!(done.ok(), Some((said.to_string(), p(), deleted, 0)));
+        }
+        let edits = shelf.edits.lock().expect("edits").clone();
+        assert_eq!(
+            edits,
+            ["rename p to Road", "delete p", "p public: true", "create p"]
+        );
+    }
+
+    #[tokio::test]
     async fn a_removal_answers_with_the_edit_or_with_the_playlist_that_kept_its_track() {
         let client = crate::catalogue::Session::sample();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
