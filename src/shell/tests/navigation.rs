@@ -227,6 +227,44 @@ fn back_after_forward_to_a_genre_finds_explore_s_list_as_it_was() {
 }
 
 #[test]
+fn a_genre_on_the_home_page_opens_there_and_its_number_comes_back_to_the_list() {
+    // A service's home page can hold genres as Explore does: the page
+    // loaded and was never drawn, as only Explore showed one.
+    let mut app = signed_in(sidebar::Section::Music);
+    let mut card = carousel::Card::new("Chill", "");
+    card.target = Some(carousel::Target::Page("pages/chill".into()));
+    app.home.rows.push(home::Row {
+        heading: "Moods".into(),
+        kind: crate::browse::RowKind::Carousel,
+        cards: vec![card],
+        state: carousel::CarouselState::default(),
+    });
+    app.update(Action::ActivateSelection);
+    app.update(Action::PageLoaded {
+        request: open_request(&app),
+        title: "Chill".into(),
+        home: rows_of(&["Chill playlists"]),
+    });
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("Chill playlists") && !text.contains("Moods"),
+        "{text}"
+    );
+    // A page of rows, as a genre on Explore is: `u` reloads no section
+    // under it, which would not be what is on screen.
+    assert!(key(&mut app, KeyCode::Char('u')).is_none());
+
+    // The section's own number, pressed on a page opened from it, comes
+    // back to its rows.
+    press(&mut app, KeyCode::Char('1'));
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("Moods") && !text.contains("Chill playlists"),
+        "{text}"
+    );
+}
+
+#[test]
 fn the_numbers_reach_every_nav_entry() {
     // Nine entries and nine keys: 1 is Music and 9 is Settings, so the
     // far end is one press rather than eight of J.

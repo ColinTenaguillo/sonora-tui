@@ -275,8 +275,8 @@ fn draw_rows(
         true => (&app.explore, app.explore_loaded),
         false => (&app.home, app.home_loaded),
     };
-    // A genre opened from Explore is drawn in its place.
-    let page = app.opened_page.as_ref().filter(|_| explore);
+    // A page opened from one of the section's cards is drawn in its place.
+    let page = app.opened_page.as_ref();
     let state = page.unwrap_or(state);
     // An empty page says why rather than staying blank: no such
     // page on this service, the reply still on its way, or
