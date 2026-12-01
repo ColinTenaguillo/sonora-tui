@@ -836,10 +836,11 @@ fn value_of(
         Setting::Notifications => on_off(config.ui.notifications),
         // Drawn with the icons themselves: a terminal cannot be asked what
         // font it has, so the row shows the glyphs and lets the user see.
+        // The trailing space lets kitty draw the last one full size.
         Setting::NerdFont => {
             if config.ui.nerd_font {
                 format!(
-                    "On   {} {} {}",
+                    "On   {} {} {} ",
                     super::icons::music(),
                     super::icons::albums(),
                     super::icons::favourite()
@@ -1615,5 +1616,8 @@ mod tests {
             on.chars().any(|c| (0xE000..=0xF8FF).contains(&(c as u32))),
             "and shows the glyphs themselves: {on:?}"
         );
+        // kitty shrinks a nerd-font glyph wider than its cell unless a
+        // space follows it, and the heart ends the row.
+        assert!(on.ends_with(' '), "the last glyph has its space: {on:?}");
     }
 }

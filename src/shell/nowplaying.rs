@@ -507,6 +507,8 @@ fn render_transport(
     use crate::playback::Repeat;
     use ratatui::text::Span;
     let transport = ratatui::text::Line::from(vec![
+        // Balances the space after repeat, so the play button stays centred.
+        Span::raw(" "),
         Span::styled(
             super::icons::shuffle(),
             if modes.shuffled { on } else { off },
@@ -519,19 +521,26 @@ fn render_transport(
         // is a second cell, so the other modes are padded to match — left
         // to differ, turning repeat on widened the row and pushed the
         // controls out of the pane.
+        //
+        // The space after it is part of the control: kitty draws a
+        // nerd-font glyph over two cells only when a space follows it, and
+        // shrinks it into one at the end of a line.
         Span::styled(
-            match modes.repeat {
-                Repeat::One => super::icons::repeat_one(),
-                _ => super::icons::repeat(),
-            },
+            format!(
+                "{} ",
+                match modes.repeat {
+                    Repeat::One => super::icons::repeat_one(),
+                    _ => super::icons::repeat(),
+                }
+            ),
             if modes.repeat == Repeat::Off { off } else { on },
         ),
         // The sleep timer, only while one is set: it is a thing the user
         // did and will want to see is still on.
         Span::styled(
             match modes.sleep {
-                Some(SleepMark::Minutes(m)) => format!("   zz {m}m"),
-                Some(SleepMark::EndOfTrack) => "   zz end".to_string(),
+                Some(SleepMark::Minutes(m)) => format!("  zz {m}m"),
+                Some(SleepMark::EndOfTrack) => "  zz end".to_string(),
                 None => String::new(),
             },
             on,
@@ -1649,6 +1658,56 @@ mod tests {
                 crate::shell::icons::repeat_one(),
                 "nerd={nerd}: the two repeat modes draw the same"
             );
+        }
+    }
+
+    #[test]
+    fn a_written_space_follows_every_transport_control() {
+        // kitty draws a nerd-font glyph over two cells only when a space
+        // follows it, and shrinks it into one otherwise: repeat, last on the
+        // row, came out a size apart from the others. The space must differ
+        // from a blank cell, or ratatui never sends it and the terminal
+        // keeps the empty cell its clear left.
+        use crate::playback::Repeat;
+        let fixed = crate::shell::icons::Fixed::at(true);
+
+        for nerd in [false, true] {
+            fixed.set(nerd);
+            for repeat in [Repeat::Off, Repeat::All, Repeat::One] {
+                let state = NowPlaying {
+                    track: Some(track()),
+                    playing: true,
+                    ..Default::default()
+                };
+                let modes = Modes {
+                    repeat,
+                    ..Modes::default()
+                };
+                let buf = crate::shell::geometry::draw(
+                    80,
+                    crate::shell::layout::NOW_PLAYING_HEIGHT,
+                    move |f, a, p| render(f, a, p, &state, modes),
+                );
+                let repeat_mark = if repeat == Repeat::One {
+                    crate::shell::icons::repeat_one()
+                } else {
+                    crate::shell::icons::repeat()
+                };
+                for control in [
+                    crate::shell::icons::shuffle(),
+                    crate::shell::icons::play(),
+                    repeat_mark,
+                ] {
+                    let at =
+                        crate::shell::geometry::find(&buf, control).expect("a transport control");
+                    let next = &buf[(at.end, at.row)];
+                    assert!(
+                        next.symbol() == " " && *next != ratatui::buffer::Cell::default(),
+                        "nerd={nerd} {repeat:?}: {control:?} is followed by {next:?}\n{}",
+                        crate::shell::geometry::text(&buf)
+                    );
+                }
+            }
         }
     }
 

@@ -365,6 +365,14 @@ pub fn marked_title<'a>(
     style: Style,
     palette: &Palette,
 ) -> Line<'a> {
+    // A space in the mark's own style ends it: kitty draws a nerd-font glyph
+    // wider than its cell over the next one only when that holds a space,
+    // shrinking it otherwise, and the part over that cell takes its
+    // attributes -- without the mark's DIM it drew a bright edge.
+    let mark = match mark {
+        "" => String::new(),
+        _ => format!("{mark} "),
+    };
     let room = width.saturating_sub(mark.chars().count() as u16);
     Line::from(vec![
         Span::styled(truncate(title, room), style),

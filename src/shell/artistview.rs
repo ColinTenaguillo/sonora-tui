@@ -160,9 +160,9 @@ fn heading_line<'a>(page: &'a ArtistPage, palette: &Palette) -> Line<'a> {
             palette.subtitle(),
         )),
         // An album in the favourites carries the heart every other
-        // favourite does.
+        // favourite does, with the space kitty needs to draw it full size.
         (PageKind::Album, true) => spans.push(ratatui::text::Span::styled(
-            format!(" {}", super::icons::favourite()),
+            format!(" {} ", super::icons::favourite()),
             palette.mark(),
         )),
         (_, false) => {}
@@ -673,6 +673,30 @@ mod tests {
         let line = heading_line(&page, &Palette::detect());
         let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
         assert_eq!(text, "Kind of Blue   1959");
+    }
+
+    #[test]
+    fn a_favourite_albums_heart_is_followed_by_a_space_in_its_style() {
+        // kitty shrinks a nerd-font glyph wider than its cell unless a
+        // space follows it, and the space has to carry the heart's DIM.
+        let fixed = crate::shell::icons::Fixed::at(true);
+        let page = ArtistPage {
+            kind: PageKind::Album,
+            name: "Kind of Blue".into(),
+            following: true,
+            ..ArtistPage::default()
+        };
+        let buf = geometry::draw(40, 1, |f, area, palette| {
+            f.render_widget(Paragraph::new(heading_line(&page, palette)), area)
+        });
+        let heart = geometry::find(&buf, crate::shell::icons::favourite()).expect("the heart");
+        let next = &buf[(heart.end, 0)];
+        assert!(
+            next.symbol() == " " && next.style() == buf[(heart.start, 0)].style(),
+            "the heart is followed by {next:?}\n{}",
+            geometry::text(&buf)
+        );
+        drop(fixed);
     }
 
     /// A page with something in every section, as a real one has.

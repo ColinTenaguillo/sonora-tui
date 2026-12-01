@@ -1552,6 +1552,70 @@ mod tests {
     }
 
     #[test]
+    fn every_mark_is_followed_by_a_space_in_its_own_style() {
+        // kitty draws a nerd-font glyph wider than its cell over the next
+        // one only when that holds a space, and shrinks it into one cell
+        // otherwise -- the heart came out a size apart. The part over the
+        // second cell takes that cell's attributes: a space without the
+        // mark's DIM drew the explicit box with a bright edge.
+        let fixed = crate::shell::icons::Fixed::at(true);
+        let mut all = tracks(3);
+        for (i, t) in all.iter_mut().enumerate() {
+            t.id = crate::domain::TrackId::from(i as u64);
+        }
+        // The first row is the selected one, explicit alone; the second
+        // carries both marks, the third the heart alone.
+        all[0].explicit = true;
+        all[1].explicit = true;
+        let favourites: std::collections::HashSet<_> =
+            [all[1].id.clone(), all[2].id.clone()].into_iter().collect();
+        let state = TrackListState::default();
+        let buf = crate::shell::geometry::draw(100, 16, |f, area, palette| {
+            let refs: Vec<&Track> = all.iter().collect();
+            render(
+                f,
+                area,
+                palette,
+                TrackList {
+                    labels: Labels::TRACKS,
+                    filtering: false,
+                    favourites: &favourites,
+                    tracks: &refs,
+                    state: &state,
+                    focused: true,
+                    playing: None,
+                    tier: super::super::nowplaying::Tier::Low,
+                    banner: None,
+                    chrome: Chrome::Bare,
+                },
+                |_, _, _, _| false,
+            )
+        });
+
+        let mut seen = 0;
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width - 1 {
+                let cell = &buf[(x, y)];
+                if cell.symbol() != super::super::icons::explicit()
+                    && cell.symbol() != super::super::icons::favourite()
+                {
+                    continue;
+                }
+                seen += 1;
+                let next = &buf[(x + 1, y)];
+                assert!(
+                    next.symbol() == " " && next.style() == cell.style(),
+                    "{:?} at ({x}, {y}) is followed by {next:?}, not a space like {cell:?}\n{}",
+                    cell.symbol(),
+                    crate::shell::geometry::text(&buf)
+                );
+            }
+        }
+        assert_eq!(seen, 4, "two explicit marks and two hearts are drawn");
+        drop(fixed);
+    }
+
+    #[test]
     fn a_favourite_is_marked_beside_its_title() {
         // Beside the title rather than in a column of its own: a column
         // reserves two cells on every row to say "not a favourite", which is
