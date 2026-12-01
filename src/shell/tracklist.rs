@@ -1620,6 +1620,7 @@ mod tests {
         // Beside the title rather than in a column of its own: a column
         // reserves two cells on every row to say "not a favourite", which is
         // most of them.
+        let _plain = crate::shell::icons::Fixed::at(false);
         let mut all = tracks(3);
         for (i, t) in all.iter_mut().enumerate() {
             t.id = crate::domain::TrackId::from(i as u64);
@@ -1672,6 +1673,7 @@ mod tests {
     fn the_marks_follow_a_title_in_a_fixed_order() {
         // Explicit then favourite, so a track carrying both does not shuffle
         // its marks between rows.
+        let _plain = crate::shell::icons::Fixed::at(false);
         let mut t = Track::sample("A Title", "An Artist", Duration::from_secs(200));
         assert_eq!(marks(&t, false), "", "an ordinary track carries none");
         assert_eq!(marks(&t, true), " \u{2665}");
