@@ -159,7 +159,8 @@ fn failed(error: crate::catalogue::Error) -> Action {
 }
 
 /// The album or the artist `track` names, as the view waiting on `request`
-/// is to take it; nothing when the track names none.
+/// is to take it; said when the track names none, which also ends the
+/// view's wait.
 fn named_by(track: &crate::domain::Track, album: bool, request: RequestId) -> Vec<Action> {
     let found = if album {
         album_of(track)
@@ -168,8 +169,7 @@ fn named_by(track: &crate::domain::Track, album: bool, request: RequestId) -> Ve
     };
     let Some((target, title)) = found else {
         let wanted = if album { "album" } else { "artist" };
-        tracing::info!("{:?} names no {wanted}", track.title);
-        return Vec::new();
+        return vec![Action::Error(format!("{} names no {wanted}", track.title))];
     };
     // The track's own artist and sleeve head an album; an artist's page
     // brings its own picture.
@@ -1997,7 +1997,7 @@ mod tests {
     }
 
     #[test]
-    fn a_track_opens_the_album_or_the_artist_it_names_and_nothing_when_it_names_none() {
+    fn a_track_opens_the_album_or_the_artist_it_names_and_says_so_when_it_names_none() {
         use crate::shell::{Collection, RequestId};
         let asked = RequestId(7);
         let mut track = crate::domain::Track::sample(
@@ -2007,8 +2007,16 @@ mod tests {
         );
         track.album = "Discovery".into();
         track.cover = Some("http://cover".into());
-        assert!(super::named_by(&track, true, asked).is_empty());
-        assert!(super::named_by(&track, false, asked).is_empty());
+        // Said, which also ends the wait of the view opened for it: with
+        // no answer at all it said "Loading" until it was left.
+        assert!(matches!(
+            super::named_by(&track, true, asked).as_slice(),
+            [Action::Error(said)] if said == "One More Time names no album"
+        ));
+        assert!(matches!(
+            super::named_by(&track, false, asked).as_slice(),
+            [Action::Error(said)] if said == "One More Time names no artist"
+        ));
 
         track.album_id = Some("9".into());
         track.artist_id = Some("8847".into());
