@@ -1964,6 +1964,9 @@ impl App {
         if let Some(task) = self.login_task.take() {
             task.abort();
         }
+        // The music stops here: a listen it earned is filed, and the outbox
+        // is carried over for the loop to send on, as it would have.
+        self.settle_listen(self.now_playing.position);
         let kept = std::mem::take(self);
         let history: Vec<crate::domain::Track> = kept.queue.history().cloned().collect();
         *self = App {
@@ -1978,6 +1981,7 @@ impl App {
             equalizer: kept.equalizer,
             presence: kept.presence,
             scrobblers: kept.scrobblers,
+            scrobble_outbox: kept.scrobble_outbox,
             link_task: kept.link_task,
             held: kept.held,
             settings: kept.settings,
@@ -4723,14 +4727,18 @@ impl App {
         match event {
             PlaybackEvent::Error(e) => {
                 self.say(e);
+                // A refusal the engine stops on: what played before it is
+                // over, however far it got.
+                self.settle_listen(self.now_playing.position);
                 self.now_playing.playing = false;
                 None
             }
             // The engine's verdicts on a track it could not play,
             // handled where the shell already handles them.
             PlaybackEvent::Failed { id, message } => {
-                // Never played, so never a listen.
-                self.listen = None;
+                // The track that failed never started, so it is no listen;
+                // the one heard before it is over, however far it got.
+                self.settle_listen(self.now_playing.position);
                 Some(Action::PlaybackFailed { id, message })
             }
             PlaybackEvent::SessionExpired => Some(Action::SessionExpired),

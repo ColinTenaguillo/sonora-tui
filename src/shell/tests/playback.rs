@@ -2051,6 +2051,71 @@ fn a_track_that_played_long_enough_becomes_a_listen_in_the_outbox() {
 }
 
 #[test]
+fn a_listen_earned_before_the_engine_refuses_the_next_track_is_still_filed() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.now_playing.track = Some(crate::domain::Track::sample(
+        "Heard",
+        "Someone",
+        std::time::Duration::from_secs(200),
+    ));
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+        bit_depth: None,
+        sample_rate: 44_100,
+        delivered: crate::domain::Quality::Lossless,
+    }));
+    app.now_playing.position = std::time::Duration::from_secs(180);
+    // Spotify's keys refused, a network YouTube Music turns away: the load
+    // stopped what played before it, and nothing plays after.
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Error(
+        "refused".into(),
+    )));
+    let filed: Vec<&str> = app
+        .scrobble_outbox
+        .finished
+        .iter()
+        .map(|l| l.play.title.as_str())
+        .collect();
+    assert_eq!(filed, ["Heard"]);
+    assert!(app.listen.is_none());
+}
+
+#[test]
+fn a_listen_earned_before_the_next_track_fails_or_the_service_is_left_is_still_filed() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    let three_minutes_of = |app: &mut App, title: &str| {
+        app.now_playing.track = Some(crate::domain::Track::sample(
+            title,
+            "Someone",
+            std::time::Duration::from_secs(200),
+        ));
+        app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+            bit_depth: None,
+            sample_rate: 44_100,
+            delivered: crate::domain::Quality::Lossless,
+        }));
+        app.now_playing.position = std::time::Duration::from_secs(180);
+    };
+    let filed = |app: &App| -> Vec<String> {
+        let finished = &app.scrobble_outbox.finished;
+        finished.iter().map(|l| l.play.title.clone()).collect()
+    };
+
+    // The next one chosen would not load: the one heard is over all the same.
+    three_minutes_of(&mut app, "First");
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Failed {
+        id: crate::domain::TrackId::from(1),
+        message: "no".into(),
+    }));
+    assert_eq!(filed(&app), ["First"]);
+
+    // Kept over the switch, to go out with the next send.
+    three_minutes_of(&mut app, "Second");
+    app.update(Action::SwitchProvider);
+    assert_eq!(filed(&app), ["First", "Second"]);
+    assert!(app.listen.is_none());
+}
+
+#[test]
 fn s_steps_the_sleep_timer_through_its_stops_and_round_to_off() {
     let mut app = signed_in(sidebar::Section::Tracks);
     assert!(matches!(
