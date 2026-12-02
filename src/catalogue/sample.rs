@@ -58,10 +58,13 @@ pub struct Shelf {
     /// Every artist the service holds, read where its library is all of
     /// it.
     pub all_artists: Vec<SavedArtist>,
+    /// The tracks under an album, a playlist or an artist, by its id; a
+    /// track among them is also what asking for it by its own id answers.
     pub tracks: HashMap<String, Vec<Track>>,
     pub edits: Mutex<Vec<String>>,
     /// "every track" as that listing answers, "the stars" as that one is
     /// asked for: in that order unless the two are asked for at once.
+    /// "the artist's tracks" each time those are asked for.
     pub listed: Mutex<Vec<String>>,
     pub heard: Mutex<Vec<String>>,
 }
@@ -176,6 +179,7 @@ impl MusicApi for Sample {
         nothing!()
     }
     async fn artist_tracks(&self, id: &str) -> Result<Vec<Track>> {
+        self.listed("the artist's tracks");
         self.tracks_under(id)
     }
     async fn artist_profile(&self, _: &str) -> Result<ArtistProfile> {
@@ -207,8 +211,19 @@ impl MusicApi for Sample {
     async fn set_track_saved(&self, id: &str, saved: bool) -> Result<()> {
         self.note(format!("{id} saved: {saved}"))
     }
-    async fn track(&self, _: &str) -> Result<Track> {
-        nothing!()
+    async fn track(&self, id: &str) -> Result<Track> {
+        // Read in the order of the ids they are held under, so a track
+        // held twice answers the same way on every run.
+        let held = self.shelf.as_ref().and_then(|shelf| {
+            let mut lists: Vec<_> = shelf.tracks.iter().collect();
+            lists.sort_by_key(|(under, _)| *under);
+            let mut every = lists.into_iter().flat_map(|(_, tracks)| tracks);
+            every.find(|track| track.id.as_deref() == Some(id)).cloned()
+        });
+        match held {
+            Some(track) => Ok(track),
+            None => nothing!(),
+        }
     }
     async fn report(&self, id: &str, report: Report, at: Duration) -> Result<()> {
         self.hear(format!("{id} {report:?} at {}s", at.as_secs()))
@@ -306,8 +321,12 @@ impl MusicApi for Sample {
         }
         self.note(format!("{id} followed: {saved}"))
     }
-    async fn album(&self, _: &str) -> Result<AlbumDetail> {
-        nothing!()
+    async fn album(&self, id: &str) -> Result<AlbumDetail> {
+        let tracks = self.tracks_under(id)?;
+        Ok(AlbumDetail {
+            tracks,
+            ..Default::default()
+        })
     }
     async fn album_tracks(&self, id: &str) -> Result<Vec<Track>> {
         self.tracks_under(id)

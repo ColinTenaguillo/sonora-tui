@@ -74,108 +74,117 @@ fn open_collection(
     };
     let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
     tokio::spawn(async move {
-        let loaded = match &target {
-            Collection::Playlist(uuid) => client.playlist_tracks(uuid).await,
-            Collection::ArtistTracks(id) => client.artist_tracks(id).await,
-            Collection::CollectionRadio { seed, id } => client.collection_radio(*seed, id).await,
-            // An album is a page of its own, the artist's shape: its tracks
-            // and, under them, the rows the web draws -- more by the
-            // artist, other versions, related records.
-            Collection::Album(id) => match client.album_page(id, &title).await {
-                Ok(page) => {
-                    let page = Box::new(page);
-                    let _ = tx.send(Action::ArtistLoaded { request, page });
-                    return;
-                }
-                Err(e) => Err(e),
-            },
-            // Named where the service keeps it as a playlist, which is
-            // what `F` then saves; a radio with no name still plays.
-            Collection::Radio(seed) => client.radio(seed).await.map(|(tracks, playlist)| {
-                if let Some(playlist) = playlist {
-                    let seed = seed.clone();
-                    let _ = tx.send(Action::RadioNamed { seed, playlist });
-                }
-                tracks
-            }),
-            // A genre, a mood or a decade is a page of rows, not a list of
-            // tracks — the same shape Explore itself is, so it comes back
-            // as its own reply and takes the pane.
-            Collection::Page { title, path } => match client.page_of_rows(path).await {
-                Ok(home) => {
-                    let _ = tx.send(Action::PageLoaded {
-                        request,
-                        title: title.clone(),
-                        home: Box::new(home),
-                    });
-                    return;
-                }
-                Err(e) => Err(e),
-            },
-            // The row knew the track and not its album or artist: the track
-            // names them, and what it names takes the view as `OpenTarget`,
-            // which is fetched in its turn.
-            Collection::TrackAlbum(id) | Collection::TrackArtist(id) => {
-                let album = matches!(target, Collection::TrackAlbum(_));
-                match client.track(id).await {
-                    Ok(track) => {
-                        let found = if album {
-                            album_of(&track)
-                        } else {
-                            artist_of(&track)
-                        };
-                        match found {
-                            Some((target, title)) => {
-                                // The track's own artist and sleeve head an
-                                // album; an artist's page brings its own
-                                // picture.
-                                let (subtitle, cover) = if album {
-                                    (track.artist.clone(), track.cover.clone())
-                                } else {
-                                    (String::new(), None)
-                                };
-                                let _ = tx.send(Action::OpenTarget {
-                                    request,
-                                    target,
-                                    title,
-                                    subtitle,
-                                    cover,
-                                });
-                            }
-                            None => tracing::info!(
-                                "{:?} names no {}",
-                                track.title,
-                                if album { "album" } else { "artist" }
-                            ),
-                        }
-                        return;
-                    }
-                    Err(e) => Err(e),
-                }
-            }
-            // An artist is a page of its own — three sections rather than
-            // one list — so it comes back as its own reply.
-            Collection::Artist(id) => match client.artist_page(id).await {
-                Ok(page) => {
-                    let page = Box::new(page);
-                    let _ = tx.send(Action::ArtistLoaded { request, page });
-                    return;
-                }
-                Err(e) => Err(e),
-            },
-        };
-        match loaded {
-            Ok(tracks) => {
-                let _ = tx.send(Action::CollectionLoaded { request, tracks });
-            }
-            Err(crate::catalogue::Error::Unauthorized) => {
-                let _ = tx.send(Action::SessionExpired);
-            }
-            Err(e) => {
-                let _ = tx.send(Action::Error(e.to_string()));
-            }
+        for action in opened(&client, &target, &title, request).await {
+            let _ = tx.send(action);
         }
     });
+}
+
+/// What the loop is told once `target` is fetched for the view waiting on
+/// `request`: its tracks, or the page it is, or the error it failed with.
+async fn opened(
+    client: &crate::catalogue::Session,
+    target: &Collection,
+    title: &str,
+    request: RequestId,
+) -> Vec<Action> {
+    let tracks = |tracks| vec![Action::CollectionLoaded { request, tracks }];
+    let page = |page| {
+        let page = Box::new(page);
+        vec![Action::ArtistLoaded { request, page }]
+    };
+    let replies = match target {
+        Collection::Playlist(uuid) => client.playlist_tracks(uuid).await.map(tracks),
+        Collection::ArtistTracks(id) => client.artist_tracks(id).await.map(tracks),
+        Collection::CollectionRadio { seed, id } => {
+            client.collection_radio(*seed, id).await.map(tracks)
+        }
+        // An album is a page of its own, the artist's shape: its tracks
+        // and, under them, the rows the web draws -- more by the
+        // artist, other versions, related records.
+        Collection::Album(id) => client.album_page(id, title).await.map(page),
+        // An artist is a page of its own — three sections rather than
+        // one list — so it comes back as its own reply.
+        Collection::Artist(id) => client.artist_page(id).await.map(page),
+        Collection::Radio(seed) => client
+            .radio(seed)
+            .await
+            .map(|radio| tuned(seed, request, radio)),
+        // A genre, a mood or a decade is a page of rows, not a list of
+        // tracks — the same shape Explore itself is, so it comes back
+        // as its own reply and takes the pane.
+        Collection::Page { title, path } => client.page_of_rows(path).await.map(|home| {
+            vec![Action::PageLoaded {
+                request,
+                title: title.clone(),
+                home: Box::new(home),
+            }]
+        }),
+        // The row knew the track and not its album or artist: the track
+        // names them, and what it names takes the view as `OpenTarget`,
+        // which is fetched in its turn.
+        Collection::TrackAlbum(id) | Collection::TrackArtist(id) => {
+            let album = matches!(target, Collection::TrackAlbum(_));
+            client.track(id).await.map(|t| named_by(&t, album, request))
+        }
+    };
+    replies.unwrap_or_else(|error| vec![failed(error)])
+}
+
+/// What the loop is told of the radio built on `seed`: its tracks, and
+/// first its name where the service keeps it as a playlist, which is what
+/// `F` then saves; a radio with no name still plays.
+fn tuned(
+    seed: &crate::domain::TrackId,
+    request: RequestId,
+    (tracks, playlist): (Vec<crate::domain::Track>, Option<String>),
+) -> Vec<Action> {
+    let named = playlist.map(|playlist| Action::RadioNamed {
+        seed: seed.clone(),
+        playlist,
+    });
+    named
+        .into_iter()
+        .chain([Action::CollectionLoaded { request, tracks }])
+        .collect()
+}
+
+/// What the loop is told of a fetch that failed: a session the service no
+/// longer takes signs out, and anything else is said.
+fn failed(error: crate::catalogue::Error) -> Action {
+    match error {
+        crate::catalogue::Error::Unauthorized => Action::SessionExpired,
+        error => Action::Error(error.to_string()),
+    }
+}
+
+/// The album or the artist `track` names, as the view waiting on `request`
+/// is to take it; nothing when the track names none.
+fn named_by(track: &crate::domain::Track, album: bool, request: RequestId) -> Vec<Action> {
+    let found = if album {
+        album_of(track)
+    } else {
+        artist_of(track)
+    };
+    let Some((target, title)) = found else {
+        let wanted = if album { "album" } else { "artist" };
+        tracing::info!("{:?} names no {wanted}", track.title);
+        return Vec::new();
+    };
+    // The track's own artist and sleeve head an album; an artist's page
+    // brings its own picture.
+    let (subtitle, cover) = if album {
+        (track.artist.clone(), track.cover.clone())
+    } else {
+        (String::new(), None)
+    };
+    vec![Action::OpenTarget {
+        request,
+        target,
+        title,
+        subtitle,
+        cover,
+    }]
 }
 
 /// The tracks of the album or playlist `e` or `E` queues, which its card
@@ -1813,6 +1822,208 @@ mod tests {
         assert!(matches!(
             rx.try_recv(),
             Ok(Action::CollectionQueued { request, tracks: Err(_) }) if request == asked
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_opened_list_answers_its_request_with_its_tracks_and_a_failure_is_said() {
+        use crate::shell::{Collection, RequestId};
+        let track = |id: &str| music::Track {
+            id: Some(id.into()),
+            name: format!("Track {id}"),
+            playable: true,
+            ..Default::default()
+        };
+        // One that names its album and its artist, for the targets a row
+        // knowing only the track opens.
+        let named = music::Track {
+            album: "Discovery".into(),
+            album_id: Some("9".into()),
+            artist_refs: vec![music::ArtistRef {
+                name: "Daft Punk".into(),
+                id: Some("8847".into()),
+                ..Default::default()
+            }],
+            ..track("1")
+        };
+        let shelf = std::sync::Arc::new(crate::catalogue::Shelf {
+            tracks: [
+                ("mix".to_string(), vec![named, track("2")]),
+                ("8847".to_string(), vec![track("3")]),
+            ]
+            .into(),
+            ..Default::default()
+        });
+        let client = crate::catalogue::Session::sample_with(std::sync::Arc::clone(&shelf));
+        let asked = RequestId(7);
+        let titles = |target| {
+            let client = &client;
+            async move {
+                match super::opened(client, &target, "", asked).await.as_slice() {
+                    [Action::CollectionLoaded { request, tracks }] if *request == asked => {
+                        tracks.iter().map(|t| t.title.clone()).collect::<Vec<_>>()
+                    }
+                    other => panic!("not the tracks: {other:?}"),
+                }
+            }
+        };
+        assert_eq!(
+            titles(Collection::Playlist("mix".into())).await,
+            ["Track 1", "Track 2"]
+        );
+        assert_eq!(
+            titles(Collection::ArtistTracks("8847".into())).await,
+            ["Track 3"]
+        );
+        // Asked of the service as the artist's, not as a playlist's, which
+        // the sample keeps under the same ids.
+        let listed = shelf.listed.lock().expect("listed").clone();
+        assert_eq!(listed, ["the artist's tracks"]);
+
+        // A track opens the album or the artist it names, once fetched.
+        let opens = |target| {
+            let client = &client;
+            async move {
+                match super::opened(client, &target, "", asked).await.as_slice() {
+                    [Action::OpenTarget {
+                        request, target, ..
+                    }] if *request == asked => target.clone(),
+                    other => panic!("not opened: {other:?}"),
+                }
+            }
+        };
+        let one = crate::domain::TrackId::from(1);
+        assert_eq!(
+            opens(Collection::TrackAlbum(one.clone())).await,
+            Collection::Album("9".into())
+        );
+        assert_eq!(
+            opens(Collection::TrackArtist(one)).await,
+            Collection::Artist("8847".into())
+        );
+
+        // A page of rows comes back as one, under the link's title.
+        let genre = Collection::Page {
+            title: "Hip-Hop".into(),
+            path: "pages/hip-hop".into(),
+        };
+        assert!(matches!(
+            super::opened(&client, &genre, "", asked).await.as_slice(),
+            [Action::PageLoaded { request, title, .. }] if *request == asked && title == "Hip-Hop"
+        ));
+        // An album is a page too, named as the card that opened it was.
+        let album = Collection::Album("mix".into());
+        assert!(matches!(
+            super::opened(&client, &album, "Discovery", asked).await.as_slice(),
+            [Action::ArtistLoaded { request, page }]
+                if *request == asked && page.name == "Discovery" && page.top_tracks.len() == 2
+        ));
+
+        // The sample answers none of these, and each failure is said.
+        let unanswered = [
+            Collection::Artist("8847".into()),
+            Collection::Radio(crate::domain::TrackId::from(1)),
+            Collection::CollectionRadio {
+                seed: music::RadioSeed::Album,
+                id: "9".into(),
+            },
+            Collection::TrackAlbum(crate::domain::TrackId::from(404)),
+        ];
+        for target in unanswered {
+            let said = super::opened(&client, &target, "", asked).await;
+            assert!(
+                matches!(said.as_slice(), [Action::Error(_)]),
+                "{target:?}: {said:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_radio_is_named_before_its_tracks_answer_and_one_with_no_name_still_plays() {
+        use crate::shell::RequestId;
+        let seed = crate::domain::TrackId::from(1);
+        let asked = RequestId(7);
+        let one = crate::domain::Track::sample("One", "A", std::time::Duration::ZERO);
+        let named = (vec![one.clone()], Some("radio-1".to_string()));
+        assert!(matches!(
+            super::tuned(&seed, asked, named).as_slice(),
+            [
+                Action::RadioNamed { seed: on, playlist },
+                Action::CollectionLoaded { request, tracks },
+            ] if *on == seed && playlist == "radio-1" && *request == asked && tracks.len() == 1
+        ));
+        assert!(matches!(
+            super::tuned(&seed, asked, (vec![one], None)).as_slice(),
+            [Action::CollectionLoaded { request, tracks }] if *request == asked && tracks.len() == 1
+        ));
+    }
+
+    #[tokio::test]
+    async fn what_a_view_opened_is_fetched_off_the_loop_and_its_reply_reaches_it() {
+        use crate::shell::{Collection, RequestId};
+        let held = music::Track {
+            id: Some("1".into()),
+            playable: true,
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            tracks: [("mix".to_string(), vec![held])].into(),
+            ..Default::default()
+        };
+        let app = App {
+            session: Some(crate::catalogue::Session::sample_with(shelf.into())),
+            ..App::default()
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mix = Collection::Playlist("mix".into());
+        super::open_collection(&app, mix, String::new(), RequestId(7), &tx);
+        // Bounded: this test keeps a sender of its own, so a reply never
+        // sent would leave the wait open for good.
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await;
+        assert!(matches!(
+            reply,
+            Ok(Some(Action::CollectionLoaded { request, tracks })) if request == RequestId(7) && tracks.len() == 1
+        ));
+    }
+
+    #[test]
+    fn a_failed_fetch_signs_out_when_the_session_is_refused_and_says_anything_else() {
+        assert!(matches!(
+            super::failed(crate::catalogue::Error::Unauthorized),
+            Action::SessionExpired
+        ));
+        let gone = crate::catalogue::Error::Other("no such album".into());
+        assert!(matches!(super::failed(gone), Action::Error(said) if said == "no such album"));
+    }
+
+    #[test]
+    fn a_track_opens_the_album_or_the_artist_it_names_and_nothing_when_it_names_none() {
+        use crate::shell::{Collection, RequestId};
+        let asked = RequestId(7);
+        let mut track = crate::domain::Track::sample(
+            "One More Time",
+            "Daft Punk, Romanthony",
+            std::time::Duration::ZERO,
+        );
+        track.album = "Discovery".into();
+        track.cover = Some("http://cover".into());
+        assert!(super::named_by(&track, true, asked).is_empty());
+        assert!(super::named_by(&track, false, asked).is_empty());
+
+        track.album_id = Some("9".into());
+        track.artist_id = Some("8847".into());
+        assert!(matches!(
+            super::named_by(&track, true, asked).as_slice(),
+            [Action::OpenTarget { request, target: Collection::Album(id), title, subtitle, cover }]
+                if *request == asked && id == "9" && title == "Discovery"
+                    && subtitle == "Daft Punk, Romanthony" && cover.as_deref() == Some("http://cover")
+        ));
+        // An artist's page brings its own picture, and has no subtitle.
+        assert!(matches!(
+            super::named_by(&track, false, asked).as_slice(),
+            [Action::OpenTarget { request, target: Collection::Artist(id), title, subtitle, cover }]
+                if *request == asked && id == "8847" && title == "Daft Punk"
+                    && subtitle.is_empty() && cover.is_none()
         ));
     }
 
