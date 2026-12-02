@@ -117,7 +117,4 @@ pub struct ArtistPage {
     pub similar: Vec<Artist>,
     /// The artist's radio, which the web client offers in its header.
     pub radio: Option<String>,
-    /// Where the whole of Top Tracks lives. The page returns four of a
-    /// hundred; the provider fetches the rest for `artist_catalogue`.
-    pub top_tracks_path: Option<String>,
 }

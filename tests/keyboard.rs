@@ -102,7 +102,6 @@ fn an_artist() -> sonora_tui::library::ArtistPage {
             })
             .collect(),
         radio: Some("mix-daft".into()),
-        top_tracks_path: Some("pages/data/top-tracks".into()),
         ..Default::default()
     }
 }

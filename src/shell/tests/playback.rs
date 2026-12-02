@@ -91,7 +91,6 @@ fn no_view_paints_under_the_now_playing_bar() {
                 kind: crate::library::PageKind::Artist,
                 name: "Daft Punk".into(),
                 picture: None,
-                top_tracks_path: None,
                 year: None,
                 top_tracks: some_tracks(&["One", "Two", "Three"]),
                 albums: (0..4)
