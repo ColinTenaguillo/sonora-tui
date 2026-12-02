@@ -75,8 +75,10 @@ async fn picture_of(http: &reqwest::Client, cover: &str) -> Option<PathBuf> {
 /// which Windows reads the format from.
 fn picture_path(bytes: &[u8]) -> Option<PathBuf> {
     let extension = image::guess_format(bytes).ok()?.extensions_str().first()?;
-    Some(std::env::temp_dir().join(format!(
-        "sonora-tui-cover-{}.{extension}",
+    let dir = std::env::temp_dir().join(env!("CARGO_PKG_NAME"));
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir.join(format!(
+        "cover-{}.{extension}",
         std::process::id()
     )))
 }
