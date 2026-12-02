@@ -1079,3 +1079,59 @@ fn the_equaliser_setting_reaches_the_shared_equaliser_at_once() {
         "flat for next time"
     );
 }
+
+#[test]
+fn a_follow_made_on_a_session_is_not_laid_over_the_next_ones_hearts() {
+    // Another service, or the same one signed in again: what was made on
+    // the session that ended is the listing's to say.
+    for ended in [
+        Action::SessionExpired,
+        Action::SessionOpened(sample_session()),
+    ] {
+        let named = format!("{ended:?}");
+        let mut app = signed_in(sidebar::Section::Profiles);
+        app.update(Action::FollowChanged {
+            what: Favourable::Artist("42".into()),
+            name: "Daft Punk".into(),
+            following: true,
+        });
+        app.update(ended);
+        app.update(Action::FavouriteIdsLoaded(crate::library::FavouriteIds {
+            artists: Some(Vec::new()),
+            ..Default::default()
+        }));
+        assert!(
+            !app.is_favourite(&Favourable::Artist("42".into())),
+            "after {named}"
+        );
+    }
+}
+
+#[test]
+fn a_reading_the_last_session_asked_for_lands_on_nothing() {
+    // Apple Music's walks can still be under way when Jellyfin opens.
+    for ended in [
+        Action::SessionExpired,
+        Action::SessionOpened(sample_session()),
+    ] {
+        let named = format!("{ended:?}");
+        let mut app = signed_in(sidebar::Section::Tracks);
+        let asked = sample_session().ask();
+        app.update(ended);
+        app.update(Action::FavouriteIdsLoaded(crate::library::FavouriteIds {
+            artists: Some(vec!["42".into()]),
+            asked,
+            ..Default::default()
+        }));
+        app.update(Action::TracksLoaded {
+            tracks: some_tracks(&["Gone"]),
+            favourites: None,
+            asked,
+        });
+        assert!(
+            !app.is_favourite(&Favourable::Artist("42".into())),
+            "after {named}"
+        );
+        assert!(app.tracks.is_empty(), "after {named}");
+    }
+}

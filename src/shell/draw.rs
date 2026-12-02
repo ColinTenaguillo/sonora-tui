@@ -204,6 +204,9 @@ fn draw_artist(frame: &mut ratatui::Frame, app: &mut App, area: ratatui::layout:
         &app.palette,
         artistview::View {
             page,
+            following: app
+                .selected_favourable()
+                .is_some_and(|(what, _)| app.is_favourite(&what)),
             section: artistview::Section::from_index(app.artist.section),
             tracks: &app.artist.tracks,
             filtering: app.filtering,

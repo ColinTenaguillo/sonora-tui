@@ -32,11 +32,12 @@ pub struct Session {
     /// The lyrics the service keeps itself, made once for the session so
     /// that a source holding a client keeps it from one track to the next.
     lyrics: Option<Arc<dyn music::LyricsProvider>>,
-    /// How many artists, albums and playlists have been followed or let go
-    /// through this session: a reading of them asked for before the last
-    /// of those may not show it.
-    changes: std::sync::atomic::AtomicU64,
 }
+
+/// How many readings of the favourites have been asked for, by every
+/// session the app has had: one from a service signed out of is older than
+/// any of the next one's.
+static READINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The shell's state derives `Debug`; a session prints as its service.
 impl std::fmt::Debug for Session {
@@ -56,7 +57,6 @@ impl Session {
             shape: session.shape,
             capabilities: session.capabilities,
             lyrics: provider.own_lyrics(),
-            changes: Default::default(),
             provider,
         }
     }
@@ -771,7 +771,7 @@ impl Session {
     /// Each listing stands alone: one the service cannot answer for leaves
     /// that kind unread, not the other two with it.
     pub async fn favourite_ids(&self) -> FavouriteIds {
-        let asked = self.changes.load(std::sync::atomic::Ordering::SeqCst);
+        let asked = self.ask();
         let (albums, artists, playlists) = tokio::join!(
             self.api.saved_albums(),
             self.api.saved_artists(),
@@ -783,6 +783,19 @@ impl Session {
             playlists: ids("playlists", playlists, |p| p.id),
             asked,
         }
+    }
+
+    /// The place among the readings of the favourites of the one about to
+    /// be asked for. Two can be under way at once and land in either order,
+    /// and the later asked for is the newer news.
+    pub fn ask(&self) -> u64 {
+        READINGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+    }
+
+    /// The place of the last reading of the favourites asked for: a change
+    /// made now is newer than it.
+    pub fn last_asked() -> u64 {
+        READINGS.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub async fn set_track_favourite(&self, id: &TrackId, on: bool) -> Result<()> {
@@ -800,16 +813,6 @@ impl Session {
             },
         }
         .map_err(error)
-        .inspect(|()| {
-            self.changes
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        })
-    }
-
-    /// Whether `ids` were asked for before the last follow or star made
-    /// through this session, and so may not show it.
-    pub fn outdated(&self, ids: &FavouriteIds) -> bool {
-        ids.asked < self.changes.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub async fn playlist_tracks(&self, uuid: &str) -> Result<Vec<Track>> {
@@ -1061,7 +1064,6 @@ mod tests {
             shape: signed_in.shape,
             capabilities: signed_in.capabilities,
             lyrics: None,
-            changes: Default::default(),
         }
     }
 

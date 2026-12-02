@@ -120,6 +120,7 @@ fn a_theme_is_what_the_screen_is_actually_painted_in() {
     app.update(Action::TracksLoaded {
         tracks: some_tracks(&["A Track", "Another"]),
         favourites: Some(Vec::new()),
+        asked: 0,
     });
 
     let buf = geometry::draw(100, 20, |f, _a, _p| draw(f, &mut app));

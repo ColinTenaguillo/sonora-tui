@@ -46,6 +46,9 @@ pub struct Shelf {
     /// The albums starred, as stars given and taken leave them; none, and
     /// asking for them fails.
     pub saved_albums: Option<std::sync::Mutex<Vec<Album>>>,
+    /// An album starred or unstarred is written down but left off the
+    /// listing, as Apple Music's library shows it only a while after.
+    pub lags: bool,
     /// Every album the service holds, read where its library is all of it.
     pub all_albums: Vec<Album>,
     /// The artists followed, as follows given and taken leave them.
@@ -240,7 +243,11 @@ impl MusicApi for Sample {
         }
     }
     async fn set_album_saved(&self, id: &str, saved: bool) -> Result<()> {
-        let starred = self.shelf.as_ref().and_then(|s| s.saved_albums.as_ref());
+        let starred = self
+            .shelf
+            .as_ref()
+            .filter(|s| !s.lags)
+            .and_then(|s| s.saved_albums.as_ref());
         if let Some(Ok(mut held)) = starred.map(|held| held.lock()) {
             held.retain(|album| album.id != id);
             if saved {

@@ -1531,6 +1531,7 @@ async fn load_tracks(
     client: std::sync::Arc<crate::catalogue::Session>,
     t: tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
+    let asked = client.ask();
     match client.favourite_tracks().await {
         Ok((tracks, favourites)) => {
             tracing::info!(
@@ -1538,7 +1539,11 @@ async fn load_tracks(
                 tracks.len(),
                 favourites.as_ref().map(Vec::len)
             );
-            let _ = t.send(Action::TracksLoaded { tracks, favourites });
+            let _ = t.send(Action::TracksLoaded {
+                tracks,
+                favourites,
+                asked,
+            });
         }
         Err(crate::catalogue::Error::Unauthorized) => {
             let _ = t.send(Action::SessionExpired);
@@ -2135,6 +2140,7 @@ mod tests {
         let unread = Action::TracksLoaded {
             tracks,
             favourites: None,
+            asked: looped.app.session.as_ref().expect("signed in").ask(),
         };
         looped.carry_out(unread).await;
         assert_eq!(
@@ -2270,6 +2276,273 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_reading_from_the_service_signed_out_of_does_not_mark_the_next_ones() {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let left = crate::catalogue::Session::sample_with(artists_on_a_server(&["Ella"]).into());
+        // A session some way in, which has read the favourites a few times.
+        for _ in 0..4 {
+            left.ask();
+        }
+        let older = left.favourite_ids().await;
+        let mut looped = Looped::signed_in(artists_on_a_server(&["Nina"]), Section::Profiles).await;
+        looped.carry_out(Action::FavouriteIdsLoaded(older)).await;
+        let hearts = [("Ella", false), ("Nina", true), ("Otis", false)];
+        assert_eq!(looped.hearts(&ARTISTS), hearts.map(|(n, h)| hearted(n, h)));
+    }
+
+    #[tokio::test]
+    async fn a_reading_of_the_stars_asked_for_before_a_does_not_undo_it() {
+        // On a server the reading is two walks of the library long, and `A`
+        // can be pressed while it is under way.
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let song = |id: &str| music::Track {
+            id: Some(id.into()),
+            name: format!("Song {id}"),
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(vec![song("1"), song("2")]),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        let session = looped.app.session.clone().expect("signed in");
+        let asked = session.ask();
+        let (tracks, favourites) = session.favourite_tracks().await.expect("every track");
+        let older = Action::TracksLoaded {
+            tracks,
+            favourites,
+            asked,
+        };
+        looped.press('A').await;
+        looped.carry_out(older.clone()).await;
+
+        let songs = ["Song 1", "Song 2"];
+        let after = [hearted("Song 1", true), hearted("Song 2", false)];
+        assert_eq!(looped.hearts(&songs), after);
+        looped.press('A').await;
+        assert_eq!(looped.edits(), ["1 saved: true", "1 saved: false"]);
+
+        // A reading asked for since has the last word, a star given
+        // elsewhere included.
+        let asked = session.ask();
+        let starred = Some(vec![crate::domain::TrackId::from("2")]);
+        let mut tracks = looped.app.tracks.clone();
+        let mut third = tracks[0].clone();
+        (third.id, third.title) = (crate::domain::TrackId::from("3"), "Song 3".into());
+        tracks.push(third);
+        looped
+            .carry_out(Action::TracksLoaded {
+                tracks,
+                favourites: starred,
+                asked,
+            })
+            .await;
+        let songs = ["Song 1", "Song 2", "Song 3"];
+        let after = [
+            hearted("Song 1", false),
+            hearted("Song 2", true),
+            hearted("Song 3", false),
+        ];
+        assert_eq!(looped.hearts(&songs), after);
+        looped.carry_out(older).await;
+        assert_eq!(
+            looped.hearts(&songs),
+            after,
+            "the older one dropped, list and all"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_star_the_listing_does_not_show_yet_keeps_its_heart_until_it_does() {
+        // Apple Music's library lists an album starred a while after, so
+        // the reading F asks for at once does not have it yet.
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let album = |name: &str| music::Album {
+            id: name.to_lowercase(),
+            name: name.into(),
+            ..Default::default()
+        };
+        let names = ALBUMS;
+        let mut looped = Looped::signed_in(albums_that_lag(), Section::Albums).await;
+        looped.press('F').await;
+        assert_eq!(looped.edits(), ["album ascension saved: true"]);
+        let session = looped.app.session.clone().expect("signed in");
+        let listed = session.favourite_ids().await.albums;
+        assert_eq!(listed, Some(Vec::new()), "not listed yet");
+        let starred = [hearted("Ascension", true), hearted("Blue Train", false)];
+        assert_eq!(looped.hearts(&names), starred);
+
+        // Listed at last, then unstarred on another device: from the
+        // listing that shows the star on, the listing has the last word.
+        let shelf = std::sync::Arc::clone(&looped.shelf);
+        let held = shelf.saved_albums.as_ref().expect("starred albums");
+        held.lock().expect("held").push(album("Ascension"));
+        let listed = session.favourite_ids().await;
+        looped.carry_out(Action::FavouriteIdsLoaded(listed)).await;
+        assert_eq!(looped.hearts(&names), starred);
+        held.lock().expect("held").clear();
+        let listed = session.favourite_ids().await;
+        looped.carry_out(Action::FavouriteIdsLoaded(listed)).await;
+        let none = [hearted("Ascension", false), hearted("Blue Train", false)];
+        assert_eq!(looped.hearts(&names), none);
+    }
+
+    const ALBUMS: [&str; 2] = ["Ascension", "Blue Train"];
+
+    /// A server's `ALBUMS`, none starred, whose listing shows a star given or
+    /// taken only a while after, as Apple Music's library does.
+    fn albums_that_lag() -> crate::catalogue::Shelf {
+        let album = |name: &str| music::Album {
+            id: name.to_lowercase(),
+            name: name.into(),
+            ..Default::default()
+        };
+        crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(Vec::new()),
+            all_albums: ALBUMS.map(album).to_vec(),
+            saved_albums: Some(Vec::new().into()),
+            lags: true,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_star_taken_back_before_the_listing_shows_it_stays_taken_back() {
+        // F twice: the listing read after the second shows the first at
+        // last, which is not the user's last word.
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(albums_that_lag(), Section::Albums).await;
+        looped.press('F').await;
+        looped.press('F').await;
+        let shelf = std::sync::Arc::clone(&looped.shelf);
+        let held = shelf.saved_albums.as_ref().expect("starred albums");
+        held.lock().expect("held").push(music::Album {
+            id: "ascension".into(),
+            ..Default::default()
+        });
+        let session = looped.app.session.clone().expect("signed in");
+        let listed = session.favourite_ids().await;
+        looped.carry_out(Action::FavouriteIdsLoaded(listed)).await;
+
+        let none = [hearted("Ascension", false), hearted("Blue Train", false)];
+        assert_eq!(looped.hearts(&ALBUMS), none);
+        looped.press('F').await;
+        let sent = looped.edits();
+        assert_eq!(sent[2], "album ascension saved: true", "{sent:?}");
+    }
+
+    #[tokio::test]
+    async fn a_star_no_listing_shows_gives_way_to_the_listing_a_minute_on() {
+        // However many listings are read meanwhile: every F reads one, and
+        // a second F while the library still lags took the first one's
+        // heart off. Taken back on another device, say, a star no listing
+        // shows has a minute, then the listing has the last word.
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(albums_that_lag(), Section::Albums).await;
+        looped.press('F').await;
+        let session = looped.app.session.clone().expect("signed in");
+        let starred = [hearted("Ascension", true), hearted("Blue Train", false)];
+        for _ in 0..3 {
+            let listed = session.favourite_ids().await;
+            looped.carry_out(Action::FavouriteIdsLoaded(listed)).await;
+            assert_eq!(looped.hearts(&ALBUMS), starred);
+        }
+
+        let changes = looped.app.favourites.albums.pending.values_mut();
+        for change in changes {
+            change.made -= std::time::Duration::from_secs(61);
+        }
+        let listed = session.favourite_ids().await;
+        looped.carry_out(Action::FavouriteIdsLoaded(listed)).await;
+        let none = [hearted("Ascension", false), hearted("Blue Train", false)];
+        assert_eq!(looped.hearts(&ALBUMS), none);
+        looped.press('F').await;
+        let sent = looped.edits();
+        assert_eq!(sent[1], "album ascension saved: true", "{sent:?}");
+    }
+
+    #[tokio::test]
+    async fn a_track_added_to_a_playlist_leaves_its_heart_to_the_listing() {
+        // The playlist is listed already: a track in or out says nothing of
+        // whether it stays in the library.
+        use crate::shell::playlistedit::{Addable, Edit};
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let shelf = crate::catalogue::Shelf {
+            playlists: vec![music::Playlist {
+                id: "mine".into(),
+                name: "Mine".into(),
+                ..Default::default()
+            }],
+            saved_tracks: Some(Vec::new()),
+            saved_albums: Some(Vec::new().into()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Playlists).await;
+        let add = Edit::AddTo {
+            uuid: "mine".into(),
+            title: "Mine".into(),
+            what: Addable::Track(crate::domain::TrackId::from("9")),
+        };
+        looped.carry_out(Action::Edit(add)).await;
+        assert_eq!(looped.edits(), ["add 9 to mine"]);
+
+        // Then taken out of the library on another device.
+        let session = looped.app.session.clone().expect("signed in");
+        let listed = crate::library::FavouriteIds {
+            playlists: Some(Vec::new()),
+            asked: session.ask(),
+            ..Default::default()
+        };
+        looped.carry_out(Action::FavouriteIdsLoaded(listed)).await;
+        assert_eq!(looped.hearts(&["Mine"]), [hearted("Mine", false)]);
+    }
+
+    #[tokio::test]
+    async fn a_playlist_made_or_deleted_here_is_hearted_so_whatever_an_older_reading_says() {
+        // Each edit reads the hearts again, and a reading asked for before
+        // it can land after.
+        use crate::shell::playlistedit::Edit;
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let shelf = crate::catalogue::Shelf {
+            playlists: vec![music::Playlist {
+                id: "mine".into(),
+                name: "Mine".into(),
+                ..Default::default()
+            }],
+            saved_tracks: Some(Vec::new()),
+            saved_albums: Some(Vec::new().into()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Playlists).await;
+        assert_eq!(looped.hearts(&["Mine"]), [hearted("Mine", true)]);
+        let session = looped.app.session.clone().expect("signed in");
+        let older = session.favourite_ids().await;
+        let delete = Edit::Delete {
+            uuid: "mine".into(),
+        };
+        looped.carry_out(Action::Edit(delete)).await;
+        let create = Edit::Create {
+            name: "Road".into(),
+            then_add: None,
+        };
+        looped.carry_out(Action::Edit(create)).await;
+        assert_eq!(looped.edits(), ["delete mine", "create Road"]);
+
+        // The playlists drawn as a service slow to list the changes draws
+        // them, the new one in: only the hearts tell the two apart.
+        let mut road = looped.app.playlists[0].clone();
+        (road.uuid, road.title) = ("Road".into(), "Road".into());
+        let mut listed = looped.app.playlists.clone();
+        listed.push(road);
+        looped.carry_out(Action::PlaylistsLoaded(listed)).await;
+        looped.carry_out(Action::FavouriteIdsLoaded(older)).await;
+        let after = [hearted("Mine", false), hearted("Road", true)];
+        assert_eq!(looped.hearts(&["Mine", "Road"]), after);
+    }
+
+    #[tokio::test]
     async fn the_albums_hearted_are_the_starred_even_where_the_section_lists_every_album() {
         // As the artists: the Albums section of a server or a folder of
         // files holds every album, and only the ones starred are hearted.
@@ -2320,6 +2593,24 @@ mod tests {
             assert_eq!(looped.edits(), [asked]);
             assert_eq!(looped.hearts(&names), after);
         }
+    }
+
+    #[tokio::test]
+    async fn the_stars_read_say_they_are_newer_than_a_reading_asked_for_before() {
+        // So that one asked for before, landing after them, is dropped.
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            ..Default::default()
+        };
+        let session = crate::catalogue::Session::sample_with(shelf.into());
+        let before = session.ask();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        super::load_tracks(session, tx).await;
+        let read = rx.try_recv();
+        assert!(
+            matches!(read, Ok(Action::TracksLoaded { asked, .. }) if asked > before),
+            "{read:?}"
+        );
     }
 
     #[tokio::test]

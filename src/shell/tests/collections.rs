@@ -600,6 +600,7 @@ fn favourites_landing_late_do_not_replace_an_open_album() {
     app.update(Action::TracksLoaded {
         tracks: some_tracks(&["Fav 1", "Fav 2", "Fav 3"]),
         favourites: Some(Vec::new()),
+        asked: 0,
     });
 
     assert_eq!(
@@ -684,6 +685,7 @@ fn favourites_still_fill_the_tracks_view_when_nothing_is_open() {
     app.update(Action::TracksLoaded {
         tracks: some_tracks(&["Fav 1", "Fav 2"]),
         favourites: Some(Vec::new()),
+        asked: 0,
     });
     assert_eq!(app.tracks.len(), 2);
 }
@@ -834,7 +836,7 @@ fn a_liked_track_on_the_home_page_carries_the_heart() {
     let mut app = home_with_a_track_row();
     app.favourites
         .tracks
-        .insert(crate::domain::TrackId::from("2"));
+        .read([crate::domain::TrackId::from("2")], 0);
 
     let text = drawn(&mut app);
     let heart = crate::shell::icons::favourite();

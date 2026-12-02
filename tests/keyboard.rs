@@ -807,6 +807,7 @@ fn the_tracks_section_keeps_its_favourites_when_the_nav_is_used() {
     app.update(sonora_tui::shell::Action::TracksLoaded {
         tracks: (0..5).map(track).collect(),
         favourites: Some(Vec::new()),
+        asked: 0,
     });
 
     press(&mut app, KeyCode::Char('5'));
@@ -1289,6 +1290,7 @@ fn r_starts_the_radio_of_the_selected_track() {
             track(2, "Second", "mix-second"),
         ],
         favourites: Some(Vec::new()),
+        asked: 0,
     });
     press(&mut app, KeyCode::Char('5'));
 
