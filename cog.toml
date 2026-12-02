@@ -9,11 +9,15 @@ ignore_merge_commits = true
 
 # Before the tag: the version goes into Cargo.toml, and `cargo check`
 # carries it into Cargo.lock without touching any dependency -- a plain
-# `cargo update` breaks the macOS build, as CONTRIBUTING says.
+# `cargo update` breaks the macOS build, as CONTRIBUTING says. The
+# changelog is already written by then: each author it names without a
+# link gets one to their GitHub account, which `authors` below would
+# otherwise need every contributor listed for.
 pre_bump_hooks = [
   "perl -pi -e 's/^version = \".*\"/version = \"{{version}}\"/ if $. < 10' Cargo.toml",
   "cargo check --quiet",
   "cargo test --quiet",
+  "scripts/credit-authors.sh",
 ]
 
 # After the tag: pushing it is what builds the release. Nothing goes to
