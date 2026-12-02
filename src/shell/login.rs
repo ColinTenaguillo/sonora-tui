@@ -33,8 +33,13 @@ pub enum LoginState {
     },
     /// The service wants authorising in the browser, at this link, and
     /// will hear back on its own: Spotify's callback port, or Plex's pin,
-    /// which it asks plex.tv about until the page is approved.
-    Url(String),
+    /// which it asks plex.tv about until the page is approved. `opened`
+    /// unless the page was left to be opened by hand: behind a proxy,
+    /// which the browser does not go through, Plex's is only shown.
+    Url {
+        url: String,
+        opened: bool,
+    },
     /// The service wants the cookies of a signed-in browser tab, pasted
     /// out of the devtools: what is left once the sign-in window is closed,
     /// or where there is none. The provider takes what it needs.
@@ -138,32 +143,62 @@ pub fn render(frame: &mut Frame, area: Rect, state: &LoginState, service: &str, 
     // lines cut the last one off whenever a long one wrapped.
     let width = BOX_WIDTH.min(area.width);
     let height = u16::try_from(paragraph.line_count(width)).unwrap_or(u16::MAX);
-    let box_area = centred(area, width, height);
+    let address = address(state);
+    let rows = u16::try_from(address.line_count(area.width)).unwrap_or(u16::MAX);
+    // The box and the address under it are centred as one. Where both do
+    // not fit, the address is the one kept whole, over the box's last
+    // rows: it can be the only way to the page.
+    let block = centred(area, width, height.saturating_add(rows));
+    let box_area = Rect { height, ..block };
     frame.render_widget(Clear, box_area);
     frame.render_widget(paragraph, box_area);
-    if let LoginState::Url(url) = state {
-        render_address(frame, area, box_area.bottom(), url);
-    }
-}
-
-/// A page to authorise at, on rows of its own under the box: wrapped
-/// inside its border, a drag across the address took the border and the
-/// padding with it, and copying it is the way to a page nothing opened.
-/// Wider than the screen, it runs from the first column to the last, so
-/// that the drag takes the address alone.
-fn render_address(frame: &mut Frame, area: Rect, top: u16, url: &str) {
-    let address = Paragraph::new(link(url)).wrap(Wrap { trim: false });
-    let rows = u16::try_from(address.line_count(area.width)).unwrap_or(u16::MAX);
-    let width = u16::try_from(address.line_width()).unwrap_or(u16::MAX);
-    // Its rows whole, not only its own columns: a triple-click or a drag
-    // over a row takes all of it.
     let under = Rect {
-        y: top,
+        y: box_area.bottom().min(area.bottom().saturating_sub(rows)),
         height: rows,
         ..area
     };
+    render_address(frame, under, address);
+}
+
+/// The address of a page to authorise at; nothing in any other state.
+fn address(state: &LoginState) -> Paragraph<'static> {
+    match state {
+        LoginState::Url { url, .. } => Paragraph::new(link(url)).wrap(Wrap { trim: false }),
+        _ => Paragraph::default(),
+    }
+}
+
+/// A page's address goes on rows of its own under the box, from the
+/// first column when it is wider than the screen, so that a drag across
+/// it in the terminal copies the address and nothing else; inside the
+/// box it would take the border with it. Copying it can be the only way
+/// to the page: behind a proxy nothing opens it.
+fn render_address(frame: &mut Frame, under: Rect, address: Paragraph) {
+    let width = u16::try_from(address.line_width()).unwrap_or(u16::MAX);
+    // Its rows whole, not only its own columns: a triple-click or a drag
+    // over a row takes all of it.
     frame.render_widget(Clear, under);
-    frame.render_widget(address, centred(under, width, rows));
+    frame.render_widget(address, centred(under, width, under.height));
+}
+
+/// Above a page to authorise at, whose address goes under the box: see
+/// `render_address`.
+fn url_lines(opened: bool) -> Vec<Line<'static>> {
+    if opened {
+        vec![
+            Line::from("Authorise in your browser — opening it now."),
+            Line::from(""),
+            Line::from("Waiting for the browser…"),
+            Line::from(""),
+            Line::from("If it did not open, go to:"),
+        ]
+    } else {
+        vec![
+            Line::from("Waiting for authorisation…"),
+            Line::from(""),
+            Line::from("Open this address in a browser:"),
+        ]
+    }
 }
 
 /// What the box says. `service` names what is being signed in to, and
@@ -173,14 +208,7 @@ fn lines(state: &LoginState, service: &str, guest: bool) -> Vec<Line<'static>> {
         LoginState::Idle => start_lines(None, service, guest),
         LoginState::Failed(reason) => start_lines(Some(reason), service, guest),
         LoginState::Text { field, typed } => text_lines(*field, typed, service),
-        // The address itself goes under the box: see `render_address`.
-        LoginState::Url(_) => vec![
-            Line::from("Authorise in your browser — opening it now."),
-            Line::from(""),
-            Line::from("Waiting for the browser…"),
-            Line::from(""),
-            Line::from("If it did not open, go to:"),
-        ],
+        LoginState::Url { opened, .. } => url_lines(*opened),
         LoginState::Secret { typed } => vec![
             Line::from(format!("Paste the cookies of a tab signed in to {service}")),
             Line::from(""),
@@ -334,7 +362,11 @@ mod tests {
     }
 
     fn rendered_for(state: &LoginState, service: &str) -> String {
-        let mut terminal = Terminal::new(TestBackend::new(70, 12)).unwrap();
+        rendered_at(state, service, 70, 12)
+    }
+
+    fn rendered_at(state: &LoginState, service: &str, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
             .draw(|frame| render(frame, frame.area(), state, service, false))
             .unwrap();
@@ -347,6 +379,28 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn a_long_address_is_drawn_whole_on_a_short_screen() {
+        // Behind a proxy, copying it is the only way to the page.
+        let url = "https://app.plex.tv/auth#?clientID=3f9c2a1b7e4d4c0a9b8e6f5d2c1a0b9e\
+                   &code=8x7y6z5w4v3u2t1s0r9q8p7o6&context%5Bdevice%5D%5Bproduct%5D=Sonora";
+        // Three rows of address under a box of seven, then five: room for
+        // both, then not, where the address is the one kept whole.
+        for (opened, height, room) in [(true, 11, true), (false, 9, true), (false, 7, false)] {
+            let state = LoginState::Url {
+                url: url.into(),
+                opened,
+            };
+            let text = rendered_at(&state, "Plex", 60, height);
+            let rows: Vec<&str> = text.lines().collect();
+            let at = rows.iter().position(|row| row.starts_with("https://"));
+            let at = at.expect(&text);
+            let copied: String = rows[at..].iter().map(|row| row.trim_end()).collect();
+            assert_eq!(copied, url, "{text}");
+            assert_eq!(rows[at - 1].contains('╰'), room, "{text}");
+        }
     }
 
     #[test]
@@ -366,7 +420,10 @@ mod tests {
     #[test]
     fn a_browser_link_stays_on_screen_in_case_it_did_not_open() {
         let url = "https://accounts.example/auth";
-        let text = rendered(&LoginState::Url(url.into()));
+        let text = rendered(&LoginState::Url {
+            url: url.into(),
+            opened: true,
+        });
         assert!(text.contains("opening it now"), "{text}");
         assert!(text.contains("If it did not open"), "{text}");
         assert!(text.contains("Waiting for the browser"), "{text}");
@@ -507,9 +564,10 @@ mod tests {
 
     #[test]
     fn a_url_prompt_shows_the_link_to_open() {
-        let text = rendered(&LoginState::Url(
-            "https://accounts.spotify.com/authorize?x=1".into(),
-        ));
+        let text = rendered(&LoginState::Url {
+            url: "https://accounts.spotify.com/authorize?x=1".into(),
+            opened: true,
+        });
         assert!(text.contains("accounts.spotify.com"), "{text}");
     }
 }

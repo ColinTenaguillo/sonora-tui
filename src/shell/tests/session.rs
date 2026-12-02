@@ -789,19 +789,28 @@ fn plex_s_sign_in_page_is_opened_in_the_browser_and_shown_while_it_waits() {
     );
     let text = drawn(&mut app);
     assert!(text.contains("app.plex.tv"), "{text}");
+    assert!(text.contains("opening it now"), "{text}");
     assert!(key(&mut app, KeyCode::Enter).is_none(), "nothing but wait");
 
-    // A page the service opens itself is not opened a second time.
+    // A page the service opens itself is not opened a second time, and
+    // is said to be opening.
     let asked = prompted(&mut app, music::SignInPrompt::Url(page.into()));
     assert!(asked.is_none(), "{asked:?}");
+    assert!(drawn(&mut app).contains("opening it now"));
 
     // Behind a proxy, which the browser does not go through, it is shown
-    // and not opened.
+    // and not opened, and the screen says to open it rather than that it
+    // is opening.
     let mut app = App::default();
     app.config.network.proxy = "socks5h://127.0.0.1:1080".into();
     let asked = prompted(&mut app, music::SignInPrompt::Window(page.into()));
     assert!(asked.is_none(), "{asked:?}");
-    assert!(matches!(&app.login, login::LoginState::Url(url) if url == page));
+    let text = drawn(&mut app);
+    assert!(text.contains("app.plex.tv"), "{text}");
+    assert!(text.contains("Open this address in a browser"), "{text}");
+    assert!(text.contains("Waiting for authorisation"), "{text}");
+    assert!(!text.contains("opening it now"), "{text}");
+    assert!(!text.contains("Waiting for the browser"), "{text}");
 }
 
 #[test]
@@ -809,8 +818,8 @@ fn plex_s_sign_in_page_is_drawn_so_that_a_drag_across_it_copies_the_address_alon
     // Behind a proxy, copying the address is the only way to the page.
     let page = "https://app.plex.tv/auth#?clientID=3f9c2a1b7e4d4c0a9b8e6f5d2c1a0b9e\
                 &code=8x7y6z5w4v3u2t1s0r9q8p7o6&context%5Bdevice%5D%5Bproduct%5D=Sonora";
-    // Narrower than the address, which then ends short of the rule
-    // between the panes behind it.
+    // At 120 columns the address takes two rows, the second ending before
+    // the rule between the panes, which must not show beside it.
     let buffer = plex_page_drawn_behind_a_proxy(page, 120);
     let text = geometry::text(&buffer);
     let rows: Vec<&str> = text.lines().collect();
@@ -901,7 +910,7 @@ fn a_link_prompt_waits_on_the_browser_and_a_guest_key_needs_a_guest_service() {
         &mut app,
         music::SignInPrompt::Url("https://accounts.spotify.com/authorize".into()),
     );
-    assert!(matches!(app.login, login::LoginState::Url(_)));
+    assert!(matches!(app.login, login::LoginState::Url { .. }));
     assert!(
         key(&mut app, KeyCode::Enter).is_none(),
         "nothing to do but wait"
