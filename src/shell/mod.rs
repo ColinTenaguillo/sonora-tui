@@ -872,9 +872,9 @@ pub use crate::catalogue::Favourable;
 pub struct Favourites {
     pub tracks: std::collections::HashSet<crate::domain::TrackId>,
     /// The artists the user follows: written by the favourites' id
-    /// readings, the follows made here and the artist pages opened, never
-    /// by the Artists section's reply: where the library is all the
-    /// service holds, that lists every artist, followed or not.
+    /// readings and the follows made here, never by the Artists section's
+    /// reply: where the library is all the service holds, that lists
+    /// every artist, followed or not.
     pub artists: std::collections::HashSet<String>,
     pub albums: std::collections::HashSet<String>,
     pub playlists: std::collections::HashSet<String>,
@@ -4067,29 +4067,15 @@ impl App {
         None
     }
 
-    fn note_page_following(&mut self, page: &mut crate::library::ArtistPage) {
-        match page.kind {
-            // The server's word on whether this account
-            // follows them, which is what `F` reads.
-            crate::library::PageKind::Artist => {
-                if page.following {
-                    self.favourites.artists.insert(page.id.clone());
-                } else {
-                    self.favourites.artists.remove(&page.id);
-                }
-            }
-            // An album's page is built from its detail,
-            // which does not say whether it is a favourite;
-            // the ids fetched at sign-in do. Without this
-            // an album opened from the favourites drew no
-            // heart in its header.
-            crate::library::PageKind::Album => {
-                page.following |= self.favourites.albums.contains(&page.id);
-                if page.following {
-                    self.favourites.albums.insert(page.id.clone());
-                }
-            }
-        }
+    /// The heart in a page's header, from the favourites: neither page says
+    /// whether the account follows what it shows, an album's being built
+    /// from its detail and an artist's from the artist.
+    fn note_page_following(&self, page: &mut crate::library::ArtistPage) {
+        let shown = match page.kind {
+            crate::library::PageKind::Artist => &self.favourites.artists,
+            crate::library::PageKind::Album => &self.favourites.albums,
+        };
+        page.following = shown.contains(&page.id);
     }
 
     fn on_page_loaded(

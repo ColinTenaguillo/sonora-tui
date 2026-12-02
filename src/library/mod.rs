@@ -102,7 +102,8 @@ pub struct ArtistPage {
     /// How many follow them: the "23.8K fans" the web puts under the name.
     /// Only v2 has it, and that request is best-effort.
     pub fans: Option<u64>,
-    /// Whether this account follows them, as the server says.
+    /// Whether this account follows them, which the shell sets from its
+    /// favourites: the service's page does not say.
     pub following: bool,
     pub picture: Option<String>,
     /// The artist's own blurb, when TIDAL has one. Editorial rather than

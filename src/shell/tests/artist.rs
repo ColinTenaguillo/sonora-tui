@@ -434,6 +434,40 @@ fn an_album_in_the_favourites_opens_with_its_heart() {
 }
 
 #[test]
+fn an_artist_the_account_follows_opens_with_its_heart() {
+    // An artist's page does not say whether the account follows them
+    // either: read as not followed, opening it would take the heart off,
+    // and `F` there would follow again.
+    let mut app = signed_in(sidebar::Section::Profiles);
+    app.update(Action::FavouriteIdsLoaded(crate::library::FavouriteIds {
+        artists: Some(vec!["42".into()]),
+        ..Default::default()
+    }));
+    app.open = Some(OpenCollection {
+        title: "Daft Punk".into(),
+        subtitle: String::new(),
+        detail: String::new(),
+        cover: None,
+        round_cover: false,
+        came_from: sidebar::Section::Profiles,
+        request: RequestId::default(),
+        target: Some(Collection::Artist("42".into())),
+    });
+    let mut page = an_artist_page();
+    page.id = "42".into();
+    page.following = false;
+    app.update(Action::ArtistLoaded {
+        request: open_request(&app),
+        page: Box::new(page),
+    });
+    assert!(drawn(&mut app).contains("following"), "the header says so");
+    assert!(
+        app.is_favourite(&Favourable::Artist("42".into())),
+        "and F unfollows"
+    );
+}
+
+#[test]
 fn back_onto_an_artists_page_lands_where_the_user_left() {
     // The history carries the whole page, not just its contents: the
     // section and the scroll come back with it.
