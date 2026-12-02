@@ -5516,19 +5516,23 @@ impl App {
             // the browser: Enter must not start a second sign-in.
             login::LoginState::Busy(_)
             | login::LoginState::Url(_)
-            | login::LoginState::Waiting { .. } => match code {
-                KeyCode::Esc => Some(Action::CancelLogin),
-                // The sign-in under way is abandoned: a service
-                // waiting on a browser that will never confirm
-                // was a screen with no way out but quitting.
-                KeyCode::Tab => Some(Action::NextService),
-                _ => None,
-            },
+            | login::LoginState::Waiting { .. } => Self::waiting_key(code),
             login::LoginState::Idle | login::LoginState::Failed(_) => {
                 return self.idle_login_key(code)
             }
         };
         Some(taken)
+    }
+
+    fn waiting_key(code: KeyCode) -> Option<Action> {
+        match code {
+            KeyCode::Esc => Some(Action::CancelLogin),
+            // The sign-in under way is abandoned: a service waiting on a
+            // browser that will never confirm was a screen with no way
+            // out but quitting.
+            KeyCode::Tab => Some(Action::NextService),
+            _ => None,
+        }
     }
 
     fn password_key(typed: &mut login::Secret, code: KeyCode) -> Option<Action> {
