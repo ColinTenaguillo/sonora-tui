@@ -902,6 +902,9 @@ fn remove_queued(app: &mut App, at: usize, cmd_tx: &std::sync::mpsc::Sender<crat
             Some(next) => start_track(app, Some(next), cmd_tx),
             None => {
                 let _ = cmd_tx.send(crate::playback::Cmd::Stop);
+                // The music stops now, not at whatever plays next: the
+                // service the track came from hears so at once.
+                app.settle_listen(app.now_playing.position);
                 app.now_playing.playing = false;
                 app.now_playing.track = None;
             }
@@ -1494,14 +1497,19 @@ async fn shut_down(app: &mut App) {
     if let Some(presence) = &app.presence {
         let _ = presence.send(crate::presence::Presence::Off);
     }
-    // On the way out: the listen in progress, if it earned it, and whatever
-    // is waiting. Awaited, briefly, since nothing runs after this.
+    // On the way out: the listen in progress, if it earned it, the track's
+    // stop for the service it came from, and whatever is waiting. Awaited,
+    // briefly, since nothing runs after this.
     app.settle_listen(app.now_playing.position);
     let sending = crate::scrobble::drain(&app.scrobblers, &mut app.scrobble_outbox);
-    if !sending.is_empty() {
-        let _ =
-            tokio::time::timeout(Duration::from_secs(3), futures::future::join_all(sending)).await;
-    }
+    let heard = app.scrobble_outbox.close();
+    let heard = async move {
+        if let Some(heard) = heard {
+            let _ = heard.await;
+        }
+    };
+    let all = futures::future::join(futures::future::join_all(sending), heard);
+    let _ = tokio::time::timeout(Duration::from_secs(3), all).await;
 }
 
 /// Fetch everything a signed-in session needs.
@@ -1884,6 +1892,108 @@ mod tests {
         assert_eq!(
             edits()[3..],
             ["create New", "add 3 to New", "add 9 to mine"]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_service_hears_each_start_pause_seek_and_stop_and_each_listen_earned() {
+        use crate::playback::PlaybackEvent;
+        use std::time::Duration;
+        let shelf = std::sync::Arc::new(crate::catalogue::Shelf::default());
+        let mut app = App {
+            session: Some(crate::catalogue::Session::sample_with(
+                std::sync::Arc::clone(&shelf),
+            )),
+            ..App::default()
+        };
+        let (action_tx, _actions) = tokio::sync::mpsc::unbounded_channel();
+        let (cmd_tx, _commands) = std::sync::mpsc::channel();
+        let out = super::Outlets { action_tx, cmd_tx };
+        let mut fetched = crate::shell::RequestId::default();
+        // A pass of the loop, as `run_loop` makes it, and the wait for the
+        // next event, in which what was told goes out.
+        let mut step = async |app: &mut App, action: Action| {
+            super::settle(app, Some(action), &out, &mut fetched);
+            for sending in crate::scrobble::drain(&app.scrobblers, &mut app.scrobble_outbox) {
+                tokio::spawn(sending);
+            }
+            tokio::task::yield_now().await;
+        };
+        let play = |app: &mut App, id: u64| {
+            let mut track =
+                crate::domain::Track::sample("Song", "Someone", Duration::from_secs(200));
+            track.id = crate::domain::TrackId::from(id);
+            super::start_track(app, Some(track), &out.cmd_tx);
+        };
+        let started = || {
+            Action::Playback(PlaybackEvent::Started {
+                bit_depth: None,
+                sample_rate: 44_100,
+                delivered: crate::domain::Quality::Lossless,
+            })
+        };
+        let at = |s| Action::Playback(PlaybackEvent::Position(Duration::from_secs(s)));
+
+        play(&mut app, 1);
+        step(&mut app, started()).await;
+        step(&mut app, at(30)).await;
+        step(&mut app, Action::TogglePause).await;
+        step(&mut app, Action::SeekForward).await;
+        step(&mut app, Action::TogglePause).await;
+        // Chosen and not started yet: the service has not heard of it, so a
+        // pause now tells it nothing.
+        play(&mut app, 2);
+        step(&mut app, Action::TogglePause).await;
+        step(&mut app, started()).await;
+        step(&mut app, at(150)).await;
+        step(&mut app, Action::Playback(PlaybackEvent::Finished)).await;
+        // Taken out of the queue while it plays, with nothing after it.
+        let mut three = crate::domain::Track::sample("Song", "Someone", Duration::from_secs(200));
+        three.id = crate::domain::TrackId::from(3);
+        app.queue.start_context(vec![three], 0, None);
+        play(&mut app, 3);
+        step(&mut app, started()).await;
+        step(&mut app, at(20)).await;
+        step(&mut app, Action::RemoveQueued(0)).await;
+        // Told as the music stops, not once the next track starts.
+        assert_eq!(
+            shelf
+                .heard
+                .lock()
+                .expect("heard")
+                .last()
+                .map(String::as_str),
+            Some("3 Stopped at 20s")
+        );
+        // Playing as the app quits.
+        play(&mut app, 1);
+        step(&mut app, started()).await;
+        step(&mut app, at(10)).await;
+        super::shut_down(&mut app).await;
+
+        let heard = shelf.heard.lock().expect("heard").clone();
+        assert_eq!(
+            heard,
+            [
+                "1 Playing at 0s",
+                "1 began",
+                "1 Paused at 30s",
+                "1 Paused at 40s",
+                "1 Playing at 40s",
+                // Forty seconds of two hundred: stopped, and no listen.
+                "1 Stopped at 40s",
+                "2 Playing at 0s",
+                "2 began",
+                // Played to the end: the whole of it, and a listen.
+                "2 Stopped at 200s",
+                "2 played",
+                "3 Playing at 0s",
+                "3 began",
+                "3 Stopped at 20s",
+                "1 Playing at 0s",
+                "1 began",
+                "1 Stopped at 10s",
+            ]
         );
     }
 

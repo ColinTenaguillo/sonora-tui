@@ -3,16 +3,16 @@
 //! but for the little a test puts on its [`Shelf`].
 
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 use anyhow::{bail, Result};
 use async_trait::async_trait;
 use music::{
     Album, AlbumDetail, Artist, ArtistProfile, Capabilities, Catalog, InputSource, MediaKind,
     MusicApi, MusicProvider, PlaybackConfig, PlaybackEvent, PlaybackEvents, PlaybackFactory,
-    Player, Playlist, PlaylistDetail, PromptSink, ProviderSession, SavedArtist, Shape, SignIn,
-    Track, UserProfile,
+    Player, Playlist, PlaylistDetail, PromptSink, ProviderSession, Report, SavedArtist, Shape,
+    SignIn, Track, UserProfile,
 };
 
 #[derive(Default)]
@@ -27,9 +27,11 @@ pub(super) struct Sample {
 /// {name}", "add {track} to {playlist}" -- each track a call sends, apart
 /// by spaces -- "rename {playlist} to {name}", "delete {playlist}",
 /// "{playlist} public: {bool}", "{track} saved: {bool}", "album {album}
-/// saved: {bool}" or "{artist} followed: {bool}". A star or a follow is
-/// kept as well, as a service keeps it, so a reading after it shows it.
-/// The rest fails as it does without one.
+/// saved: {bool}" or "{artist} followed: {bool}"; and what its server
+/// heard of the tracks played, in order, as "{track} {Playing, Paused or
+/// Stopped} at {seconds}s", "{track} played" or "{track} began". A star or
+/// a follow is kept as well, as a service keeps it, so a reading after it
+/// shows it. The rest fails as it does without one.
 #[doc(hidden)]
 #[derive(Default)]
 pub struct Shelf {
@@ -57,14 +59,15 @@ pub struct Shelf {
     /// it.
     pub all_artists: Vec<SavedArtist>,
     pub tracks: HashMap<String, Vec<Track>>,
-    pub edits: std::sync::Mutex<Vec<String>>,
+    pub edits: Mutex<Vec<String>>,
     /// "every track" as that listing answers, "the stars" as that one is
     /// asked for: in that order unless the two are asked for at once.
-    pub listed: std::sync::Mutex<Vec<String>>,
+    pub listed: Mutex<Vec<String>>,
+    pub heard: Mutex<Vec<String>>,
 }
 
 /// What `held` holds now.
-fn now<T: Clone>(held: &std::sync::Mutex<Vec<T>>) -> Vec<T> {
+fn now<T: Clone>(held: &Mutex<Vec<T>>) -> Vec<T> {
     held.lock().map(|items| items.clone()).unwrap_or_default()
 }
 
@@ -113,16 +116,24 @@ impl Sample {
         }
     }
 
-    fn heard(&self, listing: &str) {
+    fn listed(&self, listing: &str) {
         if let Some(Ok(mut listed)) = self.shelf.as_ref().map(|s| s.listed.lock()) {
             listed.push(listing.into());
         }
     }
 
     fn note(&self, edit: String) -> Result<()> {
+        self.write_down(|shelf| &shelf.edits, edit)
+    }
+
+    fn hear(&self, said: String) -> Result<()> {
+        self.write_down(|shelf| &shelf.heard, said)
+    }
+
+    fn write_down(&self, log: impl Fn(&Shelf) -> &Mutex<Vec<String>>, line: String) -> Result<()> {
         let Some(shelf) = &self.shelf else { nothing!() };
-        if let Ok(mut edits) = shelf.edits.lock() {
-            edits.push(edit);
+        if let Ok(mut lines) = log(shelf).lock() {
+            lines.push(line);
         }
         Ok(())
     }
@@ -171,7 +182,7 @@ impl MusicApi for Sample {
         nothing!()
     }
     async fn saved_tracks(&self) -> Result<Vec<Track>> {
-        self.heard("the stars");
+        self.listed("the stars");
         if self.shelf.as_ref().is_some_and(|s| s.stars_refused) {
             return Err(music::SignInFailure(music::SignInProblem::Credentials).into());
         }
@@ -184,7 +195,7 @@ impl MusicApi for Sample {
         // A service answers after a wait: this turn lets a listing asked
         // for at the same time start before this one is done.
         tokio::task::yield_now().await;
-        self.heard("every track");
+        self.listed("every track");
         match self.shelf.as_ref().and_then(|s| s.all_tracks.clone()) {
             Some(tracks) => Ok(tracks),
             None => nothing!(),
@@ -195,6 +206,15 @@ impl MusicApi for Sample {
     }
     async fn track(&self, _: &str) -> Result<Track> {
         nothing!()
+    }
+    async fn report(&self, id: &str, report: Report, at: Duration) -> Result<()> {
+        self.hear(format!("{id} {report:?} at {}s", at.as_secs()))
+    }
+    async fn played(&self, id: &str, _: SystemTime) -> Result<()> {
+        self.hear(format!("{id} played"))
+    }
+    async fn report_play(&self, id: &str) -> Result<()> {
+        self.hear(format!("{id} began"))
     }
     async fn playlists(&self) -> Result<Vec<Playlist>> {
         match &self.shelf {

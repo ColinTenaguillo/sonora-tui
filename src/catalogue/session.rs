@@ -6,6 +6,7 @@
 //! empty rather than failing, so the view it fills is simply blank.
 
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use music::{GenreItem, GenreSection, MusicApi, ProviderSession, ReleaseType};
 
@@ -796,6 +797,24 @@ impl Session {
     /// made now is newer than it.
     pub fn last_asked() -> u64 {
         READINGS.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// What plays, for the record a service keeps on its own server: Plex,
+    /// a Subsonic server and Jellyfin hear whether the track plays, is
+    /// paused or stopped, and where, and each finished listen; Apple Music
+    /// each track that began. A service that keeps none makes no request.
+    pub async fn report(&self, id: &TrackId, report: music::Report, at: Duration) -> Result<()> {
+        self.api.report(&id.0, report, at).await.map_err(error)
+    }
+
+    /// A finished listen that began `at`.
+    pub async fn played(&self, id: &TrackId, at: SystemTime) -> Result<()> {
+        self.api.played(&id.0, at).await.map_err(error)
+    }
+
+    /// A track that began, one more play where a service counts them so.
+    pub async fn report_play(&self, id: &TrackId) -> Result<()> {
+        self.api.report_play(&id.0).await.map_err(error)
     }
 
     pub async fn set_track_favourite(&self, id: &TrackId, on: bool) -> Result<()> {

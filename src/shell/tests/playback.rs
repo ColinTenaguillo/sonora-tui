@@ -1997,11 +1997,10 @@ fn words_a_source_could_not_be_asked_for_are_asked_again_when_the_pane_opens_aga
 fn a_track_that_played_long_enough_becomes_a_listen_in_the_outbox() {
     let mut app = signed_in(sidebar::Section::Tracks);
     let started = |app: &mut App, title: &str| {
-        app.now_playing.track = Some(crate::domain::Track::sample(
-            title,
-            "Someone",
-            std::time::Duration::from_secs(200),
-        ));
+        let duration = std::time::Duration::from_secs(200);
+        let mut track = crate::domain::Track::sample(title, "Someone", duration);
+        track.id = crate::domain::TrackId::from(title);
+        app.now_playing.track = Some(track);
         app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
             bit_depth: None,
             sample_rate: 44_100,
@@ -2110,9 +2109,206 @@ fn a_listen_earned_before_the_next_track_fails_or_the_service_is_left_is_still_f
 
     // Kept over the switch, to go out with the next send.
     three_minutes_of(&mut app, "Second");
+    let left = app.session.clone().expect("signed in");
     app.update(Action::SwitchProvider);
     assert_eq!(filed(&app), ["First", "Second"]);
     assert!(app.listen.is_none());
+    // The stop goes to the service the track came from, left or not.
+    let stop = crate::scrobble::Heard::Report(
+        crate::domain::TrackId::from(0),
+        music::Report::Stopped,
+        std::time::Duration::from_secs(180),
+    );
+    assert!(app.session.is_none());
+    assert!(matches!(
+        app.scrobble_outbox.heard.as_slice(),
+        [.., (to, stopped), (_, crate::scrobble::Heard::Played(..))]
+            if std::sync::Arc::ptr_eq(to, &left) && *stopped == stop
+    ));
+}
+
+/// What the service the track came from was told, in order.
+fn heard(app: &App) -> Vec<crate::scrobble::Heard> {
+    let heard = app.scrobble_outbox.heard.iter();
+    heard.map(|(_, heard)| heard.clone()).collect()
+}
+
+#[test]
+fn a_file_with_no_tags_played_to_the_end_counts_on_its_server_and_nowhere_else() {
+    use crate::scrobble::Heard;
+    let mut app = signed_in(sidebar::Section::Tracks);
+    let untagged = crate::domain::Track::sample("", "", std::time::Duration::from_secs(200));
+    let id = untagged.id.clone();
+    app.now_playing.track = Some(untagged);
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+        bit_depth: None,
+        sample_rate: 44_100,
+        delivered: crate::domain::Quality::Lossless,
+    }));
+    assert!(app.scrobble_outbox.now_playing.is_none(), "no scrobbler");
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    assert!(matches!(
+        heard(&app).as_slice(),
+        [.., Heard::Report(_, music::Report::Stopped, _), Heard::Played(played, _)] if *played == id
+    ));
+    assert!(app.scrobble_outbox.finished.is_empty(), "no scrobbler");
+
+    // Under half of it is no listen there either.
+    app.scrobble_outbox.heard.clear();
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+        bit_depth: None,
+        sample_rate: 44_100,
+        delivered: crate::domain::Quality::Lossless,
+    }));
+    app.now_playing.position = std::time::Duration::from_secs(99);
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Failed {
+        id: id.clone(),
+        message: "gone".into(),
+    }));
+    assert!(!heard(&app).iter().any(|h| matches!(h, Heard::Played(..))));
+}
+
+#[test]
+fn a_track_ends_on_the_session_it_started_on_after_an_expiry_or_a_sign_in() {
+    use crate::scrobble::Heard;
+    let started = |app: &mut App| {
+        app.now_playing.track = Some(crate::domain::Track::sample(
+            "Song",
+            "Someone",
+            std::time::Duration::from_secs(200),
+        ));
+        app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+            bit_depth: None,
+            sample_rate: 44_100,
+            delivered: crate::domain::Quality::Lossless,
+        }));
+        app.now_playing.position = std::time::Duration::from_secs(150);
+    };
+    let ended_on = |app: &App, secs| match app.scrobble_outbox.heard.as_slice() {
+        [.., (to, Heard::Report(_, music::Report::Stopped, at)), (_, Heard::Played(..))]
+            if at.as_secs() == secs =>
+        {
+            Some(std::sync::Arc::clone(to))
+        }
+        _ => None,
+    };
+
+    // A fetch the service refused signs the app out, and the track plays
+    // on: it ends where it really ends, through the session it played on.
+    let mut app = signed_in(sidebar::Section::Tracks);
+    let first = app.session.clone().expect("signed in");
+    started(&mut app);
+    app.update(Action::SessionExpired);
+    assert!(app.listen.is_some(), "still playing");
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    assert!(ended_on(&app, 200).is_some_and(|to| std::sync::Arc::ptr_eq(&to, &first)));
+    assert_eq!(app.scrobble_outbox.finished.len(), 1, "and scrobbled");
+
+    // Signed in again while a track plays: it ends where it began.
+    let mut app = signed_in(sidebar::Section::Tracks);
+    let first = app.session.clone().expect("signed in");
+    started(&mut app);
+    app.session = Some(crate::catalogue::Session::sample());
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Failed {
+        id: crate::domain::TrackId::from(9),
+        message: "gone".into(),
+    }));
+    assert!(ended_on(&app, 150).is_some_and(|to| std::sync::Arc::ptr_eq(&to, &first)));
+}
+
+#[test]
+fn a_track_whose_length_comes_after_its_start_counts_when_played_through() {
+    use crate::scrobble::Heard;
+    let secs = std::time::Duration::from_secs;
+    let mut app = signed_in(sidebar::Section::Tracks);
+    // A YouTube Music quick pick comes with no duration; the stream has one.
+    app.now_playing.track = Some(crate::domain::Track::sample("Pick", "Someone", secs(0)));
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+        bit_depth: None,
+        sample_rate: 44_100,
+        delivered: crate::domain::Quality::Lossless,
+    }));
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Length(
+        secs(200),
+    )));
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    assert!(matches!(
+        heard(&app).as_slice(),
+        [.., Heard::Report(_, music::Report::Stopped, end), Heard::Played(..)] if *end == secs(200)
+    ));
+    assert_eq!(app.scrobble_outbox.finished.len(), 1);
+
+    // The length of the next one chosen, told before it starts, is its
+    // own: the listen in progress keeps the one it had.
+    let started = || {
+        Action::Playback(crate::playback::PlaybackEvent::Started {
+            bit_depth: None,
+            sample_rate: 44_100,
+            delivered: crate::domain::Quality::Lossless,
+        })
+    };
+    let mut heard_one = crate::domain::Track::sample("Heard", "Someone", secs(200));
+    heard_one.id = crate::domain::TrackId::from("heard");
+    app.now_playing.track = Some(heard_one);
+    app.update(started());
+    app.now_playing.position = secs(180);
+    app.now_playing.track = Some(crate::domain::Track::sample("Next", "Someone", secs(0)));
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Length(
+        secs(20),
+    )));
+    app.update(started());
+    assert_eq!(app.scrobble_outbox.finished.len(), 2, "180 seconds of 200");
+}
+
+#[test]
+fn an_engine_started_again_under_a_track_keeps_its_listen_and_a_replay_counts_again() {
+    use crate::scrobble::Heard;
+    use music::Report::{Paused, Playing, Stopped};
+    let secs = std::time::Duration::from_secs;
+    let mut app = signed_in(sidebar::Section::Tracks);
+    let track = crate::domain::Track::sample("Song", "Someone", secs(200));
+    let id = track.id.clone();
+    app.now_playing.track = Some(track);
+    let started = |app: &mut App| {
+        app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+            bit_depth: None,
+            sample_rate: 44_100,
+            delivered: crate::domain::Quality::Lossless,
+        }));
+    };
+    started(&mut app);
+    app.now_playing.position = secs(180);
+    app.scrobble_outbox.heard.clear();
+
+    // The output changed, or Gapless was switched: a new engine picks the
+    // track up where it was, and says it started.
+    started(&mut app);
+    assert_eq!(heard(&app), [Heard::Report(id.clone(), Playing, secs(180))]);
+    assert_eq!(app.now_playing.position, secs(180), "picked up there");
+    assert!(app.scrobble_outbox.finished.is_empty(), "no listen yet");
+
+    // Paused when the engine is replaced: the restart pauses the new one,
+    // which may still say it started first. The track stays paused.
+    app.now_playing.playing = false;
+    app.scrobble_outbox.heard.clear();
+    started(&mut app);
+    assert_eq!(heard(&app), [Heard::Report(id.clone(), Paused, secs(180))]);
+    assert!(!app.now_playing.playing, "still paused");
+
+    // Played to the end, then again as repeat-one plays it: two listens.
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    started(&mut app);
+    assert!(matches!(
+        heard(&app).as_slice(),
+        [
+            _,
+            Heard::Report(_, Stopped, end),
+            Heard::Played(..),
+            Heard::Report(_, Playing, start),
+            Heard::Began(again),
+        ] if *end == secs(200) && start.is_zero() && *again == id
+    ));
+    assert_eq!(app.scrobble_outbox.finished.len(), 1);
 }
 
 #[test]

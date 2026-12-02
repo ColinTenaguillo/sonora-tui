@@ -13,6 +13,10 @@
 //! is back. Kept in memory: the app's last drain on the way out is the
 //! last try, and a backlog is capped so a service that is gone for good
 //! cannot grow one without end.
+//!
+//! The service the track came from hears of it too, through the session,
+//! as Sonora tells it: a server of the listener's own keeps its play
+//! counts, recently played and now playing from what it hears.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -20,12 +24,14 @@ use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
+use music::Report;
 use scrobbling::{Account, Play, Secret, Service};
 
+use crate::catalogue::Session;
 use crate::config::ScrobbleConfig;
-use crate::domain::Track;
+use crate::domain::{Track, TrackId};
 
 /// A service with the account it is linked to, and whether listens go to
 /// it: the switch of its row in Settings.
@@ -272,20 +278,43 @@ fn save(file: &Path, linked: &[Linked]) -> anyhow::Result<()> {
 /// How many listens have begun since the start, which numbers each one.
 static BEGUN: AtomicU64 = AtomicU64::new(0);
 
-/// A track as a listen that started `at`. A track with no artist or no
-/// title is nothing a service can file, so it is not one.
-pub fn play_of(track: &Track, at: SystemTime) -> Option<Play> {
-    if track.artist.trim().is_empty() || track.title.trim().is_empty() {
-        return None;
+/// The track playing, as it is heard of: by its id on the service it came
+/// from, and as a listen, which the rule a listen is earned by weighs.
+#[derive(Debug, Clone)]
+pub struct Listen {
+    pub id: TrackId,
+    pub play: Play,
+    /// The session the track came from, which hears how it goes to the
+    /// end: one that expired, or was signed in again, still hears it stop.
+    pub session: Option<Arc<Session>>,
+}
+
+impl Listen {
+    /// `track`, from `session`, as a listen that started `at`.
+    pub fn of(track: &Track, session: Option<Arc<Session>>, at: SystemTime) -> Self {
+        let play = Play {
+            order: BEGUN.fetch_add(1, Ordering::Relaxed),
+            artist: track.artist.clone(),
+            title: track.title.clone(),
+            album: (!track.album.trim().is_empty()).then(|| track.album.clone()),
+            duration: track.duration,
+            at,
+        };
+        Self {
+            id: track.id.clone(),
+            play,
+            session,
+        }
     }
-    Some(Play {
-        order: BEGUN.fetch_add(1, Ordering::Relaxed),
-        artist: track.artist.clone(),
-        title: track.title.clone(),
-        album: (!track.album.trim().is_empty()).then(|| track.album.clone()),
-        duration: track.duration,
-        at,
-    })
+
+    /// The listen as the scrobblers take it. A track with no artist or no
+    /// title is nothing they can file, so it is none of theirs; the server
+    /// it came from counts it all the same.
+    pub fn scrobbled(&self) -> Option<&Play> {
+        let play = &self.play;
+        let named = !play.artist.trim().is_empty() && !play.title.trim().is_empty();
+        named.then_some(play)
+    }
 }
 
 /// A listen that ended, with how long it was heard: each service weighs
@@ -296,16 +325,161 @@ pub struct Listened {
     pub played: std::time::Duration,
 }
 
+/// What the service a track came from hears of it, as Sonora tells it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Heard {
+    /// Whether the track plays, is paused or stopped, and where: on every
+    /// start, pause, seek and stop. Never a listen.
+    Report(TrackId, Report, Duration),
+    /// A finished listen that began then, sent as a scrobble is: once it
+    /// ends, and only if it earned one.
+    Played(TrackId, SystemTime),
+    /// The track began.
+    Began(TrackId),
+}
+
+/// What a service hears, with the session it goes through: the one the
+/// track came from, though the app may have left it since.
+pub type Told = (Arc<Session>, Heard);
+
 /// What the shell has decided and not yet sent: the track that just
-/// started, and the listens that earned a submission.
+/// started, the listens that earned a submission, and what the service
+/// they came from hears, in the order it happened.
 #[derive(Debug, Default)]
 pub struct Outbox {
     pub now_playing: Option<Play>,
     pub finished: Vec<Listened>,
+    pub heard: Vec<Told>,
     /// The listens a service refused, by its id, to go out again with
     /// the next batch. Shared with the requests in flight, which put a
     /// batch back here when it fails.
     pub backlog: Backlog,
+    hearing: Hearing,
+}
+
+/// What the services hear goes out one at a time, in the order it was
+/// told, through one queue for the outbox's life: a segue puts one track's
+/// stop and the next one's start back to back, and a server that heard the
+/// start first would forget the new track.
+#[derive(Debug, Default)]
+struct Hearing {
+    waiting: Arc<Waiting>,
+    /// Started by the first of what is heard, on the runtime: an outbox
+    /// that hears nothing needs none.
+    sending: Option<tokio::task::JoinHandle<()>>,
+}
+
+/// What the services are yet to hear, shared with the task that sends it.
+#[derive(Debug, Default)]
+struct Waiting {
+    queue: Mutex<Queue>,
+    more: tokio::sync::Notify,
+}
+
+impl Waiting {
+    fn queue(&self) -> std::sync::MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+/// What the services are yet to hear, oldest first, and whether more can
+/// come.
+#[derive(Debug, Default)]
+struct Queue {
+    told: std::collections::VecDeque<Told>,
+    closed: bool,
+}
+
+/// The most the services are kept waiting on: a server that answers
+/// nothing would otherwise have every move of the day queued for it.
+const HEARD_CAP: usize = 64;
+
+impl Queue {
+    /// `told` joins the queue. A move not sent yet only says where the
+    /// track was, and the next one from the same session for the same
+    /// track says it better: it takes its place, so a held seek key sends
+    /// where it landed. Past the cap the oldest move goes first, then the
+    /// oldest start, and only then the oldest of the rest: a stop is how
+    /// Jellyfin counts a play.
+    fn push(&mut self, told: Told) {
+        if self.told.back().is_some_and(|last| outdates(&told, last)) {
+            self.told.pop_back();
+        }
+        self.told.push_back(told);
+        if self.told.len() > HEARD_CAP {
+            let moved =
+                |(_, h): &Told| matches!(h, Heard::Report(_, Report::Playing | Report::Paused, _));
+            let began = |(_, h): &Told| matches!(h, Heard::Began(_));
+            let told = &self.told;
+            let oldest = told
+                .iter()
+                .position(moved)
+                .or_else(|| told.iter().position(began));
+            self.told.remove(oldest.unwrap_or(0));
+        }
+    }
+}
+
+/// Whether `told` makes `last` pointless to send: both moves of one track
+/// on one session. A stop is never outdated: it ends a listen, and Jellyfin
+/// counts a play at it.
+fn outdates(told: &Told, last: &Told) -> bool {
+    match (told, last) {
+        ((session, Heard::Report(id, ..)), (to, Heard::Report(was, report, _))) => {
+            id == was && *report != Report::Stopped && Arc::ptr_eq(session, to)
+        }
+        _ => false,
+    }
+}
+
+impl Outbox {
+    /// What the session `listen` came from hears of it, for the loop to send.
+    pub fn tell(&mut self, listen: &Listen, heard: Heard) {
+        if let Some(session) = &listen.session {
+            self.heard.push((Arc::clone(session), heard));
+        }
+    }
+
+    /// What the services heard joins their queue.
+    fn queue_heard(&mut self) {
+        if self.heard.is_empty() {
+            return;
+        }
+        let hearing = &mut self.hearing;
+        let waiting = &hearing.waiting;
+        hearing
+            .sending
+            .get_or_insert_with(|| tokio::spawn(send_heard(Arc::clone(waiting))));
+        let mut queue = waiting.queue();
+        self.heard.drain(..).for_each(|told| queue.push(told));
+        drop(queue);
+        waiting.more.notify_one();
+    }
+
+    /// The queue closed, for the way out: what it holds still goes, and
+    /// the handle given back ends once it has.
+    pub fn close(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        let hearing = std::mem::take(&mut self.hearing);
+        hearing.waiting.queue().closed = true;
+        hearing.waiting.more.notify_one();
+        hearing.sending
+    }
+}
+
+/// Sends what is queued, one at a time, until the queue is closed and
+/// empty.
+async fn send_heard(waiting: Arc<Waiting>) {
+    loop {
+        let next = {
+            let mut queue = waiting.queue();
+            (queue.told.pop_front(), queue.closed)
+        };
+        match next {
+            (Some((session, heard)), _) => tell(&session, heard).await,
+            (None, true) => return,
+            (None, false) => waiting.more.notified().await,
+        }
+    }
 }
 
 /// Listens a service has not taken yet, by service id.
@@ -338,7 +512,8 @@ type Sending = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// Everything in the outbox, as one request per service, and the outbox
 /// emptied. The caller runs them: spawned while the app runs, awaited on
-/// the way out.
+/// the way out. What the services the tracks came from heard goes into
+/// their queue instead, which runs on its own.
 ///
 /// A service is sent the listens its own rule counts, which may be fewer
 /// than the general one: teal.fm takes a short track only if it ran to the
@@ -347,6 +522,7 @@ type Sending = Pin<Box<dyn Future<Output = ()> + Send>>;
 /// those after it are kept: teal.fm writes a record per listen and would
 /// file a resent one twice.
 pub fn drain(linked: &[Linked], outbox: &mut Outbox) -> Vec<Sending> {
+    outbox.queue_heard();
     let mut sending: Vec<Sending> = Vec::new();
     if let Some(play) = outbox.now_playing.take() {
         for l in linked.iter().filter(|l| l.enabled).cloned() {
@@ -401,6 +577,19 @@ async fn file_one_by_one(l: Linked, batch: Vec<Play>, backlog: Backlog) {
         }
     }
     tracing::info!("scrobbled {total} to {id}");
+}
+
+/// A failure goes to the log alone: a service's own record of what played
+/// is no reason to stop the music, or to say so in the status line.
+async fn tell(session: &Session, heard: Heard) {
+    let told = match &heard {
+        Heard::Report(id, report, at) => session.report(id, *report, *at).await,
+        Heard::Played(id, at) => session.played(id, *at).await,
+        Heard::Began(id) => session.report_play(id).await,
+    };
+    if let Err(error) = told {
+        tracing::warn!("{} did not take {heard:?}: {error}", session.name());
+    }
 }
 
 #[cfg(test)]
@@ -716,7 +905,7 @@ mod tests {
         let mut outbox = Outbox {
             now_playing: Some(play.clone()),
             finished: vec![listened(&play, 200), listened(&play, 200)],
-            backlog: Backlog::default(),
+            ..Outbox::default()
         };
         let sending = drain(std::slice::from_ref(&linked), &mut outbox);
         assert_eq!(sending.len(), 2, "one now-playing, one batch of listens");
@@ -792,6 +981,11 @@ mod tests {
         }
     }
 
+    /// A track as the scrobblers take it, if they take it.
+    fn play_of(track: &Track, at: SystemTime) -> Option<Play> {
+        Listen::of(track, None, at).scrobbled().cloned()
+    }
+
     fn song(title: &str) -> Play {
         play_of(
             &Track::sample(title, "Someone", Duration::from_secs(100)),
@@ -846,6 +1040,144 @@ mod tests {
             ["One", "Two", "Three", "Four"],
             "one filed once, the rest in their order"
         );
+    }
+
+    #[tokio::test]
+    async fn the_services_hear_in_order_and_one_that_fails_holds_up_nothing_after_it() {
+        let shelf = Arc::new(crate::catalogue::Shelf::default());
+        let heard = crate::catalogue::Session::sample_with(Arc::clone(&shelf));
+        // A sample session with nothing on its shelf fails every request.
+        let refusing = crate::catalogue::Session::sample();
+        let id = || TrackId::from("1");
+        let paused = Heard::Report(id(), Report::Paused, Duration::from_secs(5));
+        let mut outbox = Outbox {
+            heard: vec![
+                (Arc::clone(&refusing), Heard::Began(id())),
+                (Arc::clone(&heard), paused),
+            ],
+            ..Outbox::default()
+        };
+        assert!(
+            drain(&[], &mut outbox).is_empty(),
+            "nothing for the scrobblers"
+        );
+        assert!(outbox.heard.is_empty());
+        hears(&shelf, 1).await;
+        // A second pass joins the same queue, behind the first, and wakes
+        // the one task that sends it.
+        outbox.heard = vec![
+            (refusing, Heard::Played(id(), SystemTime::UNIX_EPOCH)),
+            (heard, Heard::Began(id())),
+        ];
+        drain(&[], &mut outbox);
+        hears(&shelf, 2).await;
+        assert_eq!(Arc::strong_count(&outbox.hearing.waiting), 2, "one task");
+        let sending = outbox.close().expect("a queue was started");
+        // Bounded: a queue left open would wait here for good.
+        tokio::time::timeout(Duration::from_secs(5), sending)
+            .await
+            .expect("the queue ends once closed")
+            .expect("and does not panic");
+        assert_eq!(
+            *shelf.heard.lock().expect("heard"),
+            ["1 Paused at 5s", "1 began"]
+        );
+        assert!(outbox.close().is_none(), "closed once");
+    }
+
+    /// Waits, a while at most, for `shelf` to have heard `lines`.
+    async fn hears(shelf: &crate::catalogue::Shelf, lines: usize) {
+        let heard = || shelf.heard.lock().expect("heard").len();
+        let waited = tokio::time::timeout(Duration::from_secs(5), async {
+            while heard() < lines {
+                tokio::task::yield_now().await;
+            }
+        });
+        waited.await.expect("the queue sends what it is given");
+    }
+
+    #[test]
+    fn a_move_not_sent_yet_gives_way_to_the_next_and_a_full_queue_drops_moves_first() {
+        use Report::{Paused, Playing, Stopped};
+        let (one, other) = (Session::sample(), Session::sample());
+        let report = |id: &str, report, at| {
+            let at = Duration::from_secs(at);
+            Heard::Report(TrackId::from(id), report, at)
+        };
+        let mut queue = Queue::default();
+        for told in [
+            (&one, report("1", Playing, 0)),
+            (&one, Heard::Began(TrackId::from("1"))),
+            (&one, report("1", Paused, 1)),
+            // A held seek key: only where it landed goes.
+            (&one, report("1", Paused, 2)),
+            (&other, report("1", Paused, 3)),
+            (&other, report("2", Paused, 3)),
+            (&other, report("2", Stopped, 4)),
+            // A stop is a listen's end, and Jellyfin's count: it stays.
+            (&other, report("2", Playing, 0)),
+        ] {
+            queue.push((Arc::clone(told.0), told.1));
+        }
+        let sessions = [&one, &one, &one, &other, &other, &other];
+        let went_to = queue.told.iter().zip(sessions);
+        assert!(went_to
+            .into_iter()
+            .all(|((to, _), from)| Arc::ptr_eq(to, from)));
+        let told: Vec<_> = queue.told.iter().map(|(_, heard)| heard.clone()).collect();
+        assert_eq!(
+            told,
+            [
+                report("1", Playing, 0),
+                Heard::Began(TrackId::from("1")),
+                report("1", Paused, 2),
+                report("1", Paused, 3),
+                report("2", Stopped, 4),
+                report("2", Playing, 0),
+            ]
+        );
+
+        // Full: the oldest move goes first, then the oldest start; a stop,
+        // Jellyfin's count, stays.
+        let began = |n: usize| (Arc::clone(&one), Heard::Began(TrackId::from(n as u64)));
+        let mut queue = Queue::default();
+        queue.push((Arc::clone(&one), report("1", Stopped, 1)));
+        queue.push(began(0));
+        queue.push((Arc::clone(&one), report("2", Paused, 1)));
+        queue.push((Arc::clone(&one), report("3", Playing, 1)));
+        (1..HEARD_CAP - 2).for_each(|n| queue.push(began(n)));
+        assert_eq!(queue.told.len(), HEARD_CAP);
+        let first = |queue: &Queue| {
+            queue
+                .told
+                .iter()
+                .take(3)
+                .map(|(_, h)| h.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            first(&queue),
+            [report("1", Stopped, 1), began(0).1, report("3", Playing, 1)]
+        );
+        queue.push(began(HEARD_CAP));
+        assert_eq!(
+            first(&queue),
+            [report("1", Stopped, 1), began(0).1, began(1).1]
+        );
+        queue.push(began(HEARD_CAP + 1));
+        assert_eq!(
+            first(&queue),
+            [report("1", Stopped, 1), began(1).1, began(2).1]
+        );
+        // Nothing but what counts: the oldest of it, so the cap holds.
+        let mut queue = Queue::default();
+        for n in 0..=HEARD_CAP {
+            let played = Heard::Played(TrackId::from(n as u64), SystemTime::UNIX_EPOCH);
+            queue.push((Arc::clone(&one), played));
+        }
+        assert_eq!(queue.told.len(), HEARD_CAP);
+        let played_one = Heard::Played(TrackId::from(1), SystemTime::UNIX_EPOCH);
+        assert_eq!(queue.told[0].1, played_one);
     }
 
     fn linked_label() -> String {

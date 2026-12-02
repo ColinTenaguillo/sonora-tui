@@ -1456,10 +1456,11 @@ pub struct App {
     /// callback port, so a second Enter on the row found it taken and
     /// was refused until the first gave up.
     pub link_task: Option<tokio::task::AbortHandle>,
-    /// The listen in progress: the track playing, as a service files it.
-    pub listen: Option<scrobbling::Play>,
+    /// The listen in progress: the track playing, as a service files it,
+    /// and as the service it came from heard it start.
+    pub listen: Option<crate::scrobble::Listen>,
     /// What the loop sends on: the track that started, the listens that
-    /// earned a submission.
+    /// earned a submission, what the service the track came from hears.
     pub scrobble_outbox: crate::scrobble::Outbox,
     /// The engine's spectrum, once it has started.
     pub spectrum: Option<crate::playback::Bands>,
@@ -2158,24 +2159,92 @@ impl App {
     /// The listen that just ended goes to the outbox if `played` earned it
     /// a submission -- the rule the services share, not ours. A service
     /// with a stricter one of its own narrows it when the outbox is sent.
+    ///
+    /// The service the track came from hears it stop where it got to and,
+    /// under the same rule and at the same moment, the listen.
     fn settle_listen(&mut self, played: Duration) {
-        if let Some(play) = self.listen.take() {
-            if play.earned(played) {
-                let listened = crate::scrobble::Listened { play, played };
-                self.scrobble_outbox.finished.push(listened);
-            }
+        use crate::scrobble::Heard;
+        let Some(listen) = self.listen.take() else {
+            return;
+        };
+        let outbox = &mut self.scrobble_outbox;
+        let stopped = music::Report::Stopped;
+        outbox.tell(&listen, Heard::Report(listen.id.clone(), stopped, played));
+        if !listen.play.earned(played) {
+            return;
+        }
+        outbox.tell(&listen, Heard::Played(listen.id.clone(), listen.play.at));
+        if let Some(play) = listen.scrobbled() {
+            let play = play.clone();
+            outbox
+                .finished
+                .push(crate::scrobble::Listened { play, played });
         }
     }
 
     /// The track that just started is the listen in progress, and what
     /// the services show as playing now.
     fn begin_listen(&mut self) {
-        self.listen = self
-            .now_playing
-            .track
-            .as_ref()
-            .and_then(|t| crate::scrobble::play_of(t, std::time::SystemTime::now()));
-        self.scrobble_outbox.now_playing = self.listen.clone();
+        use crate::scrobble::Heard;
+        let Some(track) = self.now_playing.track.as_ref() else {
+            return;
+        };
+        let (id, at) = (track.id.clone(), self.now_playing.position);
+        let now = std::time::SystemTime::now();
+        let listen = crate::scrobble::Listen::of(track, self.session.clone(), now);
+        let outbox = &mut self.scrobble_outbox;
+        outbox.now_playing = listen.scrobbled().cloned();
+        outbox.tell(
+            &listen,
+            Heard::Report(id.clone(), music::Report::Playing, at),
+        );
+        outbox.tell(&listen, Heard::Began(id));
+        self.listen = Some(listen);
+    }
+
+    /// A pause, a resume or a seek, told to the service at where the bar
+    /// is now. Only for the track it heard start: one chosen and not
+    /// started yet it has not heard of.
+    fn tell_moved(&mut self) {
+        let heard_start = |_: &_| self.listening_to_now_playing();
+        let Some(listen) = self.listen.as_ref().filter(heard_start) else {
+            return;
+        };
+        let report = match self.now_playing.playing {
+            true => music::Report::Playing,
+            false => music::Report::Paused,
+        };
+        let at = self.now_playing.position;
+        let moved = crate::scrobble::Heard::Report(listen.id.clone(), report, at);
+        self.scrobble_outbox.tell(listen, moved);
+    }
+
+    /// Whether the listen in progress is of the track playing now.
+    fn listening_to_now_playing(&self) -> bool {
+        let playing = self.now_playing.track.as_ref().map(|t| &t.id);
+        self.listen.as_ref().is_some_and(|l| Some(&l.id) == playing)
+    }
+
+    /// A track the engine says started is a new listen, unless it is the
+    /// one in progress: a new engine -- another output, Gapless or
+    /// Normalisation switched -- picks it up where it was and says so. A
+    /// replay starts after the end, or a failure, has settled the listen.
+    /// A track paused stays so: the restart paused the new engine too.
+    fn listen_from_start(&mut self) {
+        if self.listening_to_now_playing() {
+            return self.tell_moved();
+        }
+        self.now_playing.playing = true;
+        // The track before this one is over, however far it
+        // got: the position is still its own here.
+        self.settle_listen(self.now_playing.position);
+        // A new stream starts at the beginning. Without this
+        // the previous track's position survived into the new
+        // one, and if that track was the longer of the two
+        // the ratio saturated and drew a full bar over a
+        // track that had barely started.
+        self.now_playing.place(std::time::Duration::ZERO);
+        self.begin_listen();
     }
 
     /// The sleep timer going off: pause, once, and forget it.
@@ -3586,6 +3655,7 @@ impl App {
             Action::PlaybackFailed { id, message } => self.on_playback_failed(id, message),
             Action::TogglePause => {
                 self.now_playing.playing = !self.now_playing.playing;
+                self.tell_moved();
                 None
             }
             Action::SeekForward => self.seek(true),
@@ -3917,6 +3987,8 @@ impl App {
         // spurious one impossible to trace: the token was gone with
         // nothing in the log to say who removed it.
         tracing::warn!("session rejected — signing out");
+        // The listen is left to end where the track does: a refused fetch
+        // leaves it playing, and the listen keeps the session it plays on.
         self.session = None;
         if let Some(provider) = &self.provider {
             provider.sign_out();
@@ -4692,6 +4764,7 @@ impl App {
     fn seek(&mut self, forward: bool) -> Option<Action> {
         if let Some(to) = self.seek_target(forward) {
             self.now_playing.seek_to(to);
+            self.tell_moved();
         }
         None
     }
@@ -4776,6 +4849,13 @@ impl App {
                 track.duration = length;
             }
         }
+        // The listen took the track's duration as it began, and whether
+        // it is earned is weighed against it.
+        if let (Some(track), Some(listen)) = (&self.now_playing.track, self.listen.as_mut()) {
+            if listen.id == track.id {
+                listen.play.duration = track.duration;
+            }
+        }
         None
     }
 
@@ -4785,9 +4865,6 @@ impl App {
         sample_rate: u32,
         delivered: crate::domain::Quality,
     ) -> Option<Action> {
-        // The track before this one is over, however far it
-        // got: the position is still its own here.
-        self.settle_listen(self.now_playing.position);
         // Report what was DELIVERED.
         let bits = bit_depth.map(|b| format!("{b}-bit ")).unwrap_or_default();
         // Two decimals, then one trailing zero dropped:
@@ -4799,15 +4876,8 @@ impl App {
         // badge, rather than "0.0kHz".
         self.now_playing.quality = (sample_rate > 0).then(|| format!("{bits}{khz}kHz"));
         self.now_playing.tier = nowplaying::Tier::of_quality(delivered, bit_depth, sample_rate);
-        // A new stream starts at the beginning. Without this
-        // the previous track's position survived into the new
-        // one, and if that track was the longer of the two
-        // the ratio saturated and drew a full bar over a
-        // track that had barely started.
-        self.now_playing.place(std::time::Duration::ZERO);
-        self.now_playing.playing = true;
         self.ran_dry = false;
-        self.begin_listen();
+        self.listen_from_start();
         // A new track: the lyrics pane follows it from the
         // top, and asks for its words if it is open.
         self.lyrics.restart();
@@ -4829,7 +4899,7 @@ impl App {
 
     fn on_finished(&mut self) -> Option<Action> {
         // Played to the end: the whole of it counts.
-        let whole = self.listen.as_ref().map(|p| p.duration);
+        let whole = self.listen.as_ref().map(|l| l.play.duration);
         self.settle_listen(whole.unwrap_or(self.now_playing.position));
         self.now_playing.place(std::time::Duration::ZERO);
         // The sleep timer set to the end of the track: this
