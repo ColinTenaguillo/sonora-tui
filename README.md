@@ -55,7 +55,8 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
   presets, a sleep timer
 - A queue with shuffle, repeat and autoplay, and favouriting from anywhere
 - Synced lyrics, following the track
-- Scrobbling to Last.fm, Libre.fm, ListenBrainz, Maloja and teal.fm
+- Scrobbling to Last.fm, Libre.fm, ListenBrainz, Maloja and teal.fm, and
+  play counts and now playing kept on your Plex, Subsonic or Jellyfin server
 - Discord Rich Presence
 - The keyboard's media keys and the desktop's player widget — MPRIS on
   Linux, Now Playing on macOS (none yet on Windows)
@@ -434,6 +435,22 @@ teal.fm reads the listens from your Bluesky or other atproto account, so
 the app writes them there itself, signed in with the handle (or the DID)
 and an app password. Make one for this rather than giving your own: it sits
 in the config, and can be revoked on its own.
+
+The service a track comes from hears of it too, with nothing to set, and
+each by what it takes:
+
+- Plex is told when a track plays, pauses, seeks and stops, for its now
+  playing, and each listen that counts by the rule above, for its play
+  counts.
+- Jellyfin is told the same moves, and counts plays itself from the stops.
+- A Subsonic server shows each track that starts as playing now, and counts
+  each listen that counts by the rule above. One with the `playbackReport`
+  extension is also told of pauses, seeks and stops.
+- Apple Music is told each track that starts, for the account's recently
+  played.
+
+A server that cannot be reached only leaves a line in the log; the music
+goes on.
 
 ## Discord
 
