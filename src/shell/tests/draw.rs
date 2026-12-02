@@ -119,7 +119,7 @@ fn a_theme_is_what_the_screen_is_actually_painted_in() {
     app.palette = theme::named("catppuccin").expect("the theme");
     app.update(Action::TracksLoaded {
         tracks: some_tracks(&["A Track", "Another"]),
-        favourites: Vec::new(),
+        favourites: Some(Vec::new()),
     });
 
     let buf = geometry::draw(100, 20, |f, _a, _p| draw(f, &mut app));

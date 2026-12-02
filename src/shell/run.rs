@@ -52,9 +52,7 @@ async fn read_playlists_again(
     // The hearts too: a new playlist of the account's own is among its
     // favourites on TIDAL, and the grid draws it from this list, which was
     // still the one from sign-in.
-    if let Ok(ids) = client.favourite_ids().await {
-        let _ = tx.send(Action::FavouriteIdsLoaded(ids));
-    }
+    let _ = tx.send(Action::FavouriteIdsLoaded(client.favourite_ids().await));
 }
 
 fn open_collection(
@@ -939,7 +937,8 @@ fn toggle_follow(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Actio
 }
 
 /// The section that lists these is read again, so it shows the change
-/// rather than the last launch.
+/// rather than the last launch; and the hearts with it, which a change
+/// made elsewhere since sign-in may have moved too.
 async fn reload_followed(
     client: &crate::catalogue::Session,
     tx: &tokio::sync::mpsc::UnboundedSender<Action>,
@@ -962,6 +961,7 @@ async fn reload_followed(
             }
         }
     }
+    let _ = tx.send(Action::FavouriteIdsLoaded(client.favourite_ids().await));
 }
 
 fn relink_scrobblers(
@@ -1534,9 +1534,9 @@ async fn load_tracks(
     match client.favourite_tracks().await {
         Ok((tracks, favourites)) => {
             tracing::info!(
-                "loaded {} tracks, {} of them favourites",
+                "loaded {} tracks, {:?} of them favourites",
                 tracks.len(),
-                favourites.len()
+                favourites.as_ref().map(Vec::len)
             );
             let _ = t.send(Action::TracksLoaded { tracks, favourites });
         }
@@ -1571,7 +1571,7 @@ async fn load_albums(
 ) {
     match client.albums().await {
         Ok(albums) => {
-            tracing::info!("loaded {} favourite albums", albums.len());
+            tracing::info!("loaded {} albums", albums.len());
             let _ = t.send(Action::AlbumsLoaded(albums));
         }
         Err(e) => tracing::warn!("could not load albums: {e}"),
@@ -1584,7 +1584,7 @@ async fn load_artists(
 ) {
     match client.artists().await {
         Ok(artists) => {
-            tracing::info!("loaded {} favourite artists", artists.len());
+            tracing::info!("loaded {} artists", artists.len());
             let _ = t.send(Action::ArtistsLoaded(artists));
         }
         Err(e) => tracing::warn!("could not load artists: {e}"),
@@ -1595,18 +1595,15 @@ async fn load_favourite_ids(
     client: std::sync::Arc<crate::catalogue::Session>,
     t: tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
-    match client.favourite_ids().await {
-        Ok(ids) => {
-            tracing::info!(
-                "loaded favourite ids: {} albums, {} playlists, {} artists",
-                ids.albums.len(),
-                ids.playlists.len(),
-                ids.artists.len()
-            );
-            let _ = t.send(Action::FavouriteIdsLoaded(ids));
-        }
-        Err(e) => tracing::warn!("could not load the favourite ids: {e}"),
-    }
+    let ids = client.favourite_ids().await;
+    let count = |listed: &Option<Vec<String>>| listed.as_ref().map(Vec::len);
+    tracing::info!(
+        "loaded favourite ids: {:?} albums, {:?} playlists, {:?} artists",
+        count(&ids.albums),
+        count(&ids.playlists),
+        count(&ids.artists)
+    );
+    let _ = t.send(Action::FavouriteIdsLoaded(ids));
 }
 
 async fn load_home_rows(
@@ -1746,8 +1743,10 @@ fn unsettle(buf: &mut ratatui::buffer::Buffer) {
 #[cfg(test)]
 mod tests {
     use super::{after_window, open_sign_in_window, repaint, unsettle};
+    use crate::shell::sidebar::Section;
     use crate::shell::signin_window::Outcome;
     use crate::shell::{Action, App};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     #[test]
     fn a_library_kept_opens_the_session_again_and_one_refused_says_why() {
@@ -1914,6 +1913,11 @@ mod tests {
             rx.try_recv(),
             Ok(Action::PlaylistsLoaded(lists)) if lists.len() == 1
         ));
+        // And the hearts, the playlists' among them.
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Action::FavouriteIdsLoaded(ids)) if ids.playlists == Some(vec!["mine".into()])
+        ));
     }
 
     #[tokio::test]
@@ -1959,113 +1963,362 @@ mod tests {
         );
     }
 
-    /// The first of what the loop is sent that `wanted` picks. Waited for
-    /// a while only: the loop's own sender keeps the channel open, so a
-    /// reply never sent would otherwise be waited for forever.
-    async fn sent(
-        rx: &mut tokio::sync::mpsc::UnboundedReceiver<Action>,
-        wanted: fn(&Action) -> bool,
-    ) -> Action {
-        let a_while = std::time::Duration::from_secs(5);
-        loop {
-            let next = tokio::time::timeout(a_while, rx.recv()).await;
-            match next.expect("the reply never came") {
-                Some(Action::Error(said)) => panic!("{said}"),
-                Some(action) if wanted(&action) => return action,
-                Some(_) => {}
-                None => panic!("nothing is sent to the loop any more"),
+    /// An app signed in to a sample shelf, driven as the event loop drives
+    /// it: an action carried out through `settle`, then whatever the tasks
+    /// it spawned send back, in turn.
+    struct Looped {
+        app: App,
+        out: super::Outlets,
+        rx: tokio::sync::mpsc::UnboundedReceiver<Action>,
+        fetched: crate::shell::RequestId,
+        shelf: std::sync::Arc<crate::catalogue::Shelf>,
+    }
+
+    impl Looped {
+        /// On `section`, once the fetch sign-in makes has been answered.
+        async fn signed_in(shelf: crate::catalogue::Shelf, section: Section) -> Self {
+            let shelf = std::sync::Arc::new(shelf);
+            let session = crate::catalogue::Session::sample_with(std::sync::Arc::clone(&shelf));
+            let mut app = App {
+                session: Some(session),
+                ..App::default()
+            };
+            while app.sidebar.section() != section {
+                app.sidebar.next();
+            }
+            let (action_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let cmd_tx = std::sync::mpsc::channel().0;
+            let mut looped = Self {
+                app,
+                out: super::Outlets { action_tx, cmd_tx },
+                rx,
+                fetched: crate::shell::RequestId::default(),
+                shelf,
+            };
+            looped.carry_out(Action::LoadFavourites).await;
+            looped
+        }
+
+        /// `action`, and everything sent back until nothing more comes. A
+        /// test's runtime has one thread and the sample answers at once, so
+        /// by then every task spawned has run.
+        async fn carry_out(&mut self, action: Action) {
+            let quiet = std::time::Duration::from_millis(100);
+            let mut next = Some(action);
+            while let Some(action) = next {
+                if let Action::Error(said) = &action {
+                    panic!("{said}");
+                }
+                super::settle(&mut self.app, Some(action), &self.out, &mut self.fetched);
+                next = tokio::time::timeout(quiet, self.rx.recv())
+                    .await
+                    .ok()
+                    .flatten();
             }
         }
+
+        async fn press(&mut self, key: char) {
+            let pressed = KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE);
+            let action = self.app.on_key(pressed).expect("the key is bound");
+            self.carry_out(action).await;
+        }
+
+        fn edits(&self) -> Vec<String> {
+            self.shelf.edits.lock().expect("edits").clone()
+        }
+
+        /// Each of `names` drawn, and whether a heart is drawn after it.
+        fn hearts(&mut self, names: &[&str]) -> Vec<(String, bool)> {
+            let app = &mut self.app;
+            let buf = crate::shell::geometry::draw(100, 30, |f, _, _| crate::shell::draw(f, app));
+            let text = crate::shell::geometry::text(&buf);
+            let heart = crate::shell::icons::favourite();
+            names
+                .iter()
+                .filter(|name| text.contains(*name))
+                .map(|name| (name.to_string(), text.contains(&format!("{name} {heart}"))))
+                .collect()
+        }
+    }
+
+    fn hearted(name: &str, heart: bool) -> (String, bool) {
+        (name.to_owned(), heart)
     }
 
     #[tokio::test]
     async fn the_tracks_hearted_are_the_stars_even_where_the_section_lists_every_track() {
         // A server or a folder of files lists every track it holds in the
         // Tracks section, and only the ones starred there are favourites:
-        // the list taken for the stars drew a heart on every track, and
-        // the first `A` on one never starred took a star away.
-        use crate::shell::{sidebar::Section, RequestId};
-        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        // taken for the stars, the list would draw a heart on every track,
+        // and `A` on one never starred would take a star away.
         let _plain = crate::shell::icons::Fixed::at(false);
         let song = |id: &str| music::Track {
             id: Some(id.into()),
             name: format!("Song {id}"),
             ..Default::default()
         };
-        // Each song on screen, and whether a heart is drawn beside it.
-        let rows = |app: &mut App| -> Vec<(String, bool)> {
-            let buf = crate::shell::geometry::draw(100, 30, |f, _, _| crate::shell::draw(f, app));
-            crate::shell::geometry::text(&buf)
-                .lines()
-                .filter_map(|line| {
-                    let at = line.find("Song ")?;
-                    Some((line[at..at + 6].to_owned(), line.contains('\u{2665}')))
-                })
-                .collect()
-        };
-        let row = |id: &str, hearted| (format!("Song {id}"), hearted);
+        let songs = ["Song 1", "Song 2", "Song 3"];
         let every = || Some(vec![song("1"), song("2"), song("3")]);
         let second = || Some(vec![song("2")]);
+        let (one, two, three) = ("Song 1", "Song 2", "Song 3");
         for (saved_tracks, all_tracks, before, asked, after) in [
             // A server's: every track, the second one starred.
             (
                 second(),
                 every(),
-                vec![row("1", false), row("2", true), row("3", false)],
+                vec![
+                    hearted(one, false),
+                    hearted(two, true),
+                    hearted(three, false),
+                ],
                 "1 saved: true",
-                vec![row("1", true), row("2", true), row("3", false)],
+                vec![
+                    hearted(one, true),
+                    hearted(two, true),
+                    hearted(three, false),
+                ],
             ),
             // A service's whose library is the stars: the list is them.
             (
                 second(),
                 None,
-                vec![row("2", true)],
+                vec![hearted(two, true)],
                 "2 saved: false",
-                vec![row("2", false)],
+                vec![hearted(two, false)],
             ),
             // A server that cannot say which are starred: every track all
             // the same, and none marked.
             (
                 None,
                 every(),
-                vec![row("1", false), row("2", false), row("3", false)],
+                vec![
+                    hearted(one, false),
+                    hearted(two, false),
+                    hearted(three, false),
+                ],
                 "1 saved: true",
-                vec![row("1", true), row("2", false), row("3", false)],
+                vec![
+                    hearted(one, true),
+                    hearted(two, false),
+                    hearted(three, false),
+                ],
             ),
         ] {
-            let shelf = std::sync::Arc::new(crate::catalogue::Shelf {
+            let shelf = crate::catalogue::Shelf {
                 saved_tracks,
                 all_tracks,
                 ..Default::default()
-            });
-            let session = crate::catalogue::Session::sample_with(std::sync::Arc::clone(&shelf));
-            let mut app = App {
-                session: Some(session),
-                ..App::default()
             };
-            while app.sidebar.section() != Section::Tracks {
-                app.sidebar.next();
-            }
-            let (action_tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-            let out = super::Outlets {
-                action_tx,
-                cmd_tx: std::sync::mpsc::channel().0,
+            let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+            assert_eq!(looped.hearts(&songs), before);
+            looped.press('A').await;
+            assert_eq!(looped.edits(), [asked]);
+            assert_eq!(looped.hearts(&songs), after);
+        }
+    }
+
+    #[tokio::test]
+    async fn stars_that_could_not_be_read_leave_the_hearts_as_they_were() {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let song = |id: &str| music::Track {
+            id: Some(id.into()),
+            name: format!("Song {id}"),
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(vec![song("2")]),
+            all_tracks: Some(vec![song("1"), song("2")]),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        let tracks = looped.app.tracks.clone();
+        let unread = Action::TracksLoaded {
+            tracks,
+            favourites: None,
+        };
+        looped.carry_out(unread).await;
+        assert_eq!(
+            looped.hearts(&["Song 1", "Song 2"]),
+            [hearted("Song 1", false), hearted("Song 2", true)]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_artists_hearted_are_the_followed_even_where_the_section_lists_every_artist() {
+        // A server or a folder of files lists every artist it holds in the
+        // Artists section, and only the ones followed there are hearted:
+        // taken for the followed, the list would draw a heart on every
+        // card, and `F` on one never followed would unfollow it.
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let artist = |name: &str| music::SavedArtist {
+            id: name.to_lowercase(),
+            name: name.into(),
+            ..Default::default()
+        };
+        let names = ["Ella", "Nina", "Otis"];
+        let starred = || Some(Vec::new().into());
+        for (all_tracks, all_artists, saved_albums, before, asked, after) in [
+            // A server's: every artist, the second one followed.
+            (
+                Some(Vec::new()),
+                names.map(artist).to_vec(),
+                starred(),
+                vec![
+                    hearted("Ella", false),
+                    hearted("Nina", true),
+                    hearted("Otis", false),
+                ],
+                "ella followed: true",
+                vec![
+                    hearted("Ella", true),
+                    hearted("Nina", true),
+                    hearted("Otis", false),
+                ],
+            ),
+            // A service's whose library is the followed: the list is them.
+            (
+                None,
+                Vec::new(),
+                starred(),
+                vec![hearted("Nina", true)],
+                "nina followed: false",
+                vec![hearted("Nina", false)],
+            ),
+            // The same, where the starred albums cannot be read: the
+            // followed artists are read all the same.
+            (
+                None,
+                Vec::new(),
+                None,
+                vec![hearted("Nina", true)],
+                "nina followed: false",
+                vec![hearted("Nina", false)],
+            ),
+        ] {
+            let shelf = crate::catalogue::Shelf {
+                all_tracks,
+                all_artists,
+                saved_albums,
+                saved_tracks: Some(Vec::new()),
+                saved_artists: vec![artist("Nina")].into(),
+                ..Default::default()
             };
-            let mut fetched = RequestId::default();
+            let mut looped = Looped::signed_in(shelf, Section::Profiles).await;
+            assert_eq!(looped.hearts(&names), before);
+            looped.press('F').await;
+            assert_eq!(looped.edits(), [asked]);
+            assert_eq!(looped.hearts(&names), after);
+        }
+    }
 
-            // The fetch sign-in makes, its reply carried out as the loop
-            // carries out every action.
-            super::settle(&mut app, Some(Action::LoadFavourites), &out, &mut fetched);
-            let loaded = sent(&mut rx, |a| matches!(a, Action::TracksLoaded { .. })).await;
-            super::settle(&mut app, Some(loaded), &out, &mut fetched);
-            assert_eq!(rows(&mut app), before);
+    const ARTISTS: [&str; 3] = ["Ella", "Nina", "Otis"];
 
-            let key = app.on_key(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::NONE));
-            super::settle(&mut app, key, &out, &mut fetched);
-            let changed = sent(&mut rx, |a| matches!(a, Action::FavouriteChanged { .. })).await;
-            assert_eq!(*shelf.edits.lock().expect("edits"), [asked]);
-            super::settle(&mut app, Some(changed), &out, &mut fetched);
-            assert_eq!(rows(&mut app), after);
+    /// A server's library of `ARTISTS`, the `followed` among them.
+    fn artists_on_a_server(followed: &[&str]) -> crate::catalogue::Shelf {
+        let artist = |name: &str| music::SavedArtist {
+            id: name.to_lowercase(),
+            name: name.into(),
+            ..Default::default()
+        };
+        let followed: Vec<_> = followed.iter().map(|name| artist(name)).collect();
+        crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(Vec::new()),
+            saved_albums: Some(Vec::new().into()),
+            all_artists: ARTISTS.map(artist).to_vec(),
+            saved_artists: followed.into(),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn f_reads_the_followed_again_so_one_unfollowed_elsewhere_loses_its_heart() {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let shelf = artists_on_a_server(&["Nina", "Otis"]);
+        let mut looped = Looped::signed_in(shelf, Section::Profiles).await;
+        let before = [("Ella", false), ("Nina", true), ("Otis", true)];
+        assert_eq!(looped.hearts(&ARTISTS), before.map(|(n, h)| hearted(n, h)));
+
+        // Otis unfollowed on another device, then F on Ella here.
+        let followed = &looped.shelf.saved_artists;
+        followed.lock().expect("held").retain(|a| a.id != "otis");
+        looped.press('F').await;
+        assert_eq!(looped.edits(), ["ella followed: true"]);
+        let after = [("Ella", true), ("Nina", true), ("Otis", false)];
+        assert_eq!(looped.hearts(&ARTISTS), after.map(|(n, h)| hearted(n, h)));
+    }
+
+    #[tokio::test]
+    async fn a_reading_of_the_followed_asked_for_before_f_does_not_undo_it() {
+        // A reading the sign-in or a playlist edit asked for can land after
+        // F: taken as it came, it would take the new follow off, and the
+        // next F would follow again.
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(artists_on_a_server(&["Nina"]), Section::Profiles).await;
+        let session = looped.app.session.clone().expect("signed in");
+        let older = session.favourite_ids().await;
+        looped.press('F').await;
+        looped.carry_out(Action::FavouriteIdsLoaded(older)).await;
+
+        let after = [("Ella", true), ("Nina", true), ("Otis", false)];
+        assert_eq!(looped.hearts(&ARTISTS), after.map(|(n, h)| hearted(n, h)));
+        looped.press('F').await;
+        assert_eq!(
+            looped.edits(),
+            ["ella followed: true", "ella followed: false"]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_albums_hearted_are_the_starred_even_where_the_section_lists_every_album() {
+        // As the artists: the Albums section of a server or a folder of
+        // files holds every album, and only the ones starred are hearted.
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let album = |name: &str| music::Album {
+            id: name.to_lowercase(),
+            name: name.into(),
+            ..Default::default()
+        };
+        let names = ["Ascension", "Blue Train", "Head Hunters"];
+        let [first, second, third] = names;
+        for (all_tracks, all_albums, before, asked, after) in [
+            // A server's: every album, the second one starred.
+            (
+                Some(Vec::new()),
+                names.map(album).to_vec(),
+                vec![
+                    hearted(first, false),
+                    hearted(second, true),
+                    hearted(third, false),
+                ],
+                "album ascension saved: true",
+                vec![
+                    hearted(first, true),
+                    hearted(second, true),
+                    hearted(third, false),
+                ],
+            ),
+            // A service's whose library is the starred: the list is them.
+            (
+                None,
+                Vec::new(),
+                vec![hearted(second, true)],
+                "album blue train saved: false",
+                vec![hearted(second, false)],
+            ),
+        ] {
+            let shelf = crate::catalogue::Shelf {
+                saved_tracks: Some(Vec::new()),
+                all_tracks,
+                all_albums,
+                saved_albums: Some(vec![album(second)].into()),
+                ..Default::default()
+            };
+            let mut looped = Looped::signed_in(shelf, Section::Albums).await;
+            assert_eq!(looped.hearts(&names), before);
+            looped.press('F').await;
+            assert_eq!(looped.edits(), [asked]);
+            assert_eq!(looped.hearts(&names), after);
         }
     }
 
@@ -2075,6 +2328,7 @@ mod tests {
         // would just show that section empty.
         let shelf = crate::catalogue::Shelf {
             saved_tracks: Some(Vec::new()),
+            saved_albums: Some(Vec::new().into()),
             ..Default::default()
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();

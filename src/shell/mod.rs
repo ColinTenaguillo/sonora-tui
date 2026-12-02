@@ -286,9 +286,10 @@ pub enum Action {
     FavouriteIdsLoaded(crate::library::FavouriteIds),
     /// The Tracks section, from the startup fetch, and which tracks are
     /// favourites: apart, as the section is not always the favourites.
+    /// None when the service could not say which.
     TracksLoaded {
         tracks: Vec<crate::domain::Track>,
-        favourites: Vec<crate::domain::TrackId>,
+        favourites: Option<Vec<crate::domain::TrackId>>,
     },
     /// The contents of a playlist or album the user opened. Kept apart from
     /// the favourites so a slow startup fetch landing afterwards cannot
@@ -870,8 +871,10 @@ pub use crate::catalogue::Favourable;
 #[derive(Debug, Default)]
 pub struct Favourites {
     pub tracks: std::collections::HashSet<crate::domain::TrackId>,
-    /// The artists the user follows. Filled from the favourites' id list,
-    /// and from the Artists section's reply.
+    /// The artists the user follows: written by the favourites' id
+    /// readings, the follows made here and the artist pages opened, never
+    /// by the Artists section's reply: where the library is all the
+    /// service holds, that lists every artist, followed or not.
     pub artists: std::collections::HashSet<String>,
     pub albums: std::collections::HashSet<String>,
     pub playlists: std::collections::HashSet<String>,
@@ -879,6 +882,22 @@ pub struct Favourites {
     /// keeps stations as playlists. A radio's view is keyed by its seed,
     /// and the service only names the playlist once asked.
     pub radios: std::collections::HashMap<crate::domain::TrackId, String>,
+}
+
+impl Favourites {
+    /// The marks as the service listed them, kind by kind; a kind it could
+    /// not list keeps the ones it had.
+    fn read(&mut self, ids: crate::library::FavouriteIds) {
+        if let Some(artists) = ids.artists {
+            self.artists = artists.into_iter().collect();
+        }
+        if let Some(albums) = ids.albums {
+            self.albums = albums.into_iter().collect();
+        }
+        if let Some(playlists) = ids.playlists {
+            self.playlists = playlists.into_iter().collect();
+        }
+    }
 }
 
 impl Favourable {
@@ -3236,7 +3255,6 @@ impl App {
                 None
             }
             Action::ArtistsLoaded(artists) => {
-                self.favourites.artists = artists.iter().map(|a| a.id.clone()).collect();
                 self.artists = artists;
                 self.artist_grid.clamp(self.artists.len());
                 self.refresh_collection_home();
@@ -3253,12 +3271,7 @@ impl App {
                 self.refresh_collection_home();
                 None
             }
-            Action::FavouriteIdsLoaded(ids) => {
-                self.favourites.artists.extend(ids.artists);
-                self.favourites.albums = ids.albums.into_iter().collect();
-                self.favourites.playlists = ids.playlists.into_iter().collect();
-                None
-            }
+            Action::FavouriteIdsLoaded(ids) => self.on_favourite_ids(ids),
             other => unreachable!("{other:?} is routed elsewhere by update"),
         }
     }
@@ -3890,7 +3903,7 @@ impl App {
     fn on_tracks_loaded(
         &mut self,
         tracks: Vec<crate::domain::Track>,
-        favourites: Vec<crate::domain::TrackId>,
+        favourites: Option<Vec<crate::domain::TrackId>>,
     ) -> Option<Action> {
         // The reply is here, so the pane stops waiting.
         self.awaiting = false;
@@ -3899,7 +3912,9 @@ impl App {
         // something else entirely.
         // The favourites are remembered whether or not they are on screen:
         // nothing else says which tracks are one.
-        self.favourites.tracks = favourites.into_iter().collect();
+        if let Some(favourites) = favourites {
+            self.favourites.tracks = favourites.into_iter().collect();
+        }
         if self.open.is_none() {
             self.tracks = tracks;
             self.tracklist.selected = 0;
@@ -4305,6 +4320,17 @@ impl App {
         if self.ran_dry && self.queue.next().is_some() && self.skip_blocked(true) {
             self.ran_dry = false;
             return Some(Action::PlayQueued);
+        }
+        None
+    }
+
+    /// The hearts as the service listed them, unless it was asked before
+    /// the last follow or star made here: taken as they came, they would
+    /// take that one off, and the next `F` would make it again. The
+    /// reading every `F` asks for afterwards brings the rest.
+    fn on_favourite_ids(&mut self, ids: crate::library::FavouriteIds) -> Option<Action> {
+        if !self.session.as_ref().is_some_and(|s| s.outdated(&ids)) {
+            self.favourites.read(ids);
         }
         None
     }

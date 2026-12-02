@@ -212,7 +212,7 @@ fn the_keys_and_the_pane_agree_about_what_is_on_screen() {
 
     app.update(Action::TracksLoaded {
         tracks: Vec::new(),
-        favourites: Vec::new(),
+        favourites: Some(Vec::new()),
     });
     assert_eq!(app.showing(), Showing::Tracks, "the reply makes it a list");
     assert!(!app.on_home(), "which the keys do not drive as rows");

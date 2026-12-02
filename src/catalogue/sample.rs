@@ -21,28 +21,48 @@ pub(super) struct Sample {
 }
 
 /// What a sample session holds once a test puts it there: the account's
-/// playlists and starred tracks -- no album or artist is starred --,
-/// tracks under an album's or a playlist's id, and every edit it was
-/// asked for, in order, written down as "create
+/// playlists, starred tracks and albums and followed artists, tracks
+/// under an album's or a playlist's id, and every edit it was asked for,
+/// in order, written down as "create
 /// {name}", "add {track} to {playlist}" -- each track a call sends, apart
 /// by spaces -- "rename {playlist} to {name}", "delete {playlist}",
-/// "{playlist} public: {bool}" or "{track} saved: {bool}". The rest fails
-/// as it does without one.
+/// "{playlist} public: {bool}", "{track} saved: {bool}", "album {album}
+/// saved: {bool}" or "{artist} followed: {bool}". A star or a follow is
+/// kept as well, as a service keeps it, so a reading after it shows it.
+/// The rest fails as it does without one.
 #[doc(hidden)]
 #[derive(Default)]
 pub struct Shelf {
     pub playlists: Vec<Playlist>,
     /// The tracks starred; none, and asking for them fails.
     pub saved_tracks: Option<Vec<Track>>,
+    /// Asked for the stars, the service says it no longer takes the
+    /// session, as one that has signed it out does.
+    pub stars_refused: bool,
     /// Every track the service holds, where its library is all of it, as
     /// on a server or a folder of files: a shelf with these makes the
     /// session one of those.
     pub all_tracks: Option<Vec<Track>>,
+    /// The albums starred, as stars given and taken leave them; none, and
+    /// asking for them fails.
+    pub saved_albums: Option<std::sync::Mutex<Vec<Album>>>,
+    /// Every album the service holds, read where its library is all of it.
+    pub all_albums: Vec<Album>,
+    /// The artists followed, as follows given and taken leave them.
+    pub saved_artists: std::sync::Mutex<Vec<SavedArtist>>,
+    /// Every artist the service holds, read where its library is all of
+    /// it.
+    pub all_artists: Vec<SavedArtist>,
     pub tracks: HashMap<String, Vec<Track>>,
     pub edits: std::sync::Mutex<Vec<String>>,
     /// "every track" as that listing answers, "the stars" as that one is
     /// asked for: in that order unless the two are asked for at once.
     pub listed: std::sync::Mutex<Vec<String>>,
+}
+
+/// What `held` holds now.
+fn now<T: Clone>(held: &std::sync::Mutex<Vec<T>>) -> Vec<T> {
+    held.lock().map(|items| items.clone()).unwrap_or_default()
 }
 
 /// What every request answers with.
@@ -149,6 +169,9 @@ impl MusicApi for Sample {
     }
     async fn saved_tracks(&self) -> Result<Vec<Track>> {
         self.heard("the stars");
+        if self.shelf.as_ref().is_some_and(|s| s.stars_refused) {
+            return Err(music::SignInFailure(music::SignInProblem::Credentials).into());
+        }
         match self.shelf.as_ref().and_then(|s| s.saved_tracks.clone()) {
             Some(tracks) => Ok(tracks),
             None => nothing!(),
@@ -205,22 +228,53 @@ impl MusicApi for Sample {
         nothing!()
     }
     async fn saved_albums(&self) -> Result<Vec<Album>> {
-        match &self.shelf {
-            Some(_) => Ok(Vec::new()),
+        match self.shelf.as_ref().and_then(|s| s.saved_albums.as_ref()) {
+            Some(held) => Ok(now(held)),
             None => nothing!(),
         }
     }
-    async fn set_album_saved(&self, _: &str, _: bool) -> Result<()> {
-        nothing!()
+    async fn all_albums(&self) -> Result<Vec<Album>> {
+        match &self.shelf {
+            Some(shelf) => Ok(shelf.all_albums.clone()),
+            None => nothing!(),
+        }
+    }
+    async fn set_album_saved(&self, id: &str, saved: bool) -> Result<()> {
+        let starred = self.shelf.as_ref().and_then(|s| s.saved_albums.as_ref());
+        if let Some(Ok(mut held)) = starred.map(|held| held.lock()) {
+            held.retain(|album| album.id != id);
+            if saved {
+                held.push(Album {
+                    id: id.into(),
+                    ..Default::default()
+                });
+            }
+        }
+        self.note(format!("album {id} saved: {saved}"))
     }
     async fn saved_artists(&self) -> Result<Vec<SavedArtist>> {
         match &self.shelf {
-            Some(_) => Ok(Vec::new()),
+            Some(shelf) => Ok(now(&shelf.saved_artists)),
             None => nothing!(),
         }
     }
-    async fn set_artist_saved(&self, _: &str, _: bool) -> Result<()> {
-        nothing!()
+    async fn all_artists(&self) -> Result<Vec<SavedArtist>> {
+        match &self.shelf {
+            Some(shelf) => Ok(shelf.all_artists.clone()),
+            None => nothing!(),
+        }
+    }
+    async fn set_artist_saved(&self, id: &str, saved: bool) -> Result<()> {
+        if let Some(Ok(mut held)) = self.shelf.as_ref().map(|s| s.saved_artists.lock()) {
+            held.retain(|artist| artist.id != id);
+            if saved {
+                held.push(SavedArtist {
+                    id: id.into(),
+                    ..Default::default()
+                });
+            }
+        }
+        self.note(format!("{id} followed: {saved}"))
     }
     async fn album(&self, _: &str) -> Result<AlbumDetail> {
         nothing!()

@@ -67,12 +67,17 @@ pub struct Artist {
 
 /// The ids of everything the user has favourited, in one reply: albums,
 /// playlists and artists. What the key that toggles a favourite reads to
-/// know which way to go, without walking the three collections.
+/// know which way to go, without walking the three collections. A kind
+/// the service could not list is `None`, so its marks stay as they were:
+/// an empty list would take every one of them off.
 #[derive(Debug, Clone, Default)]
 pub struct FavouriteIds {
-    pub albums: Vec<String>,
-    pub playlists: Vec<String>,
-    pub artists: Vec<String>,
+    pub albums: Option<Vec<String>>,
+    pub playlists: Option<Vec<String>>,
+    pub artists: Option<Vec<String>>,
+    /// How many follows and stars the session had made when these were
+    /// asked for: one made since may be missing from them.
+    pub asked: u64,
 }
 
 /// Which page this is. An album's page is the artist's shape -- a cover,
