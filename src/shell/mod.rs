@@ -1043,6 +1043,7 @@ impl Favourable {
             Collection::Radio(_)
             | Collection::CollectionRadio { .. }
             | Collection::Page { .. }
+            | Collection::ArtistTracks(_)
             | Collection::TrackAlbum(_)
             | Collection::TrackArtist(_) => None,
         }
@@ -1092,6 +1093,9 @@ pub enum Collection {
     Album(String),
     /// An artist's own page: their top tracks, albums and similar artists.
     Artist(String),
+    /// An artist's songs, the popular first: what "See all" opens over the
+    /// ten top tracks their page shows.
+    ArtistTracks(String),
     /// A station built on a track: what `R` opens, and what autoplay
     /// appends when the queue runs out.
     Radio(crate::domain::TrackId),
@@ -4560,7 +4564,8 @@ impl App {
     fn see_all_on_artist(&mut self) -> Option<Action> {
         // An artist's sections are already in hand — the page came
         // back with forty-odd albums and fifty singles — so this
-        // opens what is held rather than asking for it again.
+        // opens what is held rather than asking for it again. Top
+        // Tracks alone is cut, and the rest of it is asked for.
         let page = self.artist.page.as_ref()?;
         // The section the selection is actually in: an artist with
         // no top tracks starts on a section they do not have, and
@@ -4574,10 +4579,16 @@ impl App {
         };
         let heading = format!("{} — {}", page.name, section.heading(page.kind));
         if section == artistview::Section::Tracks {
-            if page.top_tracks.is_empty() {
+            if !artistview::tracks_cut(page.kind) {
                 return None;
             }
-            let identity = self.heading_only(heading);
+            // Headed for what comes back: their top tracks whole on TIDAL,
+            // and elsewhere the rest of their songs after the popular ones.
+            let heading = format!("{} — Tracks", page.name);
+            let target = Some(Collection::ArtistTracks(page.id.clone()));
+            let identity = self
+                .heading_only(heading)
+                .map(|open| OpenCollection { target, ..open });
             self.open_view(identity, Vec::new());
             return None;
         }

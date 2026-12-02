@@ -76,6 +76,7 @@ fn open_collection(
     tokio::spawn(async move {
         let loaded = match &target {
             Collection::Playlist(uuid) => client.playlist_tracks(uuid).await,
+            Collection::ArtistTracks(id) => client.artist_tracks(id).await,
             Collection::CollectionRadio { seed, id } => client.collection_radio(*seed, id).await,
             // An album is a page of its own, the artist's shape: its tracks
             // and, under them, the rows the web draws -- more by the
