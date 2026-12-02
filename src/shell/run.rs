@@ -279,8 +279,8 @@ fn start_track(
 }
 
 /// The app a config opens on, before anything is spawned: the keys, the
-/// colours, and the first thing either of them could not read on the
-/// status line.
+/// colours, and the first thing either of them could not read, held for
+/// the status line until a session is up.
 fn app_for(config: &crate::config::Config) -> App {
     // What the user rebound, and what could not be read. A typo names an
     // action that does nothing, which is worth saying rather than leaving
@@ -298,17 +298,18 @@ fn app_for(config: &crate::config::Config) -> App {
     }
     problems.extend(colour_problems);
 
-    App {
+    let mut app = App {
         config: config.clone(),
         config_path: crate::config::paths::config_file(),
         keymap: keys,
         palette,
-        status: problems.first().map(|p| format!("config: {p}")),
-        // Stamped like any other message, so a config warning does not sit
-        // in the corner for the rest of the session. The log keeps it.
-        status_since: problems.first().map(|_| std::time::Instant::now()),
         ..App::default()
+    };
+    // Said once a session is in, as the sign-in screen covers the line.
+    if let Some(problem) = problems.first() {
+        app.tell(format!("config: {problem}"));
     }
+    app
 }
 
 /// Resume an existing session rather than making the user log in again.
@@ -324,7 +325,7 @@ async fn resume_session(app: &mut App, config: &crate::config::Config) {
                     tracing::info!("resuming the stored {} session", provider.label());
                     let session =
                         crate::catalogue::Session::open(std::sync::Arc::clone(&provider), session);
-                    app.session = Some(std::sync::Arc::new(session));
+                    app.session_opened(std::sync::Arc::new(session));
                 }
                 Ok(None) => {
                     tracing::info!(
@@ -2071,22 +2072,41 @@ mod tests {
 
     #[test]
     fn a_config_that_cannot_be_read_is_named_in_the_status_and_one_that_can_says_nothing() {
+        // Said once signed in: the sign-in screen covers the status line,
+        // and opening the session used to wipe a notice said under it.
+        let signed_in = |app: &mut super::App| {
+            app.update(Action::SessionOpened(crate::catalogue::Session::sample()));
+            app.status_since
+                .is_some()
+                .then(|| app.status.clone().unwrap_or_default())
+        };
         let good = crate::config::Config::default();
-        let app = super::app_for(&good);
-        assert_eq!(app.status, None, "a clean config says nothing");
-        assert_eq!(app.status_since, None);
+        assert_eq!(
+            signed_in(&mut super::app_for(&good)),
+            None,
+            "a clean config says nothing"
+        );
 
         let mut keys = good.clone();
         keys.keys.insert("down".into(), "not a key".into());
-        let app = super::app_for(&keys);
-        let status = app.status.unwrap_or_default();
+        let mut app = super::app_for(&keys);
+        assert_eq!(app.status, None, "nothing said under the sign-in screen");
+        // A scrobbler refused at start is said after it, not over it: each
+        // alone, as one line holding both lost the end past the pane's edge.
+        app.update(Action::ScrobblersLinked(
+            Vec::new(),
+            vec!["teal.fm refused".into()],
+        ));
+        let status = signed_in(&mut app).unwrap_or_default();
         assert!(status.starts_with("config: "), "{status}");
         assert!(status.contains("not a key"), "the key is named: {status}");
-        assert!(app.status_since.is_some(), "stamped, so it clears");
+        app.status_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(30));
+        app.update(Action::Tick);
+        assert_eq!(app.status.as_deref(), Some("teal.fm refused"));
 
         let mut colours = good.clone();
         colours.ui.colors.insert("accent".into(), "blue-ish".into());
-        let status = super::app_for(&colours).status.unwrap_or_default();
+        let status = signed_in(&mut super::app_for(&colours)).unwrap_or_default();
         assert!(status.contains("blue-ish"), "the colour is named: {status}");
     }
 
