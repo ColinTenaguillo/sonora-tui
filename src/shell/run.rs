@@ -1516,92 +1516,112 @@ fn load_collection(
     catalogue: std::sync::Arc<crate::catalogue::Session>,
     tx: tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
-    let (client, t) = (std::sync::Arc::clone(&catalogue), tx.clone());
-    tokio::spawn(async move {
-        match client.favourite_tracks().await {
-            Ok((tracks, favourites)) => {
-                tracing::info!(
-                    "loaded {} tracks, {} of them favourites",
-                    tracks.len(),
-                    favourites.len()
-                );
-                let _ = t.send(Action::TracksLoaded { tracks, favourites });
-            }
-            Err(crate::catalogue::Error::Unauthorized) => {
-                let _ = t.send(Action::SessionExpired);
-            }
-            Err(e) => {
-                tracing::warn!("could not load favourites: {e}");
-                let _ = t.send(Action::Error(e.to_string()));
-            }
-        }
-    });
-
-    let (client, t) = (std::sync::Arc::clone(&catalogue), tx.clone());
-    tokio::spawn(async move {
-        match client.playlists().await {
-            Ok(playlists) => {
-                tracing::info!("loaded {} playlists", playlists.len());
-                let _ = t.send(Action::PlaylistsLoaded(playlists));
-            }
-            // A failure here costs the sidebar list, not the session — log it
-            // rather than throwing the user back to the login screen.
-            Err(e) => tracing::warn!("could not load playlists: {e}"),
-        }
-    });
-
-    let (client, t) = (std::sync::Arc::clone(&catalogue), tx.clone());
-    tokio::spawn(async move {
-        match client.albums().await {
-            Ok(albums) => {
-                tracing::info!("loaded {} favourite albums", albums.len());
-                let _ = t.send(Action::AlbumsLoaded(albums));
-            }
-            Err(e) => tracing::warn!("could not load albums: {e}"),
-        }
-    });
-
-    let (client, t) = (std::sync::Arc::clone(&catalogue), tx.clone());
-    tokio::spawn(async move {
-        match client.artists().await {
-            Ok(artists) => {
-                tracing::info!("loaded {} favourite artists", artists.len());
-                let _ = t.send(Action::ArtistsLoaded(artists));
-            }
-            Err(e) => tracing::warn!("could not load artists: {e}"),
-        }
-    });
-
+    use std::sync::Arc;
+    tokio::spawn(load_tracks(Arc::clone(&catalogue), tx.clone()));
+    tokio::spawn(load_playlists(Arc::clone(&catalogue), tx.clone()));
+    tokio::spawn(load_albums(Arc::clone(&catalogue), tx.clone()));
+    tokio::spawn(load_artists(Arc::clone(&catalogue), tx.clone()));
     // One reply with every favourited id, for the key that toggles them:
     // the sections above are pages of covers, this is the list.
-    let (client, t) = (std::sync::Arc::clone(&catalogue), tx.clone());
-    tokio::spawn(async move {
-        match client.favourite_ids().await {
-            Ok(ids) => {
-                tracing::info!(
-                    "loaded favourite ids: {} albums, {} playlists, {} artists",
-                    ids.albums.len(),
-                    ids.playlists.len(),
-                    ids.artists.len()
-                );
-                let _ = t.send(Action::FavouriteIdsLoaded(ids));
-            }
-            Err(e) => tracing::warn!("could not load the favourite ids: {e}"),
-        }
-    });
+    tokio::spawn(load_favourite_ids(Arc::clone(&catalogue), tx.clone()));
+    tokio::spawn(load_home_rows(catalogue, tx));
+}
 
-    let (client, t) = (catalogue, tx);
-    tokio::spawn(async move {
-        // The same call `LoadHome` makes: one page loaded two ways is two
-        // ways for it to differ, and it did.
-        match client.home().await {
-            Ok(home) => {
-                tracing::info!("loaded home: {} rows", home.rows.len());
-                let _ = t.send(Action::HomeLoaded(Box::new(home)));
-            }
-            Err(e) => tracing::warn!("could not load the home page: {e}"),
+async fn load_tracks(
+    client: std::sync::Arc<crate::catalogue::Session>,
+    t: tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    match client.favourite_tracks().await {
+        Ok((tracks, favourites)) => {
+            tracing::info!(
+                "loaded {} tracks, {} of them favourites",
+                tracks.len(),
+                favourites.len()
+            );
+            let _ = t.send(Action::TracksLoaded { tracks, favourites });
         }
-    });
+        Err(crate::catalogue::Error::Unauthorized) => {
+            let _ = t.send(Action::SessionExpired);
+        }
+        Err(e) => {
+            tracing::warn!("could not load favourites: {e}");
+            let _ = t.send(Action::Error(e.to_string()));
+        }
+    }
+}
+
+async fn load_playlists(
+    client: std::sync::Arc<crate::catalogue::Session>,
+    t: tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    match client.playlists().await {
+        Ok(playlists) => {
+            tracing::info!("loaded {} playlists", playlists.len());
+            let _ = t.send(Action::PlaylistsLoaded(playlists));
+        }
+        // A failure here costs the sidebar list, not the session — log it
+        // rather than throwing the user back to the login screen.
+        Err(e) => tracing::warn!("could not load playlists: {e}"),
+    }
+}
+
+async fn load_albums(
+    client: std::sync::Arc<crate::catalogue::Session>,
+    t: tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    match client.albums().await {
+        Ok(albums) => {
+            tracing::info!("loaded {} favourite albums", albums.len());
+            let _ = t.send(Action::AlbumsLoaded(albums));
+        }
+        Err(e) => tracing::warn!("could not load albums: {e}"),
+    }
+}
+
+async fn load_artists(
+    client: std::sync::Arc<crate::catalogue::Session>,
+    t: tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    match client.artists().await {
+        Ok(artists) => {
+            tracing::info!("loaded {} favourite artists", artists.len());
+            let _ = t.send(Action::ArtistsLoaded(artists));
+        }
+        Err(e) => tracing::warn!("could not load artists: {e}"),
+    }
+}
+
+async fn load_favourite_ids(
+    client: std::sync::Arc<crate::catalogue::Session>,
+    t: tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    match client.favourite_ids().await {
+        Ok(ids) => {
+            tracing::info!(
+                "loaded favourite ids: {} albums, {} playlists, {} artists",
+                ids.albums.len(),
+                ids.playlists.len(),
+                ids.artists.len()
+            );
+            let _ = t.send(Action::FavouriteIdsLoaded(ids));
+        }
+        Err(e) => tracing::warn!("could not load the favourite ids: {e}"),
+    }
+}
+
+async fn load_home_rows(
+    client: std::sync::Arc<crate::catalogue::Session>,
+    t: tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    // The same call `LoadHome` makes: one page loaded two ways is two
+    // ways for it to differ, and it did.
+    match client.home().await {
+        Ok(home) => {
+            tracing::info!("loaded home: {} rows", home.rows.len());
+            let _ = t.send(Action::HomeLoaded(Box::new(home)));
+        }
+        Err(e) => tracing::warn!("could not load the home page: {e}"),
+    }
 }
 
 /// Signs in to `provider`, in its own task so the UI stays responsive. A
