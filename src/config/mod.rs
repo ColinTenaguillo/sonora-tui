@@ -51,6 +51,13 @@ pub mod paths {
     pub fn cache_dir() -> Option<PathBuf> {
         project().map(|p| p.cache_dir().to_path_buf())
     }
+
+    /// The user's own folder for files that last as long as the session,
+    /// where the system keeps one: `$XDG_RUNTIME_DIR` on Linux, none on
+    /// macOS and Windows.
+    pub fn runtime_dir() -> Option<PathBuf> {
+        project().and_then(|p| p.runtime_dir().map(std::path::Path::to_path_buf))
+    }
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
