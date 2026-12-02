@@ -9,10 +9,10 @@ use std::time::Duration;
 use anyhow::{bail, Result};
 use async_trait::async_trait;
 use music::{
-    Album, AlbumDetail, Artist, ArtistProfile, Capabilities, InputSource, MediaKind, MusicApi,
-    MusicProvider, PlaybackConfig, PlaybackEvent, PlaybackEvents, PlaybackFactory, Player,
-    Playlist, PlaylistDetail, PromptSink, ProviderSession, SavedArtist, Shape, SignIn, Track,
-    UserProfile,
+    Album, AlbumDetail, Artist, ArtistProfile, Capabilities, Catalog, InputSource, MediaKind,
+    MusicApi, MusicProvider, PlaybackConfig, PlaybackEvent, PlaybackEvents, PlaybackFactory,
+    Player, Playlist, PlaylistDetail, PromptSink, ProviderSession, SavedArtist, Shape, SignIn,
+    Track, UserProfile,
 };
 
 #[derive(Default)]
@@ -21,17 +21,27 @@ pub(super) struct Sample {
 }
 
 /// What a sample session holds once a test puts it there: the account's
-/// playlists, tracks under an album's or a playlist's id, and every
-/// playlist edit it was asked for, in order, written down as "create
+/// playlists and starred tracks, tracks under an album's or a playlist's
+/// id, and every edit it was asked for, in order, written down as "create
 /// {name}", "add {track} to {playlist}" -- each track a call sends, apart
-/// by spaces -- "rename {playlist} to {name}", "delete {playlist}" or
-/// "{playlist} public: {bool}". The rest fails as it does without one.
+/// by spaces -- "rename {playlist} to {name}", "delete {playlist}",
+/// "{playlist} public: {bool}" or "{track} saved: {bool}". The rest fails
+/// as it does without one.
 #[doc(hidden)]
 #[derive(Default)]
 pub struct Shelf {
     pub playlists: Vec<Playlist>,
+    /// The tracks starred; none, and asking for them fails.
+    pub saved_tracks: Option<Vec<Track>>,
+    /// Every track the service holds, where its library is all of it, as
+    /// on a server or a folder of files: a shelf with these makes the
+    /// session one of those.
+    pub all_tracks: Option<Vec<Track>>,
     pub tracks: HashMap<String, Vec<Track>>,
     pub edits: std::sync::Mutex<Vec<String>>,
+    /// "every track" as that listing answers, "the stars" as that one is
+    /// asked for: in that order unless the two are asked for at once.
+    pub listed: std::sync::Mutex<Vec<String>>,
 }
 
 /// What every request answers with.
@@ -51,11 +61,15 @@ impl Sample {
     }
 
     fn on(shelf: Option<Arc<Shelf>>) -> ProviderSession {
+        let whole = shelf.as_ref().is_some_and(|s| s.all_tracks.is_some());
         ProviderSession {
             profile: UserProfile::default(),
             api: Arc::new(Sample { shelf }),
             playback: Arc::new(Sample::default()),
-            shape: Shape::Saved,
+            shape: match whole {
+                true => Shape::Catalog(Catalog::Fixed),
+                false => Shape::Saved,
+            },
             authenticated: true,
             // Everything offered, nothing done; the order of a playlist
             // too, which `ALL` leaves to each provider to turn on.
@@ -72,6 +86,12 @@ impl Sample {
         match self.shelf.as_ref().and_then(|shelf| shelf.tracks.get(id)) {
             Some(tracks) => Ok(tracks.clone()),
             None => nothing!(),
+        }
+    }
+
+    fn heard(&self, listing: &str) {
+        if let Some(Ok(mut listed)) = self.shelf.as_ref().map(|s| s.listed.lock()) {
+            listed.push(listing.into());
         }
     }
 
@@ -127,10 +147,24 @@ impl MusicApi for Sample {
         nothing!()
     }
     async fn saved_tracks(&self) -> Result<Vec<Track>> {
-        nothing!()
+        self.heard("the stars");
+        match self.shelf.as_ref().and_then(|s| s.saved_tracks.clone()) {
+            Some(tracks) => Ok(tracks),
+            None => nothing!(),
+        }
     }
-    async fn set_track_saved(&self, _: &str, _: bool) -> Result<()> {
-        nothing!()
+    async fn all_tracks(&self) -> Result<Vec<Track>> {
+        // A service answers after a wait: this turn lets a listing asked
+        // for at the same time start before this one is done.
+        tokio::task::yield_now().await;
+        self.heard("every track");
+        match self.shelf.as_ref().and_then(|s| s.all_tracks.clone()) {
+            Some(tracks) => Ok(tracks),
+            None => nothing!(),
+        }
+    }
+    async fn set_track_saved(&self, id: &str, saved: bool) -> Result<()> {
+        self.note(format!("{id} saved: {saved}"))
     }
     async fn track(&self, _: &str) -> Result<Track> {
         nothing!()

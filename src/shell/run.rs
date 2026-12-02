@@ -1959,6 +1959,116 @@ mod tests {
         );
     }
 
+    /// The first of what the loop is sent that `wanted` picks. Waited for
+    /// a while only: the loop's own sender keeps the channel open, so a
+    /// reply never sent would otherwise be waited for forever.
+    async fn sent(
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<Action>,
+        wanted: fn(&Action) -> bool,
+    ) -> Action {
+        let a_while = std::time::Duration::from_secs(5);
+        loop {
+            let next = tokio::time::timeout(a_while, rx.recv()).await;
+            match next.expect("the reply never came") {
+                Some(Action::Error(said)) => panic!("{said}"),
+                Some(action) if wanted(&action) => return action,
+                Some(_) => {}
+                None => panic!("nothing is sent to the loop any more"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_tracks_hearted_are_the_stars_even_where_the_section_lists_every_track() {
+        // A server or a folder of files lists every track it holds in the
+        // Tracks section, and only the ones starred there are favourites:
+        // the list taken for the stars drew a heart on every track, and
+        // the first `A` on one never starred took a star away.
+        use crate::shell::{sidebar::Section, RequestId};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let song = |id: &str| music::Track {
+            id: Some(id.into()),
+            name: format!("Song {id}"),
+            ..Default::default()
+        };
+        // Each song on screen, and whether a heart is drawn beside it.
+        let rows = |app: &mut App| -> Vec<(String, bool)> {
+            let buf = crate::shell::geometry::draw(100, 30, |f, _, _| crate::shell::draw(f, app));
+            crate::shell::geometry::text(&buf)
+                .lines()
+                .filter_map(|line| {
+                    let at = line.find("Song ")?;
+                    Some((line[at..at + 6].to_owned(), line.contains('\u{2665}')))
+                })
+                .collect()
+        };
+        let row = |id: &str, hearted| (format!("Song {id}"), hearted);
+        let every = || Some(vec![song("1"), song("2"), song("3")]);
+        let second = || Some(vec![song("2")]);
+        for (saved_tracks, all_tracks, before, asked, after) in [
+            // A server's: every track, the second one starred.
+            (
+                second(),
+                every(),
+                vec![row("1", false), row("2", true), row("3", false)],
+                "1 saved: true",
+                vec![row("1", true), row("2", true), row("3", false)],
+            ),
+            // A service's whose library is the stars: the list is them.
+            (
+                second(),
+                None,
+                vec![row("2", true)],
+                "2 saved: false",
+                vec![row("2", false)],
+            ),
+            // A server that cannot say which are starred: every track all
+            // the same, and none marked.
+            (
+                None,
+                every(),
+                vec![row("1", false), row("2", false), row("3", false)],
+                "1 saved: true",
+                vec![row("1", true), row("2", false), row("3", false)],
+            ),
+        ] {
+            let shelf = std::sync::Arc::new(crate::catalogue::Shelf {
+                saved_tracks,
+                all_tracks,
+                ..Default::default()
+            });
+            let session = crate::catalogue::Session::sample_with(std::sync::Arc::clone(&shelf));
+            let mut app = App {
+                session: Some(session),
+                ..App::default()
+            };
+            while app.sidebar.section() != Section::Tracks {
+                app.sidebar.next();
+            }
+            let (action_tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let out = super::Outlets {
+                action_tx,
+                cmd_tx: std::sync::mpsc::channel().0,
+            };
+            let mut fetched = RequestId::default();
+
+            // The fetch sign-in makes, its reply carried out as the loop
+            // carries out every action.
+            super::settle(&mut app, Some(Action::LoadFavourites), &out, &mut fetched);
+            let loaded = sent(&mut rx, |a| matches!(a, Action::TracksLoaded { .. })).await;
+            super::settle(&mut app, Some(loaded), &out, &mut fetched);
+            assert_eq!(rows(&mut app), before);
+
+            let key = app.on_key(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::NONE));
+            super::settle(&mut app, key, &out, &mut fetched);
+            let changed = sent(&mut rx, |a| matches!(a, Action::FavouriteChanged { .. })).await;
+            assert_eq!(*shelf.edits.lock().expect("edits"), [asked]);
+            super::settle(&mut app, Some(changed), &out, &mut fetched);
+            assert_eq!(rows(&mut app), after);
+        }
+    }
+
     #[tokio::test]
     async fn a_removal_answers_with_the_edit_or_with_the_playlist_that_kept_its_track() {
         let client = crate::catalogue::Session::sample();

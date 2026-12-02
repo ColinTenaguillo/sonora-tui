@@ -222,6 +222,10 @@ fn refused(error: &anyhow::Error) -> bool {
     })
 }
 
+fn tracks(found: anyhow::Result<Vec<music::Track>>) -> Result<Vec<Track>> {
+    Ok(found.map_err(error)?.into_iter().map(track).collect())
+}
+
 fn track(t: music::Track) -> Track {
     let artist_id = t.artist_refs.first().and_then(|a| a.id.clone());
     Track {
@@ -719,18 +723,27 @@ impl Session {
     }
 
     /// The Tracks section: the stars, or every track where the library is
-    /// a folder of files; and the ids of the favourites among them.
+    /// a server or a folder of files; and the ids of the favourites among
+    /// them. Every track says nothing of which ones are starred, so there
+    /// the stars are read apart: taken from the list, they would mark every
+    /// track, and `A` would take a star off one that has none. They are
+    /// extra there, as the rail under an album is: a service that cannot
+    /// answer for them leaves no heart rather than no list.
     pub async fn favourite_tracks(&self) -> Result<(Vec<Track>, Vec<TrackId>)> {
-        let tracks: Vec<Track> = match self.whole() {
-            true => self.api.all_tracks().await,
-            false => self.api.saved_tracks().await,
+        let ids = |tracks: &[Track]| tracks.iter().map(|t| t.id.clone()).collect();
+        if !self.whole() {
+            let saved = tracks(self.api.saved_tracks().await)?;
+            let favourites = ids(&saved);
+            return Ok((saved, favourites));
         }
-        .map_err(error)?
-        .into_iter()
-        .map(track)
-        .collect();
-        let favourites = tracks.iter().map(|t| t.id.clone()).collect();
-        Ok((tracks, favourites))
+        // The list first, then the stars, not both at once: on Apple Music
+        // each walks the whole library, and two walks together can run into
+        // its rate limit, which would drop the stars.
+        let all = tracks(self.api.all_tracks().await)?;
+        let saved = tracks(self.api.saved_tracks().await)
+            .inspect_err(|e| tracing::warn!("no favourite tracks: {e}"))
+            .unwrap_or_default();
+        Ok((all, ids(&saved)))
     }
 
     /// Read off the saved listings: sonora has no list of ids on its own.
@@ -931,6 +944,21 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn the_stars_are_asked_for_once_every_track_has_come_back() {
+        // On Apple Music each of the two walks the whole library: both at
+        // once can run into its rate limit, which drops the stars.
+        let shelf = std::sync::Arc::new(crate::catalogue::Shelf {
+            all_tracks: Some(Vec::new()),
+            saved_tracks: Some(Vec::new()),
+            ..Default::default()
+        });
+        let session = super::Session::sample_with(std::sync::Arc::clone(&shelf));
+        assert!(session.favourite_tracks().await.is_ok());
+        let listed = shelf.listed.lock().expect("listed").clone();
+        assert_eq!(listed, ["every track", "the stars"]);
+    }
+
     /// A service that keeps a track's radio as a playlist.
     struct Radio;
 
