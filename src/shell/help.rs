@@ -79,7 +79,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "o",
-        what: "see all of a home row",
+        what: "see all of a row, or of an artist's section",
     },
     Binding {
         keys: "b",

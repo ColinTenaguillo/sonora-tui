@@ -120,6 +120,13 @@ impl Section {
     }
 }
 
+/// Whether the tracks a page of this kind shows are a cut of more, which
+/// "See all" then opens: an artist's page keeps the first ten of their top
+/// tracks, and an album's has all of its own.
+pub fn tracks_cut(kind: PageKind) -> bool {
+    kind == PageKind::Artist
+}
+
 /// The artist's picture, name and blurb, as the web client stacks them.
 ///
 /// Returns the rows it used, so the sections below start under it. A
@@ -476,9 +483,7 @@ pub fn render<F>(
                 palette,
                 Section::Tracks.heading(view.page.kind),
                 view.section == Section::Tracks,
-                // The web offers it here too: these are an artist's top few,
-                // and there are always more behind them.
-                true,
+                tracks_cut(view.page.kind),
                 false,
             );
             // The box the Tracks view filters with, a blank under the

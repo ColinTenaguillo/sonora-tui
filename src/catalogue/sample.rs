@@ -175,6 +175,9 @@ impl MusicApi for Sample {
     async fn artist(&self, _: &str) -> Result<Artist> {
         nothing!()
     }
+    async fn artist_tracks(&self, id: &str) -> Result<Vec<Track>> {
+        self.tracks_under(id)
+    }
     async fn artist_profile(&self, _: &str) -> Result<ArtistProfile> {
         nothing!()
     }

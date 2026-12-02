@@ -138,6 +138,34 @@ fn see_all_on_an_artists_section_opens_it() {
 }
 
 #[test]
+fn an_albums_tracks_offer_no_see_all_as_the_page_holds_them_all() {
+    // An album's page holds every track it has, so nothing is behind its
+    // Tracks heading to see, and nothing for `o` to wait on.
+    let mut app = app();
+    app.artist.page = Some(sonora_tui::library::ArtistPage {
+        kind: sonora_tui::library::PageKind::Album,
+        id: "9".into(),
+        name: "Discovery".into(),
+        top_tracks: an_artist().top_tracks,
+        ..Default::default()
+    });
+
+    let before = screen(&mut app);
+    assert!(
+        before.contains("Top Track 3") && !before.contains("See all"),
+        "the tracks, with nothing behind them:\n{before}"
+    );
+
+    press(&mut app, KeyCode::Char('o'));
+
+    let after = screen(&mut app);
+    assert!(
+        after.contains("Top Track 3") && !after.contains("Loading"),
+        "and o leaves the album on screen:\n{after}"
+    );
+}
+
+#[test]
 fn a_and_c_open_the_artist_and_the_album_of_the_selected_track() {
     // A track list names both and could open neither: the only way to an
     // album from your favourites was to search for its name. The ids were
@@ -736,7 +764,10 @@ fn see_all_on_top_tracks_opens_the_list() {
     // section, and `cards` has none for tracks -- it builds covers -- so
     // the empty list it got back made the key a no-op.
     let mut app = app();
-    app.artist.page = Some(an_artist());
+    app.artist.page = Some(sonora_tui::library::ArtistPage {
+        id: "8847".into(),
+        ..an_artist()
+    });
     app.artist.section = 0; // Top Tracks
 
     let before = screen(&mut app);
@@ -748,8 +779,16 @@ fn see_all_on_top_tracks_opens_the_list() {
     press(&mut app, KeyCode::Char('o'));
     let after = screen(&mut app);
     assert!(
-        after.contains("Daft Punk — Top Tracks"),
+        after.contains("Daft Punk — Tracks"),
         "opened under its own heading:\n{after}"
+    );
+    // The view names what the loop fetches, or nothing ever answers it:
+    // the reply below stands in for the loop's.
+    let asked = app.open.as_ref().and_then(|open| open.target.clone());
+    assert_eq!(
+        asked,
+        Some(sonora_tui::shell::Collection::ArtistTracks("8847".into())),
+        "the loop is asked for the artist's tracks"
     );
 
     // The reply fills it, as the loop would.

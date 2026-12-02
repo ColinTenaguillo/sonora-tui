@@ -839,6 +839,14 @@ impl Session {
         Ok(tracks.into_iter().map(track).collect())
     }
 
+    /// An artist's songs, the popular first, where their page keeps ten of
+    /// their top tracks. TIDAL gives its ranking of every one; other
+    /// services follow their popular songs with the rest of the catalogue.
+    pub async fn artist_tracks(&self, id: &str) -> Result<Vec<Track>> {
+        let tracks = self.api.artist_tracks(id).await.map_err(error)?;
+        Ok(tracks.into_iter().map(track).collect())
+    }
+
     /// The album's tracks alone, without the rail a page of it draws.
     pub async fn album_tracks(&self, id: &str) -> Result<Vec<Track>> {
         let tracks = self.api.album_tracks(id).await.map_err(error)?;
@@ -996,6 +1004,29 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn an_artists_tracks_are_all_the_service_gives_not_the_ten_of_their_page() {
+        let given = (0..30)
+            .map(|i| music::Track {
+                id: Some(i.to_string()),
+                name: format!("Track {i}"),
+                playable: true,
+                ..Default::default()
+            })
+            .collect();
+        let shelf = crate::catalogue::Shelf {
+            tracks: [("8847".to_owned(), given)].into(),
+            ..Default::default()
+        };
+        let tracks = super::Session::sample_with(shelf.into())
+            .artist_tracks("8847")
+            .await
+            .expect("the artist's tracks");
+        let titles: Vec<_> = tracks.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(titles.len(), 30);
+        assert_eq!(titles[29], "Track 29");
+    }
+
     #[tokio::test]
     async fn the_stars_are_asked_for_once_every_track_has_come_back() {
         // On Apple Music each of the two walks the whole library: both at

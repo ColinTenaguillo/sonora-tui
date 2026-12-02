@@ -287,7 +287,7 @@ Press `?` in the app for the full list.
 | `/` | Filter the current view: case and accents ignored, words in any order, letters in order will do ("kdl" finds Kendrick Lamar, below exact hits) |
 | `O` / `I` | Order a track list by the next of the columns it draws — title, artist, album, added, time, then back to its own order — or reverse it. The direction stays as you move on. Works on top of `/`, and on an album's page `/` shows in the Tracks heading |
 | `s` | Search the catalogue |
-| `o` | See all of a row |
+| `o` | See all of a row, or of a section of an artist's page |
 | `b` | Open an artist's biography |
 | `a` / `c` | Open the artist, or the album whose cover you are looking at |
 | `R` | Radio from the selected track, album, playlist or artist, or from the track playing. The service's own radio of an album, playlist or artist where it has one, else a mix of the radios of a few of its songs |
