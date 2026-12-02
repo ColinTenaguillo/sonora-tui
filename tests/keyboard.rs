@@ -1061,11 +1061,10 @@ fn autoplay_is_asked_for_ahead_once_and_seeded_from_the_end_of_the_queue() {
     assert!(tick(&mut app).is_none(), "asked once, not on every tick");
 
     // The reply appends and starts nothing: the music is still going.
-    let landed = app.update(sonora_tui::shell::Action::QueueRadio(vec![radio_track(
-        10,
-        "Radio",
-        Some("mix-10"),
-    )]));
+    let landed = app.update(sonora_tui::shell::Action::QueueRadio {
+        seed: sonora_tui::domain::TrackId::from(4),
+        tracks: vec![radio_track(10, "Radio", Some("mix-10"))],
+    });
     assert!(landed.is_none(), "nothing restarts, got {landed:?}");
     assert_eq!(app.queue.len(), 5, "the radio sits behind the album");
     assert_eq!(
@@ -1131,10 +1130,13 @@ fn a_dry_queue_starts_the_radio_when_it_lands() {
         "asked even without a radio in hand, the loop fetches it: {asked:?}"
     );
 
-    let landed = app.update(sonora_tui::shell::Action::QueueRadio(vec![
-        radio_track(10, "Radio", None),
-        radio_track(11, "Radio 2", None),
-    ]));
+    let landed = app.update(sonora_tui::shell::Action::QueueRadio {
+        seed: sonora_tui::domain::TrackId::from(1),
+        tracks: vec![
+            radio_track(10, "Radio", None),
+            radio_track(11, "Radio 2", None),
+        ],
+    });
     assert!(
         matches!(landed, Some(sonora_tui::shell::Action::PlayQueued)),
         "got {landed:?}"
@@ -1162,6 +1164,81 @@ fn a_seed_that_led_nowhere_is_not_asked_about_again() {
     // A different end to the queue is a different question.
     app.queue.play_last(radio_track(2, "Two", Some("mix-2")));
     assert!(tick(&mut app).is_some());
+}
+
+#[test]
+fn a_radio_of_nothing_new_is_a_dead_end_too() {
+    // On a small library the station can hold only what was heard: none
+    // of it was added, the end of the queue stayed the same, and the same
+    // question went out again at once, hundreds of times a minute.
+    let mut app = app();
+    app.config.playback.autoplay = true;
+    app.queue = sonora_tui::playback::Queue::new(
+        vec![radio_track(1, "One", None), radio_track(2, "Two", None)],
+        0,
+    );
+    assert!(tick(&mut app).is_some());
+    let landed = app.update(sonora_tui::shell::Action::QueueRadio {
+        seed: sonora_tui::domain::TrackId::from(2),
+        tracks: vec![radio_track(2, "Two", None), radio_track(1, "One", None)],
+    });
+    assert!(landed.is_none(), "got {landed:?}");
+    assert_eq!(app.queue.len(), 2, "nothing new to add");
+    assert!(tick(&mut app).is_none(), "not asked again");
+
+    // A track added while the question is out is a new end: the answer
+    // for the old one marks nothing, adds nothing, and the new end is
+    // asked about in turn.
+    app.queue.play_last(radio_track(3, "Three", None));
+    assert!(tick(&mut app).is_some(), "a new end is a new question");
+    app.queue.play_last(radio_track(4, "Four", None));
+    app.update(sonora_tui::shell::Action::QueueRadio {
+        seed: sonora_tui::domain::TrackId::from(3),
+        tracks: vec![radio_track(1, "One", None)],
+    });
+    app.queue.next();
+    let asked = tick(&mut app);
+    assert!(
+        matches!(asked, Some(sonora_tui::shell::Action::Autoplay { ref seed }) if seed.0 == "4"),
+        "four was never asked about: {asked:?}"
+    );
+    app.update(sonora_tui::shell::Action::QueueRadio {
+        seed: sonora_tui::domain::TrackId::from(4),
+        tracks: vec![radio_track(1, "One", None)],
+    });
+    assert!(tick(&mut app).is_none());
+
+    // What is new depends on the queue and the history, so playing the
+    // album again, ending on the same track, asks again.
+    app.queue.start_context(
+        vec![radio_track(1, "One", None), radio_track(4, "Four", None)],
+        0,
+        None,
+    );
+    assert!(
+        tick(&mut app).is_some(),
+        "a new queue starts with no dead end"
+    );
+}
+
+#[test]
+fn a_radio_for_an_end_the_queue_no_longer_has_is_dropped() {
+    // Another album started while the radio was out: the station chosen
+    // for the old one's last track does not belong behind the new one.
+    let mut app = app();
+    app.config.playback.autoplay = true;
+    app.queue = sonora_tui::playback::Queue::new(vec![radio_track(1, "One", None)], 0);
+    assert!(tick(&mut app).is_some());
+    app.queue.start_context(
+        vec![radio_track(5, "Five", None), radio_track(6, "Six", None)],
+        0,
+        None,
+    );
+    app.update(sonora_tui::shell::Action::QueueRadio {
+        seed: sonora_tui::domain::TrackId::from(1),
+        tracks: vec![radio_track(10, "Radio", None)],
+    });
+    assert_eq!(app.queue.len(), 2, "nothing added behind the new album");
 }
 
 #[test]

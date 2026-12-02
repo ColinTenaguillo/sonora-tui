@@ -1254,7 +1254,7 @@ fn autoplay(
             match client.track_radio(&seed).await {
                 Ok(tracks) if !tracks.is_empty() => {
                     tracing::info!("autoplay: {} tracks", tracks.len());
-                    let _ = tx.send(Action::QueueRadio(tracks));
+                    let _ = tx.send(Action::QueueRadio { seed, tracks });
                 }
                 Ok(_) => {
                     tracing::info!("autoplay: nothing follows {seed:?}");
