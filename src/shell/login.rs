@@ -112,12 +112,16 @@ fn link_lines(url: &str) -> Vec<Line<'static>> {
         Line::from(""),
         Line::from("If it did not open, go to:"),
         Line::from(""),
-        Line::from(Span::styled(
-            url.to_owned(),
-            Style::default().add_modifier(Modifier::UNDERLINED),
-        )),
+        Line::from(link(url)),
         Line::from(""),
     ]
+}
+
+fn link(url: &str) -> Span<'static> {
+    Span::styled(
+        url.to_owned(),
+        Style::default().add_modifier(Modifier::UNDERLINED),
+    )
 }
 
 pub fn render(frame: &mut Frame, area: Rect, state: &LoginState, service: &str, guest: bool) {
@@ -137,6 +141,29 @@ pub fn render(frame: &mut Frame, area: Rect, state: &LoginState, service: &str, 
     let box_area = centred(area, width, height);
     frame.render_widget(Clear, box_area);
     frame.render_widget(paragraph, box_area);
+    if let LoginState::Url(url) = state {
+        render_address(frame, area, box_area.bottom(), url);
+    }
+}
+
+/// A page to authorise at, on rows of its own under the box: wrapped
+/// inside its border, a drag across the address took the border and the
+/// padding with it, and copying it is the way to a page nothing opened.
+/// Wider than the screen, it runs from the first column to the last, so
+/// that the drag takes the address alone.
+fn render_address(frame: &mut Frame, area: Rect, top: u16, url: &str) {
+    let address = Paragraph::new(link(url)).wrap(Wrap { trim: false });
+    let rows = u16::try_from(address.line_count(area.width)).unwrap_or(u16::MAX);
+    let width = u16::try_from(address.line_width()).unwrap_or(u16::MAX);
+    // Its rows whole, not only its own columns: a triple-click or a drag
+    // over a row takes all of it.
+    let under = Rect {
+        y: top,
+        height: rows,
+        ..area
+    };
+    frame.render_widget(Clear, under);
+    frame.render_widget(address, centred(under, width, rows));
 }
 
 /// What the box says. `service` names what is being signed in to, and
@@ -146,12 +173,14 @@ fn lines(state: &LoginState, service: &str, guest: bool) -> Vec<Line<'static>> {
         LoginState::Idle => start_lines(None, service, guest),
         LoginState::Failed(reason) => start_lines(Some(reason), service, guest),
         LoginState::Text { field, typed } => text_lines(*field, typed, service),
-        LoginState::Url(url) => [
-            vec![Line::from("Authorise in your browser — opening it now.")],
-            link_lines(url),
-            vec![Line::from("Waiting for the browser…")],
-        ]
-        .concat(),
+        // The address itself goes under the box: see `render_address`.
+        LoginState::Url(_) => vec![
+            Line::from("Authorise in your browser — opening it now."),
+            Line::from(""),
+            Line::from("Waiting for the browser…"),
+            Line::from(""),
+            Line::from("If it did not open, go to:"),
+        ],
         LoginState::Secret { typed } => vec![
             Line::from(format!("Paste the cookies of a tab signed in to {service}")),
             Line::from(""),
@@ -336,10 +365,18 @@ mod tests {
 
     #[test]
     fn a_browser_link_stays_on_screen_in_case_it_did_not_open() {
-        let text = rendered(&LoginState::Url("https://accounts.example/auth".into()));
+        let url = "https://accounts.example/auth";
+        let text = rendered(&LoginState::Url(url.into()));
+        assert!(text.contains("opening it now"), "{text}");
         assert!(text.contains("If it did not open"), "{text}");
-        assert!(text.contains("accounts.example/auth"), "{text}");
         assert!(text.contains("Waiting for the browser"), "{text}");
+        // One that fits the screen is centred, as the box is.
+        let (before, after) = text
+            .lines()
+            .find_map(|row| row.split_once(url))
+            .expect(&text);
+        let (before, after) = (before.chars().count(), after.chars().count());
+        assert!(before.abs_diff(after) <= 1, "{text}");
     }
 
     #[test]

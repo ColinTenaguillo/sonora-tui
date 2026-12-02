@@ -805,6 +805,54 @@ fn plex_s_sign_in_page_is_opened_in_the_browser_and_shown_while_it_waits() {
 }
 
 #[test]
+fn plex_s_sign_in_page_is_drawn_so_that_a_drag_across_it_copies_the_address_alone() {
+    // Behind a proxy, copying the address is the only way to the page.
+    let page = "https://app.plex.tv/auth#?clientID=3f9c2a1b7e4d4c0a9b8e6f5d2c1a0b9e\
+                &code=8x7y6z5w4v3u2t1s0r9q8p7o6&context%5Bdevice%5D%5Bproduct%5D=Sonora";
+    // Narrower than the address, which then ends short of the rule
+    // between the panes behind it.
+    let buffer = plex_page_drawn_behind_a_proxy(page, 120);
+    let text = geometry::text(&buffer);
+    let rows: Vec<&str> = text.lines().collect();
+    let at = rows
+        .iter()
+        .position(|row| row.starts_with("https://"))
+        .expect(&text);
+    // A drag from its first character to its last takes every cell
+    // between, row after row, and one over its rows takes them whole:
+    // nothing but the address may sit in them.
+    let copied: String = rows[at..at + 2].iter().map(|row| row.trim_end()).collect();
+    assert_eq!(copied, page, "{text}");
+    // Right under the box that says to go to it, and drawn as a link.
+    assert!(rows[at - 1].contains('╰'), "{text}");
+    let first = &buffer[(0, at as u16)];
+    assert!(first
+        .modifier
+        .contains(ratatui::style::Modifier::UNDERLINED));
+}
+
+#[test]
+fn a_sign_in_address_narrower_than_the_screen_has_its_row_to_itself() {
+    // A triple-click, or a drag over the row, copies the whole row.
+    let page = "https://app.plex.tv/auth#?clientID=abc&code=xyz";
+    let text = geometry::text(&plex_page_drawn_behind_a_proxy(page, 120));
+    let row = text.lines().find(|row| row.contains(page)).expect(&text);
+    assert_eq!(row.trim(), page, "{text}");
+}
+
+/// Plex's sign-in screen behind a proxy, `width` columns wide.
+fn plex_page_drawn_behind_a_proxy(page: &str, width: u16) -> ratatui::buffer::Buffer {
+    let mut app = App::default();
+    app.config.provider.kind = crate::config::ProviderKind::Plex;
+    app.config.network.proxy = "socks5h://127.0.0.1:1080".into();
+    prompted(&mut app, music::SignInPrompt::Window(page.into()));
+    let mut terminal =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 30)).unwrap();
+    terminal.draw(|f| draw(f, &mut app)).unwrap();
+    terminal.backend().buffer().clone()
+}
+
+#[test]
 fn a_prompt_from_a_sign_in_that_was_left_is_dropped() {
     let page = "https://app.plex.tv/auth#?clientID=abc&code=xyz";
     let window = || music::SignInPrompt::Window(page.into());
