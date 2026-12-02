@@ -105,8 +105,6 @@ impl std::fmt::Debug for Secret {
     }
 }
 
-/// `service` names what is being signed in to, and `guest` whether it can
-/// be used without an account -- YouTube Music can.
 /// The link the browser was sent to, kept on screen: opening it is best
 /// effort, and on a headless machine this is the only way through.
 fn link_lines(url: &str) -> Vec<Line<'static>> {
@@ -123,36 +121,31 @@ fn link_lines(url: &str) -> Vec<Line<'static>> {
 }
 
 pub fn render(frame: &mut Frame, area: Rect, state: &LoginState, service: &str, guest: bool) {
-    let lines: Vec<Line> = match state {
-        LoginState::Idle => vec![
-            Line::from(format!("Sign in to {service}")),
-            Line::from(""),
-            Line::from(if guest {
-                "Press Enter to begin, or g to continue as a guest."
-            } else {
-                "Press Enter to begin."
-            }),
-            Line::from("Tab to change service."),
-        ],
-        LoginState::Text { field, typed } => {
-            let mut lines = vec![
-                Line::from(field.question(service)),
-                Line::from(""),
-                Line::from(vec![
-                    Span::raw(format!("{}: ", field.label())),
-                    Span::styled(typed.clone(), Style::default().add_modifier(Modifier::BOLD)),
-                ]),
-                Line::from(""),
-                Line::from(format!(
-                    "{}, Tab to change service, Esc to cancel.",
-                    field.enter()
-                )),
-            ];
-            if field.quick_connect() {
-                lines.push(Line::from("Leave it empty to sign in by Quick Connect."));
-            }
-            lines
-        }
+    let paragraph = Paragraph::new(lines(state, service, guest))
+        .alignment(Alignment::Center)
+        .wrap(Wrap { trim: true })
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .title(" sonora-tui "),
+        );
+    // As tall as the text once wrapped, borders included: counting the
+    // lines cut the last one off whenever a long one wrapped.
+    let width = BOX_WIDTH.min(area.width);
+    let height = u16::try_from(paragraph.line_count(width)).unwrap_or(u16::MAX);
+    let box_area = centred(area, width, height);
+    frame.render_widget(Clear, box_area);
+    frame.render_widget(paragraph, box_area);
+}
+
+/// What the box says. `service` names what is being signed in to, and
+/// `guest` whether it can be used without an account -- YouTube Music can.
+fn lines(state: &LoginState, service: &str, guest: bool) -> Vec<Line<'static>> {
+    match state {
+        LoginState::Idle => start_lines(None, service, guest),
+        LoginState::Failed(reason) => start_lines(Some(reason), service, guest),
+        LoginState::Text { field, typed } => text_lines(*field, typed, service),
         LoginState::Url(url) => [
             vec![Line::from("Authorise in your browser — opening it now.")],
             link_lines(url),
@@ -176,35 +169,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &LoginState, service: &str, 
             Line::from("Enter to send, Esc to cancel."),
             Line::from("Enter with nothing pasted opens the sign-in window."),
         ],
-        LoginState::Accounts { choices, selected } => {
-            let question = match choices.kind {
-                music::AccountKind::Session => "Which account?",
-                music::AccountKind::Profile => "Which profile?",
-                music::AccountKind::Server => "Which server?",
-                music::AccountKind::Library => "Which library?",
-            };
-            let mut lines = vec![Line::from(question), Line::from("")];
-            for (i, choice) in choices.accounts.iter().enumerate() {
-                let mark = if i == *selected { "> " } else { "  " };
-                let detail = choice
-                    .detail
-                    .as_deref()
-                    .map(|d| format!(" — {d}"))
-                    .unwrap_or_default();
-                let style = if i == *selected {
-                    Style::default().add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default()
-                };
-                lines.push(Line::from(Span::styled(
-                    format!("{mark}{}{detail}", choice.name),
-                    style,
-                )));
-            }
-            lines.push(Line::from(""));
-            lines.push(Line::from("j/k to choose, Enter to pick, Esc to cancel."));
-            lines
-        }
+        LoginState::Accounts { choices, selected } => accounts_lines(choices, *selected),
         LoginState::Busy(what) => vec![
             Line::from(what.clone()),
             Line::from(""),
@@ -245,31 +210,84 @@ pub fn render(frame: &mut Frame, area: Rect, state: &LoginState, service: &str, 
             Line::from(""),
             Line::from("Enter to connect, Tab to change service, Esc to cancel."),
         ],
-        LoginState::Failed(reason) => vec![
+    }
+}
+
+/// Where Enter starts a sign-in: the first one, or again once one failed
+/// for `failure`.
+fn start_lines(failure: Option<&str>, service: &str, guest: bool) -> Vec<Line<'static>> {
+    match failure {
+        Some(reason) => vec![
             Line::from("Sign-in failed"),
             Line::from(""),
-            Line::from(reason.clone()),
+            Line::from(reason.to_owned()),
             Line::from(""),
             Line::from("Enter to retry, Tab to change service, q to quit."),
         ],
-    };
+        None => vec![
+            Line::from(format!("Sign in to {service}")),
+            Line::from(""),
+            Line::from(if guest {
+                "Press Enter to begin, or g to continue as a guest."
+            } else {
+                "Press Enter to begin."
+            }),
+            Line::from("Tab to change service."),
+        ],
+    }
+}
 
-    let paragraph = Paragraph::new(lines)
-        .alignment(Alignment::Center)
-        .wrap(Wrap { trim: true })
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .title(" sonora-tui "),
-        );
-    // As tall as the text once wrapped, borders included: counting the
-    // lines cut the last one off whenever a long one wrapped.
-    let width = BOX_WIDTH.min(area.width);
-    let height = u16::try_from(paragraph.line_count(width)).unwrap_or(u16::MAX);
-    let box_area = centred(area, width, height);
-    frame.render_widget(Clear, box_area);
-    frame.render_widget(paragraph, box_area);
+fn text_lines(field: Field, typed: &str, service: &str) -> Vec<Line<'static>> {
+    let mut lines = vec![
+        Line::from(field.question(service)),
+        Line::from(""),
+        Line::from(vec![
+            Span::raw(format!("{}: ", field.label())),
+            Span::styled(
+                typed.to_owned(),
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(""),
+        Line::from(format!(
+            "{}, Tab to change service, Esc to cancel.",
+            field.enter()
+        )),
+    ];
+    if field.quick_connect() {
+        lines.push(Line::from("Leave it empty to sign in by Quick Connect."));
+    }
+    lines
+}
+
+fn accounts_lines(choices: &music::AccountChoices, selected: usize) -> Vec<Line<'static>> {
+    let question = match choices.kind {
+        music::AccountKind::Session => "Which account?",
+        music::AccountKind::Profile => "Which profile?",
+        music::AccountKind::Server => "Which server?",
+        music::AccountKind::Library => "Which library?",
+    };
+    let mut lines = vec![Line::from(question), Line::from("")];
+    for (i, choice) in choices.accounts.iter().enumerate() {
+        let mark = if i == selected { "> " } else { "  " };
+        let detail = choice
+            .detail
+            .as_deref()
+            .map(|d| format!(" — {d}"))
+            .unwrap_or_default();
+        let style = if i == selected {
+            Style::default().add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+        };
+        lines.push(Line::from(Span::styled(
+            format!("{mark}{}{detail}", choice.name),
+            style,
+        )));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from("j/k to choose, Enter to pick, Esc to cancel."));
+    lines
 }
 
 /// How wide the sign-in box is drawn, at most.
@@ -331,6 +349,8 @@ mod tests {
             text.to_lowercase().contains("enter"),
             "idle must tell the user how to start:\n{text}"
         );
+        // The failed screen says Enter too; this one names the service.
+        assert!(text.contains("Sign in to TIDAL"), "{text}");
     }
 
     #[test]
