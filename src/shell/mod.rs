@@ -252,9 +252,12 @@ pub enum Action {
     Autoplay {
         seed: crate::domain::TrackId,
     },
-    /// The radio came back: append it, and start it if the queue ran dry
-    /// while waiting.
-    QueueRadio(Vec<crate::domain::Track>),
+    /// The radio of `seed` came back: append it, and start it if the queue
+    /// ran dry while waiting.
+    QueueRadio {
+        seed: crate::domain::TrackId,
+        tracks: Vec<crate::domain::Track>,
+    },
     /// Nothing came back for this seed, so it is not asked about again.
     AutoplayFailed(crate::domain::TrackId),
     /// Turn autoplay on or off and save it, from the queue view.
@@ -1182,9 +1185,6 @@ pub struct App {
     /// Whether a radio for the end of the queue is on its way. Asked once:
     /// every position tick sees the same short queue until it lands.
     pub autoplay_fetching: bool,
-    /// The last track autoplay could find nothing for, so the same
-    /// question is not asked on every tick until the queue changes.
-    pub autoplay_dead_end: Option<crate::domain::TrackId>,
     /// The queue ran out before autoplay landed: what it brings has to be
     /// started, since nothing is playing that would move on to it.
     pub ran_dry: bool,
@@ -2068,7 +2068,7 @@ impl App {
             return None;
         }
         let last = self.queue.last_track()?;
-        if self.autoplay_dead_end.as_ref() == Some(&last.id) {
+        if self.queue.leads_nowhere(&last.id) {
             return None;
         }
         self.autoplay_fetching = true;
@@ -2957,7 +2957,7 @@ impl App {
             | Action::CycleRepeat
             | Action::AutoplayFailed(..)
             | Action::ToggleAutoplay
-            | Action::QueueRadio(..)
+            | Action::QueueRadio { .. }
             | Action::QueueTrackNext
             | Action::QueueTrackLast
             | Action::QueueCollection { .. }
@@ -3413,11 +3413,11 @@ impl App {
             }
             Action::AutoplayFailed(seed) => {
                 self.autoplay_fetching = false;
-                self.autoplay_dead_end = Some(seed);
+                self.queue.mark_dead_end(seed);
                 None
             }
             Action::ToggleAutoplay => self.toggle_autoplay(),
-            Action::QueueRadio(tracks) => self.on_queue_radio(tracks),
+            Action::QueueRadio { seed, tracks } => self.on_queue_radio(seed, tracks),
             by_hand @ (Action::QueueTrackNext
             | Action::QueueTrackLast
             | Action::QueueCollection { .. }
@@ -4220,8 +4220,18 @@ impl App {
         None
     }
 
-    fn on_queue_radio(&mut self, tracks: Vec<crate::domain::Track>) -> Option<Action> {
+    fn on_queue_radio(
+        &mut self,
+        seed: crate::domain::TrackId,
+        tracks: Vec<crate::domain::Track>,
+    ) -> Option<Action> {
         self.autoplay_fetching = false;
+        // An answer for an end the queue no longer has (a track added,
+        // another album started) belongs behind nothing now; the new end
+        // is asked about in its turn.
+        if !self.queue.ends_on(&seed) {
+            return None;
+        }
         // Marked as autoplay, which is what it is: what TIDAL
         // suggested following the end of the queue. That marking
         // is what lets the next album the user starts throw it away
@@ -4233,6 +4243,11 @@ impl App {
         // before this landed -- then nothing is playing, and the
         // first of these has to be started by hand.
         self.queue.append_autoplay(tracks);
+        if self.queue.ends_on(&seed) {
+            // A station of what was already heard leaves the end of the
+            // queue where it was: asked again, it answers the same.
+            self.queue.mark_dead_end(seed);
+        }
         if self.ran_dry && self.queue.next().is_some() && self.skip_blocked(true) {
             self.ran_dry = false;
             return Some(Action::PlayQueued);

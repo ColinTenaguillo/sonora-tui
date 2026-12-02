@@ -94,6 +94,10 @@ pub struct Queue {
     /// convenience, not a listening log, and an unbounded one would grow
     /// for the life of the process.
     history: std::collections::VecDeque<Track>,
+    /// The last track whose radio had nothing to add, so autoplay does not
+    /// ask the same question on every tick. A new context forgets it: what
+    /// is new depends on the queue and the history, and both have moved.
+    dead_end: Option<TrackId>,
 }
 
 /// How many played tracks to remember.
@@ -117,6 +121,7 @@ impl Queue {
             repeat: Repeat::Off,
             context: None,
             history: std::collections::VecDeque::new(),
+            dead_end: None,
         };
         q.at = q.position_of_track(q.at);
         q
@@ -159,6 +164,7 @@ impl Queue {
         self.shuffled = false;
         self.at = at.min(self.tracks.len().saturating_sub(1));
         self.context = named;
+        self.dead_end = None;
         tracing::debug!(
             tracks = self.tracks.len(),
             kept = kept_len,
@@ -260,6 +266,21 @@ impl Queue {
             self.tracks.push(track);
             self.sources.push(Source::Autoplay);
         }
+    }
+
+    /// Whether the queue ends on `id`, the track autoplay follows.
+    pub fn ends_on(&self, id: &TrackId) -> bool {
+        self.last_track().is_some_and(|t| &t.id == id)
+    }
+
+    /// Autoplay found nothing to add after `seed`.
+    pub fn mark_dead_end(&mut self, seed: TrackId) {
+        self.dead_end = Some(seed);
+    }
+
+    /// Whether autoplay already found nothing to add after `id`.
+    pub fn leads_nowhere(&self, id: &TrackId) -> bool {
+        self.dead_end.as_ref() == Some(id)
     }
 
     /// Add the rest of the context that is playing: the row was cut to a
