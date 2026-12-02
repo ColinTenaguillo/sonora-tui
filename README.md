@@ -38,11 +38,14 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
 > [here](https://github.com/ColinTenaguillo/sonora-tui/issues), not to the
 > Sonora project.
 
-> **Not a piracy tool.** Each service wants the subscription it wants — a
-> paid TIDAL or Spotify Premium account, an Apple Music subscription — and so
-> does this. Nothing here exports streams, keys or licences, and nothing here
-> will. Unofficial throughout: no service endorses it, and the private APIs
-> it speaks can change at any time.
+> **Not a piracy tool.** A streaming service needs the same subscription
+> here as in its own app: a paid TIDAL account, Spotify Premium, an Apple
+> Music subscription. sonora-tui does not export streams, keys or licences,
+> and never will.
+
+> **Unofficial.** No streaming service endorses sonora-tui. Several of the
+> APIs it uses are private, and can change at any time and break it until
+> it is updated.
 
 ## Features
 
