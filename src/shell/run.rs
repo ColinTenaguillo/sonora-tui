@@ -1519,9 +1519,13 @@ fn load_collection(
     let (client, t) = (std::sync::Arc::clone(&catalogue), tx.clone());
     tokio::spawn(async move {
         match client.favourite_tracks().await {
-            Ok(tracks) => {
-                tracing::info!("loaded {} favourite tracks", tracks.len());
-                let _ = t.send(Action::TracksLoaded(tracks));
+            Ok((tracks, favourites)) => {
+                tracing::info!(
+                    "loaded {} tracks, {} of them favourites",
+                    tracks.len(),
+                    favourites.len()
+                );
+                let _ = t.send(Action::TracksLoaded { tracks, favourites });
             }
             Err(crate::catalogue::Error::Unauthorized) => {
                 let _ = t.send(Action::SessionExpired);

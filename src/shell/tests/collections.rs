@@ -597,9 +597,10 @@ fn favourites_landing_late_do_not_replace_an_open_album() {
     assert_eq!(app.tracks.len(), 1);
 
     // The startup fetch lands now.
-    app.update(Action::TracksLoaded(some_tracks(&[
-        "Fav 1", "Fav 2", "Fav 3",
-    ])));
+    app.update(Action::TracksLoaded {
+        tracks: some_tracks(&["Fav 1", "Fav 2", "Fav 3"]),
+        favourites: Vec::new(),
+    });
 
     assert_eq!(
         app.tracks.len(),
@@ -680,7 +681,10 @@ fn a_reply_for_the_previous_album_does_not_fill_the_current_one() {
 #[test]
 fn favourites_still_fill_the_tracks_view_when_nothing_is_open() {
     let mut app = signed_in(sidebar::Section::Tracks);
-    app.update(Action::TracksLoaded(some_tracks(&["Fav 1", "Fav 2"])));
+    app.update(Action::TracksLoaded {
+        tracks: some_tracks(&["Fav 1", "Fav 2"]),
+        favourites: Vec::new(),
+    });
     assert_eq!(app.tracks.len(), 2);
 }
 

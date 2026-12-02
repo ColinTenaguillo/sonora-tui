@@ -117,7 +117,10 @@ fn a_theme_is_what_the_screen_is_actually_painted_in() {
     use crate::shell::theme;
     let mut app = signed_in(sidebar::Section::Tracks);
     app.palette = theme::named("catppuccin").expect("the theme");
-    app.update(Action::TracksLoaded(some_tracks(&["A Track", "Another"])));
+    app.update(Action::TracksLoaded {
+        tracks: some_tracks(&["A Track", "Another"]),
+        favourites: Vec::new(),
+    });
 
     let buf = geometry::draw(100, 20, |f, _a, _p| draw(f, &mut app));
     let mut drawn = std::collections::HashSet::new();
