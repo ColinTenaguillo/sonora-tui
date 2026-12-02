@@ -4,7 +4,10 @@ use super::*;
 fn a_scrobbler_that_refused_its_token_is_said_in_the_status_line() {
     // A token typed wrong in Settings read "set" and nothing else: the
     // refusal went to the log, which nobody typing a token is reading.
-    let mut app = App::default();
+    let mut app = App {
+        session: Some(sample_session()),
+        ..App::default()
+    };
     app.update(Action::ScrobblersLinked(
         Vec::new(),
         vec!["listenbrainz refused the token".to_string()],
@@ -15,9 +18,80 @@ fn a_scrobbler_that_refused_its_token_is_said_in_the_status_line() {
         "the refusal is said even when nothing was linked before"
     );
     // Nothing refused and nothing linked, at start: nothing said.
-    let mut quiet = App::default();
+    let mut quiet = App {
+        session: Some(sample_session()),
+        ..App::default()
+    };
     quiet.update(Action::ScrobblersLinked(Vec::new(), Vec::new()));
+    quiet.update(Action::Tick);
     assert_eq!(quiet.status, None);
+}
+
+#[test]
+fn a_notice_said_while_signing_in_is_up_once_the_session_opens() {
+    // The scrobblers link while the service signs in, and a wrong app
+    // password was said under the sign-in screen, then wiped the moment
+    // the session opened: nothing on screen said teal.fm was off.
+    let mut app = App::default();
+    app.update(Action::ScrobblersLinked(
+        Vec::new(),
+        vec!["teal.fm refused the app password".to_string()],
+    ));
+    // However long the sign-in takes, and over a change of service.
+    app.status_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(30));
+    app.update(Action::Tick);
+    assert_eq!(app.status, None, "nothing said under the sign-in screen");
+    app.update(Action::NextService);
+    // A request of the session that ended can still fail under the
+    // screen: that is not worth saying on the next session.
+    app.say("the stream was refused: 401");
+
+    app.update(Action::SessionOpened(sample_session()));
+    app.update(Action::Tick);
+    let screen = drawn(&mut app);
+    assert!(
+        screen.contains("teal.fm refused the app password"),
+        "said once the sign-in screen is gone: {screen}"
+    );
+    assert!(!screen.contains("401"), "the last session's failure is not");
+
+    // The session's own first words come straight after, and would put
+    // it out before anyone read it: it comes back once they are done.
+    app.say("using a browser's Widevine module");
+    app.update(Action::Tick);
+    assert_eq!(
+        app.status.as_deref(),
+        Some("using a browser's Widevine module"),
+        "a held notice waits its turn rather than cutting another short"
+    );
+    let read = |app: &mut App| {
+        app.status_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(30));
+        app.update(Action::Tick);
+        app.status.clone()
+    };
+    assert_eq!(
+        read(&mut app).as_deref(),
+        Some("teal.fm refused the app password"),
+        "said again in full after what cut it short"
+    );
+    // Cut short by the session ending, too.
+    app.update(Action::SessionExpired);
+    read(&mut app);
+    app.update(Action::SessionOpened(sample_session()));
+    assert_eq!(
+        app.status.as_deref(),
+        Some("teal.fm refused the app password"),
+        "a notice that ran out under the sign-in screen was not read"
+    );
+
+    assert_eq!(read(&mut app), None, "read in full, it is done");
+    app.update(Action::SessionExpired);
+    app.say("the stream was refused: 401");
+    app.update(Action::SessionOpened(sample_session()));
+    assert_eq!(
+        app.status, None,
+        "said once, not at every sign-in, and the failure with nothing told is not said either"
+    );
 }
 
 #[test]

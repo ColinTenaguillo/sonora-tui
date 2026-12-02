@@ -1153,6 +1153,14 @@ pub struct App {
     /// in the corner for the rest of the session, over a tab strip, saying
     /// something that stopped being true minutes ago.
     pub status_since: Option<std::time::Instant>,
+    /// Notices about the app rather than a session (a config problem, a
+    /// scrobbler's link) told while the sign-in screen covers the status
+    /// line, oldest first. Not on `status`: opening a session wipes what
+    /// failed on the one before. Each is said alone once a session is up
+    /// and the line is free, and stays here until it has been up its whole
+    /// time: the session's first words, or its end, would otherwise put it
+    /// out before anyone read it.
+    pub held: std::collections::VecDeque<String>,
     pub login: login::LoginState,
     /// Where an answer to the login prompt goes while a sign-in is running:
     /// the provider waits on the other end for the cookies or the account.
@@ -1816,6 +1824,7 @@ impl App {
             presence: kept.presence,
             scrobblers: kept.scrobblers,
             link_task: kept.link_task,
+            held: kept.held,
             settings: kept.settings,
             sidebar: kept.sidebar,
             // The loop remembers the last request it sent and fetches an
@@ -2030,6 +2039,36 @@ impl App {
         self.status_since = Some(std::time::Instant::now());
     }
 
+    /// Say a notice about the app now, or once a session opens if the
+    /// sign-in screen covers the status line.
+    fn tell(&mut self, notice: String) {
+        match self.session {
+            Some(_) => self.say(notice),
+            None => self.held.push_back(notice),
+        }
+    }
+
+    /// A session is in, from a sign-in or resumed from the last run.
+    fn session_opened(&mut self, session: std::sync::Arc<crate::catalogue::Session>) {
+        self.session = Some(session);
+        self.login_input = None;
+        self.login_task = None;
+        self.status = None;
+        self.status_since = None;
+        self.say_held();
+    }
+
+    /// The oldest held notice, when there is a session to say it on and
+    /// nothing else is up.
+    fn say_held(&mut self) {
+        if self.status.is_some() || self.session.is_none() {
+            return;
+        }
+        if let Some(notice) = self.held.front().cloned() {
+            self.say(notice);
+        }
+    }
+
     /// Take the message down once it has been up long enough.
     ///
     /// Long enough to read twice at a glance, and short enough that it is
@@ -2041,9 +2080,15 @@ impl App {
             .status_since
             .is_some_and(|at| at.elapsed() >= SHOWN_FOR)
         {
+            // Read in full with a session up, a held notice is done; one
+            // that ran out under the sign-in screen is said again.
+            if self.session.is_some() && self.status.as_ref() == self.held.front() {
+                self.held.pop_front();
+            }
             self.status = None;
             self.status_since = None;
         }
+        self.say_held();
     }
 
     /// The radio to fetch now, so the queue is never caught empty.
@@ -3075,11 +3120,7 @@ impl App {
             // except a folder of files, which has nothing to ask.
             Action::NextService => self.next_service(),
             Action::SessionOpened(session) => {
-                self.session = Some(session.clone());
-                self.login_input = None;
-                self.login_task = None;
-                self.status = None;
-                self.status_since = None;
+                self.session_opened(session);
                 Some(Action::SessionReady)
             }
             Action::SessionExpired => self.on_session_expired(),
@@ -4123,7 +4164,7 @@ impl App {
         // wrong in Settings read "set" and nothing else.
         words.extend(refused);
         if !words.is_empty() {
-            self.say(words.join("; "));
+            self.tell(words.join("; "));
         }
         self.scrobblers = linked;
         None
