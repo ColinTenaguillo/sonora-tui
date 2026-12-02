@@ -719,14 +719,18 @@ impl Session {
     }
 
     /// The Tracks section: the stars, or every track where the library is
-    /// a folder of files.
-    pub async fn favourite_tracks(&self) -> Result<Vec<Track>> {
-        let tracks = match self.whole() {
+    /// a folder of files; and the ids of the favourites among them.
+    pub async fn favourite_tracks(&self) -> Result<(Vec<Track>, Vec<TrackId>)> {
+        let tracks: Vec<Track> = match self.whole() {
             true => self.api.all_tracks().await,
             false => self.api.saved_tracks().await,
         }
-        .map_err(error)?;
-        Ok(tracks.into_iter().map(track).collect())
+        .map_err(error)?
+        .into_iter()
+        .map(track)
+        .collect();
+        let favourites = tracks.iter().map(|t| t.id.clone()).collect();
+        Ok((tracks, favourites))
     }
 
     /// Read off the saved listings: sonora has no list of ids on its own.

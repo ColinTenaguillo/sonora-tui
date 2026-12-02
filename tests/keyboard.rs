@@ -804,9 +804,10 @@ fn the_tracks_section_keeps_its_favourites_when_the_nav_is_used() {
         album_id: None,
         artist_id: None,
     };
-    app.update(sonora_tui::shell::Action::TracksLoaded(
-        (0..5).map(track).collect(),
-    ));
+    app.update(sonora_tui::shell::Action::TracksLoaded {
+        tracks: (0..5).map(track).collect(),
+        favourites: Vec::new(),
+    });
 
     press(&mut app, KeyCode::Char('5'));
     assert_eq!(
@@ -1282,10 +1283,13 @@ fn r_starts_the_radio_of_the_selected_track() {
     };
 
     let mut app = app();
-    app.update(sonora_tui::shell::Action::TracksLoaded(vec![
-        track(1, "First", "mix-first"),
-        track(2, "Second", "mix-second"),
-    ]));
+    app.update(sonora_tui::shell::Action::TracksLoaded {
+        tracks: vec![
+            track(1, "First", "mix-first"),
+            track(2, "Second", "mix-second"),
+        ],
+        favourites: Vec::new(),
+    });
     press(&mut app, KeyCode::Char('5'));
 
     // Something else is playing: the key still follows the selection.

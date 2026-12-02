@@ -284,8 +284,12 @@ pub enum Action {
     },
     /// The ids of everything favourited, from the startup fetch.
     FavouriteIdsLoaded(crate::library::FavouriteIds),
-    /// The user's favourites, from the startup fetch.
-    TracksLoaded(Vec<crate::domain::Track>),
+    /// The Tracks section, from the startup fetch, and which tracks are
+    /// favourites: apart, as the section is not always the favourites.
+    TracksLoaded {
+        tracks: Vec<crate::domain::Track>,
+        favourites: Vec<crate::domain::TrackId>,
+    },
     /// The contents of a playlist or album the user opened. Kept apart from
     /// the favourites so a slow startup fetch landing afterwards cannot
     /// overwrite what the user is looking at — they are two different lists
@@ -2948,7 +2952,7 @@ impl App {
             | Action::CdmOffered { .. }
             | Action::CdmReady(..)
             | Action::CdmFailed(..)) => self.on_cdm_action(a),
-            a @ (Action::TracksLoaded(..)
+            a @ (Action::TracksLoaded { .. }
             | Action::CollectionLoaded { .. }
             | Action::ArtistLoaded { .. }
             | Action::PageLoaded { .. }
@@ -3180,7 +3184,9 @@ impl App {
     /// A reply for the view that is open, and closing it.
     fn on_reply_action(&mut self, action: Action) -> Option<Action> {
         match action {
-            Action::TracksLoaded(tracks) => self.on_tracks_loaded(tracks),
+            Action::TracksLoaded { tracks, favourites } => {
+                self.on_tracks_loaded(tracks, favourites)
+            }
             Action::CollectionLoaded { request, tracks } => {
                 self.on_collection_loaded(request, tracks)
             }
@@ -3881,15 +3887,19 @@ impl App {
         None
     }
 
-    fn on_tracks_loaded(&mut self, tracks: Vec<crate::domain::Track>) -> Option<Action> {
+    fn on_tracks_loaded(
+        &mut self,
+        tracks: Vec<crate::domain::Track>,
+        favourites: Vec<crate::domain::TrackId>,
+    ) -> Option<Action> {
         // The reply is here, so the pane stops waiting.
         self.awaiting = false;
-        // Favourites only fill the Tracks view. Writing them in
+        // The section's tracks only fill the Tracks view. Writing them in
         // while an album is open would replace its contents with
         // something else entirely.
-        // The favourites are the only list that says what is one,
-        // so they are remembered whether or not they are on screen.
-        self.favourites.tracks = tracks.iter().map(|t| t.id.clone()).collect();
+        // The favourites are remembered whether or not they are on screen:
+        // nothing else says which tracks are one.
+        self.favourites.tracks = favourites.into_iter().collect();
         if self.open.is_none() {
             self.tracks = tracks;
             self.tracklist.selected = 0;
