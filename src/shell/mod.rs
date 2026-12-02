@@ -3807,16 +3807,19 @@ impl App {
             // Plex's page, where the sign-in is approved: sonora leaves it to
             // the app to open. The browser rather than the sign-in window,
             // whose throwaway store holds no plex.tv sign-in, where the
-            // browser may well. Behind a proxy it is only shown, below.
-            music::SignInPrompt::Window(url) if !self.behind_proxy() => {
-                self.login = login::LoginState::Url(url.clone());
-                return Some(Action::OpenInBrowser(url));
+            // browser may well. Behind a proxy it is only shown, and the
+            // screen says to open it.
+            music::SignInPrompt::Window(url) => {
+                let opened = !self.behind_proxy();
+                self.login = login::LoginState::Url {
+                    url: url.clone(),
+                    opened,
+                };
+                return opened.then_some(Action::OpenInBrowser(url));
             }
             // A page the service opened in the browser itself, shown as an
-            // address in case it did not, or one to open by hand.
-            music::SignInPrompt::Url(url) | music::SignInPrompt::Window(url) => {
-                login::LoginState::Url(url)
-            }
+            // address in case it did not.
+            music::SignInPrompt::Url(url) => login::LoginState::Url { url, opened: true },
             // Behind a proxy the paste box comes first: the window is the
             // system's web view.
             music::SignInPrompt::Secret if self.behind_proxy() => login::LoginState::Secret {
@@ -5515,7 +5518,7 @@ impl App {
             // Nothing to answer while the service works, or waits on
             // the browser: Enter must not start a second sign-in.
             login::LoginState::Busy(_)
-            | login::LoginState::Url(_)
+            | login::LoginState::Url { .. }
             | login::LoginState::Waiting { .. } => Self::waiting_key(code),
             login::LoginState::Idle | login::LoginState::Failed(_) => {
                 return self.idle_login_key(code)
