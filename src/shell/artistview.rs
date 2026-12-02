@@ -709,7 +709,6 @@ mod tests {
             fans: None,
             kind: PageKind::Artist,
             name: "Daft Punk".into(),
-            top_tracks_path: Some("pages/data/top-tracks".into()),
             year: None,
             picture: Some("http://x".into()),
             bio: Some("A duo from Paris.".into()),
