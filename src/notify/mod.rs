@@ -2,8 +2,9 @@
 //! system takes one.
 //!
 //! The system wants the picture as a file, so the cover is fetched again
-//! here and written to the temporary folder: the covers the shell draws are
-//! decoded for the terminal and kept in memory only. One file, written over
+//! here and written to the user's runtime folder, or the temporary one
+//! where there is none: the covers the shell draws are decoded for the
+//! terminal and kept in memory only. One file, written over
 //! at each track, and one notification, replaced where the system allows it,
 //! so skipping through an album does not leave a pile of either.
 
@@ -39,13 +40,17 @@ pub fn spawn() -> UnboundedSender<Notice> {
     let (sender, mut receiver) = unbounded_channel::<Notice>();
     tokio::spawn(async move {
         let http = crate::config::http();
+        // Named once: naming it looks on disk for an older app's folders.
+        let runtime = crate::config::paths::runtime_dir();
         while let Some(mut notice) = receiver.recv().await {
             // Only the latest matters: a burst of skips is one notification.
             while let Ok(newer) = receiver.try_recv() {
                 notice = newer;
             }
             let picture = match &notice.cover {
-                Some(cover) if takes_pictures() => picture_of(&http, cover).await,
+                Some(cover) if takes_pictures() => {
+                    picture_of(&http, runtime.as_deref(), cover).await
+                }
                 _ => None,
             };
             // The system's call blocks, on a bus or on the window server.
@@ -60,27 +65,60 @@ pub fn spawn() -> UnboundedSender<Notice> {
 
 /// The cover as a file the system can read, or nothing when it cannot be
 /// had: the notification is then shown without it.
-async fn picture_of(http: &reqwest::Client, cover: &str) -> Option<PathBuf> {
+async fn picture_of(
+    http: &reqwest::Client,
+    runtime: Option<&Path>,
+    cover: &str,
+) -> Option<PathBuf> {
     if let Some(path) = cover.strip_prefix("file://") {
         return Some(PathBuf::from(path));
     }
     let bytes = http.get(cover).send().await.ok()?.bytes().await.ok()?;
-    let path = picture_path(&bytes)?;
-    tokio::fs::write(&path, &bytes).await.ok()?;
-    Some(path)
+    write_first(picture_paths(runtime, &bytes), &bytes).await
 }
 
-/// Where the picture is written: named for this process, so two of them do
-/// not write over each other, and with the extension its bytes call for,
-/// which Windows reads the format from.
-fn picture_path(bytes: &[u8]) -> Option<PathBuf> {
-    let extension = image::guess_format(bytes).ok()?.extensions_str().first()?;
-    let dir = std::env::temp_dir().join(env!("CARGO_PKG_NAME"));
-    std::fs::create_dir_all(&dir).ok()?;
-    Some(dir.join(format!(
-        "cover-{}.{extension}",
-        std::process::id()
-    )))
+/// Writes the picture at the first of `paths` that takes it, making its
+/// folder: a runtime folder another user's session left in the environment
+/// refuses, and the temporary one is there to fall back on. A folder that
+/// cannot be made fails the write that follows, which says why.
+async fn write_first(paths: Vec<PathBuf>, bytes: &[u8]) -> Option<PathBuf> {
+    for path in paths {
+        if let Some(folder) = path.parent() {
+            let _ = tokio::fs::create_dir_all(folder).await;
+        }
+        match tokio::fs::write(&path, bytes).await {
+            Ok(()) => return Some(path),
+            Err(error) => tracing::debug!("cover not written to {}: {error}", path.display()),
+        }
+    }
+    None
+}
+
+/// Where the picture may go, in the order tried: the user's own runtime
+/// folder where the system keeps one (`$XDG_RUNTIME_DIR` on Linux), then the
+/// temporary directory. In that one, a folder of the app's on macOS and
+/// Windows, where it is the user's own; a file of its own elsewhere, as
+/// before, since /tmp is shared by every user and a folder made in it
+/// belongs to whoever made it first, beyond the reach of the guards most
+/// Linux systems give /tmp's own files. Named for this process, so two of them do not write over
+/// each other, with the extension its bytes call for, which Windows reads
+/// the format from; nothing for bytes that are no picture.
+fn picture_paths(runtime: Option<&Path>, bytes: &[u8]) -> Vec<PathBuf> {
+    let Some(extension) = image::guess_format(bytes)
+        .ok()
+        .and_then(|format| format.extensions_str().first())
+    else {
+        return Vec::new();
+    };
+    let name = format!("cover-{}.{extension}", std::process::id());
+    let app = env!("CARGO_PKG_NAME");
+    let temp = std::env::temp_dir();
+    let fallback = match cfg!(any(target_os = "macos", windows)) {
+        true => temp.join(app).join(&name),
+        false => temp.join(format!("{app}-{name}")),
+    };
+    let first = runtime.map(|folder| folder.join(&name));
+    first.into_iter().chain([fallback]).collect()
 }
 
 /// Set once `terminal-notifier` was looked for and is not installed: the
@@ -242,7 +280,8 @@ mod tests {
         let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
         let jpeg = [0xff, 0xd8, 0xff, 0xe0];
         let named = |bytes: &[u8]| {
-            picture_path(bytes).and_then(|path| {
+            let paths = picture_paths(None, bytes);
+            paths.first().and_then(|path| {
                 path.extension()
                     .map(|extension| extension.to_string_lossy().into_owned())
             })
@@ -250,6 +289,43 @@ mod tests {
         assert_eq!(named(&png).as_deref(), Some("png"));
         assert_eq!(named(&jpeg).as_deref(), Some("jpg"));
         assert_eq!(named(b"<html>not a picture"), None);
+    }
+
+    #[test]
+    fn the_picture_goes_in_the_users_own_runtime_folder_first_and_the_temporary_one_after() {
+        let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        let runtime = Path::new("/run/user/1000/sonora-tui");
+        let name = format!("cover-{}.png", std::process::id());
+        let temp = std::env::temp_dir();
+        let fallback = match cfg!(any(target_os = "macos", windows)) {
+            // The user's own temporary folder: a folder of the app's in it.
+            true => temp.join("sonora-tui").join(&name),
+            // A /tmp every user shares: a file of its own, as /tmp guards.
+            false => temp.join(format!("sonora-tui-{name}")),
+        };
+        assert_eq!(
+            picture_paths(Some(runtime), &png),
+            [runtime.join(&name), fallback.clone()]
+        );
+        assert_eq!(picture_paths(None, &png), [fallback]);
+    }
+
+    #[tokio::test]
+    async fn a_picture_that_cannot_be_written_in_one_place_is_written_in_the_next() {
+        // In the temporary folder: on Windows the tests have no home of
+        // their own, and the user's is not theirs to write in.
+        let scratch =
+            std::env::temp_dir().join(format!("sonora-tui-notify-test-{}", std::process::id()));
+        std::fs::create_dir_all(&scratch).expect("a scratch folder");
+        // A file where the first folder would be: nothing can be made in it.
+        let blocked = scratch.join("blocked");
+        std::fs::write(&blocked, b"").expect("a file in the way");
+        let next = scratch.join("covers").join("cover.png");
+        let paths = vec![blocked.join("cover.png"), next.clone()];
+        assert_eq!(write_first(paths, b"picture").await, Some(next.clone()));
+        assert_eq!(std::fs::read(&next).ok().as_deref(), Some(&b"picture"[..]));
+        assert_eq!(write_first(vec![blocked.join("x.png")], b"p").await, None);
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 
     #[test]
@@ -269,7 +345,7 @@ mod tests {
     async fn a_cover_already_on_disk_is_handed_over_where_it_is() {
         let http = crate::config::http();
         assert_eq!(
-            picture_of(&http, "file:///music/album/cover.jpg").await,
+            picture_of(&http, None, "file:///music/album/cover.jpg").await,
             Some(PathBuf::from("/music/album/cover.jpg"))
         );
     }

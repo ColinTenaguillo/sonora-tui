@@ -34,6 +34,7 @@ fn tests_away_from_home() {
         "XDG_CONFIG_HOME",
         "XDG_DATA_HOME",
         "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR",
     ] {
         std::env::remove_var(xdg);
     }
@@ -63,5 +64,8 @@ mod tests {
             let folder = folder.expect("a folder");
             assert!(folder.starts_with(&home), "{}", folder.display());
         }
+        // The runtime folder, where a notification's cover goes, follows
+        // no HOME: gone, so the cover falls back on the temporary folder.
+        assert_eq!(crate::config::paths::runtime_dir(), None);
     }
 }
