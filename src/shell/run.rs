@@ -2070,6 +2070,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_session_starts_by_reading_every_list_it_draws() {
+        // Each fetch is a task of its own, and a signed-in app missing one
+        // would just show that section empty.
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            ..Default::default()
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        super::load_collection(crate::catalogue::Session::sample_with(shelf.into()), tx);
+        // The tasks hold the only senders: the channel closes once all
+        // of them are done.
+        let mut read = Vec::new();
+        while let Some(action) = rx.recv().await {
+            let named = format!("{action:?}");
+            read.push(named[..named.find([' ', '(']).unwrap_or(named.len())].to_owned());
+        }
+        read.sort();
+        assert_eq!(
+            read,
+            [
+                "AlbumsLoaded",
+                "ArtistsLoaded",
+                "FavouriteIdsLoaded",
+                "HomeLoaded",
+                "PlaylistsLoaded",
+                "TracksLoaded"
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn a_removal_answers_with_the_edit_or_with_the_playlist_that_kept_its_track() {
         let client = crate::catalogue::Session::sample();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();

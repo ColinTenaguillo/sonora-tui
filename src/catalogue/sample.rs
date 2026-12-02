@@ -21,8 +21,9 @@ pub(super) struct Sample {
 }
 
 /// What a sample session holds once a test puts it there: the account's
-/// playlists and starred tracks, tracks under an album's or a playlist's
-/// id, and every edit it was asked for, in order, written down as "create
+/// playlists and starred tracks -- no album or artist is starred --,
+/// tracks under an album's or a playlist's id, and every edit it was
+/// asked for, in order, written down as "create
 /// {name}", "add {track} to {playlist}" -- each track a call sends, apart
 /// by spaces -- "rename {playlist} to {name}", "delete {playlist}",
 /// "{playlist} public: {bool}" or "{track} saved: {bool}". The rest fails
@@ -204,13 +205,19 @@ impl MusicApi for Sample {
         nothing!()
     }
     async fn saved_albums(&self) -> Result<Vec<Album>> {
-        nothing!()
+        match &self.shelf {
+            Some(_) => Ok(Vec::new()),
+            None => nothing!(),
+        }
     }
     async fn set_album_saved(&self, _: &str, _: bool) -> Result<()> {
         nothing!()
     }
     async fn saved_artists(&self) -> Result<Vec<SavedArtist>> {
-        nothing!()
+        match &self.shelf {
+            Some(_) => Ok(Vec::new()),
+            None => nothing!(),
+        }
     }
     async fn set_artist_saved(&self, _: &str, _: bool) -> Result<()> {
         nothing!()
