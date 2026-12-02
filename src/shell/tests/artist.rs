@@ -407,7 +407,7 @@ fn an_album_in_the_favourites_opens_with_its_heart() {
     // it is a favourite, so the header drew no heart on an album opened
     // from the Albums section itself. The ids fetched at sign-in know.
     let mut app = signed_in(sidebar::Section::Albums);
-    app.favourites.albums.insert("20556792".into());
+    app.favourites.albums.read(["20556792".into()], 0);
     app.open = Some(OpenCollection {
         title: "good kid".into(),
         subtitle: String::new(),
@@ -422,15 +422,19 @@ fn an_album_in_the_favourites_opens_with_its_heart() {
     page.kind = crate::library::PageKind::Album;
     page.id = "20556792".into();
     page.name = "good kid".into();
-    page.following = false;
     app.update(Action::ArtistLoaded {
         request: open_request(&app),
         page: Box::new(page),
     });
-    assert!(
-        app.artist.page.as_ref().is_some_and(|p| p.following),
-        "the page says it is a favourite, which is what the header draws"
-    );
+    let heading = heading(&mut app, "good kid");
+    assert!(heading.contains(icons::favourite()), "{heading}");
+}
+
+/// The heading of the page on screen, the line that names `name`.
+fn heading(app: &mut App, name: &str) -> String {
+    let text = drawn(app);
+    let line = text.lines().find(|line| line.contains(name));
+    line.unwrap_or_default().to_owned()
 }
 
 #[test]
@@ -455,7 +459,6 @@ fn an_artist_the_account_follows_opens_with_its_heart() {
     });
     let mut page = an_artist_page();
     page.id = "42".into();
-    page.following = false;
     app.update(Action::ArtistLoaded {
         request: open_request(&app),
         page: Box::new(page),
@@ -465,6 +468,15 @@ fn an_artist_the_account_follows_opens_with_its_heart() {
         app.is_favourite(&Favourable::Artist("42".into())),
         "and F unfollows"
     );
+
+    // Unfollowed on another device, read with the page open: the header
+    // says what F now does.
+    app.update(Action::FavouriteIdsLoaded(crate::library::FavouriteIds {
+        artists: Some(Vec::new()),
+        ..Default::default()
+    }));
+    assert!(!drawn(&mut app).contains("following"), "nor any more");
+    assert!(!app.is_favourite(&Favourable::Artist("42".into())));
 }
 
 #[test]
@@ -640,13 +652,9 @@ fn f_follows_the_artist_whose_page_is_open_whatever_is_selected() {
         name: "Daft Punk".into(),
         following: true,
     });
-    let page = app.artist.page.as_ref().unwrap();
-    assert!(
-        page.following && page.fans == Some(101),
-        "{:?} {:?}",
-        page.following,
-        page.fans
-    );
+    let fans = app.artist.page.as_ref().and_then(|page| page.fans);
+    assert_eq!(fans, Some(101));
+    assert!(drawn(&mut app).contains("following"), "the heading says so");
     assert!(
         matches!(
             key(&mut app, KeyCode::Char('F')),
@@ -703,7 +711,7 @@ fn an_album_opens_as_a_page_in_the_artists_shape() {
     page.kind = PageKind::Album;
     page.id = "20556792".into();
     page.name = "good kid".into();
-    page.following = true;
+    app.favourites.albums.read(["20556792".into()], 0);
     app.update(Action::ArtistLoaded {
         request: open_request(&app),
         page: Box::new(page),
@@ -729,7 +737,8 @@ fn an_album_opens_as_a_page_in_the_artists_shape() {
         name: "good kid".into(),
         following: false,
     });
-    assert!(!app.artist.page.as_ref().unwrap().following);
+    let heading = heading(&mut app, "good kid");
+    assert!(!heading.contains(icons::favourite()), "{heading}");
 }
 
 #[test]
@@ -765,7 +774,7 @@ fn the_reply_marks_the_artist_and_says_so() {
     };
     app.update(Action::FavouriteIdsLoaded(followed(&["9"])));
     assert_eq!(
-        app.favourites.artists,
+        *app.favourites.artists,
         std::collections::HashSet::from(["9".to_string()])
     );
     app.update(Action::FavouriteIdsLoaded(followed(&[])));

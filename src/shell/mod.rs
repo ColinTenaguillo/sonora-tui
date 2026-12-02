@@ -290,6 +290,8 @@ pub enum Action {
     TracksLoaded {
         tracks: Vec<crate::domain::Track>,
         favourites: Option<Vec<crate::domain::TrackId>>,
+        /// The reading's place among the readings: see `Session::ask`.
+        asked: u64,
     },
     /// The contents of a playlist or album the user opened. Kept apart from
     /// the favourites so a slow startup fetch landing afterwards cannot
@@ -870,14 +872,14 @@ pub use crate::catalogue::Favourable;
 /// anywhere else. What `F` and the heart badge read.
 #[derive(Debug, Default)]
 pub struct Favourites {
-    pub tracks: std::collections::HashSet<crate::domain::TrackId>,
+    pub tracks: Hearts<crate::domain::TrackId>,
     /// The artists the user follows: written by the favourites' id
     /// readings and the follows made here, never by the Artists section's
     /// reply: where the library is all the service holds, that lists
     /// every artist, followed or not.
-    pub artists: std::collections::HashSet<String>,
-    pub albums: std::collections::HashSet<String>,
-    pub playlists: std::collections::HashSet<String>,
+    pub artists: Hearts<String>,
+    pub albums: Hearts<String>,
+    pub playlists: Hearts<String>,
     /// The playlist each station opened is, by seed, on a service that
     /// keeps stations as playlists. A radio's view is keyed by its seed,
     /// and the service only names the playlist once asked.
@@ -885,17 +887,147 @@ pub struct Favourites {
 }
 
 impl Favourites {
+    /// The hearts of a session that has ended, and the changes made on it,
+    /// are its listings' to say, not the next one's: they go, and so does
+    /// every reading asked for until now, when it lands. Apple Music's
+    /// walks can still be under way when another service opens.
+    fn forget(&mut self) {
+        let next = crate::catalogue::Session::last_asked() + 1;
+        *self = Self::default();
+        let kinds = [
+            &mut self.tracks.seen,
+            &mut self.artists.seen,
+            &mut self.albums.seen,
+            &mut self.playlists.seen,
+        ];
+        for seen in kinds {
+            *seen = next;
+        }
+    }
+
     /// The marks as the service listed them, kind by kind; a kind it could
     /// not list keeps the ones it had.
     fn read(&mut self, ids: crate::library::FavouriteIds) {
         if let Some(artists) = ids.artists {
-            self.artists = artists.into_iter().collect();
+            self.artists.read(artists, ids.asked);
         }
         if let Some(albums) = ids.albums {
-            self.albums = albums.into_iter().collect();
+            self.albums.read(albums, ids.asked);
         }
         if let Some(playlists) = ids.playlists {
-            self.playlists = playlists.into_iter().collect();
+            self.playlists.read(playlists, ids.asked);
+        }
+    }
+}
+
+/// One kind of favourite: the newest listing of it, with the changes made
+/// here laid over it until a listing shows them.
+///
+/// A listing asked for before a change can land after it, and a service
+/// can list a change only a while after taking it, as Apple Music does:
+/// taken as it came, the listing would undo the change on screen, and the
+/// next key would send it again.
+#[derive(Debug)]
+pub struct Hearts<T> {
+    marked: std::collections::HashSet<T>,
+    /// Each change made here that no listing has shown yet.
+    pending: std::collections::HashMap<T, Change>,
+    /// The place of the listing read last among the readings.
+    /// One asked for before it, landing after, is older news: a change it
+    /// already showed would be undone with no change left to lay over it.
+    seen: u64,
+}
+
+/// A change made here, laid over every listing until one asked for after
+/// it shows it. A library can list a change a while after taking it, as
+/// Apple Music does, and every key that changes one reads them again, so
+/// several can come and go meanwhile. One that still leaves it out once
+/// `PATIENCE` has passed has the last word: the change has been undone
+/// elsewhere, or is listed under another id.
+#[derive(Debug)]
+struct Change {
+    on: bool,
+    /// The last reading asked for when it was made: one asked for before
+    /// can say nothing of it.
+    since: u64,
+    made: std::time::Instant,
+}
+
+impl Change {
+    const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+
+    /// Whether it still stands over a listing asked for at `asked` that
+    /// shows it or not.
+    fn stands(&self, shown: bool, asked: u64) -> bool {
+        if asked <= self.since {
+            return true;
+        }
+        !shown && self.made.elapsed() < Self::PATIENCE
+    }
+}
+
+impl<T> Default for Hearts<T> {
+    fn default() -> Self {
+        Self {
+            marked: Default::default(),
+            pending: Default::default(),
+            seen: 0,
+        }
+    }
+}
+
+/// What is hearted, which is all a reader needs.
+impl<T> std::ops::Deref for Hearts<T> {
+    type Target = std::collections::HashSet<T>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.marked
+    }
+}
+
+impl<T: Eq + std::hash::Hash + Clone> Hearts<T> {
+    /// A follow, star or playlist made or deleted here: it stands until a
+    /// listing shows it.
+    fn mark(&mut self, id: T, on: bool) {
+        let since = crate::catalogue::Session::last_asked();
+        let change = Change {
+            on,
+            since,
+            made: std::time::Instant::now(),
+        };
+        self.pending.insert(id.clone(), change);
+        Self::lay(&mut self.marked, id, on);
+    }
+
+    /// A listing of the whole kind: the hearts, with each change made here
+    /// that still stands laid over it.
+    fn read(&mut self, listed: impl IntoIterator<Item = T>, asked: u64) {
+        if self.older(asked) {
+            return;
+        }
+        self.seen = asked;
+        self.marked = listed.into_iter().collect();
+        let marked = &mut self.marked;
+        self.pending.retain(|id, change| {
+            let stands = change.stands(marked.contains(id) == change.on, asked);
+            if stands {
+                Self::lay(marked, id.clone(), change.on);
+            }
+            stands
+        });
+    }
+
+    /// Whether a reading asked for at `asked` is older than the listing
+    /// read last.
+    fn older(&self, asked: u64) -> bool {
+        asked < self.seen
+    }
+
+    fn lay(marked: &mut std::collections::HashSet<T>, id: T, on: bool) {
+        if on {
+            marked.insert(id);
+        } else {
+            marked.remove(&id);
         }
     }
 }
@@ -2074,6 +2206,7 @@ impl App {
     /// A session is in, from a sign-in or resumed from the last run.
     fn session_opened(&mut self, session: std::sync::Arc<crate::catalogue::Session>) {
         self.session = Some(session);
+        self.favourites.forget();
         self.login_input = None;
         self.login_task = None;
         self.status = None;
@@ -3203,9 +3336,11 @@ impl App {
     /// A reply for the view that is open, and closing it.
     fn on_reply_action(&mut self, action: Action) -> Option<Action> {
         match action {
-            Action::TracksLoaded { tracks, favourites } => {
-                self.on_tracks_loaded(tracks, favourites)
-            }
+            Action::TracksLoaded {
+                tracks,
+                favourites,
+                asked,
+            } => self.on_tracks_loaded(tracks, favourites, asked),
             Action::CollectionLoaded { request, tracks } => {
                 self.on_collection_loaded(request, tracks)
             }
@@ -3785,6 +3920,7 @@ impl App {
         self.login =
             login::LoginState::Failed("your session expired — press Enter to sign in again".into());
         self.tracks.clear();
+        self.favourites.forget();
         // A removal on its way went out on the session that ended, and its
         // answer may never come: `x` would wait on that playlist for good.
         self.removing.clear();
@@ -3904,16 +4040,22 @@ impl App {
         &mut self,
         tracks: Vec<crate::domain::Track>,
         favourites: Option<Vec<crate::domain::TrackId>>,
+        asked: u64,
     ) -> Option<Action> {
         // The reply is here, so the pane stops waiting.
         self.awaiting = false;
+        // One asked for before the last read has nothing newer to say, of
+        // the stars or of the list.
+        if self.favourites.tracks.older(asked) {
+            return None;
+        }
         // The section's tracks only fill the Tracks view. Writing them in
         // while an album is open would replace its contents with
         // something else entirely.
         // The favourites are remembered whether or not they are on screen:
         // nothing else says which tracks are one.
         if let Some(favourites) = favourites {
-            self.favourites.tracks = favourites.into_iter().collect();
+            self.favourites.tracks.read(favourites, asked);
         }
         if self.open.is_none() {
             self.tracks = tracks;
@@ -4051,7 +4193,7 @@ impl App {
     fn on_artist_loaded(
         &mut self,
         request: RequestId,
-        mut page: crate::library::ArtistPage,
+        page: crate::library::ArtistPage,
     ) -> Option<Action> {
         // Same rule as any other reply: one for a view the user has
         // since left would arrive under the wrong heading, and must
@@ -4059,23 +4201,11 @@ impl App {
         match self.open.as_ref() {
             Some(open) if open.request == request => {
                 self.awaiting = false;
-                self.note_page_following(&mut page);
                 self.artist.page = Some(page);
             }
             _ => tracing::info!("dropping the page for {:?}", page.name),
         }
         None
-    }
-
-    /// The heart in a page's header, from the favourites: neither page says
-    /// whether the account follows what it shows, an album's being built
-    /// from its detail and an artist's from the artist.
-    fn note_page_following(&self, page: &mut crate::library::ArtistPage) {
-        let shown = match page.kind {
-            crate::library::PageKind::Artist => &self.favourites.artists,
-            crate::library::PageKind::Album => &self.favourites.albums,
-        };
-        page.following = shown.contains(&page.id);
     }
 
     fn on_page_loaded(
@@ -4310,14 +4440,8 @@ impl App {
         None
     }
 
-    /// The hearts as the service listed them, unless it was asked before
-    /// the last follow or star made here: taken as they came, they would
-    /// take that one off, and the next `F` would make it again. The
-    /// reading every `F` asks for afterwards brings the rest.
     fn on_favourite_ids(&mut self, ids: crate::library::FavouriteIds) -> Option<Action> {
-        if !self.session.as_ref().is_some_and(|s| s.outdated(&ids)) {
-            self.favourites.read(ids);
-        }
+        self.favourites.read(ids);
         None
     }
 
@@ -4335,29 +4459,18 @@ impl App {
         };
         match &what {
             Favourable::Artist(id) => self.artist_followed(id, following),
-            Favourable::Album(id) => self.album_followed(id, following),
-            Favourable::Playlist(uuid) => {
-                if following {
-                    self.favourites.playlists.insert(uuid.clone());
-                } else {
-                    self.favourites.playlists.remove(uuid);
-                }
-            }
+            Favourable::Album(id) => self.favourites.albums.mark(id.clone(), following),
+            Favourable::Playlist(uuid) => self.favourites.playlists.mark(uuid.clone(), following),
         }
         self.say(said);
         None
     }
 
     fn artist_followed(&mut self, id: &str, following: bool) {
-        if following {
-            self.favourites.artists.insert(id.to_owned());
-        } else {
-            self.favourites.artists.remove(id);
-        }
-        // The page on screen says so too, count included,
-        // rather than waiting to be opened again.
+        self.favourites.artists.mark(id.to_owned(), following);
+        // The count on the page on screen moves with it, rather than
+        // waiting for the page to be opened again.
         if let Some(page) = self.artist.page.as_mut().filter(|p| p.id == *id) {
-            page.following = following;
             page.fans = page.fans.map(|n| {
                 if following {
                     n + 1
@@ -4365,24 +4478,6 @@ impl App {
                     n.saturating_sub(1)
                 }
             });
-        }
-    }
-
-    fn album_followed(&mut self, id: &str, following: bool) {
-        if following {
-            self.favourites.albums.insert(id.to_owned());
-        } else {
-            self.favourites.albums.remove(id);
-        }
-        // The album's page, when it is up, shows the heart
-        // at once rather than on the next open.
-        if let Some(page) = self
-            .artist
-            .page
-            .as_mut()
-            .filter(|p| p.kind == crate::library::PageKind::Album && p.id == *id)
-        {
-            page.following = following;
         }
     }
 
@@ -4486,6 +4581,13 @@ impl App {
         count_delta: i32,
     ) -> Option<Action> {
         self.say(message);
+        // Every playlist the library lists is among the favourites: one made
+        // here is from now on, one deleted is not. Marked while the hearts
+        // do not show it yet; any other edit, a track in or out among them,
+        // is to one they show already.
+        if self.favourites.playlists.contains(&uuid) == deleted {
+            self.favourites.playlists.mark(uuid.clone(), !deleted);
+        }
         if let Some(p) = self.playlists.iter_mut().find(|p| p.uuid == uuid) {
             p.track_count = p.track_count.saturating_add_signed(count_delta);
             // The length added up before the edit is no longer this
@@ -4550,11 +4652,7 @@ impl App {
         id: crate::domain::TrackId,
         favourite: bool,
     ) -> Option<Action> {
-        if favourite {
-            self.favourites.tracks.insert(id);
-        } else {
-            self.favourites.tracks.remove(&id);
-        }
+        self.favourites.tracks.mark(id, favourite);
         None
     }
 

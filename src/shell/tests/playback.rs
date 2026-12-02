@@ -88,7 +88,6 @@ fn no_view_paints_under_the_now_playing_bar() {
             page: Box::new(crate::library::ArtistPage {
                 id: (0).to_string(),
                 fans: None,
-                following: false,
                 kind: crate::library::PageKind::Artist,
                 name: "Daft Punk".into(),
                 picture: None,

@@ -23,6 +23,7 @@ fn a_section_emptied_by_an_open_view_is_fetched_again_on_the_way_in() {
     app.update(Action::TracksLoaded {
         tracks: some_tracks(&["Fav 1", "Fav 2"]),
         favourites: Some(Vec::new()),
+        asked: 0,
     });
     app.open = None;
     assert!(

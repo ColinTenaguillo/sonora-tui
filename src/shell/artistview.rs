@@ -134,7 +134,7 @@ impl Section {
 ///
 /// `S`, not `R`: `R` plays the radio of whatever track is selected, from
 /// wherever the user is, and this page's own radio moved aside for it.
-fn heading_line<'a>(page: &'a ArtistPage, palette: &Palette) -> Line<'a> {
+fn heading_line<'a>(page: &'a ArtistPage, following: bool, palette: &Palette) -> Line<'a> {
     let mut spans = vec![ratatui::text::Span::styled(
         page.name.clone(),
         palette.artist_name(),
@@ -154,7 +154,7 @@ fn heading_line<'a>(page: &'a ArtistPage, palette: &Palette) -> Line<'a> {
             palette.subtitle(),
         ));
     }
-    match (page.kind, page.following) {
+    match (page.kind, following) {
         (PageKind::Artist, true) => spans.push(ratatui::text::Span::styled(
             "   following",
             palette.subtitle(),
@@ -286,14 +286,13 @@ fn render_header<F>(
     frame: &mut Frame,
     area: Rect,
     palette: &Palette,
-    page: &ArtistPage,
-    bio_open: bool,
-    bio_scroll: u16,
+    view: &View<'_>,
     draw_cover: &mut F,
 ) -> u16
 where
     F: FnMut(&mut Frame, Rect, &str, super::artwork::Shape) -> bool,
 {
+    let (page, bio_open, bio_scroll) = (view.page, view.bio_open, view.bio_scroll);
     let header = header_layout(page, bio_open, area.width, area.height);
     if let Some((rows, cols)) = header.portrait {
         // A face is round, a record sleeve square -- and each stands in
@@ -317,7 +316,7 @@ where
     };
     let text_x = area.x + x;
     frame.render_widget(
-        Paragraph::new(heading_line(page, palette)),
+        Paragraph::new(heading_line(page, view.following, palette)),
         Rect {
             x: text_x,
             y: area.y,
@@ -393,6 +392,10 @@ pub struct View<'a> {
     /// The heart on a favourited record among the sections.
     pub liked: carousel::Liked<'a>,
     pub page: &'a ArtistPage,
+    /// Whether the account follows the artist or has the album, drawn in
+    /// the heading: from the favourites as they are now, as `F` reads
+    /// them, since the page itself does not say.
+    pub following: bool,
     pub section: Section,
     pub tracks: &'a tracklist::TrackListState,
     /// Whether the filter box under the Tracks heading has the keyboard.
@@ -456,15 +459,7 @@ pub fn render<F>(
     // banner over an opened radio does: the cover and the name are what
     // says which page this is, and they went with the first section.
     // Where the sections start under it is `layout`'s to say.
-    render_header(
-        frame,
-        area,
-        palette,
-        view.page,
-        view.bio_open,
-        view.bio_scroll,
-        &mut draw_cover,
-    );
+    render_header(frame, area, palette, &view, &mut draw_cover);
     for (section, offset, wants) in laid {
         let y = area.y + offset;
         // The section at the bottom shows as much of itself as fits and is
@@ -670,7 +665,7 @@ mod tests {
             year: Some("1959".into()),
             ..ArtistPage::default()
         };
-        let line = heading_line(&page, &Palette::detect());
+        let line = heading_line(&page, false, &Palette::detect());
         let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
         assert_eq!(text, "Kind of Blue   1959");
     }
@@ -683,11 +678,10 @@ mod tests {
         let page = ArtistPage {
             kind: PageKind::Album,
             name: "Kind of Blue".into(),
-            following: true,
             ..ArtistPage::default()
         };
         let buf = geometry::draw(40, 1, |f, area, palette| {
-            f.render_widget(Paragraph::new(heading_line(&page, palette)), area)
+            f.render_widget(Paragraph::new(heading_line(&page, true, palette)), area)
         });
         let heart = geometry::find(&buf, crate::shell::icons::favourite()).expect("the heart");
         let next = &buf[(heart.end, 0)];
@@ -713,7 +707,6 @@ mod tests {
         ArtistPage {
             id: (0).to_string(),
             fans: None,
-            following: false,
             kind: PageKind::Artist,
             name: "Daft Punk".into(),
             top_tracks_path: Some("pages/data/top-tracks".into()),
@@ -758,6 +751,7 @@ mod tests {
                 palette,
                 View {
                     page: &p,
+                    following: false,
                     section: Section::Tracks,
                     tracks: &tracks,
                     filtering: false,
@@ -810,6 +804,7 @@ mod tests {
                 palette,
                 View {
                     page: &p,
+                    following: false,
                     section: Section::Tracks,
                     tracks: &tracks,
                     filtering: false,
@@ -862,6 +857,7 @@ mod tests {
                 palette,
                 View {
                     page: &p,
+                    following: false,
                     section: Section::Tracks,
                     tracks: &tracks,
                     filtering: false,
@@ -951,6 +947,7 @@ mod tests {
                 palette,
                 View {
                     page: &p,
+                    following: false,
                     section: Section::Albums,
                     tracks: &tracks,
                     filtering: false,
@@ -988,6 +985,7 @@ mod tests {
                 palette,
                 View {
                     page: &p,
+                    following: false,
                     section: Section::Tracks,
                     tracks: &tracks,
                     filtering: false,
@@ -1029,6 +1027,7 @@ mod tests {
                     palette,
                     View {
                         page: &p,
+                        following: false,
                         section: Section::Tracks,
                         tracks: &tracks,
                         filtering: false,
@@ -1080,6 +1079,7 @@ mod tests {
                 palette,
                 View {
                     page: &p,
+                    following: false,
                     section: Section::Tracks,
                     tracks: &tracks,
                     filtering: false,
@@ -1132,6 +1132,7 @@ mod tests {
                     palette,
                     View {
                         page: p,
+                        following: false,
                         section: Section::Tracks,
                         tracks,
                         filtering: false,
@@ -1175,6 +1176,7 @@ mod tests {
                 palette,
                 View {
                     page: &p,
+                    following: false,
                     section: Section::Tracks,
                     tracks: &tracks,
                     filtering: false,
@@ -1213,6 +1215,7 @@ mod tests {
                 palette,
                 View {
                     page: &p,
+                    following: false,
                     section: Section::Tracks,
                     tracks: &tracks,
                     filtering: false,
@@ -1240,7 +1243,6 @@ mod tests {
         ArtistPage {
             id: (0).to_string(),
             fans: None,
-            following: false,
             kind: PageKind::Artist,
             name: "Daft Punk".into(),
             picture: None,
@@ -1286,6 +1288,7 @@ mod tests {
                 palette,
                 View {
                     page: p,
+                    following: false,
                     section: Section::Tracks,
                     tracks: &tracks,
                     filtering: false,
@@ -1361,6 +1364,7 @@ mod tests {
                 palette,
                 View {
                     page: &p,
+                    following: false,
                     section: Section::Albums,
                     tracks: &tracks,
                     filtering: false,
@@ -1437,6 +1441,7 @@ mod tests {
                     palette,
                     View {
                         page: p,
+                        following: false,
                         section: Section::Tracks,
                         tracks,
                         filtering: false,
@@ -1479,12 +1484,13 @@ mod tests {
         let palette = Palette::detect();
         let mut p = page();
         assert!(
-            !heading_line(&p, &palette).to_string().contains("fans"),
+            !heading_line(&p, false, &palette)
+                .to_string()
+                .contains("fans"),
             "no count, no claim"
         );
         p.fans = Some(23_812);
-        p.following = true;
-        let line = heading_line(&p, &palette).to_string();
+        let line = heading_line(&p, true, &palette).to_string();
         assert!(line.contains("23.8K fans"), "{line}");
         assert!(line.contains("following"), "{line}");
         assert_eq!(compact(999), "999");
@@ -1567,6 +1573,7 @@ mod tests {
                     palette,
                     View {
                         page: &p,
+                        following: false,
                         section: Section::Tracks,
                         tracks,
                         rows: &g,
