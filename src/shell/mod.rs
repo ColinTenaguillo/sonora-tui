@@ -4708,13 +4708,22 @@ impl App {
             // track: the next is not to be lined up.
             PlaybackEvent::Downloaded(id) => self.on_downloaded(id),
             PlaybackEvent::Finished => self.on_finished(),
+            PlaybackEvent::Spectrum(bands) => {
+                self.spectrum = Some(bands);
+                None
+            }
+            trouble => self.on_engine_trouble(trouble),
+        }
+    }
+
+    /// What went wrong under the track: an engine error, a track it could
+    /// not play, a session the service refused, an output that went away.
+    fn on_engine_trouble(&mut self, event: crate::playback::PlaybackEvent) -> Option<Action> {
+        use crate::playback::PlaybackEvent;
+        match event {
             PlaybackEvent::Error(e) => {
                 self.say(e);
                 self.now_playing.playing = false;
-                None
-            }
-            PlaybackEvent::Spectrum(bands) => {
-                self.spectrum = Some(bands);
                 None
             }
             // The engine's verdicts on a track it could not play,
@@ -4735,6 +4744,7 @@ impl App {
                 }
                 Some(Action::RestartEngine)
             }
+            other => unreachable!("{other:?} is routed elsewhere by on_playback"),
         }
     }
 
