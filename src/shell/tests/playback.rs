@@ -1109,13 +1109,21 @@ fn f_favourites_the_album_playlist_or_mix_under_the_cursor_or_whose_view_is_up()
 
     // The startup ids fill the sets, and the mixes reply the saved mixes.
     app.update(Action::FavouriteIdsLoaded(crate::library::FavouriteIds {
-        albums: vec!["1".into(), "2".into()],
-        playlists: vec!["u-1".into()],
-        artists: vec!["7".into()],
+        albums: Some(vec!["1".into(), "2".into()]),
+        playlists: Some(vec!["u-1".into()]),
+        artists: Some(vec!["7".into()]),
+        ..Default::default()
     }));
-    assert!(app.is_favourite(&Favourable::Album("2".into())));
-    assert!(app.is_favourite(&Favourable::Playlist("u-1".into())));
-    assert!(app.is_favourite(&Favourable::Artist("7".into())));
+    let all_marked = |app: &App| {
+        app.is_favourite(&Favourable::Album("2".into()))
+            && app.is_favourite(&Favourable::Playlist("u-1".into()))
+            && app.is_favourite(&Favourable::Artist("7".into()))
+    };
+    assert!(all_marked(&app));
+    // A reading in which none of the three could be listed takes nothing off.
+    let unread = crate::library::FavouriteIds::default();
+    app.update(Action::FavouriteIdsLoaded(unread));
+    assert!(all_marked(&app), "kept where the service could not say");
 }
 
 #[test]

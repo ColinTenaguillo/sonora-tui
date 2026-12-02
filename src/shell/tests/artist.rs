@@ -717,16 +717,25 @@ fn the_reply_marks_the_artist_and_says_so() {
     assert!(!app.favourites.artists.contains("42"), "and not any more");
     assert_eq!(app.status.as_deref(), Some("Unfollowed Daft Punk"));
 
-    // The Artists section's reply is the account's list of them.
+    // The Artists section's reply is not the list of them: on a server it
+    // holds every artist. The favourites' ids are, each time they are read.
     app.update(Action::ArtistsLoaded(vec![crate::library::Artist {
         id: (9).to_string(),
         name: "Prince".into(),
         picture: None,
     }]));
+    assert!(app.favourites.artists.is_empty(), "listed, not followed");
+    let followed = |ids: &[&str]| crate::library::FavouriteIds {
+        artists: Some(ids.iter().map(|id| id.to_string()).collect()),
+        ..Default::default()
+    };
+    app.update(Action::FavouriteIdsLoaded(followed(&["9"])));
     assert_eq!(
         app.favourites.artists,
         std::collections::HashSet::from(["9".to_string()])
     );
+    app.update(Action::FavouriteIdsLoaded(followed(&[])));
+    assert!(app.favourites.artists.is_empty(), "unfollowed elsewhere");
 }
 
 #[test]

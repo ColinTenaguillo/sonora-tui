@@ -32,6 +32,10 @@ pub struct Session {
     /// The lyrics the service keeps itself, made once for the session so
     /// that a source holding a client keeps it from one track to the next.
     lyrics: Option<Arc<dyn music::LyricsProvider>>,
+    /// How many artists, albums and playlists have been followed or let go
+    /// through this session: a reading of them asked for before the last
+    /// of those may not show it.
+    changes: std::sync::atomic::AtomicU64,
 }
 
 /// The shell's state derives `Debug`; a session prints as its service.
@@ -52,6 +56,7 @@ impl Session {
             shape: session.shape,
             capabilities: session.capabilities,
             lyrics: provider.own_lyrics(),
+            changes: Default::default(),
             provider,
         }
     }
@@ -220,6 +225,15 @@ fn refused(error: &anyhow::Error) -> bool {
             Some(music::SignInFailure(music::SignInProblem::Credentials))
         )
     })
+}
+
+/// The ids a favourites listing holds, or none, with a word in the log,
+/// where it failed.
+fn ids<T>(kind: &str, listed: anyhow::Result<Vec<T>>, id: fn(T) -> String) -> Option<Vec<String>> {
+    listed
+        .inspect_err(|e| tracing::warn!("no favourite {kind}: {e:#}"))
+        .ok()
+        .map(|items| items.into_iter().map(id).collect())
 }
 
 fn tracks(found: anyhow::Result<Vec<music::Track>>) -> Result<Vec<Track>> {
@@ -728,41 +742,47 @@ impl Session {
     /// the stars are read apart: taken from the list, they would mark every
     /// track, and `A` would take a star off one that has none. They are
     /// extra there, as the rail under an album is: a service that cannot
-    /// answer for them leaves no heart rather than no list.
-    pub async fn favourite_tracks(&self) -> Result<(Vec<Track>, Vec<TrackId>)> {
+    /// answer for them leaves them unread, and the hearts as they were,
+    /// rather than no list. A session it no longer takes still signs out.
+    pub async fn favourite_tracks(&self) -> Result<(Vec<Track>, Option<Vec<TrackId>>)> {
         let ids = |tracks: &[Track]| tracks.iter().map(|t| t.id.clone()).collect();
         if !self.whole() {
             let saved = tracks(self.api.saved_tracks().await)?;
-            let favourites = ids(&saved);
+            let favourites = Some(ids(&saved));
             return Ok((saved, favourites));
         }
-        // The list first, then the stars, not both at once: on Apple Music
-        // each walks the whole library, and two walks together can run into
-        // its rate limit, which would drop the stars.
+        // The two song walks one after the other: on Apple Music each goes
+        // through the whole library, and both at once can run into its rate
+        // limit, which would drop the stars.
         let all = tracks(self.api.all_tracks().await)?;
-        let saved = tracks(self.api.saved_tracks().await)
-            .inspect_err(|e| tracing::warn!("no favourite tracks: {e}"))
-            .unwrap_or_default();
-        Ok((all, ids(&saved)))
+        let saved = match tracks(self.api.saved_tracks().await) {
+            Ok(saved) => Some(ids(&saved)),
+            Err(Error::Unauthorized) => return Err(Error::Unauthorized),
+            Err(e) => {
+                tracing::warn!("no favourite tracks: {e}");
+                None
+            }
+        };
+        Ok((all, saved))
     }
 
     /// Read off the saved listings: sonora has no list of ids on its own.
     /// Every playlist listed is in the library, the saved mixes among them.
-    pub async fn favourite_ids(&self) -> Result<FavouriteIds> {
+    /// Each listing stands alone: one the service cannot answer for leaves
+    /// that kind unread, not the other two with it.
+    pub async fn favourite_ids(&self) -> FavouriteIds {
+        let asked = self.changes.load(std::sync::atomic::Ordering::SeqCst);
         let (albums, artists, playlists) = tokio::join!(
             self.api.saved_albums(),
             self.api.saved_artists(),
             self.api.playlists()
         );
-        Ok(FavouriteIds {
-            albums: albums.map_err(error)?.into_iter().map(|a| a.id).collect(),
-            artists: artists.map_err(error)?.into_iter().map(|a| a.id).collect(),
-            playlists: playlists
-                .map_err(error)?
-                .into_iter()
-                .map(|p| p.id)
-                .collect(),
-        })
+        FavouriteIds {
+            albums: ids("albums", albums, |a| a.id),
+            artists: ids("artists", artists, |a| a.id),
+            playlists: ids("playlists", playlists, |p| p.id),
+            asked,
+        }
     }
 
     pub async fn set_track_favourite(&self, id: &TrackId, on: bool) -> Result<()> {
@@ -780,6 +800,16 @@ impl Session {
             },
         }
         .map_err(error)
+        .inspect(|()| {
+            self.changes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        })
+    }
+
+    /// Whether `ids` were asked for before the last follow or star made
+    /// through this session, and so may not show it.
+    pub fn outdated(&self, ids: &FavouriteIds) -> bool {
+        ids.asked < self.changes.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub async fn playlist_tracks(&self, uuid: &str) -> Result<Vec<Track>> {
@@ -959,6 +989,43 @@ mod tests {
         assert_eq!(listed, ["every track", "the stars"]);
     }
 
+    #[tokio::test]
+    async fn stars_a_whole_library_cannot_list_are_unread_but_a_refusal_signs_out() {
+        // Read as none, they would take the heart off every track.
+        let whole = |stars_refused| crate::catalogue::Shelf {
+            all_tracks: Some(Vec::new()),
+            stars_refused,
+            ..Default::default()
+        };
+        let unread = super::Session::sample_with(whole(false).into())
+            .favourite_tracks()
+            .await;
+        assert!(matches!(unread, Ok((_, None))), "{unread:?}");
+        let refused = super::Session::sample_with(whole(true).into())
+            .favourite_tracks()
+            .await;
+        assert!(matches!(refused, Err(super::Error::Unauthorized)));
+    }
+
+    #[tokio::test]
+    async fn a_favourites_listing_that_fails_leaves_its_kind_unread_and_no_other() {
+        let shelf = crate::catalogue::Shelf {
+            saved_artists: vec![music::SavedArtist {
+                id: "nina".into(),
+                ..Default::default()
+            }]
+            .into(),
+            ..Default::default()
+        };
+        // No starred albums on the shelf: asking for them fails.
+        let ids = super::Session::sample_with(shelf.into())
+            .favourite_ids()
+            .await;
+        assert_eq!(ids.albums, None);
+        assert_eq!(ids.artists, Some(vec!["nina".to_string()]));
+        assert_eq!(ids.playlists, Some(Vec::new()));
+    }
+
     /// A service that keeps a track's radio as a playlist.
     struct Radio;
 
@@ -994,6 +1061,7 @@ mod tests {
             shape: signed_in.shape,
             capabilities: signed_in.capabilities,
             lyrics: None,
+            changes: Default::default(),
         }
     }
 

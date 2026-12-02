@@ -22,7 +22,7 @@ fn a_section_emptied_by_an_open_view_is_fetched_again_on_the_way_in() {
     // The sign-in reply, arriving while that album is open.
     app.update(Action::TracksLoaded {
         tracks: some_tracks(&["Fav 1", "Fav 2"]),
-        favourites: Vec::new(),
+        favourites: Some(Vec::new()),
     });
     app.open = None;
     assert!(
