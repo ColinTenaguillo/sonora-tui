@@ -4152,8 +4152,6 @@ impl App {
         favourites: Option<Vec<crate::domain::TrackId>>,
         asked: u64,
     ) -> Option<Action> {
-        // The reply is here, so the pane stops waiting.
-        self.awaiting = false;
         // One asked for before the last read has nothing newer to say, of
         // the stars or of the list.
         if self.favourites.tracks.older(asked) {
