@@ -2019,7 +2019,10 @@ mod tests {
         ));
 
         track.album_id = Some("9".into());
-        track.artist_id = Some("8847".into());
+        track.artists = vec![crate::domain::Credit {
+            id: "8847".into(),
+            name: "Daft Punk".into(),
+        }];
         assert!(matches!(
             super::named_by(&track, true, asked).as_slice(),
             [Action::OpenTarget { request, target: Collection::Album(id), title, subtitle, cover }]

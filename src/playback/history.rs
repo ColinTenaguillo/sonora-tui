@@ -76,6 +76,25 @@ mod tests {
     }
 
     #[test]
+    fn a_history_saved_by_an_earlier_version_still_loads() {
+        // A track as v0.24 wrote it, with the one artist id it kept. A
+        // field this version reads and that file lacks must not cost the
+        // user their whole history.
+        let path = scratch("earlier");
+        std::fs::write(
+            &path,
+            r#"[{"id":"7","title":"Song","artist":"A, B","album":"Record",
+                "duration":{"secs":200,"nanos":0},"cover":null,"tags":[],
+                "added":null,"explicit":false,"ai":false,"radio":null,
+                "album_id":"77","artist_id":"88"}]"#,
+        )
+        .unwrap();
+        let back = load_history(&path);
+        let titles: Vec<&str> = back.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(titles, ["Song"]);
+    }
+
+    #[test]
     fn no_file_and_a_broken_file_both_load_as_nothing() {
         let path = scratch("broken");
         assert!(load_history(&path).is_empty(), "nothing saved yet");
