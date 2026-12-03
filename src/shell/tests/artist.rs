@@ -1156,3 +1156,119 @@ fn the_artist_list_moves_on_rebound_keys_and_esc_and_enter_answer_it_whatever_th
         "Enter opens the one picked"
     );
 }
+
+#[test]
+fn a_track_that_names_nothing_to_open_steps_back_out_of_the_wait_and_says_so() {
+    // The wait was renamed into an empty album, headed by its name over
+    // no tracks, and stayed in the history as one.
+    let mut app = waiting_on_a_collaborations_artists();
+    app.update(Action::OpenFailed {
+        request: open_request(&app),
+        message: "Get Lucky names no artist".into(),
+    });
+    assert!(app.open.is_none(), "the wait is gone");
+    assert!(app.forward.is_empty(), "and is not a view to step into");
+    assert_eq!(app.showing(), Showing::Section(sidebar::Section::Music));
+    let screen = drawn(&mut app);
+    assert!(
+        screen.contains("Get Lucky names no artist"),
+        "it is said:\n{screen}"
+    );
+}
+
+#[test]
+fn a_failure_for_a_wait_since_left_leaves_the_view_up_waiting() {
+    // An error carried no request: one for a view the user had left ended
+    // the wait of whichever view was up when it landed, which then drew an
+    // empty list.
+    let mut app = waiting_on_a_collaborations_artists();
+    let left = open_request(&app);
+    app.update(Action::GoBack);
+    press(&mut app, KeyCode::Char('c'));
+    assert_eq!(app.showing(), Showing::Loading, "another wait is up");
+    app.update(Action::OpenFailed {
+        request: left,
+        message: "Get Lucky names no artist".into(),
+    });
+    assert_eq!(app.showing(), Showing::Loading, "and still waits");
+    assert!(!drawn(&mut app).contains("names no artist"));
+
+    // Nor does an error about something else, a like that failed.
+    app.update(Action::Error("could not add it to your favourites".into()));
+    assert_eq!(app.showing(), Showing::Loading);
+}
+
+#[test]
+fn a_failure_under_a_search_ends_the_wait_and_keeps_the_search() {
+    let mut app = waiting_on_a_collaborations_artists();
+    let request = open_request(&app);
+    press(&mut app, KeyCode::Char('s'));
+    app.update(Action::OpenFailed {
+        request,
+        message: "no answer in time".into(),
+    });
+    assert!(app.search.is_some(), "the search opened over it is kept");
+    assert!(!app.awaiting, "and the view under it waits no more");
+}
+
+/// The Tracks section, `opened` (`c` or `a`) pressed on a favourite that
+/// names its album and two artists and carries the id of none: the wait is
+/// up.
+fn waiting_on_a_favourites(opened: char) -> App {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.tracks = vec![crate::domain::Track {
+        id: crate::domain::TrackId::from(42),
+        album: "Random Access Memories".into(),
+        ..crate::domain::Track::sample(
+            "Get Lucky",
+            "Daft Punk, Pharrell Williams",
+            std::time::Duration::from_secs(1),
+        )
+    }];
+    press(&mut app, KeyCode::Char(opened));
+    assert_eq!(app.showing(), Showing::Loading);
+    app
+}
+
+#[test]
+fn a_wait_stepped_out_of_onto_the_tracks_reads_them_again() {
+    // Opening the wait cleared the favourites drawn under it, as any view
+    // opened over them does, and back reads them again: stepping out of
+    // the wait left the section empty until it was left.
+    type Reply = fn(RequestId) -> Action;
+    let replies: [(char, Reply); 2] = [
+        ('c', |request| Action::OpenFailed {
+            request,
+            message: "Get Lucky names no album".into(),
+        }),
+        ('a', |request| Action::ArtistsCredited {
+            request,
+            artists: credits(&[("1", "Daft Punk"), ("2", "Pharrell Williams")]),
+        }),
+    ];
+    for (opened, reply) in replies {
+        let mut app = waiting_on_a_favourites(opened);
+        let next = app.update(reply(open_request(&app)));
+        assert_eq!(app.showing(), Showing::Section(sidebar::Section::Tracks));
+        assert!(
+            matches!(next, Some(Action::LoadFavourites)),
+            "the favourites are read again: {next:?}"
+        );
+    }
+}
+
+#[test]
+fn a_wait_with_nothing_under_it_is_closed_where_it_stands() {
+    // The level under it can be gone, past the history's length: the
+    // wait closes, and what was ahead is kept.
+    let mut app = waiting_on_a_favourites('c');
+    let under = app.back.pop().expect("the section is under the wait");
+    app.forward.push(under);
+    app.update(Action::OpenFailed {
+        request: open_request(&app),
+        message: "Get Lucky names no album".into(),
+    });
+    assert!(app.open.is_none(), "the wait is closed");
+    assert_ne!(app.showing(), Showing::Loading);
+    assert_eq!(app.forward.len(), 1, "and what was ahead is kept");
+}
