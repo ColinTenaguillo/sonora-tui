@@ -242,10 +242,12 @@ fn tracks(found: anyhow::Result<Vec<music::Track>>) -> Result<Vec<Track>> {
 }
 
 fn track(t: music::Track) -> Track {
-    // A credit with no id names someone without a page to open.
+    // A credit with no id names someone without a page to open, and so
+    // does a video channel's, as YouTube credits a fan upload.
     let artists = t
         .artist_refs
         .into_iter()
+        .filter(|a| !a.channel)
         .filter_map(|a| {
             Some(Credit {
                 id: a.id?,
@@ -1547,6 +1549,12 @@ mod tests {
                 name: "A Session Player".into(),
                 id: None,
                 ..Default::default()
+            },
+            // A video channel on YouTube: an id, and no artist page.
+            music::ArtistRef {
+                name: "Fan Uploads".into(),
+                id: Some("UC-1".into()),
+                channel: true,
             },
         ]);
         let names: Vec<String> = track(found).artists.into_iter().map(|a| a.name).collect();
