@@ -1272,3 +1272,16 @@ fn a_wait_with_nothing_under_it_is_closed_where_it_stands() {
     assert_ne!(app.showing(), Showing::Loading);
     assert_eq!(app.forward.len(), 1, "and what was ahead is kept");
 }
+
+#[test]
+fn the_favourites_arriving_during_a_wait_leave_it_waiting() {
+    // Read at sign-in, or on going back to an empty section, they can land
+    // while a view waits on its own reply, which then drew an empty list.
+    let mut app = waiting_on_a_favourites('c');
+    app.update(Action::TracksLoaded {
+        tracks: Vec::new(),
+        favourites: None,
+        asked: 0,
+    });
+    assert_eq!(app.showing(), Showing::Loading);
+}
