@@ -1,3 +1,4 @@
+pub mod artistpick;
 pub mod artistview;
 pub mod artwork;
 pub mod carousel;
@@ -237,6 +238,12 @@ pub enum Action {
     /// Fetch the track, which does carry them, then open what it names.
     FetchTrackAlbum(crate::domain::TrackId),
     FetchTrackArtist(crate::domain::TrackId),
+    /// The artists the track a wait looked up is credited to, when there
+    /// are several: which one to open is asked, not guessed.
+    ArtistsCredited {
+        request: RequestId,
+        artists: Vec<crate::domain::Credit>,
+    },
     /// Open a collection the loop has already resolved: what the fetch
     /// above found. `title` is what the view is headed with, and the rest
     /// is its banner until the reply fills it in.
@@ -1449,6 +1456,9 @@ pub struct App {
     pub help_search: help::Search,
     /// A playlist edit's question, while it is up. It takes the keys.
     pub prompt: Option<playlistedit::Prompt>,
+    /// Which of a track's artists `a` opens, while the list is up. It
+    /// takes the keys.
+    pub artist_pick: Option<artistpick::Pick>,
     /// A text setting being typed into, while its box is up.
     pub setting_edit: Option<settings::Edit>,
     /// The lyrics, on "L".
@@ -3186,6 +3196,7 @@ impl App {
             | Action::ArtistLoaded { .. }
             | Action::PageLoaded { .. }
             | Action::OpenTarget { .. }
+            | Action::ArtistsCredited { .. }
             | Action::CloseCollection
             | Action::LyricsLoaded { .. }) => self.on_reply_action(a),
             a @ (Action::ExploreLoaded(..)
@@ -3443,6 +3454,9 @@ impl App {
                 subtitle,
                 cover,
             } => self.on_open_target(request, target, title, subtitle, cover),
+            Action::ArtistsCredited { request, artists } => {
+                self.on_artists_credited(request, artists)
+            }
             Action::CloseCollection => self.close_collection(),
             other => unreachable!("{other:?} is routed elsewhere by update"),
         }
@@ -5046,9 +5060,61 @@ impl App {
     }
 
     fn open_track_artist(&mut self) -> Option<Action> {
-        let track = self.selected_track()?;
-        let (target, name) = artist_of(&track)?;
-        self.open_for(Some(target), true, name, String::new(), None);
+        let mut artists = self.selected_track()?.artists;
+        if artists.len() > 1 {
+            self.artist_pick = Some(artistpick::Pick::new(artists));
+        } else if let Some(artist) = artists.pop() {
+            self.open_artist(artist);
+        }
+        None
+    }
+
+    /// Whether the pane's wait is what the user sees, with nothing opened
+    /// over it that takes the keys.
+    fn wait_in_sight(&self) -> bool {
+        self.showing() == Showing::Loading
+            && !self.showing_help
+            && self.prompt.is_none()
+            && !self.filtering
+    }
+
+    /// Take the pane for `artist`'s page, unless it is up already: picked
+    /// from a track on that page, it would be a second level of the same.
+    fn open_artist(&mut self, artist: crate::domain::Credit) {
+        let target = Collection::Artist(artist.id);
+        if !self.already_showing(&target, &artist.name) {
+            self.open_for(Some(target), true, artist.name, String::new(), None);
+        }
+    }
+
+    /// The artists a wait for a track's artist found, several of them:
+    /// the wait gives way to the list that asks which. Stepped out of for
+    /// good, as nothing will ever arrive for it to show.
+    fn on_artists_credited(
+        &mut self,
+        request: RequestId,
+        artists: Vec<crate::domain::Credit>,
+    ) -> Option<Action> {
+        if self
+            .open
+            .as_ref()
+            .is_none_or(|open| open.request != request)
+        {
+            tracing::info!("dropping the artists of a track no longer waited for");
+            return None;
+        }
+        // Something opened over the wait since, a search or the help, is
+        // what the user is busy with: stepping out from under it lost a
+        // search, and a list under the help took its keys. The wait goes
+        // on to the first artist's page, as before there was a list.
+        if !self.wait_in_sight() {
+            let first = artists.into_iter().next()?;
+            let target = Collection::Artist(first.id);
+            return self.on_open_target(request, target, first.name, String::new(), None);
+        }
+        self.go_back();
+        self.forward.pop();
+        self.artist_pick = Some(artistpick::Pick::new(artists));
         None
     }
 
@@ -5357,14 +5423,8 @@ impl App {
     /// Whatever has the keyboard is asked first, in this order; each takes
     /// the key or lets it through to the next, and the commands come last.
     pub fn on_key(&mut self, key: KeyEvent) -> Option<Action> {
-        // A playlist prompt owns the keyboard while it is up: what is
-        // typed into it is a name, `q` included, and the keymap does not
-        // apply to text.
-        if self.prompt.is_some() {
-            return self.on_prompt_key(key.code);
-        }
-        if self.setting_edit.is_some() {
-            return self.on_setting_edit_key(key.code);
+        if let Some(taken) = self.on_modal_key(key.code) {
+            return taken;
         }
         if let Some(half) = self.half_page_key(key) {
             return Some(half);
@@ -5421,6 +5481,22 @@ impl App {
     // returning `Option<Option<Action>>` takes the key when it is `Some`,
     // and lets it through to the next when it is `None`.
 
+    /// The boxes over everything, each owning the keyboard while it is
+    /// up. What is typed into a playlist prompt or a setting is text, `q`
+    /// included, and the keymap does not apply to it.
+    fn on_modal_key(&mut self, code: KeyCode) -> Option<Option<Action>> {
+        if self.prompt.is_some() {
+            return Some(self.on_prompt_key(code));
+        }
+        if self.artist_pick.is_some() {
+            return Some(self.on_artist_pick_key(code));
+        }
+        if self.setting_edit.is_some() {
+            return Some(self.on_setting_edit_key(code));
+        }
+        None
+    }
+
     fn on_prompt_key(&mut self, code: KeyCode) -> Option<Action> {
         let takers = self.playlists_taking_tracks();
         let outcome = playlistedit::on_key(self.prompt.as_mut()?, code, &takers);
@@ -5437,6 +5513,27 @@ impl App {
                 Some(Action::Edit(edit))
             }
         }
+    }
+
+    fn on_artist_pick_key(&mut self, pressed: KeyCode) -> Option<Action> {
+        // Esc and Enter answer the list whatever action they were bound
+        // to, as they do a playlist prompt; the moves follow the keymap.
+        let code = match pressed {
+            KeyCode::Esc | KeyCode::Enter => pressed,
+            other => self.keymap.resolve(other),
+        };
+        let outcome = artistpick::on_key(self.artist_pick.as_mut()?, code);
+        if outcome == artistpick::Outcome::Kept {
+            return None;
+        }
+        self.artist_pick = None;
+        // A cover under the list is a cell the diff skips: the names
+        // would stay drawn over it.
+        self.repaint = self.repaint.max(Repaint::Redraw);
+        if let artistpick::Outcome::Open(artist) = outcome {
+            self.open_artist(artist);
+        }
+        None
     }
 
     fn on_setting_edit_key(&mut self, code: KeyCode) -> Option<Action> {
@@ -5941,6 +6038,11 @@ impl App {
     }
 
     fn artist_key(&self) -> Option<Action> {
+        // Which of several is asked once the key is carried out; until
+        // then none of them is the one to look for on screen.
+        if self.selected_track()?.artists.len() > 1 {
+            return Some(Action::OpenTrackArtist);
+        }
         if let Some((target, name)) = self.selected_track_artist() {
             return (!self.already_showing(&target, &name)).then_some(Action::OpenTrackArtist);
         }
