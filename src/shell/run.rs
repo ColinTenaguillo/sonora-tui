@@ -160,8 +160,12 @@ fn failed(error: crate::catalogue::Error) -> Action {
 
 /// The album or the artist `track` names, as the view waiting on `request`
 /// is to take it; said when the track names none, which also ends the
-/// view's wait.
+/// view's wait. Several artists are asked about, and the wait gives way.
 fn named_by(track: &crate::domain::Track, album: bool, request: RequestId) -> Vec<Action> {
+    if !album && track.artists.len() > 1 {
+        let artists = track.artists.clone();
+        return vec![Action::ArtistsCredited { request, artists }];
+    }
     let found = if album {
         album_of(track)
     } else {
@@ -2176,6 +2180,23 @@ mod tests {
             [Action::OpenTarget { request, target: Collection::Artist(id), title, subtitle, cover }]
                 if *request == asked && id == "8847" && title == "Daft Punk"
                     && subtitle.is_empty() && cover.is_none()
+        ));
+        // Credited to several, it asks which; its album is still one.
+        track.artists.push(crate::domain::Credit {
+            id: "1234".into(),
+            name: "Romanthony".into(),
+        });
+        assert!(matches!(
+            super::named_by(&track, false, asked).as_slice(),
+            [Action::ArtistsCredited { request, artists }]
+                if *request == asked && artists.len() == 2 && artists[1].name == "Romanthony"
+        ));
+        assert!(matches!(
+            super::named_by(&track, true, asked).as_slice(),
+            [Action::OpenTarget {
+                target: Collection::Album(_),
+                ..
+            }]
         ));
     }
 

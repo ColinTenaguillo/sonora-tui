@@ -289,7 +289,7 @@ Press `?` in the app for the full list.
 | `s` | Search the catalogue |
 | `o` | See all of a row, or of a section of an artist's page |
 | `b` | Open an artist's biography |
-| `a` / `c` | Open the artist, or the album whose cover you are looking at |
+| `a` / `c` | Open the artist (picked from a list when the track credits several), or the album whose cover you are looking at |
 | `R` | Radio from the selected track, album, playlist or artist, or from the track playing. The service's own radio of an album, playlist or artist where it has one, else a mix of the radios of a few of its songs |
 | `t`, `Tab` | Next tab in search; on the sign-in screen, the next service |
 | `v` | Playlists and Albums as covers, or as rows like a track list's (year, or count, and length beside each); kept for next time |

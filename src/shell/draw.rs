@@ -664,6 +664,9 @@ fn draw_overlays(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layou
         playlistedit::render(frame, frame.area(), &palette, prompt, &takers, art.as_mut());
         app.artwork = art;
     }
+    if let Some(pick) = &app.artist_pick {
+        artistpick::render(frame, frame.area(), &palette, pick);
+    }
     if let Some(edit) = &app.setting_edit {
         settings::render_edit(frame, frame.area(), &palette, edit);
     }

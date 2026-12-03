@@ -875,3 +875,284 @@ fn the_filter_narrows_an_album_page_and_o_walks_only_its_columns() {
     key(&mut app, KeyCode::Char('O'));
     assert_eq!(app.artist.tracks.sort, None);
 }
+
+/// The artists a track is credited to, each with a page: `(id, name)`.
+fn credits(artists: &[(&str, &str)]) -> Vec<crate::domain::Credit> {
+    artists
+        .iter()
+        .map(|(id, name)| crate::domain::Credit {
+            id: (*id).into(),
+            name: (*name).into(),
+        })
+        .collect()
+}
+
+/// Which of the first `count` rows of the artist list are shaded as the
+/// one Enter opens, top first.
+fn shaded_artists(app: &mut App, count: u16) -> Vec<bool> {
+    let palette = theme::Palette::detect();
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    terminal.draw(|f| draw(f, app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let heading = geometry::find(buf, "Open which artist?").expect("the list is up");
+    (0..count)
+        .map(|i| buf[(heading.start, heading.row + 2 + i)].bg == palette.selection)
+        .collect()
+}
+
+/// The Tracks section, listing one song by Daft Punk, Pharrell Williams
+/// and Nile Rodgers.
+fn with_a_collaboration_listed() -> App {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.tracks = vec![crate::domain::Track {
+        id: crate::domain::TrackId::from(1),
+        artists: credits(&[
+            ("1", "Daft Punk"),
+            ("2", "Pharrell Williams"),
+            ("3", "Nile Rodgers"),
+        ]),
+        ..crate::domain::Track::sample(
+            "Get Lucky",
+            "Daft Punk, Pharrell Williams, Nile Rodgers",
+            std::time::Duration::from_secs(1),
+        )
+    }];
+    app
+}
+
+#[test]
+fn a_on_a_track_credited_to_several_artists_asks_which_one_to_open() {
+    // Reported: `a` opened the first credited artist, and the others on a
+    // collaboration could not be reached from the track at all.
+    let mut app = with_a_collaboration_listed();
+    press(&mut app, KeyCode::Char('a'));
+    assert!(app.open.is_none(), "nothing opens before one is picked");
+    let screen = drawn(&mut app);
+    assert!(
+        screen.contains("Open which artist?") && screen.contains("Nile Rodgers"),
+        "the artists are listed:\n{screen}"
+    );
+    assert_eq!(shaded_artists(&mut app, 3), [true, false, false]);
+
+    // Past the last and back up one: the second.
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    press(&mut app, KeyCode::Char('k'));
+    assert_eq!(shaded_artists(&mut app, 3), [false, true, false]);
+    press(&mut app, KeyCode::Enter);
+    let open = app.open.as_ref().expect("the artist picked is open");
+    assert_eq!(open.title, "Pharrell Williams");
+    assert_eq!(open.target, Some(Collection::Artist("2".into())));
+    assert!(open.round_cover, "an artist's picture is round");
+    assert!(
+        !drawn(&mut app).contains("Open which artist?"),
+        "and the list is gone"
+    );
+}
+
+#[test]
+fn the_artist_pick_takes_the_keys_until_escape_closes_it() {
+    let mut app = with_a_collaboration_listed();
+    press(&mut app, KeyCode::Char('a'));
+    // `q` would quit and `j` move the list behind, were they let through.
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(app.tracklist.selected, 0, "the list behind did not move");
+    app.repaint = Repaint::default();
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(
+        app.take_repaint(),
+        Repaint::Redraw,
+        "a cover under the list is written again"
+    );
+    assert!(app.open.is_none(), "nothing was opened");
+    assert!(!app.should_quit);
+    assert!(!drawn(&mut app).contains("Open which artist?"));
+
+    press(&mut app, KeyCode::Char('a'));
+    press(&mut app, KeyCode::Char('q'));
+    assert!(!app.should_quit, "q closes the list, not the app");
+    assert!(!drawn(&mut app).contains("Open which artist?"));
+}
+
+#[test]
+fn picking_the_artist_whose_page_is_up_opens_it_no_second_time() {
+    let mut app = with_artist_open();
+    let page = app.artist.page.as_ref().expect("open");
+    let (id, name) = (page.id.clone(), page.name.clone());
+    app.artist.section = artistview::Section::Tracks.index();
+    app.artist.page.as_mut().expect("open").top_tracks = vec![crate::domain::Track {
+        id: crate::domain::TrackId::from(1),
+        artists: credits(&[(&id, &name), ("2", "Pharrell Williams")]),
+        ..crate::domain::Track::sample("Hit", "x", std::time::Duration::from_secs(1))
+    }];
+    let depth = app.back.len();
+    press(&mut app, KeyCode::Char('a'));
+    assert!(
+        drawn(&mut app).contains("Open which artist?"),
+        "on the first one's page, the others are what a is there for"
+    );
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.back.len(), depth, "nothing was stacked");
+    assert!(!drawn(&mut app).contains("Open which artist?"));
+}
+
+#[test]
+fn a_track_card_credited_to_several_artists_asks_once_the_track_names_them() {
+    // A card carries no ids: the track is fetched, and the wait it opened
+    // gives way to the list when the track names several.
+    let mut app = signed_in(sidebar::Section::Music);
+    let mut card = carousel::Card::new("Get Lucky", "Daft Punk, Pharrell Williams");
+    card.target = Some(carousel::Target::Track("42".into()));
+    app.home.rows = vec![home::Row {
+        heading: "Songs".into(),
+        kind: crate::browse::RowKind::Carousel,
+        cards: vec![card],
+        state: Default::default(),
+    }];
+    press(&mut app, KeyCode::Char('a'));
+    assert_eq!(app.showing(), Showing::Loading, "the track is looked up");
+
+    app.update(Action::ArtistsCredited {
+        request: open_request(&app),
+        artists: credits(&[("1", "Daft Punk"), ("2", "Pharrell Williams")]),
+    });
+    assert!(app.open.is_none(), "the wait is gone");
+    assert!(app.forward.is_empty(), "and is not a view to step into");
+    let screen = drawn(&mut app);
+    assert!(
+        screen.contains("Open which artist?") && screen.contains("Pharrell Williams"),
+        "the artists are listed:\n{screen}"
+    );
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        app.open.as_ref().and_then(|o| o.target.clone()),
+        Some(Collection::Artist("2".into()))
+    );
+}
+
+#[test]
+fn a_late_list_of_artists_for_a_wait_since_left_is_dropped() {
+    // Left for another view, which the late reply must not step out of.
+    let mut app = with_artist_open();
+    let depth = app.back.len();
+    app.update(Action::ArtistsCredited {
+        request: RequestId(99),
+        artists: credits(&[("1", "Daft Punk"), ("2", "Pharrell Williams")]),
+    });
+    assert_eq!(app.back.len(), depth, "the view up is kept");
+    assert!(app.open.is_some());
+    assert!(!drawn(&mut app).contains("Open which artist?"));
+
+    let mut app = with_a_collaboration_listed();
+    app.update(Action::ArtistsCredited {
+        request: RequestId(99),
+        artists: credits(&[("1", "Daft Punk"), ("2", "Pharrell Williams")]),
+    });
+    assert!(!drawn(&mut app).contains("Open which artist?"));
+}
+
+/// The home page, `a` pressed on a song by two artists whose card carries
+/// no ids: the wait is up while the track is looked up.
+fn waiting_on_a_collaborations_artists() -> App {
+    let mut app = signed_in(sidebar::Section::Music);
+    let mut card = carousel::Card::new("Get Lucky", "Daft Punk, Pharrell Williams");
+    card.target = Some(carousel::Target::Track("42".into()));
+    app.home.rows = vec![home::Row {
+        heading: "Songs".into(),
+        kind: crate::browse::RowKind::Carousel,
+        cards: vec![card],
+        state: Default::default(),
+    }];
+    press(&mut app, KeyCode::Char('a'));
+    app
+}
+
+#[test]
+fn artists_that_arrive_under_something_opened_over_the_wait_open_the_first() {
+    // The help, a search, a new playlist's name or the filter, opened while
+    // the track was looked up, are what the user is busy with: stepping out
+    // of the wait from under them lost a search typed into, and a list
+    // drawn over the help or under a prompt took keys meant for those.
+    for (opened, over) in [
+        ('?', "help"),
+        ('s', "search"),
+        ('N', "prompt"),
+        ('/', "filter"),
+    ] {
+        let mut app = waiting_on_a_collaborations_artists();
+        let request = open_request(&app);
+        press(&mut app, KeyCode::Char(opened));
+        app.update(Action::ArtistsCredited {
+            request,
+            artists: credits(&[("1", "Daft Punk"), ("2", "Pharrell Williams")]),
+        });
+        assert!(app.artist_pick.is_none(), "no list under the {over}");
+        assert_eq!(
+            app.open.as_ref().and_then(|o| o.target.clone()),
+            Some(Collection::Artist("1".into())),
+            "the first artist's page is what the wait becomes, under the {over}"
+        );
+    }
+}
+
+#[test]
+fn a_list_of_artists_taller_than_the_screen_keeps_the_one_picked_in_sight() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    let names: Vec<(String, String)> = (0..30)
+        .map(|i| (i.to_string(), format!("Name {i:02}")))
+        .collect();
+    let pairs: Vec<(&str, &str)> = names
+        .iter()
+        .map(|(i, n)| (i.as_str(), n.as_str()))
+        .collect();
+    app.tracks = vec![crate::domain::Track {
+        artists: credits(&pairs),
+        ..crate::domain::Track::sample("Charity", "Many", std::time::Duration::from_secs(1))
+    }];
+    press(&mut app, KeyCode::Char('a'));
+    let screen = drawn(&mut app);
+    assert!(
+        screen.contains("Name 00") && screen.contains("Enter to open"),
+        "as many names as fit, over the hint:\n{screen}"
+    );
+    for _ in 0..29 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    let screen = drawn(&mut app);
+    assert!(
+        screen.contains("Name 29") && !screen.contains("Name 00"),
+        "the list moved down with the selection:\n{screen}"
+    );
+    assert!(
+        screen.contains("Enter to open"),
+        "and its hint is not cut off"
+    );
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.open.as_ref().map(|o| o.title.as_str()), Some("Name 29"));
+}
+
+#[test]
+fn the_artist_list_moves_on_rebound_keys_and_esc_and_enter_answer_it_whatever_they_are_bound_to() {
+    let mut app = with_a_collaboration_listed();
+    let binds = [("back", "esc"), ("search", "enter"), ("down", "n")]
+        .into_iter()
+        .map(|(action, key)| (action.to_string(), key.to_string()))
+        .collect();
+    app.keymap = crate::shell::keymap::Keymap::from_config(&binds).0;
+    press(&mut app, KeyCode::Char('a'));
+    press(&mut app, KeyCode::Esc);
+    assert!(app.artist_pick.is_none(), "Esc closes the list");
+    press(&mut app, KeyCode::Char('a'));
+    // The moves are the user's own keys.
+    press(&mut app, KeyCode::Char('n'));
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        app.open.as_ref().map(|o| o.title.as_str()),
+        Some("Pharrell Williams"),
+        "Enter opens the one picked"
+    );
+}
