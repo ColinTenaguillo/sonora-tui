@@ -178,3 +178,44 @@ fn a_second_notice_gets_the_whole_time_to_itself() {
         "the new message starts its own clock"
     );
 }
+
+#[test]
+fn a_terminal_attaching_to_the_tmux_session_is_sent_every_cover_again() {
+    // Kitty keeps a picture sent once, and the app sends each one once.
+    // A terminal attaching to the session later got the cells that place
+    // the pictures but never the pictures, and showed blank cards. The
+    // cut one too: the last card of a row is drawn from its own picture.
+    let mut picker = ratatui_image::picker::Picker::halfblocks();
+    picker.set_protocol_type(ratatui_image::picker::ProtocolType::Kitty);
+    let image = image::DynamicImage::ImageRgb8(image::RgbImage::new(640, 640));
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.artwork = Some(artwork::Artwork::holding(picker, "u", image));
+    let (whole, cut) = (
+        ratatui::layout::Rect::new(0, 0, 16, 8),
+        ratatui::layout::Rect::new(16, 0, 16, 4),
+    );
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(32, 8)).unwrap();
+    let mut sent = |app: &mut App| {
+        let art = app.artwork.as_mut().unwrap();
+        terminal
+            .draw(|f| {
+                assert!(art.render_shaped(f, whole, "u", artwork::Shape::Square));
+                let full = ratatui::layout::Size::new(16, 8);
+                assert!(art.render_cut(f, cut, "u", artwork::Shape::Square, full));
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        [whole, cut].map(|a| buf[(a.x, a.y)].symbol().contains("\x1b_G"))
+    };
+    assert_eq!(sent(&mut app), [true, true], "the first frame sends both");
+    assert_eq!(sent(&mut app), [false, false], "and the next sends neither");
+
+    app.update(Action::TerminalAttached);
+
+    assert_eq!(
+        app.take_repaint(),
+        Repaint::Redraw,
+        "the whole screen is written to the new terminal"
+    );
+    assert_eq!(sent(&mut app), [true, true], "with both pictures in it");
+}
