@@ -67,9 +67,10 @@ fn open_collection(
     // nothing: no request, no error, no line in the log.
     let Some(session) = &app.session else {
         tracing::warn!("cannot open a collection: there is no session");
-        let _ = action_tx.send(Action::Error(
-            "the session has expired — restart to sign in again".into(),
-        ));
+        let _ = action_tx.send(Action::OpenFailed {
+            request,
+            message: "the session has expired — restart to sign in again".into(),
+        });
         return;
     };
     let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
@@ -128,7 +129,7 @@ async fn opened(
             client.track(id).await.map(|t| named_by(&t, album, request))
         }
     };
-    replies.unwrap_or_else(|error| vec![failed(error)])
+    replies.unwrap_or_else(|error| vec![failed(request, error)])
 }
 
 /// What the loop is told of the radio built on `seed`: its tracks, and
@@ -149,18 +150,22 @@ fn tuned(
         .collect()
 }
 
-/// What the loop is told of a fetch that failed: a session the service no
-/// longer takes signs out, and anything else is said.
-fn failed(error: crate::catalogue::Error) -> Action {
+/// What the loop is told of a fetch for the view waiting on `request`
+/// that failed: a session the service no longer takes signs out, and
+/// anything else is said, and ends that wait.
+fn failed(request: RequestId, error: crate::catalogue::Error) -> Action {
     match error {
         crate::catalogue::Error::Unauthorized => Action::SessionExpired,
-        error => Action::Error(error.to_string()),
+        error => Action::OpenFailed {
+            request,
+            message: error.to_string(),
+        },
     }
 }
 
 /// The album or the artist `track` names, as the view waiting on `request`
-/// is to take it; said when the track names none, which also ends the
-/// view's wait. Several artists are asked about, and the wait gives way.
+/// is to take it; said when the track names none, which ends that wait.
+/// Several artists are asked about, and the wait gives way.
 fn named_by(track: &crate::domain::Track, album: bool, request: RequestId) -> Vec<Action> {
     if !album && track.artists.len() > 1 {
         let artists = track.artists.clone();
@@ -173,7 +178,8 @@ fn named_by(track: &crate::domain::Track, album: bool, request: RequestId) -> Ve
     };
     let Some((target, title)) = found else {
         let wanted = if album { "album" } else { "artist" };
-        return vec![Action::Error(format!("{} names no {wanted}", track.title))];
+        let message = format!("{} names no {wanted}", track.title);
+        return vec![Action::OpenFailed { request, message }];
     };
     // The track's own artist and sleeve head an album; an artist's page
     // brings its own picture.
@@ -2064,7 +2070,8 @@ mod tests {
                 if *request == asked && page.name == "Discovery" && page.top_tracks.len() == 2
         ));
 
-        // The sample answers none of these, and each failure is said.
+        // The sample answers none of these, and each failure is said, to
+        // the view that asked.
         let unanswered = [
             Collection::Artist("8847".into()),
             Collection::Radio(crate::domain::TrackId::from(1)),
@@ -2077,7 +2084,7 @@ mod tests {
         for target in unanswered {
             let said = super::opened(&client, &target, "", asked).await;
             assert!(
-                matches!(said.as_slice(), [Action::Error(_)]),
+                matches!(said.as_slice(), [Action::OpenFailed { request, .. }] if *request == asked),
                 "{target:?}: {said:?}"
             );
         }
@@ -2133,12 +2140,16 @@ mod tests {
 
     #[test]
     fn a_failed_fetch_signs_out_when_the_session_is_refused_and_says_anything_else() {
+        use crate::shell::RequestId;
         assert!(matches!(
-            super::failed(crate::catalogue::Error::Unauthorized),
+            super::failed(RequestId(3), crate::catalogue::Error::Unauthorized),
             Action::SessionExpired
         ));
         let gone = crate::catalogue::Error::Other("no such album".into());
-        assert!(matches!(super::failed(gone), Action::Error(said) if said == "no such album"));
+        assert!(matches!(
+            super::failed(RequestId(3), gone),
+            Action::OpenFailed { request: RequestId(3), message } if message == "no such album"
+        ));
     }
 
     #[test]
@@ -2156,11 +2167,13 @@ mod tests {
         // no answer at all it said "Loading" until it was left.
         assert!(matches!(
             super::named_by(&track, true, asked).as_slice(),
-            [Action::Error(said)] if said == "One More Time names no album"
+            [Action::OpenFailed { request, message }]
+                if *request == asked && message == "One More Time names no album"
         ));
         assert!(matches!(
             super::named_by(&track, false, asked).as_slice(),
-            [Action::Error(said)] if said == "One More Time names no artist"
+            [Action::OpenFailed { request, message }]
+                if *request == asked && message == "One More Time names no artist"
         ));
 
         track.album_id = Some("9".into());
@@ -2506,7 +2519,7 @@ mod tests {
             let quiet = std::time::Duration::from_millis(100);
             let mut next = Some(action);
             while let Some(action) = next {
-                if let Action::Error(said) = &action {
+                if let Action::Error(said) | Action::OpenFailed { message: said, .. } = &action {
                     panic!("{said}");
                 }
                 super::settle(&mut self.app, Some(action), &self.out, &mut self.fetched);

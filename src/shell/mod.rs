@@ -241,6 +241,14 @@ pub enum Action {
     /// Fetch the track, which does carry them, then open what it names.
     FetchTrackAlbum(crate::domain::TrackId),
     FetchTrackArtist(crate::domain::TrackId),
+    /// What the view waiting on `request` asked for could not be had: the
+    /// fetch failed, or the track it looked up names nothing to open.
+    /// Said, and that wait ends; an error with no request ended whichever
+    /// wait was up when it landed.
+    OpenFailed {
+        request: RequestId,
+        message: String,
+    },
     /// The artists the track a wait looked up is credited to, when there
     /// are several: which one to open is asked, not guessed.
     ArtistsCredited {
@@ -3202,6 +3210,7 @@ impl App {
             | Action::PageLoaded { .. }
             | Action::OpenTarget { .. }
             | Action::ArtistsCredited { .. }
+            | Action::OpenFailed { .. }
             | Action::CloseCollection
             | Action::LyricsLoaded { .. }) => self.on_reply_action(a),
             a @ (Action::ExploreLoaded(..)
@@ -3472,6 +3481,7 @@ impl App {
             Action::ArtistsCredited { request, artists } => {
                 self.on_artists_credited(request, artists)
             }
+            Action::OpenFailed { request, message } => self.on_open_failed(request, message),
             Action::CloseCollection => self.close_collection(),
             other => unreachable!("{other:?} is routed elsewhere by update"),
         }
@@ -3941,21 +3951,12 @@ impl App {
         // An error often quotes the address it failed on, token included,
         // and what is on screen ends up in screenshots.
         let message = music::redact(&message).into_owned();
-        // A failed request is still an answer: the pane stops
-        // waiting, or a view whose fetch died says "loading" for
-        // the rest of the session.
-        self.awaiting = false;
+        // A failed search is still an answer: it stops saying it is on
+        // its way. A view's wait ends on its own failure, `OpenFailed`,
+        // which names it: this one names nothing, and ended whichever
+        // wait was up when it landed.
         if let Some(state) = self.search.as_mut() {
             state.pending = false;
-        }
-        // Likewise the read of the open playlist after a removal's answer,
-        // the one request left that `x` waits on there: failed, it would
-        // hold `x` until the playlist was left. One still waiting on the
-        // service's answer keeps waiting.
-        if let Some(uuid) = self.open_playlist_taking_tracks() {
-            if self.removing.get(&uuid) == Some(&true) {
-                self.removing.remove(&uuid);
-            }
         }
         // The login modal paints over `status`, so while it is
         // showing (no session yet) an error must go where it is
@@ -5084,6 +5085,52 @@ impl App {
         None
     }
 
+    /// What the wait waiting on `request` asked for could not be had: it
+    /// is said, and that wait ends. Stepped out of when it is what the
+    /// user sees, as nothing will come to fill it: kept, it drew an empty
+    /// list under the name it was opened with. Under a search or the help
+    /// it stops waiting and draws what it has.
+    fn on_open_failed(&mut self, request: RequestId, message: String) -> Option<Action> {
+        if self
+            .open
+            .as_ref()
+            .is_none_or(|open| open.request != request)
+        {
+            tracing::info!("dropping {message:?}, no longer waited for");
+            return None;
+        }
+        // The read of the open playlist after a removal's answer, the one
+        // request left that `x` waits on there: failed, it would hold `x`
+        // until the playlist was left. One still waiting on the service's
+        // answer keeps waiting.
+        if let Some(uuid) = self.open_playlist_taking_tracks() {
+            if self.removing.get(&uuid) == Some(&true) {
+                self.removing.remove(&uuid);
+            }
+        }
+        // An error often quotes the address it failed on, token included.
+        self.say(music::redact(&message).into_owned());
+        if self.wait_in_sight() {
+            return self.step_out_of_the_wait();
+        }
+        self.awaiting = false;
+        None
+    }
+
+    /// Leave the wait for the view under it, for good: back does not
+    /// return to a wait nothing will fill. What back would read again is
+    /// asked for, as opening the wait cleared the favourites under it.
+    /// With nothing under it, past the history's length, the wait is
+    /// closed where it stands and what is ahead is kept.
+    fn step_out_of_the_wait(&mut self) -> Option<Action> {
+        if !self.go_back() {
+            self.clear_open();
+            return None;
+        }
+        self.forward.pop();
+        self.load_if_needed()
+    }
+
     /// Whether the pane's wait is what the user sees, with nothing opened
     /// over it that takes the keys.
     fn wait_in_sight(&self) -> bool {
@@ -5127,10 +5174,8 @@ impl App {
             let target = Collection::Artist(first.id);
             return self.on_open_target(request, target, first.name, String::new(), None);
         }
-        self.go_back();
-        self.forward.pop();
         self.artist_pick = Some(artistpick::Pick::new(artists));
-        None
+        self.step_out_of_the_wait()
     }
 
     /// The highlighted track, in its turn: after an album asked for before

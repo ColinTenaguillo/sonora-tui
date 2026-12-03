@@ -1651,7 +1651,10 @@ fn x_takes_out_one_track_at_a_time() {
     // that will not come.
     press(&mut app, KeyCode::Char('x'));
     app.update(edited(-1));
-    app.update(Action::Error("timed out".into()));
+    app.update(Action::OpenFailed {
+        request: open_request(&app),
+        message: "timed out".into(),
+    });
     assert!(key(&mut app, KeyCode::Char('x')).is_some());
 }
 
