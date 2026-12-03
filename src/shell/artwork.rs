@@ -538,6 +538,21 @@ impl Artwork {
         });
     }
 
+    /// Encode every cover again, so the next frame sends each picture to
+    /// the terminal and not only the cells that place it.
+    ///
+    /// For a terminal that attached to the tmux session after the covers
+    /// went out: kitty keeps a picture it was sent, so each is sent once,
+    /// and a terminal that was not there then holds none of them.
+    pub fn resend(&mut self) {
+        for entry in self.cache.values_mut() {
+            if let Entry::Ready(ready) = entry {
+                ready.whole.clear();
+                ready.cut = None;
+            }
+        }
+    }
+
     /// Take a finished download into the cache.
     pub fn insert(&mut self, loaded: Loaded) {
         let entry = match loaded.decoded {
@@ -545,6 +560,20 @@ impl Artwork {
             None => Entry::Failed,
         };
         self.cache.insert((loaded.url, loaded.shape), entry);
+    }
+}
+
+#[cfg(test)]
+impl Artwork {
+    /// Artwork drawn with `picker` that already holds `image` for `url`.
+    pub(crate) fn holding(picker: Picker, url: &str, image: image::DynamicImage) -> Self {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut art = Self::with_picker(picker, tx);
+        art.cache.insert(
+            (url.to_owned(), Shape::Square),
+            Entry::Ready(Ready::new(image)),
+        );
+        art
     }
 }
 

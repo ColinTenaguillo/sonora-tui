@@ -412,6 +412,88 @@ fn attach_artwork(
     art_rx
 }
 
+/// Under tmux, tell the loop when a terminal first shows the app.
+///
+/// Kitty keeps a picture it was sent, so each cover is sent once, and a
+/// terminal that attaches later shows blank cards until they are sent
+/// again. tmux tells the pane nothing of an attach (there is no resize
+/// when the size is the same), so the session's clients are read every
+/// two seconds. One that attached on another window counts when it
+/// switches to the app's: tmux passes a picture only to the terminals
+/// showing the pane. Half blocks are plain cells, which tmux draws for
+/// the new terminal itself.
+fn watch_attaches(pictures: bool, tx: tokio::sync::mpsc::UnboundedSender<Action>) {
+    let Some(pane) = std::env::var_os("TMUX_PANE").filter(|_| pictures) else {
+        return;
+    };
+    std::thread::spawn(move || watch(Duration::from_secs(2), || tmux_clients(&pane), &tx));
+}
+
+/// Read the clients every `period`, as process ids and whether each shows
+/// the app, and tell the loop each time one shows it that had not since
+/// it attached, until the loop is gone. Those of the first reading are
+/// the terminals the covers are drawn on.
+fn watch(
+    period: Duration,
+    mut clients: impl FnMut() -> Option<Vec<(String, bool)>>,
+    tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    // Those still attached that have shown the app since they attached.
+    let mut viewers: Option<Vec<String>> = None;
+    while !tx.is_closed() {
+        if let Some(now) = clients() {
+            let had = viewers.unwrap_or_else(|| shows(&now, &[]));
+            let have = shows(&now, &had);
+            if have.iter().any(|pid| !had.contains(pid)) {
+                let _ = tx.send(Action::TerminalAttached);
+            }
+            viewers = Some(have);
+        }
+        std::thread::sleep(period);
+    }
+}
+
+/// The clients in `now` that show the app or are among `had`.
+fn shows(now: &[(String, bool)], had: &[String]) -> Vec<String> {
+    now.iter()
+        .filter(|(pid, at)| *at || had.contains(pid))
+        .map(|(pid, _)| pid.clone())
+        .collect()
+}
+
+/// The clients of the session `pane` is in, as `showing` reads them.
+fn tmux_clients(pane: &std::ffi::OsStr) -> Option<Vec<(String, bool)>> {
+    let out = std::process::Command::new("tmux")
+        .args(["display", "-p", "-t"])
+        .arg(pane)
+        .args([
+            "#{window_id}",
+            ";",
+            "list-clients",
+            "-F",
+            "#{client_pid} #{window_id}",
+            "-t",
+        ])
+        .arg(pane)
+        .output()
+        .ok()
+        .filter(|out| out.status.success())?;
+    Some(showing(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// tmux's answer: the app's window, then a line per client with its
+/// process id and the window it shows. Read as the process id, which is
+/// new when a terminal detaches and attaches again, and whether that
+/// window is the app's.
+fn showing(answer: &str) -> Vec<(String, bool)> {
+    let mut lines = answer.lines();
+    let app = lines.next().unwrap_or_default();
+    lines
+        .filter_map(|line| line.split_once(' '))
+        .map(|(pid, window)| (pid.to_owned(), window == app))
+        .collect()
+}
+
 /// Everything the loop waits on for its next action.
 struct Inputs {
     events: EventStream,
@@ -505,6 +587,8 @@ pub async fn run(
         let _ = action_tx.send(Action::SessionReady);
     }
 
+    let pictures = picker.protocol_type() != ratatui_image::picker::ProtocolType::Halfblocks;
+    watch_attaches(pictures, action_tx.clone());
     let art_rx = attach_artwork(&mut app, picker);
 
     // The level from the config file, so a session starts where the last
@@ -1765,11 +1849,68 @@ fn unsettle(buf: &mut ratatui::buffer::Buffer) {
 
 #[cfg(test)]
 mod tests {
-    use super::{after_window, open_sign_in_window, repaint, unsettle};
+    use super::{after_window, open_sign_in_window, repaint, showing, unsettle, watch};
     use crate::shell::sidebar::Section;
     use crate::shell::signin_window::Outcome;
     use crate::shell::{Action, App};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::time::Duration;
+
+    #[test]
+    fn the_watch_tells_the_loop_of_each_terminal_that_first_shows_the_app() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (done, read_all) = std::sync::mpsc::channel();
+        // Each client's process id, and whether it shows the app's window.
+        let clients = |all: &[(&str, bool)]| {
+            Some(all.iter().map(|(pid, at)| (pid.to_string(), *at)).collect())
+        };
+        // tmux failing at the start, then: the terminal there from the
+        // start, read again; a second one attaching on another window,
+        // then switching to the app; the first going to another window
+        // and back; the first leaving, and a third attaching on the app.
+        let mut readings = vec![
+            None,
+            clients(&[("10", true)]),
+            clients(&[("10", true)]),
+            clients(&[("10", true), ("11", false)]),
+            clients(&[("10", true), ("11", true)]),
+            clients(&[("10", false), ("11", true)]),
+            clients(&[("10", true), ("11", true)]),
+            clients(&[("11", true)]),
+            clients(&[("11", true), ("12", true)]),
+        ]
+        .into_iter();
+        let read = move || {
+            readings.next().unwrap_or_else(|| {
+                let _ = done.send(());
+                None
+            })
+        };
+        let watching = std::thread::spawn(move || watch(Duration::ZERO, read, &tx));
+
+        read_all.recv().unwrap();
+        let told = std::iter::from_fn(|| rx.try_recv().ok()).collect::<Vec<_>>();
+        assert_eq!(told.len(), 2, "the second terminal and the third: {told:?}");
+        assert!(told.iter().all(|a| matches!(a, Action::TerminalAttached)));
+        drop(rx);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !watching.is_finished() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the watch ends with the loop"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn tmuxs_answer_reads_as_each_client_and_whether_it_shows_the_app() {
+        assert_eq!(
+            showing("@1\n100 @1\n200 @2\n"),
+            [("100".to_string(), true), ("200".to_string(), false)]
+        );
+        assert!(showing("").is_empty());
+    }
 
     #[test]
     fn a_library_kept_opens_the_session_again_and_one_refused_says_why() {

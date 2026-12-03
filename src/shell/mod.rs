@@ -74,6 +74,9 @@ pub enum Action {
     Tick,
     Key(KeyEvent),
     Error(String),
+    /// A terminal attached to the tmux session the app runs in. It holds
+    /// none of the covers sent before it came, so they are sent again.
+    TerminalAttached,
     /// What the service wants on the way in: a code to confirm in the
     /// browser, a link to authorise at, cookies pasted, an account picked.
     /// Stamped with the sign-in that asks, as one left can still have a
@@ -3156,9 +3159,11 @@ impl App {
     /// `ActivateSelection` -- live in their handler, in their old order.
     pub fn update(&mut self, action: Action) -> Option<Action> {
         match action {
-            a @ (Action::Quit | Action::Key(..) | Action::Error(..) | Action::Tick) => {
-                self.on_app_action(a)
-            }
+            a @ (Action::Quit
+            | Action::Key(..)
+            | Action::Error(..)
+            | Action::Tick
+            | Action::TerminalAttached) => self.on_app_action(a),
             a @ (Action::BeginLogin
             | Action::BeginGuest
             | Action::Answer(..)
@@ -3293,6 +3298,16 @@ impl App {
             Action::Tick => {
                 self.expire_status();
                 self.sleep_due()
+            }
+            Action::TerminalAttached => {
+                if let Some(art) = self.artwork.as_mut() {
+                    art.resend();
+                }
+                // A cover the image protocols draw is a cell the diff
+                // skips, so a picture re-encoded the same is not written
+                // again unless every cell is.
+                self.repaint = self.repaint.max(Repaint::Redraw);
+                None
             }
             other => unreachable!("{other:?} is routed elsewhere by update"),
         }
