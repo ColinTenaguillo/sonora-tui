@@ -122,9 +122,19 @@ pub struct Track {
     /// The album this track is on, so a key can open it. The name alone
     /// was carried for years and could only ever be printed.
     pub album_id: Option<String>,
-    /// The first credited artist, for the same reason. TIDAL lists several
-    /// on a collaboration; the first is the one whose page the web opens.
-    pub artist_id: Option<String>,
+    /// The credited artists whose page a key can open, in the order
+    /// credited: a collaboration or a featuring names several, and the
+    /// first is the one the row shows first. A history saved before they
+    /// were kept has none, and its rows look their artists up again.
+    #[serde(default)]
+    pub artists: Vec<Credit>,
+}
+
+/// An artist a track is credited to, and the id of their page.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Credit {
+    pub id: String,
+    pub name: String,
 }
 
 impl Track {
@@ -144,7 +154,7 @@ impl Track {
             ai: false,
             radio: None,
             album_id: None,
-            artist_id: None,
+            artists: Vec::new(),
         }
     }
 

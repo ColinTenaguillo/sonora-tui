@@ -68,7 +68,7 @@ mod tests {
             ai: false,
             radio: None,
             album_id: None,
-            artist_id: None,
+            artists: Vec::new(),
         }
     }
 

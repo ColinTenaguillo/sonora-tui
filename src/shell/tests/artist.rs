@@ -277,7 +277,10 @@ fn opening_an_album_or_artist_takes_the_pane_so_the_reply_lands() {
         album: "The Record".into(),
         album_id: Some("77".into()),
         artist: "Someone, Else".into(),
-        artist_id: Some("88".into()),
+        artists: vec![crate::domain::Credit {
+            id: "88".into(),
+            name: "Someone".into(),
+        }],
         ..crate::domain::Track::sample("Song", "Someone", std::time::Duration::from_secs(1))
     };
     app.tracks = vec![track.clone()];
@@ -554,8 +557,8 @@ fn a_on_an_artists_own_track_does_not_open_their_page_again() {
     app.artist.section = artistview::Section::Tracks.index();
     app.artist.page.as_mut().expect("open").top_tracks = vec![crate::domain::Track {
         id: crate::domain::TrackId::from(1),
-        artist: name,
-        artist_id: Some(id),
+        artist: name.clone(),
+        artists: vec![crate::domain::Credit { id, name }],
         ..crate::domain::Track::sample("Hit", "x", std::time::Duration::from_secs(1))
     }];
     assert!(

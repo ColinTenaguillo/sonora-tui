@@ -6466,15 +6466,11 @@ fn album_heading(track: &crate::domain::Track) -> String {
     }
 }
 
-/// The artist a track names, the same way.
-///
-/// The first credited one: TIDAL lists several on a collaboration and the
-/// web opens the first, which is also the one the row shows.
+/// The artist a track names, the same way: the first credited one, whom
+/// the row shows first and the web opens.
 fn artist_of(track: &crate::domain::Track) -> Option<(Collection, String)> {
-    Some((
-        Collection::Artist(track.artist_id.clone()?),
-        first_artist(&track.artist),
-    ))
+    let first = track.artists.first()?;
+    Some((Collection::Artist(first.id.clone()), first.name.clone()))
 }
 
 /// The first of a track's credited artists: TIDAL lists several on a

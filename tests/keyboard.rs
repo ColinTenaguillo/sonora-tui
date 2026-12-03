@@ -98,7 +98,7 @@ fn an_artist() -> sonora_tui::library::ArtistPage {
                 ai: false,
                 radio: None,
                 album_id: None,
-                artist_id: None,
+                artists: Vec::new(),
             })
             .collect(),
         radio: Some("mix-daft".into()),
@@ -184,7 +184,10 @@ fn a_and_c_open_the_artist_and_the_album_of_the_selected_track() {
         ai: false,
         radio: None,
         album_id: Some("9".into()),
-        artist_id: Some("2".into()),
+        artists: vec![sonora_tui::domain::Credit {
+            id: "2".into(),
+            name: "Daft Punk".into(),
+        }],
     }];
     // On the Tracks section, where `app.tracks` is what the keys act on:
     // the app opens on Music, whose selection is a card on the home page.
@@ -222,7 +225,7 @@ fn the_keys_are_dead_on_a_track_the_api_gave_no_ids_for() {
         ai: false,
         radio: None,
         album_id: None,
-        artist_id: None,
+        artists: Vec::new(),
     }];
 
     assert!(
@@ -255,7 +258,7 @@ fn shift_q_shows_the_queue_and_any_key_closes_it() {
         ai: false,
         radio: None,
         album_id: None,
-        artist_id: None,
+        artists: Vec::new(),
     }];
     // Queued the way the loop does it when a track is played.
     app.queue = sonora_tui::playback::Queue::new(app.tracks.clone(), 0);
@@ -297,7 +300,7 @@ fn queued(app: &mut sonora_tui::shell::App, titles: &[&str]) {
             ai: false,
             radio: None,
             album_id: None,
-            artist_id: None,
+            artists: Vec::new(),
         })
         .collect();
     app.tracks = tracks.clone();
@@ -808,7 +811,7 @@ fn see_all_on_top_tracks_opens_the_list() {
                 ai: false,
                 radio: None,
                 album_id: None,
-                artist_id: None,
+                artists: Vec::new(),
             })
             .collect(),
     });
@@ -840,7 +843,7 @@ fn the_tracks_section_keeps_its_favourites_when_the_nav_is_used() {
         ai: false,
         radio: None,
         album_id: None,
-        artist_id: None,
+        artists: Vec::new(),
     };
     app.update(sonora_tui::shell::Action::TracksLoaded {
         tracks: (0..5).map(track).collect(),
@@ -898,7 +901,7 @@ fn an_opened_collection_still_carries_its_tracks_onto_the_history() {
         ai: false,
         radio: None,
         album_id: None,
-        artist_id: None,
+        artists: Vec::new(),
     }];
 
     press(&mut app, KeyCode::Char('5'));
@@ -1012,7 +1015,7 @@ fn a_blocked_track_refuses_to_play_and_says_why() {
         ai,
         radio: None,
         album_id: None,
-        artist_id: None,
+        artists: Vec::new(),
     };
 
     // Allowed by default, as TIDAL has it.
@@ -1058,7 +1061,7 @@ fn radio_track(id: u64, title: &str, radio: Option<&str>) -> sonora_tui::domain:
         ai: false,
         radio: radio.map(str::to_string),
         album_id: None,
-        artist_id: None,
+        artists: Vec::new(),
     }
 }
 
@@ -1318,7 +1321,7 @@ fn r_starts_the_radio_of_the_selected_track() {
         ai: false,
         radio: Some(radio.into()),
         album_id: None,
-        artist_id: None,
+        artists: Vec::new(),
     };
 
     let mut app = app();
@@ -1387,7 +1390,7 @@ fn r_falls_back_to_what_is_playing_when_nothing_is_selected() {
         ai: false,
         radio: Some("mix-playing".into()),
         album_id: None,
-        artist_id: None,
+        artists: Vec::new(),
     });
     assert_eq!(
         app.track_radio(),
@@ -1512,7 +1515,7 @@ fn a_radio_opened_by_a_key_carries_artwork() {
         ai: false,
         radio: Some("mix-1".into()),
         album_id: None,
-        artist_id: None,
+        artists: Vec::new(),
     });
 
     press(&mut app, KeyCode::Char('R'));

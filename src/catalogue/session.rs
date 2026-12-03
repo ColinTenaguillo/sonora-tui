@@ -14,7 +14,7 @@ use super::Error;
 use crate::browse::{Home, HomeRow, RowKind};
 use crate::catalogue::{Extras, Favourable, Provider, Result};
 use crate::domain::{Card, Target};
-use crate::domain::{Track, TrackId};
+use crate::domain::{Credit, Track, TrackId};
 use crate::library::{Album, Artist, ArtistPage, FavouriteIds, PageKind, Playlist};
 use crate::search::Results;
 
@@ -242,7 +242,17 @@ fn tracks(found: anyhow::Result<Vec<music::Track>>) -> Result<Vec<Track>> {
 }
 
 fn track(t: music::Track) -> Track {
-    let artist_id = t.artist_refs.first().and_then(|a| a.id.clone());
+    // A credit with no id names someone without a page to open.
+    let artists = t
+        .artist_refs
+        .into_iter()
+        .filter_map(|a| {
+            Some(Credit {
+                id: a.id?,
+                name: a.name,
+            })
+        })
+        .collect();
     Track {
         id: TrackId(t.id.unwrap_or_default()),
         title: t.name,
@@ -256,7 +266,7 @@ fn track(t: music::Track) -> Track {
         ai: false,
         radio: None,
         album_id: t.album_id,
-        artist_id,
+        artists,
     }
 }
 
@@ -1512,9 +1522,35 @@ mod tests {
     fn a_track_keeps_what_the_rows_show_and_the_keys_open() {
         let t = track(a_track("tr-9"));
         assert_eq!(t.id, TrackId::from("tr-9"));
-        assert_eq!(t.artist_id.as_deref(), Some("ar-1"), "a opens the artist");
+        assert_eq!(
+            t.artists,
+            [Credit {
+                id: "ar-1".into(),
+                name: "Miles Davis".into()
+            }],
+            "a opens the artist"
+        );
         assert_eq!(t.album_id.as_deref(), Some("al-1"), "c opens the album");
         assert_eq!(t.added.as_deref(), Some("2021-03-20"));
+    }
+
+    #[test]
+    fn a_track_keeps_each_credited_artist_that_has_a_page() {
+        let mut found = a_track("tr-9");
+        found.artist_refs.extend([
+            music::ArtistRef {
+                name: "John Coltrane".into(),
+                id: Some("ar-2".into()),
+                ..Default::default()
+            },
+            music::ArtistRef {
+                name: "A Session Player".into(),
+                id: None,
+                ..Default::default()
+            },
+        ]);
+        let names: Vec<String> = track(found).artists.into_iter().map(|a| a.name).collect();
+        assert_eq!(names, ["Miles Davis", "John Coltrane"]);
     }
 
     #[test]
