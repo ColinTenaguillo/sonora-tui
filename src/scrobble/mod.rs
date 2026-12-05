@@ -10,7 +10,8 @@
 //!
 //! A submission that fails is kept, per service, and goes out again with
 //! the next one -- a listen earned on a train is filed when the network
-//! is back. Kept in memory: the app's last drain on the way out is the
+//! is back. One the service rejects for good is dropped once it takes
+//! another. Kept in memory: the app's last drain on the way out is the
 //! last try, and a backlog is capped so a service that is gone for good
 //! cannot grow one without end.
 //!
@@ -583,24 +584,37 @@ pub fn drain(linked: &[Linked], outbox: &mut Outbox) -> Vec<Sending> {
 }
 
 /// Sends `batch` to the service a listen at a time, and keeps for the next
-/// try the one it refuses and every one after it.
+/// try the one that fails and every one after it. A listen the service
+/// rejects for good is dropped, so it holds up none after it, but only
+/// when the service took another: teal.fm and Maloja answer a fault of the
+/// account or the address as a rejection too, which would drop every
+/// listen until it is mended.
 async fn file_one_by_one(l: Linked, batch: Vec<Play>, backlog: Backlog) {
     let id = l.service.id();
-    let total = batch.len();
+    let (mut filed, mut rejected, mut unsent) = (0, Vec::new(), Vec::new());
     let mut left = batch.into_iter();
     while let Some(play) = left.next() {
         let one = std::slice::from_ref(&play);
-        if let Err(error) = l.service.scrobble(&l.account, one).await {
-            let kept: Vec<Play> = std::iter::once(play).chain(left).collect();
-            tracing::warn!(
-                "scrobbling: {id} refused a listen, {} kept for the next try: {error:#}",
-                kept.len()
-            );
-            keep(&backlog, id, kept);
-            return;
+        match l.service.scrobble(&l.account, one).await {
+            Ok(()) => filed += 1,
+            Err(error) if scrobbling::Rejected::in_error(&error) => {
+                tracing::warn!("scrobbling: {id} rejected a listen: {error:#}");
+                rejected.push(play);
+            }
+            Err(error) => {
+                tracing::warn!("scrobbling: {id} refused a listen: {error:#}");
+                unsent = std::iter::once(play).chain(left).collect();
+                break;
+            }
         }
     }
-    tracing::info!("scrobbled {total} to {id}");
+    let mut kept = if filed > 0 { Vec::new() } else { rejected };
+    kept.append(&mut unsent);
+    tracing::info!(
+        "scrobbled {filed} to {id}, {} kept for the next try",
+        kept.len()
+    );
+    keep(&backlog, id, kept);
 }
 
 /// A failure goes to the log alone: a service's own record of what played
@@ -965,6 +979,9 @@ mod tests {
     struct Fake {
         whole: bool,
         refuse: Mutex<Option<String>>,
+        /// A title it refuses for good, as a service answers a listen it
+        /// will never take.
+        reject: Mutex<Option<String>>,
         filed: Mutex<Vec<String>>,
         /// What it was told plays now, in the order it heard.
         playing: Mutex<Vec<String>>,
@@ -1000,6 +1017,10 @@ mod tests {
             for play in plays {
                 if self.refuse.lock().expect("lock").as_deref() == Some(play.title.as_str()) {
                     anyhow::bail!("refused {}", play.title);
+                }
+                if self.reject.lock().expect("lock").as_deref() == Some(play.title.as_str()) {
+                    let why = format!("rejected {}", play.title);
+                    return Err(scrobbling::Rejected(why).into());
                 }
                 self.filed.lock().expect("lock").push(play.title.clone());
             }
@@ -1220,6 +1241,49 @@ mod tests {
             ["One", "Two", "Three", "Four"],
             "one filed once, the rest in their order"
         );
+    }
+
+    #[test]
+    fn a_listen_the_service_rejects_for_good_is_dropped_and_the_rest_filed() {
+        let fake = Arc::new(Fake::default());
+        *fake.reject.lock().expect("lock") = Some("Two".into());
+        let linked = [linked_to(&fake)];
+        let mut outbox = Outbox {
+            finished: ["One", "Two", "Three"]
+                .map(|t| listened(&song(t), 100))
+                .into(),
+            ..Outbox::default()
+        };
+        send(&linked, &mut outbox);
+        assert_eq!(*fake.filed.lock().expect("lock"), ["One", "Three"]);
+
+        *fake.reject.lock().expect("lock") = None;
+        outbox.finished.push(listened(&song("Four"), 100));
+        send(&linked, &mut outbox);
+        assert_eq!(
+            *fake.filed.lock().expect("lock"),
+            ["One", "Three", "Four"],
+            "the rejected one is not sent again"
+        );
+    }
+
+    #[test]
+    fn a_rejection_with_nothing_taken_is_kept_as_the_account_may_be_at_fault() {
+        // teal.fm answers a repository it does not know as a rejection.
+        let fake = Arc::new(Fake::default());
+        *fake.reject.lock().expect("lock") = Some("One".into());
+        let linked = [linked_to(&fake)];
+        let mut outbox = Outbox {
+            finished: vec![listened(&song("One"), 100)],
+            ..Outbox::default()
+        };
+        send(&linked, &mut outbox);
+        assert!(fake.filed.lock().expect("lock").is_empty());
+
+        *fake.reject.lock().expect("lock") = None;
+        outbox.finished.push(listened(&song("Two"), 100));
+        send(&linked, &mut outbox);
+        assert_eq!(*fake.filed.lock().expect("lock"), ["One", "Two"]);
     }
 
     #[tokio::test]
