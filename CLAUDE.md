@@ -17,8 +17,9 @@ before committing; the tree is rustfmt's and CI checks it.
 
 ## Traps
 
-- Never run a plain `cargo update`: it re-resolves the macOS media-key pins
-  and breaks that build. Bump one crate with `--precise` (see CONTRIBUTING).
+- Leave crates.io versions to Dependabot's weekly PR rather than a plain
+  `cargo update`, and keep `apple-cf` on the minor version `mediaplayer`
+  asks for (see CONTRIBUTING).
 - `music`, `storage`, `webview` and one crate per service are git pins to
   sonorahq/sonora, moved weekly by `update-music.yml`. What they lack is proposed upstream first;
   when Sonora declines it, as it did for playlist lengths, it is done here.
