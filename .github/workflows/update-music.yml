@@ -2,11 +2,11 @@ name: Update music
 
 # `music`, `storage` and the crates beside them are git dependencies pinned
 # to a commit of sonorahq/sonora, which Dependabot does not move, and
-# `[patch.crates-io]` holds the rodio and opensubsonic commits that
-# commit's workspace builds with.
-# Weekly: read sonora's main, move all three pins to what it names, build
-# and test, and open a PR with the result. Nothing is opened when the pin
-# is already current or when the build fails; the failed run is the signal.
+# `[patch.crates-io]` is a copy of that commit's own table.
+# Weekly: move the pins to sonora's main and copy its table
+# (scripts/pin-sonora.sh), build and test, and open a PR with the result.
+# Nothing is opened when the pin is already current or when the build
+# fails; the failed run is the signal.
 on:
   schedule:
     - cron: "0 7 * * 1"
@@ -28,36 +28,11 @@ jobs:
 
       - name: Re-pin to sonora's main
         id: pin
+        # The commit subject it prints is the changelog line, and the PR
+        # title has to match it, so both are that one string.
         run: |
           set -euo pipefail
-          rev() { sed -nE "s#^$1 = \{ git = \"https://github.com/$2\", rev = \"([0-9a-f]+)\".*#\1#p" "$3" | head -1; }
-          old=$(rev music sonorahq/sonora Cargo.toml)
-          new=$(git ls-remote https://github.com/sonorahq/sonora HEAD | cut -f1)
-          echo "old=$old new=$new"
-          if [ "$old" = "$new" ]; then echo "changed=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-          curl -fsSL "https://raw.githubusercontent.com/sonorahq/sonora/$new/Cargo.toml" > /tmp/sonora.toml
-          old_os=$(rev opensubsonic sonorahq/opensubsonic-rs Cargo.toml)
-          new_os=$(rev opensubsonic sonorahq/opensubsonic-rs /tmp/sonora.toml)
-          old_rodio=$(rev rodio RustAudio/rodio Cargo.toml)
-          new_rodio=$(rev rodio RustAudio/rodio /tmp/sonora.toml)
-          test -n "$new_os" && test -n "$new_rodio"
-          # Each rev is a full sha, unique in the file, so a plain substitution
-          # moves every crate of sonora's together.
-          sed -i -e "s/$old/$new/g" -e "s/$old_os/$new_os/g" -e "s/$old_rodio/$new_rodio/g" Cargo.toml
-          # Only a rev that moved has to be gone: opensubsonic and rodio often
-          # stay where they are while sonora moves.
-          for pair in "$old $new" "$old_os $new_os" "$old_rodio $new_rodio"; do
-            set -- $pair
-            if [ "$1" != "$2" ] && grep -q "$1" Cargo.toml; then
-              echo "$1 is still in Cargo.toml"; exit 1
-            fi
-          done
-          echo "changed=true" >> "$GITHUB_OUTPUT"
-          echo "old=${old:0:7}" >> "$GITHUB_OUTPUT"
-          echo "new=${new:0:7}" >> "$GITHUB_OUTPUT"
-          # The commit subject is the changelog line and the PR title has to
-          # match it, so both are this one string.
-          echo "subject=build(deps): move sonora's crates from sonorahq/sonora@${old:0:7} to ${new:0:7}" >> "$GITHUB_OUTPUT"
+          scripts/pin-sonora.sh | tee -a "$GITHUB_OUTPUT"
 
       - name: Install the audio headers
         if: steps.pin.outputs.changed == 'true'
