@@ -95,9 +95,9 @@ pub fn query(track: &Track, provider: &'static str) -> music::LyricsQuery {
 }
 
 /// The providers asked, in sonora's own order less the ones that need a
-/// signed-in service of their own. Built once and kept: Musixmatch holds
-/// its token, the pause between its requests and the wait after a refusal
-/// in itself, and a list made afresh for each track forgot all three.
+/// signed-in service of their own. Built once and kept: YouTube Music's
+/// guest client keeps the visitor id and tokens its first requests got,
+/// and a list made afresh for each track asked for them again.
 pub fn providers() -> &'static [Arc<dyn music::LyricsProvider>] {
     static PROVIDERS: std::sync::OnceLock<Vec<Arc<dyn music::LyricsProvider>>> =
         std::sync::OnceLock::new();
@@ -110,7 +110,6 @@ pub fn providers() -> &'static [Arc<dyn music::LyricsProvider>] {
             // Public, and asked signed out, whatever the service.
             Arc::new(youtube::YouTubeLyrics::new()),
             Arc::new(lyric_sources::lrcred::LrcRed::new(http.clone())),
-            Arc::new(lyric_sources::musixmatch::Musixmatch::new(http.clone())),
             Arc::new(lyric_sources::lrclib::LrcLib::new(http.clone())),
             Arc::new(lyric_sources::kugou::Kugou::new(http.clone())),
             Arc::new(lyric_sources::netease::NetEase::new(http)),
@@ -264,10 +263,10 @@ mod tests {
     #[test]
     fn the_same_lyrics_sources_are_asked_from_one_track_to_the_next() {
         let (first, again) = (providers(), providers());
-        assert_eq!(first.len(), 7);
+        assert_eq!(first.len(), 6);
         assert!(
             first.iter().zip(again).all(|(a, b)| Arc::ptr_eq(a, b)),
-            "a source made afresh forgets what it was told to wait for"
+            "a source made afresh asks again for what it was given"
         );
     }
 

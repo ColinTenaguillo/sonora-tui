@@ -8,11 +8,12 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{bail, Result};
 use async_trait::async_trait;
+use music::features::{PlaylistOrder, PlaylistVisibility, Radio};
 use music::{
-    Album, AlbumDetail, Artist, ArtistProfile, Capabilities, Catalog, InputSource, MediaKind,
-    MusicApi, MusicProvider, PlaybackConfig, PlaybackEvent, PlaybackEvents, PlaybackFactory,
-    Player, Playlist, PlaylistDetail, PromptSink, ProviderSession, Report, SavedArtist, Shape,
-    SignIn, Track, UserProfile,
+    Album, AlbumDetail, Artist, ArtistProfile, Catalog, Features, InputSource, MediaKind, MusicApi,
+    MusicProvider, PlaybackConfig, PlaybackEvent, PlaybackEvents, PlaybackFactory, Player,
+    Playlist, PlaylistDetail, PromptSink, ProviderSession, Report, SavedArtist, Shape, SignIn,
+    Track, TrackId, UserProfile,
 };
 
 #[derive(Default)]
@@ -83,30 +84,37 @@ macro_rules! nothing {
 
 impl Sample {
     pub(super) fn session() -> ProviderSession {
-        Self::on(None)
+        Self::on(None, true, true)
     }
 
     pub(super) fn shelved(shelf: Arc<Shelf>) -> ProviderSession {
-        Self::on(Some(shelf))
+        Self::on(Some(shelf), true, true)
     }
 
-    fn on(shelf: Option<Arc<Shelf>>) -> ProviderSession {
+    /// The same as `session`, with or without the order of a playlist and
+    /// the radio, for what the shell does on a service that lacks either.
+    pub(super) fn offering(order: bool, radio: bool) -> ProviderSession {
+        Self::on(None, order, radio)
+    }
+
+    fn on(shelf: Option<Arc<Shelf>>, order: bool, radio: bool) -> ProviderSession {
         let whole = shelf.as_ref().is_some_and(|s| s.all_tracks.is_some());
+        let api = Arc::new(Sample { shelf });
+        // Everything the shell reads offered, nothing done.
+        let features = Features::default()
+            .with_if::<dyn PlaylistOrder>(order, || api.clone())
+            .with_if::<dyn Radio>(radio, || api.clone())
+            .with::<dyn PlaylistVisibility>(api.clone());
         ProviderSession {
             profile: UserProfile::default(),
-            api: Arc::new(Sample { shelf }),
+            api,
             playback: Arc::new(Sample::default()),
             shape: match whole {
                 true => Shape::Catalog(Catalog::Fixed),
                 false => Shape::Saved,
             },
             authenticated: true,
-            // Everything offered, nothing done; the order of a playlist
-            // too, which `ALL` leaves to each provider to turn on.
-            capabilities: Capabilities {
-                playlist_order: true,
-                ..Capabilities::ALL
-            },
+            features,
         }
     }
 }
@@ -218,7 +226,7 @@ impl MusicApi for Sample {
             let mut lists: Vec<_> = shelf.tracks.iter().collect();
             lists.sort_by_key(|(under, _)| *under);
             let mut every = lists.into_iter().flat_map(|(_, tracks)| tracks);
-            every.find(|track| track.id.as_deref() == Some(id)).cloned()
+            every.find(|track| track.has_id(id)).cloned()
         });
         match held {
             Some(track) => Ok(track),
@@ -231,7 +239,7 @@ impl MusicApi for Sample {
     async fn played(&self, id: &str, _: SystemTime) -> Result<()> {
         self.hear(format!("{id} played"))
     }
-    async fn report_play(&self, id: &str) -> Result<()> {
+    async fn report_play(&self, id: &str, _: Option<&str>) -> Result<()> {
         self.hear(format!("{id} began"))
     }
     async fn playlists(&self) -> Result<Vec<Playlist>> {
@@ -255,9 +263,6 @@ impl MusicApi for Sample {
     }
     async fn add_playlist_to_library(&self, _: &str) -> Result<()> {
         nothing!()
-    }
-    async fn set_playlist_public(&self, id: &str, public: bool) -> Result<()> {
-        self.note(format!("{id} public: {public}"))
     }
     async fn add_track_to_playlist(&self, playlist: &str, track: &str) -> Result<()> {
         self.note(format!("add {track} to {playlist}"))
@@ -340,11 +345,29 @@ impl MusicApi for Sample {
     async fn playlist_covers(&self, _: &str, _: usize) -> Result<Vec<String>> {
         nothing!()
     }
+    async fn search(&self, _: &str) -> Result<Vec<Track>> {
+        nothing!()
+    }
+}
+
+#[async_trait]
+impl Radio for Sample {
     async fn track_radio(&self, _: &str, _: Option<&str>) -> Result<(Vec<Track>, Option<String>)> {
         nothing!()
     }
-    async fn search(&self, _: &str) -> Result<Vec<Track>> {
+}
+
+#[async_trait]
+impl PlaylistOrder for Sample {
+    async fn reorder_playlist(&self, _: &str, _: &[String], _: &[String]) -> Result<()> {
         nothing!()
+    }
+}
+
+#[async_trait]
+impl PlaylistVisibility for Sample {
+    async fn set_playlist_public(&self, id: &str, public: bool) -> Result<()> {
+        self.note(format!("{id} public: {public}"))
     }
 }
 
@@ -356,13 +379,13 @@ impl PlaybackFactory for Sample {
 }
 
 impl Player for Sample {
-    fn load(&self, _: &str, _: Duration, _: bool) -> Result<()> {
+    fn load(&self, _: &TrackId, _: Duration, _: bool) -> Result<()> {
         nothing!()
     }
-    fn load_paused_at(&self, _: &str, _: Duration) -> Result<()> {
+    fn load_paused_at(&self, _: &TrackId, _: Duration) -> Result<()> {
         nothing!()
     }
-    fn preload(&self, _: &str, _: bool) -> Result<()> {
+    fn preload(&self, _: &TrackId, _: bool) -> Result<()> {
         nothing!()
     }
     fn play(&self) {}

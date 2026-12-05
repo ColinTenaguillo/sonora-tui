@@ -957,12 +957,16 @@ fn list_libraries(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Acti
     let tx = action_tx.clone();
     tokio::spawn(async move {
         // The one in use is read from what is kept, so the row names it
-        // even when the server does not answer with the list.
-        let in_use = provider.library();
-        let offered = provider.libraries().await.unwrap_or_else(|e| {
-            tracing::warn!("the server's libraries could not be read: {e:#}");
-            Vec::new()
-        });
+        // even when the server does not answer with the list. The row
+        // picks one library or all, so of several kept it names the first.
+        let in_use = provider.chosen_libraries().into_iter().next();
+        let offered = match provider.libraries().await {
+            Ok(libraries) => libraries.all,
+            Err(e) => {
+                tracing::warn!("the server's libraries could not be read: {e:#}");
+                Vec::new()
+            }
+        };
         let slug = provider.slug();
         let _ = tx.send(Action::LibrariesListed {
             slug,
@@ -981,7 +985,7 @@ fn use_library(
     let Some(provider) = &app.provider else {
         return;
     };
-    match provider.choose_library(library) {
+    match provider.choose_libraries(library.into_iter().collect()) {
         Ok(()) => {
             let _ = action_tx.send(Action::ReloadSession);
         }
@@ -1990,11 +1994,11 @@ mod tests {
         let named = music::Track {
             album: "Discovery".into(),
             album_id: Some("9".into()),
-            artist_refs: vec![music::ArtistRef {
+            artist_refs: std::sync::Arc::from([music::ArtistRef {
                 name: "Daft Punk".into(),
                 id: Some("8847".into()),
                 ..Default::default()
-            }],
+            }]),
             ..track("1")
         };
         let shelf = std::sync::Arc::new(crate::catalogue::Shelf {
@@ -2218,7 +2222,7 @@ mod tests {
         use crate::shell::playlistedit::{Addable, Edit};
         use crate::shell::Queueable;
         let track = |id: Option<&str>| music::Track {
-            id: id.map(str::to_owned),
+            id: id.map(Into::into),
             ..Default::default()
         };
         let long = (0..150).map(|i| track(Some(&i.to_string()))).collect();
