@@ -124,10 +124,10 @@ impl music::MusicProvider for HeldSignIn {
         }
     }
     fn sign_out(&self) {}
-    fn choose_library(&self, library: Option<music::Library>) -> anyhow::Result<()> {
-        match library {
-            Some(l) if l.id < 0 => anyhow::bail!("no such library"),
-            _ => Ok(()),
+    fn choose_libraries(&self, libraries: Vec<music::Library>) -> anyhow::Result<()> {
+        match libraries.iter().any(|l| l.id < 0) {
+            true => anyhow::bail!("no such library"),
+            false => Ok(()),
         }
     }
 }

@@ -201,17 +201,23 @@ pub fn spawn() -> (
 
 fn config(options: &Options) -> music::PlaybackConfig {
     music::PlaybackConfig {
-        normalisation: options.normalisation,
-        gapless: options.gapless,
+        tuning: music::Tuning {
+            normalisation: options.normalisation,
+            gapless: options.gapless,
+            ask: music::Ask {
+                quality: engine_quality(options.quality),
+                // The server-side conversion is one of sonora's desktop
+                // features the TUI has no screen for yet, as below.
+                transcode: music::Transcode::default(),
+            },
+        },
         // ~4Hz progress updates, as before.
         position_interval: Duration::from_millis(250),
         gain: 1.0,
         equalizer: options.equalizer.clone(),
-        quality: engine_quality(options.quality),
-        // The server-side conversion, the level meter, the spectrum
-        // analyzer and the download vault are sonora's desktop features;
-        // the TUI has no screen for any of them yet.
-        transcode: music::Transcode::default(),
+        // The level meter, the spectrum analyzer and the download vault
+        // are sonora's desktop features; the TUI has no screen for any of
+        // them yet.
         meter: music::Meter::default(),
         analyzer: music::Analyzer::default(),
         vault: None,
@@ -228,6 +234,16 @@ fn engine_quality(wanted: crate::domain::Quality) -> music::Quality {
         Quality::High => music::Quality::High,
         Quality::Low => music::Quality::Low,
     }
+}
+
+/// The shell's id as the engine takes it, read back from its text form.
+fn engine_id(id: &TrackId) -> music::TrackId {
+    music::TrackId::from(id.as_str())
+}
+
+/// The engine's id as the shell keeps it: its text form.
+fn shell_id(id: &music::TrackId) -> TrackId {
+    TrackId(id.to_string())
 }
 
 /// The engine's `Player` is fire-and-forget, so each command is one call.
@@ -388,16 +404,16 @@ fn command(
         Cmd::Attach { .. } | Cmd::Quality(_) | Cmd::Stop => {}
         Cmd::Play(id) => {
             let seamless = lock(segue).seamless(&id);
-            if let Err(error) = player.load(id.as_str(), Duration::ZERO, seamless) {
+            if let Err(error) = player.load(&engine_id(&id), Duration::ZERO, seamless) {
                 tracing::error!("could not ask for track {id}: {error}");
             }
         }
         Cmd::PlayAt(id, at) => {
-            if let Err(error) = player.load(id.as_str(), at, false) {
+            if let Err(error) = player.load(&engine_id(&id), at, false) {
                 tracing::error!("could not ask for track {id}: {error}");
             }
         }
-        Cmd::Preload(id) => match player.preload(id.as_str(), true) {
+        Cmd::Preload(id) => match player.preload(&engine_id(&id), true) {
             Ok(()) => lock(segue).lined_up = Some(id),
             Err(error) => tracing::warn!("could not preload track {id}: {error}"),
         },
@@ -448,18 +464,18 @@ fn forward_events(
 struct Starts {
     /// The track whose `Started` has gone out, so a resume or a seek on it
     /// does not reset the badge and the position.
-    announced: Option<String>,
+    announced: Option<music::TrackId>,
     /// What the engine said of each track it opened and has not yet
     /// played: it opens the next one while this one is still heard.
     // A track opened and never played, or sought in, keeps its
     // entry until the engine is replaced. A few bytes each; drop them on
     // `Ended` if a session ever shows it matters.
-    signals: HashMap<String, Meta>,
+    signals: HashMap<music::TrackId, Meta>,
 }
 
 impl Starts {
     /// The `Started` of a track the shell has not been told of yet.
-    fn start(&mut self, id: String) -> PlaybackEvent {
+    fn start(&mut self, id: music::TrackId) -> PlaybackEvent {
         // A stream nobody described still started: the badge is left
         // blank rather than the track left looking stopped.
         let found = self.signals.remove(&id).unwrap_or(Meta {
@@ -507,6 +523,7 @@ fn translate(event: music::PlaybackEvent, starts: &mut Starts) -> Option<Playbac
         Engine::Unavailable { .. }
             | Engine::Throttled { .. }
             | Engine::Refused
+            | Engine::Unsubscribed { .. }
             | Engine::Blocked
             | Engine::Gated
     ) {
@@ -519,11 +536,11 @@ fn translate(event: music::PlaybackEvent, starts: &mut Starts) -> Option<Playbac
             }
             None
         }
-        Engine::Playing { id: Some(id), .. } if starts.announced.as_deref() != Some(&id) => {
+        Engine::Playing { id: Some(id), .. } if starts.announced.as_ref() != Some(&id) => {
             Some(starts.start(id))
         }
         Engine::Position { at, .. } => Some(PlaybackEvent::Position(at)),
-        Engine::Downloaded { id: Some(id) } => Some(PlaybackEvent::Downloaded(TrackId::from(id))),
+        Engine::Downloaded { id: Some(id) } => Some(PlaybackEvent::Downloaded(shell_id(&id))),
         Engine::Ended { .. } => {
             starts.announced = None;
             Some(PlaybackEvent::Finished)
@@ -543,37 +560,46 @@ fn translate(event: music::PlaybackEvent, starts: &mut Starts) -> Option<Playbac
             "the service is rate limiting playback; try again shortly".into(),
         )),
         Engine::Gated => Some(PlaybackEvent::SessionExpired),
-        // Only Spotify sends this, when its audio key is denied. A free
-        // account gets it, and so does a Premium one that Spotify moved to
-        // its newer sign-in flow. Nothing on this side fixes it.
+        // Only Spotify sends this, when its audio key is denied, as it is
+        // to a Premium account Spotify moved to its newer sign-in flow. A
+        // free account is told `Unsubscribed` instead. Nothing on this side
+        // fixes it.
         Engine::Refused => Some(PlaybackEvent::Error(
-            "Spotify is not granting this account playback keys: free, or on a sign-in flow Spotify gives none to".into(),
+            "Spotify is not granting this account playback keys: it is on a sign-in flow Spotify gives none to".into(),
         )),
+        // A free Spotify account, or a TIDAL plan that plays previews: every
+        // track would fail the same way, so the engine stops.
+        Engine::Unsubscribed { upgrade } => Some(PlaybackEvent::Error(format!(
+            "the account's plan streams no full tracks; one that does: {upgrade}"
+        ))),
         // Only YouTube Music sends this, for an address it turns away.
         Engine::Blocked => Some(PlaybackEvent::Error(
             "the service refuses this network; no track will load until it changes".into(),
         )),
         Engine::Length { duration, .. } => Some(PlaybackEvent::Length(duration)),
         Engine::OutputChanged { heard } => Some(PlaybackEvent::OutputChanged {
-            heard: heard.map(|(id, at)| (TrackId::from(id), at)),
+            heard: heard.map(|(id, at)| (shell_id(&id), at)),
         }),
         // A resume, a seek and a pause are things the shell already knows.
-        // A step back is another Spotify app's, over a queue shared with
-        // it, which this one does not follow.
+        // A step back, or a command, is another Spotify app's, over a
+        // queue shared with it, which this one does not follow. Only a
+        // radio station names what it plays, and the TUI plays none.
         Engine::Playing { .. }
         | Engine::Loading { .. }
         | Engine::Paused { .. }
         | Engine::Seeked { .. }
         | Engine::SteppedBack { .. }
+        | Engine::Commanded(_)
+        | Engine::Titled { .. }
         | Engine::Downloaded { id: None }
         | Engine::Unavailable { id: None, .. }
         | Engine::Throttled { id: None } => None,
     }
 }
 
-fn failed(id: &str, message: String) -> PlaybackEvent {
+fn failed(id: &music::TrackId, message: String) -> PlaybackEvent {
     PlaybackEvent::Failed {
-        id: TrackId::from(id),
+        id: shell_id(id),
         message,
     }
 }
@@ -601,8 +627,10 @@ mod tests {
         let bands = Bands::new(spectrum.clone());
         let mut tap = spectrum.attach();
         tap.format(44_100, 1);
-        // A second of a 1 kHz tone, more than the analyser's window.
+        // A second of a 1 kHz tone, more than the analyser's window, one
+        // frame of one sample at a time, as an output feeds its tap.
         for i in 0..44_100 {
+            tap.begin();
             tap.push(
                 0,
                 (std::f32::consts::TAU * 1_000.0 * i as f32 / 44_100.0).sin(),
@@ -622,7 +650,7 @@ mod tests {
     fn a_lost_output_reaches_the_shell() {
         // The engine ends after it: dropped here, every later play
         // fails with "cannot reach the playback engine".
-        let heard = Some(("t".to_owned(), Duration::from_secs(31)));
+        let heard = Some(("t".into(), Duration::from_secs(31)));
         let got = translate(
             music::PlaybackEvent::OutputChanged { heard },
             &mut Starts::default(),
@@ -690,7 +718,7 @@ mod tests {
             }
             other => panic!("expected Started, got {other:?}"),
         }
-        assert_eq!(starts.announced.as_deref(), Some("1"));
+        assert_eq!(starts.announced, Some("1".into()));
 
         // A resume, or the engine confirming a seek: same track, no badge reset.
         assert!(translate(playing(Duration::from_secs(30)), &mut starts).is_none());
@@ -713,7 +741,7 @@ mod tests {
             matches!(event, Some(PlaybackEvent::Started { sample_rate: 0, .. })),
             "{event:?}"
         );
-        assert_eq!(starts.announced.as_deref(), Some("sub-1"));
+        assert_eq!(starts.announced, Some("sub-1".into()));
     }
 
     fn signal(id: &str, encoding: Option<music::Encoding>, rate: u32) -> music::PlaybackEvent {
@@ -816,7 +844,7 @@ mod tests {
             ),
             "{next:?}"
         );
-        assert!(!starts.signals.contains_key("b"), "read once");
+        assert!(!starts.signals.contains_key(&"b".into()), "read once");
     }
 
     #[test]
@@ -904,7 +932,7 @@ mod tests {
     #[test]
     fn the_rest_of_what_the_engine_says_reaches_the_shell_in_its_own_words() {
         let tell = |event| translate(event, &mut Starts::default());
-        let id = || Some("7".to_owned());
+        let id = || Some("7".into());
         let at = Duration::from_secs(12);
         assert!(matches!(
             tell(music::PlaybackEvent::Position { id: id(), at }),
@@ -923,12 +951,17 @@ mod tests {
             tell(music::PlaybackEvent::Refused),
             Some(PlaybackEvent::Error(message)) if message.contains("playback keys")
         ));
+        let plans = "https://tidal.com/pricing";
+        assert!(matches!(
+            tell(music::PlaybackEvent::Unsubscribed { upgrade: plans }),
+            Some(PlaybackEvent::Error(message)) if message.contains(plans)
+        ));
     }
 
     /// Track 1 already announced to the shell.
     fn playing_one() -> Starts {
         Starts {
-            announced: Some("1".to_owned()),
+            announced: Some("1".into()),
             ..Starts::default()
         }
     }
@@ -1005,15 +1038,15 @@ mod tests {
     }
 
     impl music::Player for Recorder {
-        fn load(&self, id: &str, at: Duration, seamless: bool) -> anyhow::Result<()> {
+        fn load(&self, id: &music::TrackId, at: Duration, seamless: bool) -> anyhow::Result<()> {
             self.note(format!("load {id} {}s seamless={seamless}", at.as_secs()));
             Ok(())
         }
-        fn load_paused_at(&self, id: &str, _at: Duration) -> anyhow::Result<()> {
+        fn load_paused_at(&self, id: &music::TrackId, _at: Duration) -> anyhow::Result<()> {
             self.note(format!("load_paused_at {id}"));
             Ok(())
         }
-        fn preload(&self, id: &str, segue: bool) -> anyhow::Result<()> {
+        fn preload(&self, id: &music::TrackId, segue: bool) -> anyhow::Result<()> {
             self.note(format!("preload {id} segue={segue}"));
             Ok(())
         }
@@ -1045,7 +1078,7 @@ mod tests {
             &self,
             config: music::PlaybackConfig,
         ) -> (Box<dyn music::Player>, Box<dyn music::PlaybackEvents>) {
-            self.note(format!("start {}", config.quality.id()));
+            self.note(format!("start {}", config.tuning.ask.quality.id()));
             (Box::new(Recorder(self.0.clone(), true)), Box::new(Silent))
         }
     }
