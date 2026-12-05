@@ -8,6 +8,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use music::features::{CollectionRadio, PlaylistOrder, PlaylistVisibility, Radio};
 use music::{GenreItem, GenreSection, MusicApi, ProviderSession, ReleaseType};
 
 use super::Error;
@@ -29,7 +30,7 @@ pub struct Session {
     /// service has -- a folder of files -- with the stars drawn on top.
     shape: music::Shape,
     /// What the service lets the user do beyond reading.
-    capabilities: music::Capabilities,
+    features: music::Features,
     /// The lyrics the service keeps itself, made once for the session so
     /// that a source holding a client keeps it from one track to the next.
     lyrics: Option<Arc<dyn music::LyricsProvider>>,
@@ -56,7 +57,7 @@ impl Session {
             api: session.api,
             playback: session.playback,
             shape: session.shape,
-            capabilities: session.capabilities,
+            features: session.features,
             lyrics: provider.own_lyrics(),
             provider,
         }
@@ -65,7 +66,15 @@ impl Session {
     /// Whether the service keeps a playlist of the user's own in an order
     /// they choose.
     pub fn can_reorder(&self) -> bool {
-        self.capabilities.playlist_order
+        self.features.has::<dyn PlaylistOrder>()
+    }
+
+    /// What the service offers as `T`, or, where it has no such thing,
+    /// `lacking` as the error a request for it fails with.
+    fn feature<T: music::Feature + ?Sized>(&self, lacking: &str) -> Result<Arc<T>> {
+        self.features
+            .get::<T>()
+            .ok_or_else(|| Error::Other(lacking.to_owned()))
     }
 
     /// Whether the library is the whole catalogue rather than the stars.
@@ -102,8 +111,7 @@ impl Session {
     #[doc(hidden)]
     pub fn sample_in_fixed_order() -> Arc<Self> {
         use super::sample::Sample;
-        let mut session = Sample::session();
-        session.capabilities.playlist_order = false;
+        let session = Sample::offering(false, true);
         Arc::new(Self::open(Arc::new(Sample::default()), session))
     }
 
@@ -111,14 +119,13 @@ impl Session {
     #[doc(hidden)]
     pub fn sample_without_radio() -> Arc<Self> {
         use super::sample::Sample;
-        let mut session = Sample::session();
-        session.capabilities.radio = false;
+        let session = Sample::offering(true, false);
         Arc::new(Self::open(Arc::new(Sample::default()), session))
     }
 
     /// Whether a track, or a whole collection, can start a radio.
     pub fn has_radio(&self) -> bool {
-        self.capabilities.radio
+        self.features.has::<dyn Radio>()
     }
 
     /// What the service is called, for the log and the status line.
@@ -145,7 +152,8 @@ impl Session {
     /// The tracks a station built on `seed` plays, for the radio key and
     /// autoplay. Empty where the service has no stations.
     pub async fn track_radio(&self, seed: &TrackId) -> Result<Vec<Track>> {
-        let (tracks, _) = self.api.track_radio(&seed.0, None).await.map_err(error)?;
+        let radio = self.feature::<dyn Radio>(NO_RADIO)?;
+        let (tracks, _) = radio.track_radio(&seed.0, None).await.map_err(error)?;
         Ok(tracks.into_iter().map(track).collect())
     }
 
@@ -166,18 +174,22 @@ impl Session {
     /// service's own where it builds one, else blended from the radios of
     /// a few of its songs, as Sonora does.
     pub async fn collection_radio(&self, seed: music::RadioSeed, id: &str) -> Result<Vec<Track>> {
-        let api = self.api.as_ref();
-        let native = self.capabilities.collection_radio.contains(&seed);
-        let (tracks, next) = logic::station::collection_radio(api, seed, id, native, None)
+        let radio = self.feature::<dyn Radio>(NO_RADIO)?;
+        let native = self.features.get::<dyn CollectionRadio>();
+        let (api, radio, native) = (self.api.as_ref(), radio.as_ref(), native.as_deref());
+        let (tracks, next) = logic::station::collection_radio(api, radio, native, seed, id, None)
             .await
             .map_err(error)?;
         let tracks = topped_up(tracks, next, |from| async move {
-            logic::station::collection_radio(api, seed, id, native, Some(&from)).await
+            logic::station::collection_radio(api, radio, native, seed, id, Some(&from)).await
         })
         .await;
         Ok(tracks.into_iter().map(track).collect())
     }
 }
+
+/// What a radio asked of a service without one fails with.
+const NO_RADIO: &str = "the service has no radio";
 
 /// A station's first stretch, with the next one after it when it is too
 /// short to open as a list: a blended radio opens with one song alone, for
@@ -246,30 +258,36 @@ fn track(t: music::Track) -> Track {
     // does a video channel's, as YouTube credits a fan upload.
     let artists = t
         .artist_refs
-        .into_iter()
+        .iter()
         .filter(|a| !a.channel)
         .filter_map(|a| {
             Some(Credit {
-                id: a.id?,
-                name: a.name,
+                id: a.id.clone()?,
+                name: a.name.clone(),
             })
         })
         .collect();
     Track {
-        id: TrackId(t.id.unwrap_or_default()),
+        id: track_id(t.id.unwrap_or_default()),
         title: t.name,
-        artist: t.artists,
-        album: t.album,
+        artist: t.artists.to_string(),
+        album: t.album.to_string(),
         duration: t.duration,
-        cover: t.cover,
-        tags: t.tags,
+        cover: t.cover.as_deref().map(str::to_owned),
+        tags: t.meta.tags.clone(),
         added: t.added_at.map(iso_date),
         explicit: t.explicit,
         ai: false,
         radio: None,
-        album_id: t.album_id,
+        album_id: t.album_id.as_deref().map(str::to_owned),
         artists,
     }
+}
+
+/// sonora's id as the shell keeps it: its text form, which is also what
+/// every request to the service names a track by.
+fn track_id(id: music::TrackId) -> TrackId {
+    TrackId(id.to_string())
 }
 
 fn album(a: music::Album) -> Album {
@@ -473,11 +491,11 @@ fn artists_behind(tracks: &[music::Track], albums: &[music::Album]) -> Vec<Shown
     let mut seen: Vec<(ShownArtist, usize)> = Vec::new();
     let refs = tracks
         .iter()
-        .flat_map(|t| t.artist_refs.iter().map(move |a| (a, &t.cover)))
+        .flat_map(|t| t.artist_refs.iter().map(move |a| (a, t.cover.as_deref())))
         .chain(
             albums
                 .iter()
-                .flat_map(|al| al.artist_refs.iter().map(move |a| (a, &al.cover))),
+                .flat_map(|al| al.artist_refs.iter().map(move |a| (a, al.cover.as_deref()))),
         );
     for (artist, cover) in refs.filter(|(artist, _)| !artist.channel) {
         let Some(id) = &artist.id else { continue };
@@ -485,7 +503,7 @@ fn artists_behind(tracks: &[music::Track], albums: &[music::Album]) -> Vec<Shown
             Some(entry) => {
                 entry.1 += 1;
                 if entry.0.cover.is_none() {
-                    entry.0.cover = cover.clone();
+                    entry.0.cover = cover.map(str::to_owned);
                 }
             }
             None => seen.push((
@@ -493,7 +511,7 @@ fn artists_behind(tracks: &[music::Track], albums: &[music::Album]) -> Vec<Shown
                     id: id.clone(),
                     name: artist.name.clone(),
                     picture: None,
-                    cover: cover.clone(),
+                    cover: cover.map(str::to_owned),
                 },
                 1,
             )),
@@ -542,9 +560,9 @@ fn card(item: GenreItem) -> Card {
     match item {
         GenreItem::Track(t) => Card {
             title: t.name,
-            subtitle: t.artists,
-            cover_url: t.cover,
-            target: t.id.map(Target::Track),
+            subtitle: t.artists.to_string(),
+            cover_url: t.cover.as_deref().map(str::to_owned),
+            target: t.id.map(|id| Target::Track(id.to_string())),
             duration: t.duration,
             ..Card::default()
         },
@@ -689,7 +707,8 @@ impl Session {
     }
 
     pub async fn set_playlist_public(&self, uuid: &str, public: bool) -> Result<()> {
-        self.api
+        let lacking = "the service has no public or private playlists";
+        self.feature::<dyn PlaylistVisibility>(lacking)?
             .set_playlist_public(uuid, public)
             .await
             .map_err(error)
@@ -720,7 +739,7 @@ impl Session {
         seen: &[String],
         wanted: &[String],
     ) -> Result<()> {
-        self.api
+        self.feature::<dyn PlaylistOrder>("the service cannot reorder a playlist")?
             .reorder_playlist(uuid, seen, wanted)
             .await
             .map_err(error)
@@ -825,8 +844,10 @@ impl Session {
     }
 
     /// A track that began, one more play where a service counts them so.
+    /// The playlist it was queued from goes unnamed: the queue keeps the
+    /// name of what it plays from, not its id.
     pub async fn report_play(&self, id: &TrackId) -> Result<()> {
-        self.api.report_play(&id.0).await.map_err(error)
+        self.api.report_play(&id.0, None).await.map_err(error)
     }
 
     pub async fn set_track_favourite(&self, id: &TrackId, on: bool) -> Result<()> {
@@ -1020,7 +1041,7 @@ mod tests {
     async fn an_artists_tracks_are_all_the_service_gives_not_the_ten_of_their_page() {
         let given = (0..30)
             .map(|i| music::Track {
-                id: Some(i.to_string()),
+                id: Some(i.to_string().into()),
                 name: format!("Track {i}"),
                 playable: true,
                 ..Default::default()
@@ -1124,7 +1145,7 @@ mod tests {
             extras: std::sync::Arc::new(extras),
             playback: signed_in.playback,
             shape: signed_in.shape,
-            capabilities: signed_in.capabilities,
+            features: signed_in.features,
             lyrics: None,
         }
     }
@@ -1186,7 +1207,10 @@ mod tests {
             ..Default::default()
         };
         let ids = |tracks: Vec<music::Track>| -> Vec<String> {
-            tracks.into_iter().filter_map(|t| t.id).collect()
+            tracks
+                .into_iter()
+                .filter_map(|t| Some(t.id?.to_string()))
+                .collect()
         };
         let asked = std::cell::RefCell::new(Vec::new());
         let more = |answer: anyhow::Result<Vec<music::Track>>| {
@@ -1441,7 +1465,10 @@ mod tests {
         // A fan upload on YouTube credits a plain video channel, which has
         // no artist page to open.
         let mut upload = track(&[("Fan uploads", Some("c"))]);
-        upload.artist_refs[0].channel = true;
+        upload.artist_refs = Arc::from([music::ArtistRef {
+            channel: true,
+            ..upload.artist_refs[0].clone()
+        }]);
         tracks.push(upload);
         let found = super::artists_behind(&tracks, &[]);
         let names: Vec<(&str, &str)> = found
@@ -1497,25 +1524,20 @@ mod tests {
             name: "So What".into(),
             playable: true,
             artists: "Miles Davis".into(),
-            artist_refs: vec![music::ArtistRef {
+            artist_refs: Arc::from([music::ArtistRef {
                 name: "Miles Davis".into(),
                 id: Some("ar-1".into()),
                 ..Default::default()
-            }],
+            }]),
             album: "Kind of Blue".into(),
             album_id: Some("al-1".into()),
             cover: Some("https://x/c.jpg".into()),
             duration: Duration::from_secs(562),
             added_at: Some(1_616_247_907),
-            added_by: None,
-            playcount: None,
             popularity: 0,
             explicit: false,
             track_number: 1,
             disc_number: 1,
-            tags: Vec::new(),
-            languages: Vec::new(),
-            credits: Vec::new(),
             ..Default::default()
         }
     }
@@ -1539,24 +1561,29 @@ mod tests {
     #[test]
     fn a_track_keeps_each_credited_artist_that_has_a_page() {
         let mut found = a_track("tr-9");
-        found.artist_refs.extend([
-            music::ArtistRef {
-                name: "John Coltrane".into(),
-                id: Some("ar-2".into()),
-                ..Default::default()
-            },
-            music::ArtistRef {
-                name: "A Session Player".into(),
-                id: None,
-                ..Default::default()
-            },
-            // A video channel on YouTube: an id, and no artist page.
-            music::ArtistRef {
-                name: "Fan Uploads".into(),
-                id: Some("UC-1".into()),
-                channel: true,
-            },
-        ]);
+        found.artist_refs = found
+            .artist_refs
+            .iter()
+            .cloned()
+            .chain([
+                music::ArtistRef {
+                    name: "John Coltrane".into(),
+                    id: Some("ar-2".into()),
+                    ..Default::default()
+                },
+                music::ArtistRef {
+                    name: "A Session Player".into(),
+                    id: None,
+                    ..Default::default()
+                },
+                // A video channel on YouTube: an id, and no artist page.
+                music::ArtistRef {
+                    name: "Fan Uploads".into(),
+                    id: Some("UC-1".into()),
+                    channel: true,
+                },
+            ])
+            .collect();
         let names: Vec<String> = track(found).artists.into_iter().map(|a| a.name).collect();
         assert_eq!(names, ["Miles Davis", "John Coltrane"]);
     }
@@ -1734,6 +1761,7 @@ mod tests {
                     release("Kind of Blue", ReleaseType::Album),
                     release("Blue Haze", ReleaseType::Ep),
                 ],
+                upcoming_release: None,
             },
         );
         assert_eq!(p.id, "ar-1");
