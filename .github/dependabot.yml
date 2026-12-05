@@ -5,9 +5,9 @@
 # `music` is a git dependency pinned to a commit; Dependabot's Cargo
 # support does not move those. .github/workflows/update-music.yml does.
 #
-# apple-cf is held at 0.7: mediaplayer 0.4.3 declares "<0.10" but builds
-# only against 0.7's CGRect (see Cargo.toml). Ignored here so Dependabot
-# stops proposing a bump CI would reject.
+# apple-cf is kept on the minor version mediaplayer asks for (see
+# Cargo.toml), so only its patch releases come through here: a
+# mediaplayer bump that asks for another minor moves it by hand.
 version: 2
 updates:
   - package-ecosystem: cargo
@@ -19,6 +19,7 @@ updates:
         patterns: ["*"]
     ignore:
       - dependency-name: apple-cf
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   # release.yml is cargo-dist's: `dist plan` fails when the file differs
   # from what it generates, so actions/checkout there moves only when dist
   # is upgraded (dist-workspace.toml) and the file regenerated.
