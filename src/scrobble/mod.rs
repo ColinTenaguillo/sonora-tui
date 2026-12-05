@@ -275,9 +275,6 @@ fn save(file: &Path, linked: &[Linked]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// How many listens have begun since the start, which numbers each one.
-static BEGUN: AtomicU64 = AtomicU64::new(0);
-
 /// The track playing, as it is heard of: by its id on the service it came
 /// from, and as a listen, which the rule a listen is earned by weighs.
 #[derive(Debug, Clone)]
@@ -293,12 +290,13 @@ impl Listen {
     /// `track`, from `session`, as a listen that started `at`.
     pub fn of(track: &Track, session: Option<Arc<Session>>, at: SystemTime) -> Self {
         let play = Play {
-            order: BEGUN.fetch_add(1, Ordering::Relaxed),
             artist: track.artist.clone(),
             title: track.title.clone(),
             album: (!track.album.trim().is_empty()).then(|| track.album.clone()),
             duration: track.duration,
             at,
+            // The shell's tracks do not carry one.
+            isrc: None,
         };
         Self {
             id: track.id.clone(),
@@ -355,6 +353,19 @@ pub struct Outbox {
     /// batch back here when it fails.
     pub backlog: Backlog,
     hearing: Hearing,
+    announcing: Announcing,
+}
+
+/// What plays reaches each service one call at a time, and only while it
+/// is still the newest track told: a request for a track skipped past
+/// that answered after the next one's would show the skipped track as
+/// playing, and the tracks of a burst of skips, queued behind a slow
+/// call, would each be shown in turn. Each track told is numbered, and
+/// each service has a lock held for the whole of a request.
+#[derive(Debug, Default)]
+struct Announcing {
+    told: Arc<AtomicU64>,
+    turn: HashMap<&'static str, Arc<tokio::sync::Mutex<()>>>,
 }
 
 /// What the services hear goes out one at a time, in the order it was
@@ -519,16 +530,29 @@ type Sending = Pin<Box<dyn Future<Output = ()> + Send>>;
 /// than the general one: teal.fm takes a short track only if it ran to the
 /// end. They go one at a time, as sonora sends them, so a service that
 /// refuses one partway has filed the ones before it, and only that one and
-/// those after it are kept: teal.fm writes a record per listen and would
-/// file a resent one twice.
+/// those after it are kept, rather than sending again what was filed.
 pub fn drain(linked: &[Linked], outbox: &mut Outbox) -> Vec<Sending> {
     outbox.queue_heard();
     let mut sending: Vec<Sending> = Vec::new();
     if let Some(play) = outbox.now_playing.take() {
+        let announcing = &mut outbox.announcing;
+        let order = announcing.told.fetch_add(1, Ordering::Relaxed) + 1;
         for l in linked.iter().filter(|l| l.enabled).cloned() {
             let play = play.clone();
+            let told = Arc::clone(&announcing.told);
+            let turn = Arc::clone(announcing.turn.entry(l.service.id()).or_default());
             sending.push(Box::pin(async move {
-                if let Err(error) = l.service.now_playing(&l.account, &play).await {
+                let _turn = turn.lock().await;
+                if told.load(Ordering::Relaxed) > order {
+                    return;
+                }
+                // Told once, as the listen begins, but maybe sent later,
+                // after its turn: a service that keeps the status for the
+                // rest of the track counts from where it is by then.
+                let into = SystemTime::now().duration_since(play.at);
+                let into = into.unwrap_or_default();
+                let told = l.service.now_playing(&l.account, &play, into);
+                if let Err(error) = told.await {
                     tracing::info!(
                         "scrobbling: {} now playing failed: {error:#}",
                         l.service.id()
@@ -845,7 +869,7 @@ mod tests {
             album: None,
             duration: Duration::from_secs(200),
             at: SystemTime::UNIX_EPOCH,
-            order: 0,
+            isrc: None,
         };
         keep(&backlog, "lastfm", vec![play("one"), play("two")]);
         assert!(
@@ -942,6 +966,10 @@ mod tests {
         whole: bool,
         refuse: Mutex<Option<String>>,
         filed: Mutex<Vec<String>>,
+        /// What it was told plays now, in the order it heard.
+        playing: Mutex<Vec<String>>,
+        /// How far into each the track was said to be.
+        into: Mutex<Vec<Duration>>,
     }
 
     #[async_trait::async_trait]
@@ -960,6 +988,12 @@ mod tests {
 
         fn earned(&self, play: &Play, played: Duration) -> bool {
             play.earned(played) && (!self.whole || played >= play.duration)
+        }
+
+        async fn now_playing(&self, _: &Account, play: &Play, at: Duration) -> anyhow::Result<()> {
+            self.playing.lock().expect("lock").push(play.title.clone());
+            self.into.lock().expect("lock").push(at);
+            Ok(())
         }
 
         async fn scrobble(&self, _: &Account, plays: &[Play]) -> anyhow::Result<()> {
@@ -1016,6 +1050,152 @@ mod tests {
             ["Whole"],
             "a listen skipped before the end is not one to this service"
         );
+    }
+
+    #[test]
+    fn a_service_is_never_told_of_a_track_older_than_the_last_it_heard() {
+        let fake = Arc::new(Fake::default());
+        let linked = [linked_to(&fake)];
+        let mut outbox = Outbox {
+            now_playing: Some(song("Skipped")),
+            ..Outbox::default()
+        };
+        let skipped = drain(&linked, &mut outbox);
+        outbox.now_playing = Some(song("Next"));
+        let next = drain(&linked, &mut outbox);
+        // The request for the next track goes out first.
+        let both = next.into_iter().chain(skipped);
+        futures::executor::block_on(futures::future::join_all(both));
+        assert_eq!(*fake.playing.lock().expect("lock"), ["Next"]);
+    }
+
+    /// A service whose now-playing calls each wait to be let through.
+    struct Gated {
+        heard: Mutex<Vec<String>>,
+        open: tokio::sync::Semaphore,
+    }
+
+    #[async_trait::async_trait]
+    impl Service for Gated {
+        fn id(&self) -> &'static str {
+            "gated"
+        }
+
+        fn link(&self) -> scrobbling::Link {
+            scrobbling::Link::Token
+        }
+
+        async fn connect(&self, _: Secret) -> anyhow::Result<Account> {
+            Ok(Account::default())
+        }
+
+        async fn now_playing(&self, _: &Account, play: &Play, _: Duration) -> anyhow::Result<()> {
+            self.heard.lock().expect("lock").push(play.title.clone());
+            self.open.acquire().await?.forget();
+            Ok(())
+        }
+
+        async fn scrobble(&self, _: &Account, _: &[Play]) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn skips_made_while_a_track_is_told_send_the_newest_alone_once_it_answers() {
+        use futures::FutureExt;
+        let gated = Arc::new(Gated {
+            heard: Mutex::default(),
+            open: tokio::sync::Semaphore::new(0),
+        });
+        let linked = [Linked {
+            service: Arc::clone(&gated) as Arc<dyn Service>,
+            account: Account::default(),
+            enabled: true,
+        }];
+        let mut outbox = Outbox::default();
+        let mut tell = |title: &str| {
+            outbox.now_playing = Some(song(title));
+            drain(&linked, &mut outbox)
+        };
+        let mut playing = tell("Playing").pop().expect("a request");
+        assert!((&mut playing).now_or_never().is_none());
+        let mut skips: Vec<Sending> = ["Skipped", "Next"]
+            .into_iter()
+            .flat_map(&mut tell)
+            .collect();
+        for skip in &mut skips {
+            assert!(skip.now_or_never().is_none());
+        }
+        assert_eq!(*gated.heard.lock().expect("lock"), ["Playing"]);
+        gated.open.add_permits(3);
+        futures::executor::block_on(futures::future::join_all(
+            skips.into_iter().chain([playing]),
+        ));
+        assert_eq!(*gated.heard.lock().expect("lock"), ["Playing", "Next"]);
+    }
+
+    /// A service whose now-playing request never answers.
+    struct Stuck;
+
+    #[async_trait::async_trait]
+    impl Service for Stuck {
+        fn id(&self) -> &'static str {
+            "stuck"
+        }
+
+        fn link(&self) -> scrobbling::Link {
+            scrobbling::Link::Token
+        }
+
+        async fn connect(&self, _: Secret) -> anyhow::Result<Account> {
+            Ok(Account::default())
+        }
+
+        async fn now_playing(&self, _: &Account, _: &Play, _: Duration) -> anyhow::Result<()> {
+            std::future::pending().await
+        }
+
+        async fn scrobble(&self, _: &Account, _: &[Play]) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn what_plays_now_is_told_as_far_in_as_the_track_is_when_it_goes_out() {
+        // Sent late, behind a slow request: a service that keeps the
+        // status for the rest of the track would keep it past its end.
+        let fake = Arc::new(Fake::default());
+        let mut late = song("Playing");
+        late.at = SystemTime::now() - Duration::from_secs(30);
+        let mut outbox = Outbox {
+            now_playing: Some(late),
+            ..Outbox::default()
+        };
+        send(&[linked_to(&fake)], &mut outbox);
+        let into = fake.into.lock().expect("lock")[0];
+        assert!((30..40).contains(&into.as_secs()), "{into:?}");
+    }
+
+    #[test]
+    fn a_service_that_never_answers_holds_up_no_other() {
+        use futures::FutureExt;
+        let fake = Arc::new(Fake::default());
+        let stuck = Linked {
+            service: Arc::new(Stuck),
+            account: Account::default(),
+            enabled: true,
+        };
+        let linked = [stuck, linked_to(&fake)];
+        let mut outbox = Outbox {
+            now_playing: Some(song("Playing")),
+            ..Outbox::default()
+        };
+        let mut sending = drain(&linked, &mut outbox).into_iter();
+        let mut waiting = sending.next().expect("the stuck service's request");
+        assert!((&mut waiting).now_or_never().is_none());
+        let told = sending.next().expect("the other's request").now_or_never();
+        assert!(told.is_some());
+        assert_eq!(*fake.playing.lock().expect("lock"), ["Playing"]);
     }
 
     #[test]
