@@ -299,7 +299,9 @@ impl Commands {
             cmd => {
                 if self.ready_for(&cmd) {
                     let player = self.engine.as_ref().map(|(player, _)| &**player);
-                    command(player, cmd, &mut self.volume, &self.segue, &self.events);
+                    let gapless = self.attached.as_ref().is_some_and(|a| a.options.gapless);
+                    let (volume, segue) = (&mut self.volume, &self.segue);
+                    command(player, cmd, gapless, volume, segue, &self.events);
                 }
             }
         }
@@ -377,10 +379,13 @@ fn attach(
 
 /// The commands for the engine, on whichever is running. The level
 /// and the end of a join are kept whether or not there is one; a `Play`
-/// with none fails, so the shell takes back the bar it filled.
+/// with none fails, so the shell takes back the bar it filled. With
+/// `gapless` off the next track is fetched but not lined up, as sonora's
+/// engine joins whatever track it is handed as the segue.
 fn command(
     player: Option<&dyn music::Player>,
     cmd: Cmd,
+    gapless: bool,
     volume: &mut f32,
     segue: &SharedSegue,
     events: &tokio::sync::mpsc::UnboundedSender<PlaybackEvent>,
@@ -413,8 +418,9 @@ fn command(
                 tracing::error!("could not ask for track {id}: {error}");
             }
         }
-        Cmd::Preload(id) => match player.preload(&engine_id(&id), true) {
-            Ok(()) => lock(segue).lined_up = Some(id),
+        Cmd::Preload(id) => match player.preload(&engine_id(&id), gapless) {
+            Ok(()) if gapless => lock(segue).lined_up = Some(id),
+            Ok(()) => {}
             Err(error) => tracing::warn!("could not preload track {id}: {error}"),
         },
         Cmd::Pause => player.pause(),
@@ -1201,6 +1207,36 @@ mod tests {
     }
 
     #[test]
+    fn with_gapless_off_the_next_track_is_fetched_but_not_joined() {
+        // Fetched ahead, so it starts at once, but not lined up: the
+        // engine joins whatever track it is given as the segue.
+        let engine = Recorder::default();
+        let mut commands = Commands::new(tokio::sync::mpsc::unbounded_channel().0);
+        let id = |s: &str| TrackId::from(s);
+        commands.handle(Cmd::Attach {
+            factory: Arc::new(engine.clone()),
+            options: Options {
+                gapless: false,
+                ..Options::default()
+            },
+        });
+        commands.handle(Cmd::Play(id("a")));
+        commands.handle(Cmd::Preload(id("b")));
+        lock(&commands.segue).ended();
+        commands.handle(Cmd::Play(id("b")));
+        assert_eq!(
+            *engine.0.lock().unwrap(),
+            [
+                "start hi-res",
+                "gain 1",
+                "load a 0s seamless=false",
+                "preload b segue=false",
+                "load b 0s seamless=false",
+            ]
+        );
+    }
+
+    #[test]
     fn a_play_at_an_offset_forgets_the_track_lined_up() {
         // Joined by the engine, then started over at an offset: a later
         // play of the same track is a fresh load, not a seamless join.
@@ -1214,6 +1250,7 @@ mod tests {
         command(
             None,
             Cmd::PlayAt(b, Duration::from_secs(5)),
+            true,
             &mut volume,
             &segue,
             &out,
