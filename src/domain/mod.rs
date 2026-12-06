@@ -128,6 +128,10 @@ pub struct Track {
     /// were kept has none, and its rows look their artists up again.
     #[serde(default)]
     pub artists: Vec<Credit>,
+    /// The recording's ISRC, when the service gives one: what a scrobbler
+    /// looks the listen up on MusicBrainz by before its artist and title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isrc: Option<String>,
 }
 
 /// An artist a track is credited to, and the id of their page.
@@ -155,6 +159,7 @@ impl Track {
             radio: None,
             album_id: None,
             artists: Vec::new(),
+            isrc: None,
         }
     }
 
