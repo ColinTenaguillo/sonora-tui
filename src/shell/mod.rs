@@ -513,10 +513,6 @@ enum Dir {
 /// How far `.` and `,` move along the track.
 const SEEK_STEP: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// How many of Top results' sections are on screen at once: it scrolls by
-/// section, two at a time. An artist's page counts its own from its layout.
-const SECTIONS_SHOWING: usize = 2;
-
 /// A page of stacked sections as the keys see it, for [`App::move_in_stack`].
 struct Stacked<'a> {
     /// How many sections are present.
@@ -793,10 +789,6 @@ impl App {
         if present.is_empty() {
             return;
         }
-        // A section that is not drawn cannot hold the selection.
-        if !present.contains(&state.top) {
-            state.top = present[0];
-        }
         let at = present.iter().position(|s| *s == state.top).unwrap_or(0);
         // Against the rows the list actually has under the covers, not the
         // whole body: measured against the body, the selection ran under
@@ -807,8 +799,9 @@ impl App {
             tracklist::Chrome::Bare,
         );
         let tracks_len = searchview::track_rows(&state.results, searchview::Tab::Top).len();
+        let from = state.top_scroll;
         let (artists, albums) = (state.results.artists.len(), state.results.albums.len());
-        let row = match state.top {
+        let row = match present[at] {
             TopSection::Artists => Some((&mut state.top_artists, artists)),
             TopSection::Albums => Some((&mut state.top_albums, albums)),
             TopSection::Tracks => None,
@@ -823,11 +816,13 @@ impl App {
                     .map(|i| (i, &mut state.tracks, tracks_len, tracks_visible)),
                 row: row.map(|(r, len)| (r, len, carousel::cards_to_land_in(width))),
                 scroll: &mut state.top_scroll,
-                visible: SECTIONS_SHOWING,
+                // Worked out below, against what fits.
+                visible: usize::MAX,
             },
             dir,
         );
         state.top = present[moved];
+        state.top_scroll = searchview::scroll_for(&state.results, from, moved, height);
     }
 
     /// Move through a page of stacked sections: Top results, or an artist's
@@ -4496,9 +4491,10 @@ impl App {
                 state.playlists = grid::GridState::default();
                 state.top_artists = carousel::CarouselState::default();
                 state.top_albums = carousel::CarouselState::default();
-                // On the first section drawn. It was the tracks, the last
-                // of three on a page that shows two from the top: the keys
-                // moved a selection no one could see, and Enter played it.
+                // On the first section drawn, which the page opens scrolled
+                // to. It was the tracks, the last of three, often below the
+                // fold: the keys moved a selection no one could see, and
+                // Enter played it.
                 let present = searchview::TopSection::present(&state.results);
                 state.top = present.first().copied().unwrap_or_default();
                 state.top_scroll = 0;
