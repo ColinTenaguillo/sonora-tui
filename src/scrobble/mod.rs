@@ -285,6 +285,8 @@ pub struct Listen {
     /// The session the track came from, which hears how it goes to the
     /// end: one that expired, or was signed in again, still hears it stop.
     pub session: Option<Arc<Session>>,
+    /// Where the track was when its service last heard where it was.
+    pub told: Duration,
 }
 
 impl Listen {
@@ -303,6 +305,7 @@ impl Listen {
             id: track.id.clone(),
             play,
             session,
+            told: Duration::ZERO,
         }
     }
 
@@ -328,7 +331,8 @@ pub struct Listened {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Heard {
     /// Whether the track plays, is paused or stopped, and where: on every
-    /// start, pause, seek and stop. Never a listen.
+    /// start, pause, seek and stop, and every ten seconds it plays on.
+    /// Never a listen.
     Report(TrackId, Report, Duration),
     /// A finished listen that began then, sent as a scrobble is: once it
     /// ends, and only if it earned one.
@@ -410,22 +414,24 @@ impl Queue {
     /// `told` joins the queue. A move not sent yet only says where the
     /// track was, and the next one from the same session for the same
     /// track says it better: it takes its place, so a held seek key sends
-    /// where it landed. Past the cap the oldest move goes first, then the
-    /// oldest start, and only then the oldest of the rest: a stop is how
-    /// Jellyfin counts a play.
+    /// where it landed. Past the cap the oldest progress goes first, then
+    /// the oldest move, then the oldest start, and only then the oldest of
+    /// the rest: a stop is how Jellyfin counts a play.
     fn push(&mut self, told: Told) {
         if self.told.back().is_some_and(|last| outdates(&told, last)) {
             self.told.pop_back();
         }
         self.told.push_back(told);
         if self.told.len() > HEARD_CAP {
+            let progress = |(_, h): &Told| matches!(h, Heard::Report(_, Report::Progress, _));
             let moved =
                 |(_, h): &Told| matches!(h, Heard::Report(_, Report::Playing | Report::Paused, _));
             let began = |(_, h): &Told| matches!(h, Heard::Began(_));
             let told = &self.told;
             let oldest = told
                 .iter()
-                .position(moved)
+                .position(progress)
+                .or_else(|| told.iter().position(moved))
                 .or_else(|| told.iter().position(began));
             self.told.remove(oldest.unwrap_or(0));
         }
@@ -434,11 +440,17 @@ impl Queue {
 
 /// Whether `told` makes `last` pointless to send: both moves of one track
 /// on one session. A stop is never outdated: it ends a listen, and Jellyfin
-/// counts a play at it.
+/// counts a play at it. A progress outdates only a progress, as Subsonic
+/// and Jellyfin skip it: in place of a start or a resume, they would not
+/// hear the track play.
 fn outdates(told: &Told, last: &Told) -> bool {
     match (told, last) {
-        ((session, Heard::Report(id, ..)), (to, Heard::Report(was, report, _))) => {
-            id == was && *report != Report::Stopped && Arc::ptr_eq(session, to)
+        ((session, Heard::Report(id, now, _)), (to, Heard::Report(was, report, _))) => {
+            let gives_way = match now {
+                Report::Progress => *report == Report::Progress,
+                _ => *report != Report::Stopped,
+            };
+            id == was && gives_way && Arc::ptr_eq(session, to)
         }
         _ => false,
     }
@@ -1338,6 +1350,38 @@ mod tests {
             }
         });
         waited.await.expect("the queue sends what it is given");
+    }
+
+    #[test]
+    fn a_progress_not_sent_yet_gives_way_only_to_the_next_and_takes_the_place_of_progress_alone() {
+        // Subsonic and Jellyfin skip a progress: one sent in place of a
+        // start or a resume would leave them showing the track stopped.
+        use Report::{Playing, Progress};
+        let one = Session::sample();
+        let report =
+            |report, at| Heard::Report(TrackId::from("1"), report, Duration::from_secs(at));
+        let mut queue = Queue::default();
+        for told in [
+            report(Playing, 30),
+            report(Progress, 40),
+            report(Progress, 50),
+            report(Playing, 55),
+        ] {
+            queue.push((Arc::clone(&one), told));
+        }
+        let told: Vec<_> = queue.told.iter().map(|(_, heard)| heard.clone()).collect();
+        assert_eq!(told, [report(Playing, 30), report(Playing, 55)]);
+
+        // Full, a progress is the first to go, before the start it follows.
+        let mut queue = Queue::default();
+        queue.push((Arc::clone(&one), report(Playing, 0)));
+        queue.push((Arc::clone(&one), report(Progress, 10)));
+        for n in 1..HEARD_CAP as u64 {
+            queue.push((Arc::clone(&one), Heard::Began(TrackId::from(n))));
+        }
+        let progress = |(_, heard): &Told| matches!(heard, Heard::Report(_, Progress, _));
+        assert!(!queue.told.iter().any(progress));
+        assert_eq!(queue.told[0].1, report(Playing, 0));
     }
 
     #[test]

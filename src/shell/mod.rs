@@ -2227,7 +2227,8 @@ impl App {
         };
         let (id, at) = (track.id.clone(), self.now_playing.position);
         let now = std::time::SystemTime::now();
-        let listen = crate::scrobble::Listen::of(track, self.session.clone(), now);
+        let mut listen = crate::scrobble::Listen::of(track, self.session.clone(), now);
+        listen.told = at;
         let outbox = &mut self.scrobble_outbox;
         outbox.now_playing = listen.scrobbled().cloned();
         outbox.tell(
@@ -2238,21 +2239,42 @@ impl App {
         self.listen = Some(listen);
     }
 
-    /// A pause, a resume or a seek, told to the service at where the bar
-    /// is now. Only for the track it heard start: one chosen and not
-    /// started yet it has not heard of.
+    /// A pause, a resume or a seek, told to the service.
     fn tell_moved(&mut self) {
-        let heard_start = |_: &_| self.listening_to_now_playing();
-        let Some(listen) = self.listen.as_ref().filter(heard_start) else {
-            return;
-        };
         let report = match self.now_playing.playing {
             true => music::Report::Playing,
             false => music::Report::Paused,
         };
+        self.tell_where(report);
+    }
+
+    /// A track playing on, told to the service every ten seconds: Plex
+    /// moves its playhead only when told. The others skip it. A jump back
+    /// as far, which nothing else told, goes at once.
+    fn tell_progress(&mut self) {
+        const EVERY: std::time::Duration = std::time::Duration::from_secs(10);
         let at = self.now_playing.position;
-        let moved = crate::scrobble::Heard::Report(listen.id.clone(), report, at);
-        self.scrobble_outbox.tell(listen, moved);
+        if self
+            .listen
+            .as_ref()
+            .is_some_and(|l| at.abs_diff(l.told) >= EVERY)
+        {
+            self.tell_where(music::Report::Progress);
+        }
+    }
+
+    /// `report`, told to the service at where the bar is now. Only for the
+    /// track it heard start: one chosen and not started yet it has not
+    /// heard of.
+    fn tell_where(&mut self, report: music::Report) {
+        let heard_start = self.listening_to_now_playing();
+        let Some(listen) = self.listen.as_mut().filter(|_| heard_start) else {
+            return;
+        };
+        let at = self.now_playing.position;
+        listen.told = at;
+        let told = crate::scrobble::Heard::Report(listen.id.clone(), report, at);
+        self.scrobble_outbox.tell(listen, told);
     }
 
     /// Whether the listen in progress is of the track playing now.
@@ -4887,6 +4909,7 @@ impl App {
 
     fn on_position(&mut self, p: std::time::Duration) -> Option<Action> {
         self.now_playing.report(p);
+        self.tell_progress();
         // Filled while the track is still playing rather
         // than at the silence after the last one: the web
         // client's "up next" is never empty, and fetching
