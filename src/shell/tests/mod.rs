@@ -132,6 +132,17 @@ impl music::MusicProvider for HeldSignIn {
     }
 }
 
+/// The engine's positions from `from` to `to` seconds, one a second, as
+/// the track playing is heard through them.
+fn hear(app: &mut App, from: u64, to: u64) {
+    for at in from..=to {
+        let at = std::time::Duration::from_secs(at);
+        app.update(Action::Playback(crate::playback::PlaybackEvent::Position(
+            at,
+        )));
+    }
+}
+
 fn signed_in(section: sidebar::Section) -> App {
     let mut app = App {
         session: Some(sample_session()),

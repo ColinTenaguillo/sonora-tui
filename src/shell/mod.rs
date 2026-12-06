@@ -2195,9 +2195,10 @@ impl App {
         })
     }
 
-    /// The listen that just ended goes to the outbox if `played` earned it
-    /// a submission -- the rule the services share, not ours. A service
-    /// with a stricter one of its own narrows it when the outbox is sent.
+    /// The listen that just ended, with the bar at `played`, goes to the
+    /// outbox if the time heard, seeks left out, reaches the config's
+    /// share of the track. A service with a stricter rule of its own
+    /// narrows it when the outbox is sent.
     ///
     /// The service the track came from hears it stop where it got to and,
     /// under the same rule and at the same moment, the listen.
@@ -2216,11 +2217,12 @@ impl App {
             left
         };
         self.left = Some(left);
+        let heard = listen.heard_at(played);
         let streamed = crate::catalogue::Streamed {
             id: listen.id.clone(),
             started: listen.play.at,
             ended: std::time::SystemTime::now(),
-            played: listen.played,
+            played: heard,
             began: listen.began,
             stopped: left,
             shuffle: listen.shuffle,
@@ -2229,13 +2231,15 @@ impl App {
         let stopped = music::Report::Stopped;
         outbox.tell(&listen, Heard::Report(listen.id.clone(), stopped, played));
         let rule = crate::scrobble::threshold(&self.config.scrobble);
-        if listen.play.earned(played, rule) {
+        if listen.play.earned(heard, rule) {
             outbox.tell(&listen, Heard::Played(listen.id.clone(), listen.play.at));
             if let Some(play) = listen.scrobbled() {
                 let play = play.clone();
-                outbox
-                    .finished
-                    .push(crate::scrobble::Listened { play, played, rule });
+                outbox.finished.push(crate::scrobble::Listened {
+                    play,
+                    played: heard,
+                    rule,
+                });
             }
         }
         // After the stop, which takes the place of a move still waiting
@@ -2305,19 +2309,14 @@ impl App {
         self.scrobble_outbox.tell(listen, told);
     }
 
-    /// The bar moved on: as far as it played, unless it jumped. The engine
-    /// says where it is four times a second, so a step longer than two
-    /// seconds is a seek, and one back is too.
+    /// The bar moved on: as far as it played, unless it jumped.
     fn hear_played(&mut self) {
-        const STEP: Duration = Duration::from_secs(2);
         let at = self.now_playing.position;
         let heard_start = self.listening_to_now_playing();
         let Some(listen) = self.listen.as_mut().filter(|_| heard_start) else {
             return;
         };
-        if let Some(step) = at.checked_sub(listen.last).filter(|s| *s <= STEP) {
-            listen.played += step;
-        }
+        listen.played = listen.heard_at(at);
         listen.last = at;
     }
 
@@ -5063,9 +5062,12 @@ impl App {
     }
 
     fn on_finished(&mut self) -> Option<Action> {
-        // Played to the end: the whole of it counts.
+        // Played to the end: the bar is there, whatever was heard.
         let whole = self.listen.as_ref().map(|l| l.play.duration);
         let played = whole.unwrap_or(self.now_playing.position);
+        if let Some(listen) = self.listen.as_mut() {
+            listen.ran_out();
+        }
         self.settle_listen(played, music::Cause::Finished);
         self.now_playing.place(std::time::Duration::ZERO);
         // The sleep timer set to the end of the track: this
