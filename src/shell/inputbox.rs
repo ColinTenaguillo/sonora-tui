@@ -83,10 +83,10 @@ pub const fn headed_rows(has_tabs: bool) -> u16 {
 /// them — drawn and counted by the one function, where each page's own
 /// copy of `y + 2` and `y + 6` had to be kept in step with a count by hand.
 ///
-/// No check that it fits: a `Rect` past the end of the buffer is clipped
-/// to nothing, so a pane too short for the box already draws none of it.
-/// The body below is the one that has to ask, because it works out its own
-/// height by subtraction.
+/// Cut at the bottom of `area`: a pane is not always the last thing down
+/// the screen, and a box drawn past a short one landed on the player bar.
+/// The body below asks on its own, as it works out its height by
+/// subtraction.
 #[allow(clippy::too_many_arguments)]
 pub fn render_headed(
     frame: &mut Frame,
@@ -98,37 +98,27 @@ pub fn render_headed(
     text: &str,
     focused: bool,
 ) -> u16 {
+    let within = |rect: Rect| rect.intersection(area);
     frame.render_widget(
         Paragraph::new(Line::styled(heading.to_string(), palette.page_heading())),
-        Rect { height: 1, ..area },
+        within(Rect { height: 1, ..area }),
     );
     let mut y = area.y + 1;
     if let Some((labels, active)) = tabs {
-        super::carousel::render_tabs(
-            frame,
-            Rect {
-                y,
-                height: 1,
-                ..area
-            },
-            palette,
-            labels,
-            active,
-        );
+        let strip = within(Rect {
+            y,
+            height: 1,
+            ..area
+        });
+        super::carousel::render_tabs(frame, strip, palette, labels, active);
         y += 1;
     }
-    render(
-        frame,
-        Rect {
-            y: y + 1,
-            height: HEIGHT,
-            ..area
-        },
-        palette,
-        hint,
-        text,
-        focused,
-    );
+    let boxed = within(Rect {
+        y: y + 1,
+        height: HEIGHT,
+        ..area
+    });
+    render(frame, boxed, palette, hint, text, focused);
     headed_rows(tabs.is_some())
 }
 
@@ -136,6 +126,25 @@ pub fn render_headed(
 mod tests {
     use super::*;
     use crate::shell::geometry;
+
+    #[test]
+    fn a_pane_too_short_for_the_stack_draws_none_of_it_below_itself() {
+        // The pane's last row is where the box's top border goes; under it
+        // is whatever the screen has below the pane, the player bar.
+        for height in 1..=6 {
+            let buf = geometry::draw(30, 10, |f, area, palette| {
+                let pane = Rect { height, ..area };
+                render_headed(f, pane, palette, "Tracks", None, "Filter", "", false);
+            });
+            let below = (height..10).find(|&y| geometry::occupied(&buf, y).is_some());
+            assert_eq!(below, None, "{height} rows:\n{}", geometry::text(&buf));
+        }
+        // Tall enough, the whole stack is there.
+        let buf = geometry::draw(30, 10, |f, area, palette| {
+            render_headed(f, area, palette, "Tracks", None, "Filter", "", false);
+        });
+        assert!(geometry::find(&buf, "Filter").is_some());
+    }
 
     fn drawn(hint: &str, text: &str, focused: bool) -> ratatui::buffer::Buffer {
         let (hint, text) = (hint.to_string(), text.to_string());

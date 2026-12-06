@@ -510,11 +510,13 @@ where
         (Chrome::Full, Some(b)) => {
             render_banner(frame, area, palette, b, draw_cover);
             let y = area.y + banner_rows(b.cover.is_some() || b.round);
+            // Cut at the list's bottom, as the heading's own box is.
             let input = Rect {
                 y: y + 2,
                 height: super::inputbox::HEIGHT,
                 ..area
-            };
+            }
+            .intersection(area);
             let hint = "Filter this list";
             super::inputbox::render(frame, input, palette, hint, filter, filtering);
             y + 2 + super::inputbox::HEIGHT + 1
@@ -2207,6 +2209,43 @@ mod tests {
             // Where the keys and the mouse take the rows to be.
             let first = header_rows_of(Some(has), Chrome::Full) + THUMB_ROWS / 2;
             assert_eq!(at("Track 0").map(|a| a.1), Some(first), "{cover} {round}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_drawn_past_the_lists_own_edges() {
+        // The pane is one of several on screen: past its bottom is the
+        // player, past its right the edge or another pane.
+        let shapes = [
+            (Chrome::Bare, None),
+            (Chrome::Full, None),
+            (Chrome::Full, Some(true)),
+            (Chrome::Full, Some(false)),
+        ];
+        for (chrome, banner) in shapes {
+            for (w, h) in [8u16, 13, 20, 30, 70, 100]
+                .into_iter()
+                .flat_map(|w| (1..32u16).map(move |h| (w, h)))
+            {
+                let banner_of = |cover| page(cover, false, true);
+                let buf = drawn_in(w, h, chrome, banner.map(banner_of));
+                let painted = |x: u16, y: u16| {
+                    let cell = &buf[(x, y)];
+                    cell.symbol() != " " || cell.bg != ratatui::style::Color::Reset
+                };
+                let area = buf.area;
+                let outside = (0..area.height)
+                    .flat_map(|y| (0..area.width).map(move |x| (x, y)))
+                    .filter(|&(x, y)| x >= w || y >= h)
+                    .find(|&(x, y)| painted(x, y));
+                assert_eq!(
+                    outside,
+                    None,
+                    "{chrome:?} {:?} at {w}x{h}:\n{}",
+                    banner,
+                    crate::shell::geometry::text(&buf)
+                );
+            }
         }
     }
 
