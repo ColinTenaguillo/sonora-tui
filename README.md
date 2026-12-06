@@ -439,6 +439,11 @@ the app writes them there itself, signed in with the handle (or the DID)
 and an app password. Make one for this rather than giving your own: it sits
 in the config, and can be revoked on its own.
 
+ListenBrainz and teal.fm listens are looked up on MusicBrainz before they
+go, by the track's ISRC or else its artist and title, so they carry its
+recording, release and artist ids. Each track played is asked of
+musicbrainz.org, with a ListenBrainz server of your own too.
+
 The service a track comes from hears of it too, with nothing to set, and
 each by what it takes:
 

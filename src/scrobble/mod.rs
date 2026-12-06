@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use music::Report;
-use scrobbling::{Account, Play, Secret, Service};
+use scrobbling::{Account, Play, Secret, Service, Threshold};
 
 use crate::catalogue::Session;
 use crate::config::ScrobbleConfig;
@@ -597,7 +597,7 @@ pub fn drain(linked: &[Linked], outbox: &mut Outbox) -> Vec<Sending> {
             batch.extend(
                 listened
                     .iter()
-                    .filter(|f| l.service.earned(&f.play, f.played))
+                    .filter(|f| l.service.earned(&f.play, f.played, Threshold::default()))
                     .map(|f| f.play.clone()),
             );
             if batch.is_empty() {
@@ -944,8 +944,9 @@ mod tests {
             ("Someone", "Song")
         );
         assert!(play.album.is_none(), "an empty album is no album");
-        assert!(play.earned(Duration::from_secs(100)), "half of it");
-        assert!(!play.earned(Duration::from_secs(99)));
+        let rule = Threshold::default();
+        assert!(play.earned(Duration::from_secs(100), rule), "half of it");
+        assert!(!play.earned(Duration::from_secs(99), rule));
 
         track.artist = String::new();
         assert!(play_of(&track, SystemTime::UNIX_EPOCH).is_none());
@@ -1030,8 +1031,8 @@ mod tests {
             Ok(Account::default())
         }
 
-        fn earned(&self, play: &Play, played: Duration) -> bool {
-            play.earned(played) && (!self.whole || played >= play.duration)
+        fn earned(&self, play: &Play, played: Duration, rule: Threshold) -> bool {
+            play.earned(played, rule) && (!self.whole || played >= play.duration)
         }
 
         async fn now_playing(&self, _: &Account, play: &Play, at: Duration) -> anyhow::Result<()> {

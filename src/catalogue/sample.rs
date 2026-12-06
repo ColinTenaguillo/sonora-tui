@@ -180,6 +180,9 @@ impl MusicApi for Sample {
     fn share_url(&self, _: MediaKind, _: &str) -> Option<String> {
         None
     }
+    async fn credits(&self, _: &str) -> Result<Vec<music::Credit>> {
+        nothing!()
+    }
     async fn profile(&self) -> Result<UserProfile> {
         nothing!()
     }
@@ -299,10 +302,10 @@ impl MusicApi for Sample {
             .filter(|s| !s.lags)
             .and_then(|s| s.saved_albums.as_ref());
         if let Some(Ok(mut held)) = starred.map(|held| held.lock()) {
-            held.retain(|album| album.id != id);
+            held.retain(|album| album.id.as_str() != id);
             if saved {
                 held.push(Album {
-                    id: id.into(),
+                    id: music::ItemId::provider(id),
                     ..Default::default()
                 });
             }
@@ -323,10 +326,10 @@ impl MusicApi for Sample {
     }
     async fn set_artist_saved(&self, id: &str, saved: bool) -> Result<()> {
         if let Some(Ok(mut held)) = self.shelf.as_ref().map(|s| s.saved_artists.lock()) {
-            held.retain(|artist| artist.id != id);
+            held.retain(|artist| artist.id.as_str() != id);
             if saved {
                 held.push(SavedArtist {
-                    id: id.into(),
+                    id: music::ItemId::provider(id),
                     ..Default::default()
                 });
             }

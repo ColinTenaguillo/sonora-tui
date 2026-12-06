@@ -79,9 +79,9 @@ impl Pane {
 }
 
 /// The query sonora's providers take, from what the shell knows of a
-/// track. `provider` is the service's slug, which lets a provider that is
-/// the service itself look the track up by id.
-pub fn query(track: &Track, provider: &'static str) -> music::LyricsQuery {
+/// track. `provider` is the account's slug and `kind` the service's, which
+/// lets a provider that is the service itself look the track up by id.
+pub fn query(track: &Track, provider: &'static str, kind: &'static str) -> music::LyricsQuery {
     music::LyricsQuery {
         title: track.title.clone(),
         artist: track.artist.clone(),
@@ -89,6 +89,7 @@ pub fn query(track: &Track, provider: &'static str) -> music::LyricsQuery {
         duration: track.duration,
         track: Some(music::TrackKey {
             provider,
+            kind,
             id: track.id.0.clone(),
         }),
     }
@@ -319,7 +320,7 @@ mod tests {
     fn nothing_found_while_a_source_did_not_answer_is_not_taken_for_no_lyrics() {
         let track = Track::sample("Song", "Someone", Duration::from_secs(30));
         let ask = |asked: Vec<Arc<dyn music::LyricsProvider>>| {
-            futures::executor::block_on(search_in(query(&track, "own"), asked))
+            futures::executor::block_on(search_in(query(&track, "own", "own"), asked))
         };
         assert!(matches!(
             ask(vec![Arc::new(Own(None)), Arc::new(Down)]),
@@ -339,7 +340,7 @@ mod tests {
     fn a_sheet_the_service_has_is_the_one_shown() {
         let track = Track::sample("Song", "Someone", Duration::from_secs(30));
         let ask = |own: Own| {
-            futures::executor::block_on(search_in(query(&track, "own"), vec![Arc::new(own)]))
+            futures::executor::block_on(search_in(query(&track, "own", "own"), vec![Arc::new(own)]))
         };
         assert!(matches!(ask(Own(Some(sheet()))), Found::Sheet(_)));
         assert!(matches!(ask(Own(None)), Found::Nothing));
@@ -421,10 +422,15 @@ mod tests {
     fn the_query_carries_the_service_and_the_id_so_a_provider_can_look_it_up() {
         let mut track = Track::sample("Song", "Someone", Duration::from_secs(100));
         track.album = String::new();
-        let q = query(&track, "tidal");
+        let q = query(&track, "tidal", "tidal");
         assert_eq!(q.title, "Song");
         assert!(q.album.is_none(), "an empty album is no album");
         assert_eq!(q.track.as_ref().map(|k| k.provider), Some("tidal"));
         assert_eq!(q.id_for("tidal"), Some(track.id.as_str()));
+
+        // A second account of a server: its own lyrics are the service's.
+        let q = query(&track, "plex-2", "plex");
+        assert_eq!(q.track.as_ref().map(|k| k.provider), Some("plex-2"));
+        assert_eq!(q.id_for("plex"), Some(track.id.as_str()));
     }
 }
