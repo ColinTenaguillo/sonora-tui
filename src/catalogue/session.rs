@@ -154,8 +154,9 @@ impl Session {
         self.provider.slug()
     }
 
-    /// The service this account is one of: the slug again, but for a second
-    /// account of a service that keeps several.
+    /// The service this account is one of: the same as the slug, but for a
+    /// second account of a service that keeps several, whose slug carries
+    /// a suffix that this does not.
     pub fn kind(&self) -> &'static str {
         self.provider.kind()
     }
