@@ -4,7 +4,7 @@
 //! thumbnail. `Table` paints its own cells, leaving nowhere for an image
 //! protocol to write, so the columns are laid out here instead.
 
-use ratatui::layout::Rect;
+use ratatui::layout::{Alignment, Rect};
 use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
@@ -429,18 +429,6 @@ pub fn render<F>(
 ) where
     F: FnMut(&mut Frame, Rect, &str, super::artwork::Shape) -> bool,
 {
-    let TrackList {
-        labels,
-        tracks,
-        state,
-        focused,
-        playing,
-        banner,
-        tier,
-        chrome,
-        favourites,
-        filtering,
-    } = list;
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -449,13 +437,11 @@ pub fn render<F>(
     let area = super::scrollbar::reserve(area);
     let bottom = area.y + area.height;
 
-    // An opened album leads with its cover and details; the plain Tracks view
-    // just names itself.
-    //
     // Whether the album column is worth its width is asked of the tracks,
     // not of the banner: a row like "TIDAL's Top Hits" opens with a banner
     // and every track on it comes from a different record, so keying on the
     // banner dropped the one column that told them apart.
+    let tracks = list.tracks;
     let cols = columns(
         area.width,
         one_album(tracks),
@@ -463,142 +449,123 @@ pub fn render<F>(
         plays_width(tracks),
         any_timed(tracks),
     );
-    match chrome {
-        Chrome::Bare => {
-            frame.render_widget(
-                Paragraph::new(Line::raw("")),
-                Rect {
-                    y: area.y,
-                    height: 1,
-                    ..area
-                },
-            );
-            render_header(
-                frame,
-                Rect {
-                    y: area.y,
-                    height: 1,
-                    ..area
-                },
-                palette,
-                &cols,
-                state,
-                labels,
-            );
-        }
-        Chrome::Full => {
-            // The column headers go under the box, which goes under the
-            // heading — or under the banner that stands in for it.
-            let columns_y = match &banner {
-                Some(b) => {
-                    render_banner(frame, area, palette, b, &mut draw_cover);
-                    let y = area.y + banner_rows(b.cover.is_some() || b.round);
-                    super::inputbox::render(
-                        frame,
-                        Rect {
-                            y: y + 2,
-                            height: super::inputbox::HEIGHT,
-                            ..area
-                        },
-                        palette,
-                        "Filter this list",
-                        &state.filter,
-                        filtering,
-                    );
-                    y + 2 + super::inputbox::HEIGHT + 1
-                }
-                None => {
-                    area.y
-                        + super::inputbox::render_headed(
-                            frame,
-                            area,
-                            palette,
-                            "Tracks",
-                            None,
-                            "Filter tracks",
-                            &state.filter,
-                            filtering,
-                        )
-                }
-            };
-            if columns_y < bottom {
-                render_header(
-                    frame,
-                    Rect {
-                        y: columns_y,
-                        height: 1,
-                        ..area
-                    },
-                    palette,
-                    &cols,
-                    state,
-                    labels,
-                );
-            }
-        }
+    let columns_y = render_heading(frame, area, palette, &list, &mut draw_cover);
+    if columns_y < bottom {
+        render_header(
+            frame,
+            area,
+            columns_y,
+            palette,
+            &cols,
+            list.state,
+            list.labels,
+        );
     }
 
-    let body_y = area.y
-        + header_rows_of(
-            banner.as_ref().map(|b| b.cover.is_some() || b.round),
-            chrome,
-        );
-    if body_y >= bottom {
-        return;
-    }
     // Measured from where the body actually starts, not from a header of an
     // assumed shape: a banner with no cover is shorter than one with, and
     // reserving the cover's rows anyway left the list stopping short of the
     // player with a band of empty pane under it.
+    let has_cover = |b: &Banner<'_>| b.cover.is_some() || b.round;
+    let body_y = area.y + header_rows_of(list.banner.as_ref().map(has_cover), list.chrome);
+    let Some(height) = bottom.checked_sub(body_y) else {
+        return;
+    };
+    let body = Rect {
+        y: body_y,
+        height,
+        ..area
+    };
+    render_rows(frame, body, palette, &list, &cols, &mut draw_cover);
+}
+
+/// What heads the list, and the row its column headers go on. An opened
+/// album leads with its cover and details and the plain Tracks view just
+/// names itself, each over its filter box; a bare list, whose caller drew
+/// all that, puts the headers on its first row.
+fn render_heading<F>(
+    frame: &mut Frame,
+    area: Rect,
+    palette: &Palette,
+    list: &TrackList<'_>,
+    draw_cover: &mut F,
+) -> u16
+where
+    F: FnMut(&mut Frame, Rect, &str, super::artwork::Shape) -> bool,
+{
+    let (filter, filtering) = (&list.state.filter, list.filtering);
+    match (list.chrome, &list.banner) {
+        (Chrome::Bare, _) => area.y,
+        (Chrome::Full, Some(b)) => {
+            render_banner(frame, area, palette, b, draw_cover);
+            let y = area.y + banner_rows(b.cover.is_some() || b.round);
+            let input = Rect {
+                y: y + 2,
+                height: super::inputbox::HEIGHT,
+                ..area
+            };
+            let hint = "Filter this list";
+            super::inputbox::render(frame, input, palette, hint, filter, filtering);
+            y + 2 + super::inputbox::HEIGHT + 1
+        }
+        (Chrome::Full, None) => {
+            let hint = "Filter tracks";
+            let headed = super::inputbox::render_headed;
+            area.y
+                + headed(
+                    frame, area, palette, "Tracks", None, hint, filter, filtering,
+                )
+        }
+    }
+}
+
+/// The rows from the top of `area` down, from the list's offset, with the
+/// scrollbar beside them.
+fn render_rows<F>(
+    frame: &mut Frame,
+    area: Rect,
+    palette: &Palette,
+    list: &TrackList<'_>,
+    cols: &Columns,
+    draw_cover: &mut F,
+) where
+    F: FnMut(&mut Frame, Rect, &str, super::artwork::Shape) -> bool,
+{
+    let (tracks, state) = (list.tracks, list.state);
+    let bottom = area.y + area.height;
     // A row at the fold shows as much of itself as fits, cut off by the
     // pane's edge the way the web client leaves one half-scrolled -- and the
     // way the home page's own rows do. Counting whole rows alone ended the
     // list on a hard edge with a band of pane under it, which reads as the
     // list having stopped rather than carrying on.
-    let visible = super::cursor::fit(bottom - body_y, ROW_HEIGHT, 0).0;
+    let visible = super::cursor::fit(area.height, ROW_HEIGHT, 0).0;
 
     // Beside the rows themselves, not the whole pane: the bar marks how far
     // down the list you are, and a bar that started at the heading and
     // stopped short of the player was measuring something nobody scrolls.
-    super::scrollbar::render(
-        frame,
-        Rect {
-            y: body_y,
-            height: bottom.saturating_sub(body_y),
-            ..area
-        },
-        palette,
-        tracks.len(),
-        state.offset,
-        visible,
-    );
+    super::scrollbar::render(frame, area, palette, tracks.len(), state.offset, visible);
 
     for (i, track) in tracks.iter().enumerate().skip(state.offset).take(visible) {
-        let y = body_y + (i - state.offset) as u16 * ROW_HEIGHT;
-        if y >= area.y + area.height {
-            break;
-        }
+        // Every row `fit` counts starts above the bottom.
+        let y = area.y + (i - state.offset) as u16 * ROW_HEIGHT;
         render_row(
             frame,
             Rect {
                 x: area.x,
                 y,
                 width: area.width,
-                // Clamped, though `visible_rows` divides the pane by
-                // ROW_HEIGHT and so only ever counts whole rows: nothing
-                // reaches here with less than a row left. The clamp is what
-                // keeps that true if the count and the layout ever drift.
-                height: ROW_HEIGHT.min(area.y + area.height - y),
+                // The last may be cut by the bottom.
+                height: ROW_HEIGHT.min(bottom - y),
             },
             palette,
-            &cols,
+            cols,
             track,
             i + 1,
-            focused && i == state.selected,
-            playing.as_ref() == Some(&track.id),
-            favourites.contains(&track.id),
-            tier,
-            &mut draw_cover,
+            list.focused && i == state.selected,
+            list.playing.as_ref() == Some(&track.id),
+            list.favourites.contains(&track.id),
+            list.tier,
+            draw_cover,
         );
     }
 }
@@ -621,16 +588,15 @@ fn render_banner<F>(
     // standing in for a picture that was never coming. The web does the
     // same: "Custom mixes" is a heading over its contents, with nothing
     // beside it.
-    let has_cover = banner.cover.is_some() || banner.round;
-    let cover_w = if has_cover {
-        COVER_WIDTH.min(area.width)
+    // The text sits beside the cover, two columns from it.
+    let (cover_w, cover_h, gap) = if banner.cover.is_some() || banner.round {
+        (
+            COVER_WIDTH.min(area.width),
+            COVER_HEIGHT.min(area.height),
+            2,
+        )
     } else {
-        0
-    };
-    let cover_h = if has_cover {
-        COVER_HEIGHT.min(area.height)
-    } else {
-        0
+        (0, 0, 0)
     };
     let cover = Rect {
         x: area.x,
@@ -649,17 +615,11 @@ fn render_banner<F>(
         draw_cover,
     );
 
-    // The text sits beside the cover, bottom-aligned with it the way the web
-    // client stacks it.
-    let text_x = if has_cover {
-        area.x + cover_w + 2
-    } else {
-        area.x
-    };
-    if text_x >= area.x + area.width {
+    // Bottom-aligned with the cover, the way the web client stacks it.
+    let text_x = area.x + cover_w + gap;
+    let Some(text_w) = (area.x + area.width).checked_sub(text_x) else {
         return;
-    }
-    let text_w = area.x + area.width - text_x;
+    };
 
     let lines: [(&str, ratatui::style::Style); 3] = [
         (banner.title, palette.page_heading()),
@@ -692,9 +652,11 @@ fn render_banner<F>(
     }
 }
 
+/// The column headers, on the row `y` of the list in `area`.
 fn render_header(
     frame: &mut Frame,
     area: Rect,
+    y: u16,
     palette: &Palette,
     cols: &Columns,
     state: &TrackListState,
@@ -709,24 +671,11 @@ fn render_header(
         _ => text.to_string(),
     };
     // Over the rows' own columns, which sit inside the selection ring.
-    let mut x = area.x + RING_WIDTH;
-    let mut put = |frame: &mut Frame, text: &str, width: u16, align: ratatui::layout::Alignment| {
-        if width > 0 && x < area.x + area.width {
-            let width = width.min(area.x + area.width - x);
-            frame.render_widget(
-                Paragraph::new(Line::styled(truncate(text, width), style)).alignment(align),
-                Rect {
-                    x,
-                    y: area.y,
-                    width,
-                    height: 1,
-                },
-            );
-        }
-        x += width;
+    let mut cells = Cells::new(area, y, true);
+    let mut put = |frame: &mut Frame, text: &str, width: u16, align: Alignment| {
+        cells.text(frame, text, width, style, align);
     };
 
-    use ratatui::layout::Alignment;
     let (left, centre, right) = (Alignment::Left, Alignment::Center, Alignment::Right);
     put(frame, "#", cols.number, left);
     put(frame, "", cols.thumb, left);
@@ -786,41 +735,28 @@ fn render_row<F>(
     // cover's centre line rather than its top edge. A row cut at the fold
     // keeps that line where it is: past the edge, it is not drawn, rather
     // than climbing onto the top of the artwork.
-    let text_y = area.y + THUMB_ROWS / 2;
-    let text_fits = THUMB_ROWS / 2 < area.height;
-    // Inside the ring's column, which every row leaves free whether or not
-    // it is the selected one — taken only on selection, the whole row would
-    // jump a column sideways as the cursor passed over it.
-    let mut x = area.x + RING_WIDTH;
+    let mut cells = Cells::new(area, area.y + THUMB_ROWS / 2, THUMB_ROWS / 2 < area.height);
 
     // A playing track shows a speaker where its number would be, as the web
-    // client does — the number is the less useful of the two.
-    if text_fits && cols.number > 0 && x < area.x + area.width {
-        let (text, style) = if playing {
-            // A single-cell glyph: an emoji speaker is two cells wide and
-            // shunts the title out of line with every other row.
-            (
-                super::icons::playing().to_string(),
-                palette.playing_mark(tier),
-            )
-        } else {
-            (number.to_string(), palette.subtitle())
-        };
-        frame.render_widget(
-            Paragraph::new(Line::styled(text, style)),
-            Rect {
-                x,
-                y: text_y,
-                width: cols.number.min(area.width),
-                height: 1,
-            },
-        );
-    }
-    x += cols.number;
+    // client does — the number is the less useful of the two. A single-cell
+    // glyph: an emoji speaker is two cells wide and shunts the title out of
+    // line with every other row. And the playing row is lit end to end: its
+    // title alone, in white at the plain tier, was any other title.
+    let (number, mark, title_style, detail) = if playing {
+        let speaker = super::icons::playing().to_string();
+        let lit = (palette.playing_row(tier), palette.playing_detail());
+        (speaker, palette.playing_mark(tier), lit.0, lit.1)
+    } else {
+        let plain = (palette.title(), palette.subtitle());
+        (number.to_string(), palette.subtitle(), plain.0, plain.1)
+    };
+    cells.put(frame, cols.number, |_| {
+        Paragraph::new(Line::styled(number, mark))
+    });
 
-    if cols.thumb > 0 && x + cols.thumb <= area.x + area.width {
+    if cells.x + cols.thumb <= cells.right {
         let thumb = Rect {
-            x,
+            x: cells.x,
             y: area.y,
             width: cols.thumb.saturating_sub(THUMB_GAP),
             height: area.height.min(THUMB_ROWS),
@@ -835,73 +771,34 @@ fn render_row<F>(
             draw_cover,
         );
     }
-    x += cols.thumb;
+    cells.x += cols.thumb;
 
     // The title carries its marks, so it gets built from spans rather than
-    // being one truncated string.
-    if text_fits && cols.title > 0 && x < area.x + area.width {
-        let width = cols.title.min(area.x + area.width - x);
-        let marks = marks(track, favourite);
-        let title_style = if playing {
-            palette.playing_row(tier)
-        } else {
-            palette.title()
-        };
-        // A column short of the width, so the marks never touch the artist.
-        frame.render_widget(
-            Paragraph::new(super::carousel::marked_title(
-                &track.title,
-                &marks,
-                width.saturating_sub(1),
-                title_style,
-                palette,
-            )),
-            Rect {
-                x,
-                y: text_y,
-                width,
-                height: 1,
-            },
-        );
-    }
-    x += cols.title;
+    // being one truncated string. A column short of the width, so the marks
+    // never touch the artist.
+    let marks = marks(track, favourite);
+    cells.put(frame, cols.title, |width| {
+        let title = &track.title;
+        let shown = width.saturating_sub(1);
+        Paragraph::new(super::carousel::marked_title(
+            title,
+            &marks,
+            shown,
+            title_style,
+            palette,
+        ))
+    });
 
-    let mut put = |frame: &mut Frame, text: &str, width: u16, style: Style| {
-        if text_fits && width > 0 && x < area.x + area.width {
-            let width = width.min(area.x + area.width - x);
-            frame.render_widget(
-                Paragraph::new(Line::styled(truncate(text, width), style)),
-                Rect {
-                    x,
-                    y: text_y,
-                    width,
-                    height: 1,
-                },
-            );
-        }
-        x += width;
-    };
-
-    // The playing row is lit end to end: its title alone, in white at the
-    // plain tier, was any other title.
-    let detail = if playing {
-        palette.playing_detail()
-    } else {
-        palette.subtitle()
-    };
-    put(frame, &track.artist, cols.artist, detail);
-    put(frame, &track.album, cols.album, detail);
-    put(frame, added_day(track), cols.added, detail);
+    let left = Alignment::Left;
+    cells.text(frame, &track.artist, cols.artist, detail, left);
+    cells.text(frame, &track.album, cols.album, detail, left);
+    cells.text(frame, added_day(track), cols.added, detail, left);
     let plays = track.plays.map(grouped).unwrap_or_default();
-    put(
-        frame,
-        &format!(
-            "{plays:>w$} ",
-            w = usize::from(cols.plays.saturating_sub(1))
-        ),
-        cols.plays,
-        detail,
+    let plays = format!(
+        "{plays:>w$} ",
+        w = usize::from(cols.plays.saturating_sub(1))
     );
+    cells.text(frame, &plays, cols.plays, detail, left);
 
     // Centred in its column: right-aligned, the times sat hard against the
     // pane's edge with the TIME header floating away from them.
@@ -911,12 +808,51 @@ fn render_row<F>(
         true => String::new(),
         false => super::nowplaying::format_time(track.duration),
     };
-    put(
-        frame,
-        &format!("{time:^w$}", w = usize::from(cols.duration)),
-        cols.duration,
-        detail,
-    );
+    let time = format!("{time:^w$}", w = usize::from(cols.duration));
+    cells.text(frame, &time, cols.duration, detail, left);
+}
+
+/// Where the next cell of a row goes: along one line, left to right from
+/// inside the selection ring, each cell cut at the pane's edge.
+struct Cells {
+    x: u16,
+    right: u16,
+    y: u16,
+    /// Whether the line is in the pane at all: a row cut at the fold still
+    /// moves along it, so what it draws below stays in its columns.
+    shown: bool,
+}
+
+impl Cells {
+    fn new(area: Rect, y: u16, shown: bool) -> Self {
+        let (x, right) = (area.x + RING_WIDTH, area.x + area.width);
+        Cells { x, right, y, shown }
+    }
+
+    /// A cell `width` wide, as `cell` draws it at the width that fits.
+    fn put<W>(&mut self, frame: &mut Frame, width: u16, cell: impl FnOnce(u16) -> W)
+    where
+        W: ratatui::widgets::Widget,
+    {
+        let fits = width.min(self.right.saturating_sub(self.x));
+        if self.shown {
+            let at = Rect {
+                x: self.x,
+                y: self.y,
+                width: fits,
+                height: 1,
+            };
+            frame.render_widget(cell(fits), at);
+        }
+        self.x += width;
+    }
+
+    /// Text cut to the cell, placed in it as `align` says.
+    fn text(&mut self, frame: &mut Frame, text: &str, width: u16, style: Style, align: Alignment) {
+        self.put(frame, width, |width| {
+            Paragraph::new(Line::styled(truncate(text, width), style)).alignment(align)
+        });
+    }
 }
 
 /// The marks that follow a title: explicit, then favourite.
@@ -2143,6 +2079,9 @@ mod tests {
                     },
                 )
             });
+            // And one that just fits is drawn, up to the scrollbar's column.
+            let fits = RING_WIDTH + 4 + thumb_width() < width;
+            assert_eq!(!covers.is_empty(), fits, "at {width}x{height}: {covers:?}");
             for c in &covers {
                 assert!(
                     c.x + c.width <= width,
@@ -2193,6 +2132,139 @@ mod tests {
         {
             println!("PROBE {i:2} |{}|", l.trim_end());
         }
+    }
+
+    /// The list drawn in the top left `w` by `h` of a terminal larger on
+    /// both sides, so what it draws past its own edges shows there, with
+    /// `banner` over it when given.
+    fn drawn_in(
+        w: u16,
+        h: u16,
+        chrome: Chrome,
+        banner: Option<Banner<'_>>,
+    ) -> ratatui::buffer::Buffer {
+        let favourites = std::collections::HashSet::new();
+        let state = TrackListState::default();
+        let mut all = tracks(30);
+        all[1].title = "A title long enough to be cut at any width here".into();
+        let refs: Vec<&Track> = all.iter().collect();
+        crate::shell::geometry::draw(w + 8, h + 4, |f, _, palette| {
+            let list = TrackList {
+                labels: Labels::TRACKS,
+                tracks: &refs,
+                state: &state,
+                focused: true,
+                playing: None,
+                tier: super::super::nowplaying::Tier::Max,
+                banner,
+                chrome,
+                filtering: false,
+                favourites: &favourites,
+            };
+            let area = Rect::new(0, 0, w, h);
+            render(f, area, palette, list, |_, _, _, _| false)
+        })
+    }
+
+    fn page(cover: bool, round: bool, liked: bool) -> Banner<'static> {
+        Banner {
+            title: "A Long Album Title",
+            subtitle: "Someone",
+            detail: "2020 · 30 tracks",
+            cover: cover.then_some("c"),
+            round,
+            liked,
+        }
+    }
+
+    #[test]
+    fn an_opened_page_stacks_banner_filter_headers_and_rows_where_the_layout_says() {
+        use crate::shell::geometry::find;
+        // A cover, an artist's round photo before it arrives, and neither.
+        for (cover, round) in [(true, false), (false, true), (false, false)] {
+            let has = cover || round;
+            let buf = drawn_in(100, 40, Chrome::Full, Some(page(cover, round, false)));
+            let at = |text: &str| find(&buf, text).map(|s| (s.start, s.row));
+            // Beside the cover, its last line on the cover's last row; or
+            // at the top left, where a heading belongs.
+            let title = if has { (18, 5) } else { (0, 0) };
+            assert_eq!(at("A Long Album Title"), Some(title), "{cover} {round}");
+            let filter = banner_rows(has) + 2 + 1;
+            assert_eq!(at("Filter this list").map(|a| a.1), Some(filter));
+            let columns = banner_rows(has) + 2 + super::super::inputbox::HEIGHT + 1;
+            assert_eq!(at("TITLE").map(|a| a.1), Some(columns));
+            // Where the keys and the mouse take the rows to be.
+            let first = header_rows_of(Some(has), Chrome::Full) + THUMB_ROWS / 2;
+            assert_eq!(at("Track 0").map(|a| a.1), Some(first), "{cover} {round}");
+        }
+    }
+
+    #[test]
+    fn the_heart_follows_a_liked_pages_title_and_nothing_else() {
+        let heart = super::super::icons::favourite();
+        for liked in [true, false] {
+            let buf = drawn_in(100, 40, Chrome::Full, Some(page(true, false, liked)));
+            let rows: Vec<String> = (0..9)
+                .map(|y| crate::shell::geometry::row(&buf, y))
+                .collect();
+            let hearts: Vec<usize> = (0..9).filter(|&y| rows[y].contains(heart)).collect();
+            let title = rows.iter().position(|r| r.contains("A Long Album Title"));
+            let want = if liked {
+                title.into_iter().collect()
+            } else {
+                vec![]
+            };
+            assert_eq!(hearts, want, "liked: {liked}");
+        }
+    }
+
+    #[test]
+    fn a_list_one_row_high_still_shows_the_top_of_its_heading() {
+        use crate::shell::geometry::find;
+        let full = drawn_in(60, 1, Chrome::Full, None);
+        assert_eq!(find(&full, "Tracks").map(|s| s.row), Some(0));
+        let bare = drawn_in(60, 1, Chrome::Bare, None);
+        assert_eq!(find(&bare, "TITLE").map(|s| s.row), Some(0));
+    }
+
+    #[test]
+    fn a_plain_rows_title_is_in_the_title_colour_and_the_rest_dimmed() {
+        use crate::shell::geometry::find;
+        let palette = Palette::detect();
+        assert_ne!(
+            palette.title().fg,
+            palette.subtitle().fg,
+            "two colours to tell apart"
+        );
+        let buf = drawn_in(100, 20, Chrome::Bare, None);
+        let title = find(&buf, "Track 2").expect("a row");
+        let artist = find(&buf, "An Artist").expect("its artist");
+        assert_eq!(
+            buf[(title.start, title.row)].fg,
+            palette.title().fg.unwrap()
+        );
+        assert_eq!(
+            buf[(artist.start, artist.row)].fg,
+            palette.subtitle().fg.unwrap()
+        );
+    }
+
+    #[test]
+    fn a_title_as_wide_as_its_column_stops_a_column_short_of_the_artist() {
+        use crate::shell::geometry::find;
+        // The sample tracks share one album, so the title has its column.
+        let cols = columns(80 - 1, true, false, 0, true);
+        let buf = drawn_in(80, 20, Chrome::Bare, None);
+        let cut = find(&buf, "A title long").expect("the long title");
+        assert!(cols.title < 48, "a title longer than its column");
+        let last = cut.start + cols.title - 1;
+        assert_eq!(
+            buf[(last, cut.row)].symbol(),
+            " ",
+            "{:?}",
+            crate::shell::geometry::row(&buf, cut.row)
+        );
+        assert_ne!(buf[(last - 1, cut.row)].symbol(), " ");
     }
 
     fn titles<'a>(v: &[&'a Track]) -> Vec<&'a str> {
