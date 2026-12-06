@@ -1016,7 +1016,7 @@ fn remove_queued(app: &mut App, at: usize, cmd_tx: &std::sync::mpsc::Sender<crat
                 let _ = cmd_tx.send(crate::playback::Cmd::Stop);
                 // The music stops now, not at whatever plays next: the
                 // service the track came from hears so at once.
-                app.settle_listen(app.now_playing.position);
+                app.settle_listen(app.now_playing.position, music::Cause::Listener);
                 app.now_playing.playing = false;
                 app.now_playing.track = None;
             }
@@ -1613,7 +1613,7 @@ async fn shut_down(app: &mut App) {
     // On the way out: the listen in progress, if it earned it, the track's
     // stop for the service it came from, and whatever is waiting. Awaited,
     // briefly, since nothing runs after this.
-    app.settle_listen(app.now_playing.position);
+    app.settle_listen(app.now_playing.position, music::Cause::Listener);
     let sending = crate::scrobble::drain(&app.scrobblers, &mut app.scrobble_outbox);
     let heard = app.scrobble_outbox.close();
     let heard = async move {
@@ -2469,15 +2469,10 @@ mod tests {
         step(&mut app, at(20)).await;
         step(&mut app, Action::RemoveQueued(0)).await;
         // Told as the music stops, not once the next track starts.
-        assert_eq!(
-            shelf
-                .heard
-                .lock()
-                .expect("heard")
-                .last()
-                .map(String::as_str),
-            Some("3 Stopped at 20s")
-        );
+        assert!(shelf.heard.lock().expect("heard").ends_with(&[
+            "3 Stopped at 20s".to_owned(),
+            "3 streamed 0s, Listener to Listener".to_owned(),
+        ]));
         // Playing as the app quits.
         play(&mut app, 1);
         step(&mut app, started()).await;
@@ -2497,20 +2492,28 @@ mod tests {
                 "1 Playing at 40s",
                 // Forty seconds of two hundred: stopped, and no listen.
                 "1 Stopped at 40s",
+                // Left for another: how it began and ended, and how long it
+                // played, none of it here, as the bar only jumped. After
+                // the stop, which takes the place of a move still waiting.
+                "1 streamed 0s, Listener to Skipped",
                 "2 Playing at 0s",
                 "2 began",
                 "2 Progress at 150s",
                 // Played to the end: the whole of it, and a listen.
                 "2 Stopped at 200s",
                 "2 played",
+                "2 streamed 0s, Skipped to Finished",
                 "3 Playing at 0s",
                 "3 began",
                 "3 Progress at 20s",
                 "3 Stopped at 20s",
+                // Started by hand once the queue had run out.
+                "3 streamed 0s, Listener to Listener",
                 "1 Playing at 0s",
                 "1 began",
                 "1 Progress at 10s",
                 "1 Stopped at 10s",
+                "1 streamed 0s, Listener to Listener",
             ]
         );
     }

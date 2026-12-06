@@ -19,6 +19,21 @@ use crate::domain::{Credit, Track, TrackId};
 use crate::library::{Album, Artist, ArtistPage, FavouriteIds, PageKind, Playlist};
 use crate::search::Results;
 
+/// One track's stretch of playback, from its start until it was left. A
+/// pause or a seek in the middle stays inside it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Streamed {
+    pub id: TrackId,
+    pub started: SystemTime,
+    pub ended: SystemTime,
+    /// How long it actually played: pauses and the distance a seek jumped
+    /// are not counted.
+    pub played: Duration,
+    pub began: music::Cause,
+    pub stopped: music::Cause,
+    pub shuffle: bool,
+}
+
 pub struct Session {
     name: &'static str,
     provider: Arc<dyn Provider>,
@@ -841,6 +856,23 @@ impl Session {
     /// A finished listen that began `at`.
     pub async fn played(&self, id: &TrackId, at: SystemTime) -> Result<()> {
         self.api.played(&id.0, at).await.map_err(error)
+    }
+
+    /// One track's stretch of playback, for a service that counts plays
+    /// from what its players say they streamed. The collection it came
+    /// from goes unnamed: the queue keeps no id for it.
+    pub async fn streamed(&self, s: &Streamed) -> Result<()> {
+        let stream = music::Stream {
+            track_id: s.id.0.clone(),
+            context: None,
+            started: s.started,
+            ended: s.ended,
+            played: s.played,
+            began: s.began,
+            stopped: s.stopped,
+            shuffle: s.shuffle,
+        };
+        self.api.streamed(stream).await.map_err(error)
     }
 
     /// A track that began, one more play where a service counts them so.

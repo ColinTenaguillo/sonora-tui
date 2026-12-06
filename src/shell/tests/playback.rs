@@ -2124,8 +2124,12 @@ fn a_listen_earned_before_the_next_track_fails_or_the_service_is_left_is_still_f
     assert!(app.session.is_none());
     assert!(matches!(
         app.scrobble_outbox.heard.as_slice(),
-        [.., (to, stopped), (_, crate::scrobble::Heard::Played(..))]
-            if std::sync::Arc::ptr_eq(to, &left) && *stopped == stop
+        [
+            ..,
+            (to, stopped),
+            (_, crate::scrobble::Heard::Played(..)),
+            (_, crate::scrobble::Heard::Streamed(_)),
+        ] if std::sync::Arc::ptr_eq(to, &left) && *stopped == stop
     ));
 }
 
@@ -2151,7 +2155,12 @@ fn a_file_with_no_tags_played_to_the_end_counts_on_its_server_and_nowhere_else()
     app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
     assert!(matches!(
         heard(&app).as_slice(),
-        [.., Heard::Report(_, music::Report::Stopped, _), Heard::Played(played, _)] if *played == id
+        [
+            ..,
+            Heard::Report(_, music::Report::Stopped, _),
+            Heard::Played(played, _),
+            Heard::Streamed(_),
+        ] if *played == id
     ));
     assert!(app.scrobble_outbox.finished.is_empty(), "no scrobbler");
 
@@ -2187,7 +2196,7 @@ fn a_track_ends_on_the_session_it_started_on_after_an_expiry_or_a_sign_in() {
         app.now_playing.position = std::time::Duration::from_secs(150);
     };
     let ended_on = |app: &App, secs| match app.scrobble_outbox.heard.as_slice() {
-        [.., (to, Heard::Report(_, music::Report::Stopped, at)), (_, Heard::Played(..))]
+        [.., (to, Heard::Report(_, music::Report::Stopped, at)), (_, Heard::Played(..)), (_, Heard::Streamed(_))]
             if at.as_secs() == secs =>
         {
             Some(std::sync::Arc::clone(to))
@@ -2236,7 +2245,12 @@ fn a_track_whose_length_comes_after_its_start_counts_when_played_through() {
     app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
     assert!(matches!(
         heard(&app).as_slice(),
-        [.., Heard::Report(_, music::Report::Stopped, end), Heard::Played(..)] if *end == secs(200)
+        [
+            ..,
+            Heard::Report(_, music::Report::Stopped, end),
+            Heard::Played(..),
+            Heard::Streamed(_),
+        ] if *end == secs(200)
     ));
     assert_eq!(app.scrobble_outbox.finished.len(), 1);
 
@@ -2306,9 +2320,13 @@ fn an_engine_started_again_under_a_track_keeps_its_listen_and_a_replay_counts_ag
             _,
             Heard::Report(_, Stopped, end),
             Heard::Played(..),
+            Heard::Streamed(streamed),
             Heard::Report(_, Playing, start),
             Heard::Began(again),
-        ] if *end == secs(200) && start.is_zero() && *again == id
+        ] if streamed.stopped == music::Cause::Finished
+            && *end == secs(200)
+            && start.is_zero()
+            && *again == id
     ));
     assert_eq!(app.scrobble_outbox.finished.len(), 1);
 }
@@ -2363,6 +2381,86 @@ fn a_track_playing_on_tells_its_server_where_it_has_got_to_every_ten_seconds() {
     assert_eq!(
         reach(&mut app, 2, 12),
         [report(Progress, 2), report(Progress, 12)]
+    );
+}
+
+#[test]
+fn each_track_left_hands_its_service_how_long_it_played_and_why_it_began_and_ended() {
+    // Spotify counts a play, and lists it among the recently played, from
+    // what its players say they streamed.
+    use crate::scrobble::Heard;
+    use music::Cause::{Finished, Listener, Skipped};
+    let secs = std::time::Duration::from_secs;
+    let mut app = signed_in(sidebar::Section::Tracks);
+    let start = |app: &mut App, title: &str| {
+        let mut track = crate::domain::Track::sample(title, "Someone", secs(200));
+        track.id = crate::domain::TrackId::from(title);
+        app.now_playing.track = Some(track);
+        app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+            bit_depth: None,
+            sample_rate: 44_100,
+            delivered: crate::domain::Quality::Lossless,
+        }));
+    };
+    let reach = |app: &mut App, from, to| {
+        for at in from..=to {
+            let at = crate::playback::PlaybackEvent::Position(secs(at));
+            app.update(Action::Playback(at));
+        }
+    };
+
+    start(&mut app, "One");
+    reach(&mut app, 1, 30);
+    // Ten seconds jumped, not played.
+    app.update(Action::SeekForward);
+    reach(&mut app, 40, 50);
+    // Two seconds at once is still play: an engine late to say so.
+    reach(&mut app, 52, 52);
+    // Left three seconds from its end: played out, whatever moved on.
+    start(&mut app, "Two");
+    reach(&mut app, 1, 197);
+    app.update(Action::ToggleShuffle);
+    start(&mut app, "Three");
+    reach(&mut app, 1, 5);
+    let stopped = crate::playback::PlaybackEvent::Error("gone".into());
+    app.update(Action::Playback(stopped));
+    // Played out with nothing after it, or with the sleep timer set to
+    // its end: the next, started later, is the listener's own.
+    let finished = || Action::Playback(crate::playback::PlaybackEvent::Finished);
+    start(&mut app, "Four");
+    reach(&mut app, 1, 3);
+    app.update(finished());
+    start(&mut app, "Five");
+    reach(&mut app, 1, 4);
+    app.sleep = Some(Sleep::EndOfTrack);
+    app.update(finished());
+    start(&mut app, "Six");
+    reach(&mut app, 1, 2);
+    // Given up on as it played: stopped, not skipped.
+    let id = crate::domain::TrackId::from("Six");
+    let message = "cannot seek".to_owned();
+    let failed = crate::playback::PlaybackEvent::Failed { id, message };
+    app.update(Action::Playback(failed));
+
+    let streamed: Vec<_> = app
+        .scrobble_outbox
+        .heard
+        .iter()
+        .filter_map(|(_, heard)| match heard {
+            Heard::Streamed(s) => Some((s.id.to_string(), s.played, s.began, s.stopped, s.shuffle)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        streamed,
+        [
+            ("One".to_owned(), secs(42), Listener, Skipped, false),
+            ("Two".to_owned(), secs(197), Skipped, Finished, false),
+            ("Three".to_owned(), secs(5), Finished, Listener, true),
+            ("Four".to_owned(), secs(3), Listener, Finished, true),
+            ("Five".to_owned(), secs(4), Listener, Finished, true),
+            ("Six".to_owned(), secs(2), Listener, Listener, true),
+        ]
     );
 }
 

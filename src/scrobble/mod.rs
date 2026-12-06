@@ -287,6 +287,13 @@ pub struct Listen {
     pub session: Option<Arc<Session>>,
     /// Where the track was when its service last heard where it was.
     pub told: Duration,
+    /// How long it has played, pauses and seeks left out, and where the
+    /// bar was when last heard.
+    pub played: Duration,
+    pub last: Duration,
+    /// How the listen before it ended, and whether the queue was shuffled.
+    pub began: music::Cause,
+    pub shuffle: bool,
 }
 
 impl Listen {
@@ -306,6 +313,10 @@ impl Listen {
             play,
             session,
             told: Duration::ZERO,
+            played: Duration::ZERO,
+            last: Duration::ZERO,
+            began: music::Cause::Listener,
+            shuffle: false,
         }
     }
 
@@ -339,6 +350,9 @@ pub enum Heard {
     Played(TrackId, SystemTime),
     /// The track began.
     Began(TrackId),
+    /// The track was left, however soon: how long it played, and why it
+    /// began and ended.
+    Streamed(crate::catalogue::Streamed),
 }
 
 /// What a service hears, with the session it goes through: the one the
@@ -636,6 +650,7 @@ async fn tell(session: &Session, heard: Heard) {
         Heard::Report(id, report, at) => session.report(id, *report, *at).await,
         Heard::Played(id, at) => session.played(id, *at).await,
         Heard::Began(id) => session.report_play(id).await,
+        Heard::Streamed(stream) => session.streamed(stream).await,
     };
     if let Err(error) = told {
         tracing::warn!("{} did not take {heard:?}: {error}", session.name());

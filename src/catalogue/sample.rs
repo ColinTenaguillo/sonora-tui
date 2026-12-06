@@ -242,6 +242,13 @@ impl MusicApi for Sample {
     async fn report_play(&self, id: &str, _: Option<&str>) -> Result<()> {
         self.hear(format!("{id} began"))
     }
+    async fn streamed(&self, s: music::Stream) -> Result<()> {
+        let (id, played) = (s.track_id, s.played.as_secs());
+        self.hear(format!(
+            "{id} streamed {played}s, {:?} to {:?}",
+            s.began, s.stopped
+        ))
+    }
     async fn playlists(&self) -> Result<Vec<Playlist>> {
         match &self.shelf {
             Some(shelf) => Ok(shelf.playlists.clone()),
