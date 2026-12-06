@@ -75,6 +75,21 @@ fn command(
     }
 }
 
+/// Play or pause, sent only when it would change something, as on Linux:
+/// the system sends pause however things stand, as when headphones come
+/// off, and a toggle there would start the music.
+fn command_when(
+    actions: tokio::sync::mpsc::UnboundedSender<Action>,
+    state: StateReceiver,
+    playing: bool,
+) -> impl FnMut(CommandEvent) -> HandlerStatus + Send + 'static {
+    let mut toggle = command(actions, Action::TogglePause);
+    move |event| match state.borrow().playing == playing {
+        true => toggle(event),
+        false => HandlerStatus::Success,
+    }
+}
+
 /// Register for the media keys, and keep the Control Center told what is
 /// playing.
 ///
@@ -85,8 +100,8 @@ pub fn spawn(actions: tokio::sync::mpsc::UnboundedSender<Action>, state: StateRe
     let center = RemoteCommandCenter::shared();
     let tokens: Result<Vec<CommandToken>, _> = [
         center.on_toggle_play_pause(command(actions.clone(), Action::TogglePause)),
-        center.on_play(command(actions.clone(), Action::TogglePause)),
-        center.on_pause(command(actions.clone(), Action::TogglePause)),
+        center.on_play(command_when(actions.clone(), state.clone(), false)),
+        center.on_pause(command_when(actions.clone(), state.clone(), true)),
         center.on_next_track(command(actions.clone(), Action::QueueNext)),
         center.on_previous_track(command(actions, Action::QueuePrevious)),
     ]
@@ -144,4 +159,55 @@ fn announce(state: &State) {
     } else {
         PlaybackState::Paused
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use mediaplayer::remote_commands::Command;
+
+    use super::*;
+
+    fn event(command: Command) -> CommandEvent {
+        CommandEvent {
+            command,
+            timestamp: 0.0,
+            skip_interval: None,
+            seek_type: None,
+            position: None,
+            rating: None,
+            playback_rate: None,
+            feedback_negative: None,
+            shuffle_type: None,
+            repeat_type: None,
+            preserves_shuffle_mode: None,
+            preserves_repeat_mode: None,
+            language_option: None,
+            language_option_setting: None,
+        }
+    }
+
+    #[test]
+    fn play_and_pause_from_the_system_go_only_when_they_change_something() {
+        let (states, state) = super::super::mediakeys::channel();
+        let (actions, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let mut play = command_when(actions.clone(), state.clone(), false);
+        let mut pause = command_when(actions, state, true);
+        let mut told = || std::iter::from_fn(|| heard.try_recv().ok()).count();
+
+        // Headphones taken off a player already paused, or stopped by the
+        // sleep timer: nothing starts.
+        pause(event(Command::Pause));
+        assert_eq!(told(), 0);
+        play(event(Command::Play));
+        assert_eq!(told(), 1);
+
+        let _ = states.send(State {
+            playing: true,
+            ..State::default()
+        });
+        play(event(Command::Play));
+        assert_eq!(told(), 0);
+        pause(event(Command::Pause));
+        assert_eq!(told(), 1);
+    }
 }
