@@ -14,7 +14,7 @@ fn liked_in(
         carousel::Target::Artist(id) => followed.contains(id),
         carousel::Target::Album(id) => albums.contains(id),
         carousel::Target::Playlist(uuid) => playlists.contains(uuid),
-        carousel::Target::Track(id) => tracks.contains(&crate::domain::TrackId::from(id.as_str())),
+        carousel::Target::Track(track) => tracks.contains(&track.id),
         carousel::Target::Page(_) | carousel::Target::Section(_) => false,
     }
 }

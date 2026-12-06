@@ -1656,7 +1656,7 @@ impl App {
             return Some(track.id);
         }
         match self.selected_card()?.target? {
-            carousel::Target::Track(id) => Some(crate::domain::TrackId(id)),
+            carousel::Target::Track(track) => Some(track.id),
             _ => None,
         }
     }
@@ -6793,21 +6793,11 @@ fn first_artist(credited: &str) -> String {
 }
 
 /// The track a card stands for, when it stands for one.
-///
-/// A card carries what the page said about the item — enough for a row, and
-/// the same fields the player fills in when a track is started from one.
 fn track_from_card(card: &carousel::Card) -> Option<crate::domain::Track> {
-    let Some(carousel::Target::Track(id)) = card.target.as_ref() else {
-        return None;
-    };
-    Some(crate::domain::Track {
-        id: crate::domain::TrackId(id.clone()),
-        title: card.title.clone(),
-        artist: card.subtitle.clone(),
-        album: card.detail.clone(),
-        cover: card.cover_url.clone(),
-        ..crate::domain::Track::sample("", "", card.duration)
-    })
+    match card.target.as_ref()? {
+        carousel::Target::Track(track) => Some(*track.clone()),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

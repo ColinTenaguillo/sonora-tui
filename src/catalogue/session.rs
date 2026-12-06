@@ -583,14 +583,23 @@ fn heading(title: String) -> String {
 /// A shelf item as a card: what the home page and a genre page draw.
 fn card(item: GenreItem) -> Card {
     match item {
-        GenreItem::Track(t) => Card {
-            title: t.name,
-            subtitle: t.artists.to_string(),
-            cover_url: t.cover.as_deref().map(str::to_owned),
-            target: t.id.map(|id| Target::Track(id.to_string())),
-            duration: t.duration,
-            ..Card::default()
-        },
+        GenreItem::Track(t) => {
+            // A track the service gave no id for is a label: nothing plays.
+            let playable = t.id.is_some();
+            // A shelf's date is when the service got the track, not when
+            // the user saved it, which is all the ADDED column says.
+            let whole = Track {
+                added: None,
+                ..track(t)
+            };
+            Card {
+                title: whole.title.clone(),
+                subtitle: whole.artist.clone(),
+                cover_url: whole.cover.clone(),
+                target: playable.then(|| Target::Track(Box::new(whole))),
+                ..Card::default()
+            }
+        }
         GenreItem::Album(a) => Card {
             // Before the fields that move out of `a`.
             detail: released(&a),
@@ -1648,9 +1657,24 @@ mod tests {
 
     #[test]
     fn shelf_items_become_cards_that_open_something() {
-        let t = card(GenreItem::Track(a_track("tr-9")));
-        assert_eq!(t.target, Some(Target::Track("tr-9".into())));
-        assert_eq!(t.duration, Duration::from_secs(562), "the bar needs it");
+        // The whole track, as a list row has it: what plays from the card
+        // is named, timed and scrobbled as it is from the album.
+        let mut found = a_track("tr-9");
+        found.meta = music::TrackMeta {
+            isrc: Some("USSM15900113".into()),
+            ..Default::default()
+        }
+        .into();
+        let t = card(GenreItem::Track(found.clone()));
+        let whole = Track {
+            added: None,
+            ..track(found)
+        };
+        assert_eq!(t.target, Some(Target::Track(Box::new(whole))));
+        assert_eq!((&*t.title, &*t.subtitle), ("So What", "Miles Davis"));
+        let mut nameless = a_track("");
+        nameless.id = None;
+        assert_eq!(card(GenreItem::Track(nameless)).target, None, "a label");
 
         let g = card(GenreItem::Genre(music::Genre {
             id: music::ItemId::provider("rock"),

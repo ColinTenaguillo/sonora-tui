@@ -245,17 +245,25 @@ fn some_results() -> crate::search::Results {
     }
 }
 
+/// A card for the track `id`, named as the card is.
+fn track_card(title: &str, subtitle: &str, id: &str) -> carousel::Card {
+    let track = crate::domain::Track {
+        id: crate::domain::TrackId::from(id),
+        ..crate::domain::Track::sample(title, subtitle, std::time::Duration::ZERO)
+    };
+    carousel::Card {
+        target: Some(carousel::Target::Track(Box::new(track))),
+        ..carousel::Card::new(title, subtitle)
+    }
+}
+
 fn home_with_a_track_row() -> App {
     let mut app = signed_in(sidebar::Section::Music);
     app.home.rows = vec![home::Row {
         kind: crate::browse::RowKind::Carousel,
         heading: "New Tracks".into(),
         cards: (0..6)
-            .map(|i| carousel::Card {
-                title: format!("Track {i}"),
-                target: Some(carousel::Target::Track(i.to_string())),
-                ..Default::default()
-            })
+            .map(|i| track_card(&format!("Track {i}"), "", &i.to_string()))
             .collect(),
         state: carousel::CarouselState::default(),
     }];

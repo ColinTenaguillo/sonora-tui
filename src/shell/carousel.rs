@@ -119,7 +119,6 @@ pub fn album_card(a: &crate::library::Album) -> Card {
         cover_url: a.cover.clone(),
         round: false,
         target: Some(Target::Album(a.id.clone())),
-        ..Default::default()
     }
 }
 
@@ -143,7 +142,6 @@ pub fn playlist_card(p: &crate::library::Playlist) -> Card {
         cover_url: p.cover.clone(),
         round: false,
         target: Some(Target::Playlist(p.uuid.clone())),
-        ..Default::default()
     }
 }
 
