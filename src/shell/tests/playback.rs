@@ -268,13 +268,22 @@ fn a_track_without_a_duration_takes_the_streams() {
     use std::time::Duration;
     let mut app = App::default();
     app.now_playing.track = Some(crate::domain::Track::sample("t", "a", Duration::ZERO));
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Length(
-        Duration::from_secs(200),
-    )));
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Length {
+        id: None,
+        duration: Duration::from_secs(200),
+    }));
     assert_eq!(
         app.now_playing.track.as_ref().unwrap().duration,
         Duration::from_secs(200)
     );
+    // Another track's, a stream opened before this one was chosen, is
+    // not this one's.
+    app.now_playing.track = Some(crate::domain::Track::sample("t", "a", Duration::ZERO));
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Length {
+        id: Some(crate::domain::TrackId::from("another")),
+        duration: Duration::from_secs(300),
+    }));
+    assert!(app.now_playing.track.as_ref().unwrap().duration.is_zero());
     // One that knows its own keeps it: the card's figure is the
     // catalogue's, the stream's can be a second off.
     app.now_playing.track = Some(crate::domain::Track::sample(
@@ -282,9 +291,10 @@ fn a_track_without_a_duration_takes_the_streams() {
         "a",
         Duration::from_secs(100),
     ));
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Length(
-        Duration::from_secs(200),
-    )));
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Length {
+        id: None,
+        duration: Duration::from_secs(200),
+    }));
     assert_eq!(
         app.now_playing.track.as_ref().unwrap().duration,
         Duration::from_secs(100)
@@ -2089,16 +2099,25 @@ fn a_listen_counts_by_the_share_of_the_track_the_config_asks_for() {
     let mut app = signed_in(sidebar::Section::Tracks);
     app.config.scrobble.percent = Some(80);
     app.config.scrobble.four_minutes = Some(false);
-    let start = |app: &mut App, title: &str, length: u64| {
+    // Listed at `length`, and, when the stream says its own once it
+    // opens, `audio` long.
+    let opened = |app: &mut App, title: &str, length: u64, audio: Option<u64>| {
         let mut track = crate::domain::Track::sample(title, "Someone", secs(length));
         track.id = crate::domain::TrackId::from(title);
         app.now_playing.track = Some(track);
+        if let Some(audio) = audio {
+            app.update(Action::Playback(crate::playback::PlaybackEvent::Length {
+                id: Some(crate::domain::TrackId::from(title)),
+                duration: secs(audio),
+            }));
+        }
         app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
             bit_depth: None,
             sample_rate: 44_100,
             delivered: crate::domain::Quality::Lossless,
         }));
     };
+    let start = |app: &mut App, title: &str, length: u64| opened(app, title, length, None);
     start(&mut app, "Three quarters", 200);
     hear(&mut app, 0, 150);
     start(&mut app, "Most of it", 200);
@@ -2108,9 +2127,29 @@ fn a_listen_counts_by_the_share_of_the_track_the_config_asks_for() {
     start(&mut app, "Jumped near the end", 200);
     hear(&mut app, 0, 10);
     hear(&mut app, 180, 190);
-    // Listed longer than its audio, which ends at 160 s: played out, it
-    // was heard through.
+    // Listed longer than its audio, which the stream says is 160 s:
+    // played out, it was heard through.
+    opened(&mut app, "Listed long", 210, Some(160));
+    hear(&mut app, 0, 160);
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    // What a stream said is of that load: played again with no word, the
+    // listed length stands.
     start(&mut app, "Listed long", 210);
+    hear(&mut app, 0, 160);
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    // A stream that says it is of no length says nothing.
+    opened(&mut app, "Said naught", 200, Some(0));
+    hear(&mut app, 0, 200);
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    // A stream that broke at two minutes ends as one played out does,
+    // and was not heard through. Where the audio stopped is no measure
+    // of what there was to hear.
+    opened(&mut app, "Cut short", 200, Some(200));
+    hear(&mut app, 0, 120);
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    // Nor is it when the stream says nothing: the listed length stands,
+    // as it does in Sonora.
+    start(&mut app, "Listed long, said nothing", 210);
     hear(&mut app, 0, 160);
     app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
     // Jumped to its end: it ends, and was not heard.
@@ -2125,7 +2164,7 @@ fn a_listen_counts_by_the_share_of_the_track_the_config_asks_for() {
         .iter()
         .map(|f| f.play.title.as_str())
         .collect();
-    assert_eq!(filed, ["Most of it", "Listed long"]);
+    assert_eq!(filed, ["Most of it", "Listed long", "Said naught"]);
 }
 
 #[test]
@@ -2289,6 +2328,7 @@ fn a_track_ends_on_the_session_it_started_on_after_an_expiry_or_a_sign_in() {
     started(&mut app);
     app.update(Action::SessionExpired);
     assert!(app.listen.is_some(), "still playing");
+    hear(&mut app, 151, 200);
     app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
     assert!(ended_on(&app, 200).is_some_and(|to| std::sync::Arc::ptr_eq(&to, &first)));
     assert_eq!(app.scrobble_outbox.finished.len(), 1, "and scrobbled");
@@ -2317,20 +2357,24 @@ fn a_track_whose_length_comes_after_its_start_counts_when_played_through() {
         sample_rate: 44_100,
         delivered: crate::domain::Quality::Lossless,
     }));
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Length(
-        secs(200),
-    )));
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Length {
+        id: None,
+        duration: secs(200),
+    }));
     hear(&mut app, 0, 199);
     app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
-    assert!(matches!(
-        heard(&app).as_slice(),
-        [
-            ..,
-            Heard::Report(_, music::Report::Stopped, end),
-            Heard::Played(..),
-            Heard::Streamed(_),
-        ] if *end == secs(200)
-    ));
+    assert!(
+        matches!(
+            heard(&app).as_slice(),
+            [
+                ..,
+                Heard::Report(_, music::Report::Stopped, end),
+                Heard::Played(..),
+                Heard::Streamed(streamed),
+            ] if *end == secs(200) && streamed.played == secs(200)
+        ),
+        "run out, it was heard to its end, a second after the last report"
+    );
     assert_eq!(app.scrobble_outbox.finished.len(), 1);
 
     // The length of the next one chosen, told before it starts, is its
@@ -2348,9 +2392,10 @@ fn a_track_whose_length_comes_after_its_start_counts_when_played_through() {
     app.update(started());
     hear(&mut app, 0, 180);
     app.now_playing.track = Some(crate::domain::Track::sample("Next", "Someone", secs(0)));
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Length(
-        secs(20),
-    )));
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Length {
+        id: None,
+        duration: secs(20),
+    }));
     app.update(started());
     assert_eq!(app.scrobble_outbox.finished.len(), 2, "180 seconds of 200");
 }
@@ -2391,12 +2436,13 @@ fn an_engine_started_again_under_a_track_keeps_its_listen_and_a_replay_counts_ag
     assert!(!app.now_playing.playing, "still paused");
 
     // Played to the end, then again as repeat-one plays it: two listens.
+    hear(&mut app, 181, 200);
     app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
     started(&mut app);
     assert!(matches!(
         heard(&app).as_slice(),
         [
-            _,
+            ..,
             Heard::Report(_, Stopped, end),
             Heard::Played(..),
             Heard::Streamed(streamed),
@@ -2521,6 +2567,21 @@ fn each_track_left_hands_its_service_how_long_it_played_and_why_it_began_and_end
     let failed = crate::playback::PlaybackEvent::Failed { id, message };
     app.update(Action::Playback(failed));
 
+    // Each is told where it stopped: one left near its end, not run out,
+    // did not get to it.
+    let stops: Vec<_> = app
+        .scrobble_outbox
+        .heard
+        .iter()
+        .filter_map(|(_, heard)| match heard {
+            Heard::Report(id, music::Report::Stopped, at) => Some((id.to_string(), at.as_secs())),
+            _ => None,
+        })
+        .collect();
+    let at = |id: &str, secs| (id.to_owned(), secs);
+    let stopped_at = [at("One", 52), at("Two", 197), at("Three", 5)];
+    let then = [at("Four", 3), at("Five", 4), at("Six", 2)];
+    assert_eq!(stops, [stopped_at, then].concat());
     let streamed: Vec<_> = app
         .scrobble_outbox
         .heard
