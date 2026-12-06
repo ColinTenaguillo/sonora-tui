@@ -1367,6 +1367,9 @@ pub struct App {
     /// preload the engine refuses, or drops as it waits to restart at
     /// another quality, is not asked again until what follows changes.
     pub lined_up: Option<(crate::domain::TrackId, crate::domain::TrackId)>,
+    /// How the last listen ended, which is how the next one begins. None
+    /// once the music stopped there: the next is the listener's to start.
+    pub left: Option<music::Cause>,
     /// The service the config names, signed in or not. `None` in a test,
     /// where nothing may sign in or out for real.
     pub provider: Option<std::sync::Arc<dyn crate::catalogue::Provider>>,
@@ -2003,7 +2006,7 @@ impl App {
         }
         // The music stops here: a listen it earned is filed, and the outbox
         // is carried over for the loop to send on, as it would have.
-        self.settle_listen(self.now_playing.position);
+        self.settle_listen(self.now_playing.position, music::Cause::Listener);
         let kept = std::mem::take(self);
         let history: Vec<crate::domain::Track> = kept.queue.history().cloned().collect();
         *self = App {
@@ -2198,24 +2201,45 @@ impl App {
     ///
     /// The service the track came from hears it stop where it got to and,
     /// under the same rule and at the same moment, the listen.
-    fn settle_listen(&mut self, played: Duration) {
+    fn settle_listen(&mut self, played: Duration, left: music::Cause) {
         use crate::scrobble::Heard;
+        // Left this close to its end, a track played out, whatever moved on.
+        const NEAR_END: Duration = Duration::from_secs(3);
         let Some(listen) = self.listen.take() else {
             return;
+        };
+        let length = listen.play.duration;
+        let played_out = !length.is_zero() && played + NEAR_END >= length;
+        let left = if played_out {
+            music::Cause::Finished
+        } else {
+            left
+        };
+        self.left = Some(left);
+        let streamed = crate::catalogue::Streamed {
+            id: listen.id.clone(),
+            started: listen.play.at,
+            ended: std::time::SystemTime::now(),
+            played: listen.played,
+            began: listen.began,
+            stopped: left,
+            shuffle: listen.shuffle,
         };
         let outbox = &mut self.scrobble_outbox;
         let stopped = music::Report::Stopped;
         outbox.tell(&listen, Heard::Report(listen.id.clone(), stopped, played));
-        if !listen.play.earned(played) {
-            return;
+        if listen.play.earned(played) {
+            outbox.tell(&listen, Heard::Played(listen.id.clone(), listen.play.at));
+            if let Some(play) = listen.scrobbled() {
+                let play = play.clone();
+                outbox
+                    .finished
+                    .push(crate::scrobble::Listened { play, played });
+            }
         }
-        outbox.tell(&listen, Heard::Played(listen.id.clone(), listen.play.at));
-        if let Some(play) = listen.scrobbled() {
-            let play = play.clone();
-            outbox
-                .finished
-                .push(crate::scrobble::Listened { play, played });
-        }
+        // After the stop, which takes the place of a move still waiting
+        // only when it comes right behind it.
+        outbox.tell(&listen, Heard::Streamed(streamed));
     }
 
     /// The track that just started is the listen in progress, and what
@@ -2229,6 +2253,9 @@ impl App {
         let now = std::time::SystemTime::now();
         let mut listen = crate::scrobble::Listen::of(track, self.session.clone(), now);
         listen.told = at;
+        listen.last = at;
+        listen.began = self.left.unwrap_or(music::Cause::Listener);
+        listen.shuffle = self.queue.shuffled();
         let outbox = &mut self.scrobble_outbox;
         outbox.now_playing = listen.scrobbled().cloned();
         outbox.tell(
@@ -2277,6 +2304,22 @@ impl App {
         self.scrobble_outbox.tell(listen, told);
     }
 
+    /// The bar moved on: as far as it played, unless it jumped. The engine
+    /// says where it is four times a second, so a step longer than two
+    /// seconds is a seek, and one back is too.
+    fn hear_played(&mut self) {
+        const STEP: Duration = Duration::from_secs(2);
+        let at = self.now_playing.position;
+        let heard_start = self.listening_to_now_playing();
+        let Some(listen) = self.listen.as_mut().filter(|_| heard_start) else {
+            return;
+        };
+        if let Some(step) = at.checked_sub(listen.last).filter(|s| *s <= STEP) {
+            listen.played += step;
+        }
+        listen.last = at;
+    }
+
     /// Whether the listen in progress is of the track playing now.
     fn listening_to_now_playing(&self) -> bool {
         let playing = self.now_playing.track.as_ref().map(|t| &t.id);
@@ -2295,7 +2338,7 @@ impl App {
         self.now_playing.playing = true;
         // The track before this one is over, however far it
         // got: the position is still its own here.
-        self.settle_listen(self.now_playing.position);
+        self.settle_listen(self.now_playing.position, music::Cause::Skipped);
         // A new stream starts at the beginning. Without this
         // the previous track's position survived into the new
         // one, and if that track was the longer of the two
@@ -4880,16 +4923,22 @@ impl App {
                 self.say(e);
                 // A refusal the engine stops on: what played before it is
                 // over, however far it got.
-                self.settle_listen(self.now_playing.position);
+                self.settle_listen(self.now_playing.position, music::Cause::Listener);
                 self.now_playing.playing = false;
                 None
             }
             // The engine's verdicts on a track it could not play,
             // handled where the shell already handles them.
             PlaybackEvent::Failed { id, message } => {
-                // The track that failed never started, so it is no listen;
-                // the one heard before it is over, however far it got.
-                self.settle_listen(self.now_playing.position);
+                // A track that failed before it started is no listen; the
+                // one heard before it was left for it, however far it got.
+                // One the engine gave up on as it played stopped there.
+                let given_up = self.listen.as_ref().is_some_and(|l| l.id == id);
+                let left = match given_up {
+                    true => music::Cause::Listener,
+                    false => music::Cause::Skipped,
+                };
+                self.settle_listen(self.now_playing.position, left);
                 Some(Action::PlaybackFailed { id, message })
             }
             PlaybackEvent::SessionExpired => Some(Action::SessionExpired),
@@ -4910,6 +4959,7 @@ impl App {
     fn on_position(&mut self, p: std::time::Duration) -> Option<Action> {
         self.now_playing.report(p);
         self.tell_progress();
+        self.hear_played();
         // Filled while the track is still playing rather
         // than at the silence after the last one: the web
         // client's "up next" is never empty, and fetching
@@ -5014,7 +5064,8 @@ impl App {
     fn on_finished(&mut self) -> Option<Action> {
         // Played to the end: the whole of it counts.
         let whole = self.listen.as_ref().map(|l| l.play.duration);
-        self.settle_listen(whole.unwrap_or(self.now_playing.position));
+        let played = whole.unwrap_or(self.now_playing.position);
+        self.settle_listen(played, music::Cause::Finished);
         self.now_playing.place(std::time::Duration::ZERO);
         // The sleep timer set to the end of the track: this
         // is it. Nothing is lined up behind it while the
@@ -5022,6 +5073,7 @@ impl App {
         // has the bar say so.
         if self.sleep == Some(Sleep::EndOfTrack) {
             self.sleep = None;
+            self.left = None;
             return self.now_playing.playing.then_some(Action::TogglePause);
         }
         // A track ending on its own moves the queue on, which
@@ -5032,6 +5084,7 @@ impl App {
             return Some(Action::PlayQueued);
         }
         self.now_playing.playing = false;
+        self.left = None;
         // The queue is out. The radio was asked for while
         // the last track played; if it has not landed, or
         // was never asked for, this is the last resort.
