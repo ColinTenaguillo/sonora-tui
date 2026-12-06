@@ -1345,6 +1345,7 @@ fn activate_selection(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::pla
     // Playing from a list queues the whole list, so what
     // follows this track is already decided.
     let (list, at, named) = app.selected_list();
+    let playlist = app.selected_playlist();
     tracing::debug!(
         list = list.len(),
         at,
@@ -1359,7 +1360,7 @@ fn activate_selection(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::pla
         // queued over, and the radio trailing the old one
         // goes. Repeat is the player's mode, not the
         // queue's contents, so it is left alone.
-        app.queue.start_context(list, at, named.clone());
+        app.queue.start_context(list, at, named.clone(), playlist);
         if shuffled {
             app.queue
                 .set_shuffled(true, &mut crate::playback::clock_rng());
@@ -2406,6 +2407,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_track_played_from_an_opened_playlist_is_told_to_its_service_as_played_from_it() {
+        use crate::playback::PlaybackEvent;
+        let song = |id: &str| music::Track {
+            id: Some(id.into()),
+            name: format!("Song {id}"),
+            playable: true,
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            playlists: vec![music::Playlist {
+                id: music::ItemId::provider("pl-9"),
+                name: "Road".into(),
+                ..Default::default()
+            }],
+            tracks: [("pl-9".to_string(), vec![song("2"), song("3")])].into(),
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(vec![song("1"), song("2"), song("3")]),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        let started = || {
+            Action::Playback(PlaybackEvent::Started {
+                bit_depth: None,
+                sample_rate: 44_100,
+                delivered: crate::domain::Quality::Lossless,
+            })
+        };
+        // From the Tracks section: no playlist.
+        looped.press_code(KeyCode::Enter).await;
+        looped.carry_out(started()).await;
+        // Opened from the Playlists section: its first track, then the
+        // one after it.
+        looped.press('3').await;
+        looped.press_code(KeyCode::Enter).await;
+        looped.press_code(KeyCode::Enter).await;
+        looped.carry_out(started()).await;
+        looped.carry_out(Action::QueueNext).await;
+        looped.carry_out(started()).await;
+
+        let app = &mut looped.app;
+        for sending in crate::scrobble::drain(&app.scrobblers, &mut app.scrobble_outbox) {
+            tokio::spawn(sending);
+        }
+        tokio::task::yield_now().await;
+        let heard = looped.shelf.heard.lock().expect("heard").clone();
+        let began: Vec<&str> = heard
+            .iter()
+            .map(String::as_str)
+            .filter(|h| h.contains("began"))
+            .collect();
+        assert_eq!(began, ["1 began", "2 began from pl-9", "3 began from pl-9"]);
+    }
+
+    #[tokio::test]
     async fn taking_the_next_out_of_the_queue_lines_up_the_one_after_it_instead() {
         let mut looped = playing(&["1", "2", "3"]).await;
         // Opening the queue and moving in it are the view's own.
@@ -2683,7 +2738,7 @@ mod tests {
         // Taken out of the queue while it plays, with nothing after it.
         let mut three = crate::domain::Track::sample("Song", "Someone", Duration::from_secs(200));
         three.id = crate::domain::TrackId::from(3);
-        app.queue.start_context(vec![three], 0, None);
+        app.queue.start_context(vec![three], 0, None, None);
         play(&mut app, 3);
         step(&mut app, started()).await;
         step(&mut app, at(20)).await;

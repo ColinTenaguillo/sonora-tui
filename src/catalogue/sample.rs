@@ -242,8 +242,9 @@ impl MusicApi for Sample {
     async fn played(&self, id: &str, _: SystemTime) -> Result<()> {
         self.hear(format!("{id} played"))
     }
-    async fn report_play(&self, id: &str, _: Option<&str>) -> Result<()> {
-        self.hear(format!("{id} began"))
+    async fn report_play(&self, id: &str, playlist: Option<&str>) -> Result<()> {
+        let from = playlist.map(|p| format!(" from {p}")).unwrap_or_default();
+        self.hear(format!("{id} began{from}"))
     }
     async fn streamed(&self, s: music::Stream) -> Result<()> {
         let (id, played) = (s.track_id, s.played.as_secs());
