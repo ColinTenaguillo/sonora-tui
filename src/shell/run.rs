@@ -964,40 +964,48 @@ fn list_libraries(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Acti
     };
     let tx = action_tx.clone();
     tokio::spawn(async move {
-        // The one in use is read from what is kept, so the row names it
-        // even when the server does not answer with the list. The row
-        // picks one library or all, so of several kept it names the first.
-        let in_use = provider.chosen_libraries().into_iter().next();
-        let offered = match provider.libraries().await {
-            Ok(libraries) => libraries.all,
-            Err(e) => {
-                tracing::warn!("the server's libraries could not be read: {e:#}");
-                Vec::new()
-            }
-        };
-        let slug = provider.slug();
-        let _ = tx.send(Action::LibrariesListed {
-            slug,
-            offered,
-            in_use,
-        });
+        let answer = provider.libraries().await;
+        let _ = tx.send(listed(provider.slug(), provider.chosen_libraries(), answer));
     });
 }
 
-/// Keeps the library picked; the session then opens again around it.
+/// The Library row's libraries. Those read are taken from what is kept,
+/// so the row names them even when the server does not answer; an account
+/// kept on several was kept on a server that reads them together.
+fn listed(
+    slug: &'static str,
+    in_use: Vec<music::Library>,
+    answer: anyhow::Result<music::Libraries>,
+) -> Action {
+    let (offered, several) = match answer {
+        Ok(libraries) => (libraries.all, libraries.several),
+        Err(e) => {
+            tracing::warn!("the server's libraries could not be read: {e:#}");
+            (Vec::new(), in_use.len() > 1)
+        }
+    };
+    Action::LibrariesListed {
+        slug,
+        offered,
+        several,
+        in_use,
+    }
+}
+
+/// Keeps the libraries picked; the session then opens again around them.
 fn use_library(
     app: &mut App,
-    library: Option<music::Library>,
+    libraries: Vec<music::Library>,
     action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
     let Some(provider) = &app.provider else {
         return;
     };
-    match provider.choose_libraries(library.into_iter().collect()) {
+    match provider.choose_libraries(libraries) {
         Ok(()) => {
             let _ = action_tx.send(Action::ReloadSession);
         }
-        Err(e) => app.say(format!("the library could not be kept: {e:#}")),
+        Err(e) => app.say(format!("the libraries could not be kept: {e:#}")),
     }
 }
 
@@ -1943,6 +1951,33 @@ mod tests {
     }
 
     #[test]
+    fn libraries_the_server_did_not_list_still_name_those_read() {
+        let jazz = music::Library { id: 1, name: None };
+        let answer = Ok(music::Libraries {
+            all: vec![jazz.clone()],
+            several: true,
+        });
+        assert!(matches!(
+            super::listed("subsonic", vec![], answer),
+            Action::LibrariesListed { slug: "subsonic", offered, several: true, in_use }
+                if offered == [jazz.clone()] && in_use.is_empty()
+        ));
+        let unanswered =
+            super::listed("subsonic", vec![jazz.clone()], Err(anyhow::anyhow!("down")));
+        assert!(matches!(
+            unanswered,
+            Action::LibrariesListed { offered, several: false, in_use, .. }
+                if offered.is_empty() && in_use == [jazz.clone()]
+        ));
+        let blues = music::Library { id: 3, name: None };
+        let two = super::listed("subsonic", vec![jazz, blues], Err(anyhow::anyhow!("down")));
+        assert!(
+            matches!(two, Action::LibrariesListed { several: true, .. }),
+            "Enter on the list must not cut them down to one"
+        );
+    }
+
+    #[test]
     fn a_library_kept_opens_the_session_again_and_one_refused_says_why() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let mut app = App {
@@ -1952,11 +1987,11 @@ mod tests {
             ..App::default()
         };
         let jazz = music::Library { id: 1, name: None };
-        super::use_library(&mut app, Some(jazz), &tx);
+        super::use_library(&mut app, vec![jazz], &tx);
         assert!(matches!(rx.try_recv(), Ok(Action::ReloadSession)));
 
         let refused = music::Library { id: -1, name: None };
-        super::use_library(&mut app, Some(refused), &tx);
+        super::use_library(&mut app, vec![refused], &tx);
         assert!(rx.try_recv().is_err(), "nothing is opened again");
         let said = app.status.clone().unwrap_or_default();
         assert!(said.contains("no such library"), "{said}");

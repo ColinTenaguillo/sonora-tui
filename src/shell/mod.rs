@@ -15,6 +15,8 @@ pub mod icons;
 pub mod inputbox;
 pub mod keymap;
 pub mod layout;
+pub mod librarypick;
+pub mod listbox;
 pub mod loadingview;
 pub mod lyricsview;
 pub mod mediakeys;
@@ -160,16 +162,18 @@ pub enum Action {
         wanted: Vec<String>,
         refused: Option<String>,
     },
-    /// The libraries the server of the service `slug` offers, and the one
-    /// its account reads, for the Library row.
+    /// The libraries the server of the service `slug` offers, whether it
+    /// reads several together, and those its account reads, for the
+    /// Library row.
     LibrariesListed {
         slug: &'static str,
         offered: Vec<music::Library>,
-        in_use: Option<music::Library>,
+        several: bool,
+        in_use: Vec<music::Library>,
     },
-    /// Keep the library the Library row picked, `None` for the whole
-    /// server: the loop has the provider that stores it.
-    UseLibrary(Option<music::Library>),
+    /// Keep the libraries the Library list picked, none for the whole
+    /// server: the loop has the provider that stores them.
+    UseLibrary(Vec<music::Library>),
     /// The account now reads another library: the session is opened again
     /// from the sign-in kept, so everything is read afresh.
     ReloadSession,
@@ -1414,9 +1418,11 @@ pub struct App {
     pub settings: settings::SettingsState,
     /// The outputs the system offered when the settings page last opened.
     pub outputs: Vec<settings::Output>,
-    /// The server's libraries and the one picked, when the service has
-    /// any.
+    /// The server's libraries and those read, when the service has any.
     pub libraries: Option<settings::Libraries>,
+    /// Which libraries the account reads, while the list Enter opened on
+    /// the Library row is up. It takes the keys.
+    pub library_pick: Option<librarypick::Pick>,
     /// The playlists being put in a new order, by uuid, a move at a time.
     pub reorders: std::collections::HashMap<String, Reorder>,
     /// The playlists a track is being taken out of, by uuid, and whether
@@ -1918,11 +1924,6 @@ impl App {
                 self.config.audio.output =
                     settings::step_output(&self.outputs, &self.config.audio.output, forward);
             }
-            settings::Setting::Library => {
-                if let Some(libraries) = &mut self.libraries {
-                    settings::step_library(libraries, forward);
-                }
-            }
             _ => settings::cycle(&mut self.config, which, forward),
         }
     }
@@ -1936,8 +1937,8 @@ impl App {
     fn change_setting(&mut self, forward: bool) -> Option<Action> {
         let which = self.settings.current();
         self.step_setting(which, forward);
-        // The library is the provider's to keep, on Enter: the config
-        // holds nothing of it.
+        // The libraries are the provider's to keep, picked from the list
+        // Enter opens: h and l change nothing the config holds.
         if which != settings::Setting::Library {
             self.save_config();
         }
@@ -1969,6 +1970,7 @@ impl App {
             // here and opened on Enter: stepping through the list must not
             // open, and take, every device on the way.
             settings::Setting::Output
+            // Its libraries are picked from the list Enter opens.
             | settings::Setting::Library
             | settings::Setting::Quality
             | settings::Setting::Autoplay
@@ -4007,10 +4009,15 @@ impl App {
             Action::LibrariesListed {
                 slug,
                 offered,
+                several,
                 in_use,
             } => {
                 if self.provider.as_ref().is_some_and(|p| p.slug() == slug) {
-                    self.libraries = Some(settings::Libraries::new(offered, in_use));
+                    self.libraries = Some(settings::Libraries {
+                        offered,
+                        several,
+                        in_use,
+                    });
                 }
                 None
             }
@@ -5124,17 +5131,13 @@ impl App {
         Some(fetch)
     }
 
-    /// Enter on the Library row reads the library picked, unless it is the
-    /// one read already: opening the session again would stop the music
-    /// and empty the queue for nothing.
+    /// Enter on the Library row lists the server's libraries to pick from.
     fn activate_library(&mut self) -> Option<Action> {
         match &self.libraries {
-            None => {
-                self.say("this service has no libraries to pick from");
-                None
-            }
-            Some(l) => l.changed().then(|| Action::UseLibrary(l.picked.clone())),
+            None => self.say("this service has no libraries to pick from"),
+            Some(l) => self.library_pick = Some(librarypick::Pick::new(l)),
         }
+        None
     }
 
     fn activate_setting(&mut self) -> Option<Action> {
@@ -5712,6 +5715,9 @@ impl App {
         if self.artist_pick.is_some() {
             return Some(self.on_artist_pick_key(code));
         }
+        if self.library_pick.is_some() {
+            return Some(self.on_library_pick_key(code));
+        }
         if self.setting_edit.is_some() {
             return Some(self.on_setting_edit_key(code));
         }
@@ -5733,6 +5739,29 @@ impl App {
                 self.repaint = Repaint::Wipe;
                 Some(Action::Edit(edit))
             }
+        }
+    }
+
+    fn on_library_pick_key(&mut self, pressed: KeyCode) -> Option<Action> {
+        // Space ticks, as Esc and Enter answer, whatever action they were
+        // bound to; the moves follow the keymap, and the key the user gave
+        // Space's action is not Space here.
+        let code = match pressed {
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char(' ') => pressed,
+            other => match self.keymap.resolve(other) {
+                KeyCode::Char(' ') => KeyCode::Null,
+                moved => moved,
+            },
+        };
+        let outcome = librarypick::on_key(self.library_pick.as_mut()?, code);
+        if outcome == librarypick::Outcome::Kept {
+            return None;
+        }
+        self.library_pick = None;
+        self.repaint = self.repaint.max(Repaint::Redraw);
+        match outcome {
+            librarypick::Outcome::Read(libraries) => Some(Action::UseLibrary(libraries)),
+            _ => None,
         }
     }
 

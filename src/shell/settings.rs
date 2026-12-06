@@ -63,7 +63,7 @@ pub enum Kind {
     },
     /// Enter adds a folder, x takes the last one out.
     Folders,
-    /// Enter does the thing: links the account.
+    /// Enter does the thing: links the account, or lists the libraries.
     Link,
 }
 
@@ -110,7 +110,6 @@ impl Setting {
             | Setting::Volume
             | Setting::Equalizer
             | Setting::Output
-            | Setting::Library
             | Setting::Theme => Kind::Cycle,
             Setting::Normalisation
             | Setting::Gapless
@@ -134,7 +133,7 @@ impl Setting {
             | Setting::MalojaKey
             | Setting::TealfmPassword => Kind::Text { secret: true },
             Setting::LocalFolders => Kind::Folders,
-            Setting::LastfmLink => Kind::Link,
+            Setting::LastfmLink | Setting::Library => Kind::Link,
         }
     }
 
@@ -259,7 +258,7 @@ impl Setting {
             Setting::Discord => "From discord.com/developers; empty turns the presence off. Enter to type it.",
             Setting::ServerAddress(_) => "Used at the next sign-in. Enter to type it.",
             Setting::ServerUser(_) => "The password is asked on the sign-in screen. Enter to type it.",
-            Setting::Library => "h or l to pick one, Enter to read only it; all is the whole server.",
+            Setting::Library => "Enter lists them: tick several where the server reads them together, or pick one.",
             Setting::LocalFolders => "Enter adds a folder, x takes the last one out; the library is read again.",
         }
     }
@@ -537,7 +536,8 @@ pub fn cycle(config: &mut crate::config::Config, setting: Setting, forward: bool
             let next = if forward { at + 1 } else { at + n - 1 };
             config.audio.equalizer = EQUALIZERS[next % n].to_string();
         }
-        // Stepped by the app, which holds the lists of outputs and libraries.
+        // The output is stepped by the app, which holds the list of them;
+        // the libraries are picked from the list Enter opens.
         Setting::Output | Setting::Library => {}
         Setting::MatchRate => config.audio.match_rate = !config.audio.match_rate,
         Setting::Autoplay => config.playback.autoplay = !config.playback.autoplay,
@@ -643,74 +643,47 @@ pub struct Live<'a> {
 }
 
 /// The libraries of the server signed in to, for the Library row: those
-/// it offers, the one the session reads and the one the row has stepped
-/// to, `None` being the whole server.
+/// it offers, whether it reads several together, and those the account
+/// reads, none being the whole server.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Libraries {
     pub offered: Vec<music::Library>,
-    pub in_use: Option<music::Library>,
-    pub picked: Option<music::Library>,
+    pub several: bool,
+    pub in_use: Vec<music::Library>,
 }
 
 impl Libraries {
-    pub fn new(offered: Vec<music::Library>, in_use: Option<music::Library>) -> Self {
-        Self {
-            offered,
-            picked: in_use.clone(),
-            in_use,
+    /// Those the account reads: a server that reads one library at a
+    /// time reads the first one kept.
+    pub fn read(&self) -> &[music::Library] {
+        match self.several {
+            true => &self.in_use,
+            false => &self.in_use[..self.in_use.len().min(1)],
         }
     }
-
-    /// Whether the row has stepped away from the library the session reads.
-    pub fn changed(&self) -> bool {
-        let id = |l: &Option<music::Library>| l.as_ref().map(|l| l.id);
-        id(&self.picked) != id(&self.in_use)
-    }
-
-    /// The whole server, then each library offered, then the one in use
-    /// when the server no longer lists it, so it can be stepped back to.
-    fn choices(&self) -> Vec<Option<&music::Library>> {
-        let gone = self
-            .in_use
-            .as_ref()
-            .filter(|l| !self.offered.iter().any(|o| o.id == l.id));
-        std::iter::once(None)
-            .chain(self.offered.iter().map(Some))
-            .chain(gone.map(Some))
-            .collect()
-    }
 }
 
-/// The next library along, or the one before, with the whole server
-/// between the last and the first.
-pub fn step_library(libraries: &mut Libraries, forward: bool) {
-    let choices = libraries.choices();
-    let picked = libraries.picked.as_ref().map(|l| l.id);
-    let at = choices
-        .iter()
-        .position(|c| c.map(|l| l.id) == picked)
-        .unwrap_or(0);
-    let n = choices.len();
-    let next = if forward { at + 1 } else { at + n - 1 };
-    libraries.picked = choices[next % n].cloned();
+/// A library by its name, or its number when the server gives it none.
+pub fn library_name(library: &music::Library) -> String {
+    library
+        .name
+        .clone()
+        .unwrap_or_else(|| format!("Library {}", library.id))
 }
 
-/// How the Library row reads: the library by its name, or its number when
-/// the server gives it none, and whether Enter is still to read it.
+/// How the Library row reads: every library the account reads, as Sonora
+/// can keep several, by the name the server gives it now as the list does.
 pub fn library_label(libraries: Option<&Libraries>) -> String {
     let Some(libraries) = libraries else {
         return "not on this service".into();
     };
-    let name = match &libraries.picked {
-        None => "All libraries".to_string(),
-        Some(library) => library
-            .name
-            .clone()
-            .unwrap_or_else(|| format!("Library {}", library.id)),
+    let now = |l: &music::Library| {
+        let offered = libraries.offered.iter().find(|o| o.id == l.id);
+        library_name(offered.unwrap_or(l))
     };
-    match libraries.changed() {
-        true => format!("{name}, Enter to read it"),
-        false => name,
+    match libraries.read() {
+        [] => "All libraries".into(),
+        read => read.iter().map(now).collect::<Vec<_>>().join(", "),
     }
 }
 
@@ -1218,55 +1191,30 @@ mod tests {
     }
 
     #[test]
-    fn a_library_reads_by_its_name_or_its_number_and_none_is_the_whole_server() {
+    fn the_library_row_names_each_library_read_and_none_is_the_whole_server() {
         assert_eq!(library_label(None), "not on this service");
-        let jazz = music::Library {
-            id: 1,
-            name: Some("Jazz".into()),
-        };
-        let mut libraries = Libraries {
-            offered: vec![jazz.clone(), music::Library { id: 2, name: None }],
-            in_use: None,
-            picked: None,
-        };
+        let mut libraries = Libraries::default();
         assert_eq!(library_label(Some(&libraries)), "All libraries");
-        step_library(&mut libraries, true);
-        assert_eq!(library_label(Some(&libraries)), "Jazz, Enter to read it");
-        step_library(&mut libraries, true);
+        libraries.in_use = vec![
+            music::Library {
+                id: 1,
+                name: Some("Jazz".into()),
+            },
+            music::Library { id: 2, name: None },
+        ];
         assert_eq!(
             library_label(Some(&libraries)),
-            "Library 2, Enter to read it"
+            "Jazz",
+            "read one at a time"
         );
-        step_library(&mut libraries, false);
-        step_library(&mut libraries, false);
-        step_library(&mut libraries, false);
-        assert_eq!(
-            library_label(Some(&libraries)),
-            "Library 2, Enter to read it",
-            "round the other way"
-        );
-    }
-
-    #[test]
-    fn a_library_the_server_no_longer_lists_stays_among_the_choices() {
-        let gone = music::Library {
-            id: 7,
-            name: Some("Old".into()),
-        };
-        let mut libraries = Libraries::new(vec![music::Library { id: 1, name: None }], Some(gone));
-        assert_eq!(library_label(Some(&libraries)), "Old");
-        step_library(&mut libraries, false);
-        assert_eq!(
-            library_label(Some(&libraries)),
-            "Library 1, Enter to read it"
-        );
-        step_library(&mut libraries, true);
-        assert_eq!(library_label(Some(&libraries)), "Old");
-        step_library(&mut libraries, true);
-        assert_eq!(
-            library_label(Some(&libraries)),
-            "All libraries, Enter to read it"
-        );
+        libraries.several = true;
+        assert_eq!(library_label(Some(&libraries)), "Jazz, Library 2");
+        // Named as the server names it now, as the list does.
+        libraries.offered = vec![music::Library {
+            id: 2,
+            name: Some("Blues".into()),
+        }];
+        assert_eq!(library_label(Some(&libraries)), "Jazz, Blues");
     }
 
     #[test]
