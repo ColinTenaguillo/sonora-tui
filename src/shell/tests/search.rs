@@ -926,6 +926,7 @@ fn o_on_the_search_tracks_tab_walks_only_the_columns_the_results_draw() {
     app.search.as_mut().unwrap().typing = false;
     app.update(Action::NextSearchTab); // Tracks
 
+    drawn(&mut app);
     for _ in 0..3 {
         key(&mut app, KeyCode::Char('O'));
     }

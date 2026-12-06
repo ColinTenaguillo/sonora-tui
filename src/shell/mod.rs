@@ -2732,30 +2732,19 @@ impl App {
         )
     }
 
-    /// The track list the sort keys act on, and the columns it draws: the
-    /// list on screen, or none when what is on screen is cards. The
-    /// search's tracks tab has a list of its own, with its own order; so
-    /// has a page -- an album is one, with its tracks in `top_tracks`
-    /// rather than in `tracks`.
-    fn sort_target(&mut self) -> Option<(Vec<tracklist::Column>, &mut tracklist::TrackListState)> {
+    /// The track list the sort keys act on: the list on screen, or none
+    /// when what is on screen is cards. The search's tracks tab has a list
+    /// of its own, with its own order; so has a page -- an album is one,
+    /// with its tracks in `top_tracks` rather than in `tracks`.
+    fn sort_target(&mut self) -> Option<&mut tracklist::TrackListState> {
         match self.showing() {
             Showing::Tracks | Showing::Section(sidebar::Section::Tracks) => {
-                Some((tracklist::sortable(&self.tracks), &mut self.tracklist))
+                Some(&mut self.tracklist)
             }
-            Showing::Artist => {
-                if !self.on_page_tracks() {
-                    return None;
-                }
-                let columns = tracklist::sortable(&self.artist.page.as_ref()?.top_tracks);
-                Some((columns, &mut self.artist.tracks))
-            }
+            Showing::Artist => self.on_page_tracks().then_some(&mut self.artist.tracks),
             Showing::Search(tab) => {
                 let state = self.search.as_mut()?;
-                if !state.in_tracks(tab) {
-                    return None;
-                }
-                let columns = tracklist::sortable(&searchview::track_rows(&state.results, tab));
-                Some((columns, &mut state.tracks))
+                state.in_tracks(tab).then_some(&mut state.tracks)
             }
             _ => None,
         }
@@ -6520,11 +6509,11 @@ impl App {
     }
 
     fn sort_key(&mut self, reverse: bool) -> Option<Action> {
-        if let Some((columns, list)) = self.sort_target() {
+        if let Some(list) = self.sort_target() {
             if reverse {
                 list.reverse_sort();
             } else {
-                list.next_sort(&columns);
+                list.next_sort(&list.sortable());
             }
         }
         None

@@ -80,25 +80,6 @@ impl Column {
     ];
 }
 
-/// The columns a list of these tracks draws, so the sort key walks only
-/// those: an album's tracks share one album and carry no date, and the
-/// renderer drops both columns -- a sort by a column that is not there
-/// would look like a key that does nothing.
-pub fn sortable(tracks: &[Track]) -> Vec<Column> {
-    let refs: Vec<&Track> = tracks.iter().collect();
-    let (album, added) = (!one_album(&refs), any_added(&refs));
-    let counted = plays_width(&refs) != 0;
-    Column::ALL
-        .into_iter()
-        .filter(|c| match c {
-            Column::Album => album,
-            Column::Added => added,
-            Column::Plays => counted,
-            _ => true,
-        })
-        .collect()
-}
-
 #[derive(Debug, Default)]
 pub struct TrackListState {
     pub selected: usize,
@@ -109,9 +90,22 @@ pub struct TrackListState {
     /// came in: an album's track numbers, a playlist's own sequence.
     pub sort: Option<Column>,
     pub descending: bool,
+    /// Which of `Column::ALL` the list was last drawn with, which alone
+    /// knows: the width, the page around it and the rows the filter
+    /// kept each drop some.
+    pub(super) drawn: std::cell::Cell<[bool; Column::ALL.len()]>,
 }
 
 impl TrackListState {
+    /// The columns the sort key walks: those on screen, as a sort by one
+    /// that is not would look like a key that scrambles the list.
+    pub fn sortable(&self) -> Vec<Column> {
+        let drawn = Column::ALL.into_iter().zip(self.drawn.get());
+        drawn
+            .filter_map(|(column, on)| on.then_some(column))
+            .collect()
+    }
+
     /// Order by the next of `available`, starting at the first and ending
     /// back at the list's own order. The direction stays: reversed once,
     /// every column walked after is reversed too. A column the list does
@@ -225,6 +219,21 @@ struct Columns {
     duration: u16,
 }
 
+impl Columns {
+    /// Which of `Column::ALL` have room, in its order.
+    fn drawn(&self) -> [bool; Column::ALL.len()] {
+        let widths = [
+            self.title,
+            self.artist,
+            self.album,
+            self.added,
+            self.plays,
+            self.duration,
+        ];
+        widths.map(|w| w > 0)
+    }
+}
+
 /// Whether any row can say when it was added: favourites and playlist
 /// items carry a date, an album's tracks do not.
 fn any_added(tracks: &[&Track]) -> bool {
@@ -293,10 +302,11 @@ fn columns(width: u16, in_collection: bool, dated: bool, plays: u16, timed: bool
     let width = width.saturating_sub(RING_WIDTH * 2);
     let number = 4;
     let duration = if timed { 6 } else { 0 };
-    // A day, "2020-04-04", and the gap before TIME. Not in a narrow pane,
-    // where the title needs the room more.
-    let added = if dated && width >= 70 { 12 } else { 0 };
-    let plays = if width >= 70 { plays } else { 0 };
+    // A day, "2020-04-04", and the gap before TIME. Neither it nor the
+    // count in a narrow pane, where the title needs the room more.
+    let roomy = width >= 70;
+    let added = if dated && roomy { 12 } else { 0 };
+    let plays = if roomy { plays } else { 0 };
     let fixed = number + thumb_width() + duration + added + plays;
     let flexible = width.saturating_sub(fixed);
 
@@ -449,6 +459,7 @@ pub fn render<F>(
         plays_width(tracks),
         any_timed(tracks),
     );
+    list.state.drawn.set(cols.drawn());
     let columns_y = render_heading(frame, area, palette, &list, &mut draw_cover);
     if columns_y < bottom {
         render_header(
@@ -2397,13 +2408,33 @@ mod tests {
     fn the_sort_walks_only_the_columns_the_list_draws() {
         // An album's tracks share one album and carry no date, so the list
         // draws neither column -- and O must not stop on a column that is
-        // not there.
+        // not there. Nor on one a narrow pane drops for room.
         let one_album = vec![
             Track::sample("B", "y", Duration::from_secs(1)),
             Track::sample("A", "x", Duration::from_secs(2)),
         ];
+        let sortable = |tracks: &[Track], width: u16| {
+            let refs: Vec<&Track> = tracks.iter().collect();
+            let (state, favourites) = (TrackListState::default(), Default::default());
+            crate::shell::geometry::draw(width, 30, |f, area, palette| {
+                let list = TrackList {
+                    labels: Labels::TRACKS,
+                    tracks: &refs,
+                    state: &state,
+                    focused: true,
+                    playing: None,
+                    tier: super::super::nowplaying::Tier::Max,
+                    banner: None,
+                    chrome: Chrome::Bare,
+                    filtering: false,
+                    favourites: &favourites,
+                };
+                render(f, area, palette, list, |_, _, _, _| false)
+            });
+            state.sortable()
+        };
         assert_eq!(
-            sortable(&one_album),
+            sortable(&one_album, 200),
             [Column::Title, Column::Artist, Column::Duration]
         );
         let mut mixed = one_album.clone();
@@ -2411,9 +2442,17 @@ mod tests {
         mixed[1].album = "Y".into();
         mixed[0].added = Some("2020-01-01T00:00:00".into());
         mixed[1].plays = Some(0);
-        assert_eq!(sortable(&mixed), Column::ALL);
+        assert_eq!(sortable(&mixed, 200), Column::ALL);
+        // Seventy columns inside the ring, past the scrollbar's: room for
+        // a date and a count, which take the album's. One fewer is not.
+        let roomy = 1 + RING_WIDTH * 2 + 70;
+        let (title, artist, time) = (Column::Title, Column::Artist, Column::Duration);
+        let narrow = [title, artist, Column::Album, time];
+        assert_eq!(sortable(&mixed, roomy - 1), narrow);
+        let roomy_walk = [title, artist, Column::Added, Column::Plays, time];
+        assert_eq!(sortable(&mixed, roomy), roomy_walk);
 
-        let cols = sortable(&one_album);
+        let cols = sortable(&one_album, 200);
         let mut s = TrackListState::default();
         s.next_sort(&cols);
         assert_eq!(s.sort, Some(Column::Title));
