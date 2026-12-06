@@ -421,12 +421,17 @@ impl Queue {
     /// Called as each one starts rather than as it ends: a track skipped
     /// half way through is still one the user heard and may want to name.
     /// The same track twice in a row is recorded once -- repeat-one would
-    /// otherwise fill the history with a single title.
+    /// otherwise fill the history with a single title. Its play count stays
+    /// behind: it was one short as soon as the track played.
     pub fn remember(&mut self, track: &Track) {
         if self.history.front().map(|t| &t.id) == Some(&track.id) {
             return;
         }
-        self.history.push_front(track.clone());
+        let played = Track {
+            plays: None,
+            ..track.clone()
+        };
+        self.history.push_front(played);
         self.history.truncate(HISTORY);
     }
 
@@ -968,6 +973,18 @@ mod tests {
         }
         let played: Vec<&str> = q.history().map(|t| t.title.as_str()).collect();
         assert_eq!(played, ["Track 2", "Track 1", "Track 0"], "newest first");
+    }
+
+    #[test]
+    fn the_history_keeps_no_play_count() {
+        // Counted as the list was loaded, it is one short once the track
+        // has played, and a history read back from disk has none: a column
+        // of them would be stale on some rows and blank on the rest.
+        let mut q = Queue::new(tracks(1), 0);
+        let mut t = q.entries()[0].0.clone();
+        t.plays = Some(10);
+        q.remember(&t);
+        assert_eq!(q.history().next().map(|t| t.plays), Some(None));
     }
 
     #[test]

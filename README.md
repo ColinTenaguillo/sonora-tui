@@ -57,6 +57,9 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
   normalised from the service's own loudness measure, an equaliser with
   presets, a sleep timer
 - A queue with shuffle, repeat and autoplay, and favouriting from anywhere
+- How many times each track was played, in a column of the track lists:
+  your own plays on Plex, Subsonic or Jellyfin, and everyone's where
+  Spotify gives them
 - Synced lyrics, following the track
 - Scrobbling to Last.fm, Libre.fm, ListenBrainz, Maloja and teal.fm, and
   play counts and now playing kept on your Plex, Subsonic or Jellyfin server
@@ -288,7 +291,7 @@ Press `?` in the app for the full list.
 | `Esc`, `[` | Back one view, or out of the filter or the bio; on the sign-in screen, out of the sign-in under way |
 | `]` | Forward again, through views and sections |
 | `/` | Filter the current view: case and accents ignored, words in any order, letters in order will do ("kdl" finds Kendrick Lamar, below exact hits) |
-| `O` / `I` | Order a track list by the next of the columns it draws — title, artist, album, added, time, then back to its own order — or reverse it. The direction stays as you move on. Works on top of `/`, and on an album's page `/` shows in the Tracks heading |
+| `O` / `I` | Order a track list by the next of the columns it draws — title, artist, album, added, plays, time, then back to its own order — or reverse it. The direction stays as you move on. Works on top of `/`, and on an album's page `/` shows in the Tracks heading |
 | `s` | Search the catalogue |
 | `o` | See all of a row, or of a section of an artist's page |
 | `b` | Open an artist's biography |

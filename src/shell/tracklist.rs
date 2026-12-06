@@ -64,16 +64,18 @@ pub enum Column {
     Artist,
     Album,
     Added,
+    Plays,
     Duration,
 }
 
 impl Column {
     /// Every column, in the order the sort key walks them.
-    pub const ALL: [Column; 5] = [
+    pub const ALL: [Column; 6] = [
         Column::Title,
         Column::Artist,
         Column::Album,
         Column::Added,
+        Column::Plays,
         Column::Duration,
     ];
 }
@@ -85,11 +87,13 @@ impl Column {
 pub fn sortable(tracks: &[Track]) -> Vec<Column> {
     let refs: Vec<&Track> = tracks.iter().collect();
     let (album, added) = (!one_album(&refs), any_added(&refs));
+    let counted = plays_width(&refs) != 0;
     Column::ALL
         .into_iter()
         .filter(|c| match c {
             Column::Album => album,
             Column::Added => added,
+            Column::Plays => counted,
             _ => true,
         })
         .collect()
@@ -192,6 +196,7 @@ pub fn visible<'a>(tracks: &'a [Track], state: &TrackListState) -> Vec<&'a Track
                 Column::Artist => text(&a.artist).cmp(&text(&b.artist)),
                 Column::Album => text(&a.album).cmp(&text(&b.album)),
                 Column::Added => a.added.cmp(&b.added),
+                Column::Plays => a.plays.cmp(&b.plays),
                 Column::Duration => a.duration.cmp(&b.duration),
             };
             if state.descending {
@@ -216,6 +221,7 @@ struct Columns {
     artist: u16,
     album: u16,
     added: u16,
+    plays: u16,
     duration: u16,
 }
 
@@ -230,6 +236,29 @@ fn any_added(tracks: &[&Track]) -> bool {
 /// column that says nothing.
 fn any_timed(tracks: &[&Track]) -> bool {
     tracks.iter().any(|t| !t.duration.is_zero())
+}
+
+/// The room the plays column takes: its widest count or its header, the
+/// header's sort arrow, and a blank after it, which keeps the TIME header
+/// beside it apart when that one is sorted. None when no row is counted:
+/// TIDAL, YouTube and the rest count nothing, and a column of blanks says
+/// nothing.
+fn plays_width(tracks: &[&Track]) -> u16 {
+    let widest = tracks.iter().filter_map(|t| t.plays).max();
+    widest.map_or(0, |n| 3 + grouped(n).len().max("PLAYS".len()) as u16)
+}
+
+/// A count in threes, "1,234,567", as Sonora writes it.
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, d) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(d);
+    }
+    out
 }
 
 /// The day a track was added, out of the timestamp TIDAL sends.
@@ -260,14 +289,15 @@ fn one_album(tracks: &[&Track]) -> bool {
     }
 }
 
-fn columns(width: u16, in_collection: bool, dated: bool, timed: bool) -> Columns {
+fn columns(width: u16, in_collection: bool, dated: bool, plays: u16, timed: bool) -> Columns {
     let width = width.saturating_sub(RING_WIDTH * 2);
     let number = 4;
     let duration = if timed { 6 } else { 0 };
     // A day, "2020-04-04", and the gap before TIME. Not in a narrow pane,
     // where the title needs the room more.
     let added = if dated && width >= 70 { 12 } else { 0 };
-    let fixed = number + thumb_width() + duration + added;
+    let plays = if width >= 70 { plays } else { 0 };
+    let fixed = number + thumb_width() + duration + added + plays;
     let flexible = width.saturating_sub(fixed);
 
     // Below this there is no room for three text columns; drop the album
@@ -293,6 +323,7 @@ fn columns(width: u16, in_collection: bool, dated: bool, timed: bool) -> Columns
         artist,
         album,
         added,
+        plays,
         duration,
     }
 }
@@ -429,6 +460,7 @@ pub fn render<F>(
         area.width,
         one_album(tracks),
         any_added(tracks),
+        plays_width(tracks),
         any_timed(tracks),
     );
     match chrome {
@@ -695,7 +727,7 @@ fn render_header(
     };
 
     use ratatui::layout::Alignment;
-    let (left, centre) = (Alignment::Left, Alignment::Center);
+    let (left, centre, right) = (Alignment::Left, Alignment::Center, Alignment::Right);
     put(frame, "#", cols.number, left);
     put(frame, "", cols.thumb, left);
     put(frame, &label("TITLE", Column::Title), cols.title, left);
@@ -707,6 +739,10 @@ fn render_header(
     );
     put(frame, &label(labels.album, Column::Album), cols.album, left);
     put(frame, &label("ADDED", Column::Added), cols.added, left);
+    // Right-aligned, over counts that line up by their last digit, a
+    // blank short of the column's edge.
+    let plays = format!("{} ", label("PLAYS", Column::Plays));
+    put(frame, &plays, cols.plays, right);
     // Centred, so the header sits over the times rather than off to one side.
     put(
         frame,
@@ -856,6 +892,16 @@ fn render_row<F>(
     put(frame, &track.artist, cols.artist, detail);
     put(frame, &track.album, cols.album, detail);
     put(frame, added_day(track), cols.added, detail);
+    let plays = track.plays.map(grouped).unwrap_or_default();
+    put(
+        frame,
+        &format!(
+            "{plays:>w$} ",
+            w = usize::from(cols.plays.saturating_sub(1))
+        ),
+        cols.plays,
+        detail,
+    );
 
     // Centred in its column: right-aligned, the times sat hard against the
     // pane's edge with the TIME header floating away from them.
@@ -1552,6 +1598,103 @@ mod tests {
     }
 
     #[test]
+    fn the_plays_header_stays_apart_from_a_sorted_time_and_keeps_its_own_arrow() {
+        // TIME sorted fills its column to the edge, and PLAYS, flush right
+        // over its counts, read as one word with it.
+        let mut all = tracks(2);
+        all[0].plays = Some(3);
+        let refs: Vec<&Track> = all.iter().collect();
+        let header = |sort: Column| {
+            let state = TrackListState {
+                sort: Some(sort),
+                ..TrackListState::default()
+            };
+            let favourites = std::collections::HashSet::new();
+            let buf = crate::shell::geometry::draw(100, 16, |f, area, palette| {
+                let list = TrackList {
+                    labels: Labels::TRACKS,
+                    tracks: &refs,
+                    state: &state,
+                    focused: true,
+                    playing: None,
+                    tier: super::super::nowplaying::Tier::Low,
+                    banner: None,
+                    chrome: Chrome::Bare,
+                    filtering: false,
+                    favourites: &favourites,
+                };
+                render(f, area, palette, list, |_, _, _, _| false)
+            });
+            let text = crate::shell::geometry::text(&buf);
+            text.lines()
+                .find(|l| l.contains("TITLE"))
+                .unwrap_or_default()
+                .to_string()
+        };
+        let by_time = header(Column::Duration);
+        assert!(by_time.contains("PLAYS TIME ▲"), "{by_time}");
+        let by_plays = header(Column::Plays);
+        assert!(by_plays.contains("PLAYS ▲ "), "{by_plays}");
+    }
+
+    #[test]
+    fn rows_whose_plays_the_service_counts_get_a_column_for_them() {
+        // Navidrome, Jellyfin and Plex count the user's own plays, Spotify
+        // everyone's; TIDAL and the rest count none, and a column of
+        // blanks would cost the title its room.
+        let draw = |all: &[Track]| {
+            let state = TrackListState::default();
+            let favourites = std::collections::HashSet::new();
+            let buf = crate::shell::geometry::draw(100, 16, |f, area, palette| {
+                let refs: Vec<&Track> = all.iter().collect();
+                render(
+                    f,
+                    area,
+                    palette,
+                    TrackList {
+                        labels: Labels::TRACKS,
+                        filtering: false,
+                        favourites: &favourites,
+                        tracks: &refs,
+                        state: &state,
+                        focused: true,
+                        playing: None,
+                        tier: super::super::nowplaying::Tier::Low,
+                        banner: None,
+                        chrome: Chrome::Bare,
+                    },
+                    |_, _, _, _| false,
+                )
+            });
+            crate::shell::geometry::text(&buf)
+        };
+        let mut all = tracks(3);
+        assert!(!draw(&all).contains("PLAYS"), "none counted");
+
+        all[0].plays = Some(1_234_567);
+        all[1].plays = Some(3);
+        let text = draw(&all);
+        let header = text.lines().find(|l| l.contains("PLAYS")).unwrap();
+        assert!(
+            header.find("PLAYS") < header.find("TIME"),
+            "before the time, which stays at the edge:\n{header}"
+        );
+        let end = |line: &str, s: &str| line.find(s).map(|at| line[..at].chars().count() + s.len());
+        let row = |title: &str| text.lines().find(|l| l.contains(title)).unwrap();
+        let header_end = end(header, "PLAYS");
+        assert_eq!(
+            end(row("Track 0"), "1,234,567"),
+            header_end,
+            "grouped in threes, and flush with its header:\n{text}"
+        );
+        assert_eq!(end(row("Track 1"), " 3"), header_end, "{text}");
+        assert!(
+            !row("Track 2").contains(" 0 "),
+            "an uncounted row is blank, not a zero:\n{text}"
+        );
+    }
+
+    #[test]
     fn every_mark_is_followed_by_a_space_in_its_own_style() {
         // kitty draws a nerd-font glyph wider than its cell over the next
         // one only when that holds a space, and shrinks it into one cell
@@ -1690,16 +1833,16 @@ mod tests {
     #[test]
     fn narrow_panes_drop_columns_rather_than_squeezing_them_all() {
         // Three text columns in 40 cells would leave each unreadable.
-        let wide = columns(140, false, false, true);
+        let wide = columns(140, false, false, 0, true);
         assert!(wide.album > 0, "a wide pane shows everything");
 
-        let medium = columns(80, false, false, true);
+        let medium = columns(80, false, false, 0, true);
         assert!(medium.artist > 0);
 
-        let narrow = columns(50, false, false, true);
+        let narrow = columns(50, false, false, 0, true);
         assert_eq!(narrow.album, 0, "then the album");
 
-        let tiny = columns(40, false, false, true);
+        let tiny = columns(40, false, false, 0, true);
         assert_eq!(tiny.artist, 0, "then the artist, leaving the title");
         assert!(tiny.title > 0, "the title always survives");
     }
@@ -1751,14 +1894,14 @@ mod tests {
         // Inside an album every row carries the same album name and no added
         // date. Two columns of identical text push the title into an
         // ellipsis for nothing.
-        let inside = columns(140, true, false, true);
+        let inside = columns(140, true, false, 0, true);
         assert_eq!(inside.album, 0, "the album column repeats itself");
         assert!(
             inside.artist > 0,
             "the artist still varies, on compilations"
         );
 
-        let outside = columns(140, false, false, true);
+        let outside = columns(140, false, false, 0, true);
         assert!(
             inside.title > outside.title,
             "the reclaimed space goes to the title: {} vs {}",
@@ -1768,17 +1911,58 @@ mod tests {
     }
 
     #[test]
+    fn each_column_comes_and_goes_at_its_own_width() {
+        // Past the ring on each side, the number, the thumbnail and the
+        // time are fixed; what is left is shared by the text columns.
+        let edge = |flexible: u16| RING_WIDTH * 2 + 4 + thumb_width() + 6 + flexible;
+        let text = |c: Columns| (c.title, c.artist, c.album);
+        assert_eq!(text(columns(edge(29), false, false, 0, true)), (29, 0, 0));
+        assert_eq!(text(columns(edge(30), false, false, 0, true)), (15, 15, 0));
+        assert_eq!(text(columns(edge(49), false, false, 0, true)), (24, 25, 0));
+        assert_eq!(text(columns(edge(50), false, false, 0, true)), (20, 15, 15));
+        // A list of nothing timed gives TIME no room at all.
+        assert_eq!(columns(200, false, false, 0, false).duration, 0);
+        assert_eq!(columns(200, false, false, 0, true).duration, 6);
+        // ADDED and PLAYS go together below seventy columns.
+        let wide = RING_WIDTH * 2 + 70;
+        let at = |w| {
+            let c = columns(w, false, true, 9, true);
+            (c.added, c.plays)
+        };
+        assert_eq!(at(wide), (12, 9));
+        assert_eq!(at(wide - 1), (0, 0));
+    }
+
+    #[test]
+    fn a_count_is_grouped_in_threes_from_its_last_digit() {
+        let counts = [0, 7, 250, 1_000, 123_456, 1_234_567];
+        assert_eq!(
+            counts.map(grouped),
+            ["0", "7", "250", "1,000", "123,456", "1,234,567"]
+        );
+    }
+
+    #[test]
     fn column_widths_never_exceed_the_pane() {
         for w in [20u16, 40, 60, 80, 100, 140, 200] {
-            for (in_collection, dated) in
-                [(false, false), (true, false), (false, true), (true, true)]
-            {
-                let c = columns(w, in_collection, dated, true);
-                let total =
-                    c.number + c.thumb + c.title + c.artist + c.album + c.added + c.duration;
+            for (in_collection, dated, plays) in [
+                (false, false, 0),
+                (true, false, 0),
+                (false, true, 15),
+                (true, true, 15),
+            ] {
+                let c = columns(w, in_collection, dated, plays, true);
+                let total = c.number
+                    + c.thumb
+                    + c.title
+                    + c.artist
+                    + c.album
+                    + c.added
+                    + c.plays
+                    + c.duration;
                 assert!(
                     total <= w,
-                    "columns for {w} (collection {in_collection}, dated {dated}) sum to {total}"
+                    "columns for {w} (collection {in_collection}, dated {dated}, plays {plays}) sum to {total}"
                 );
             }
         }
@@ -2045,6 +2229,18 @@ mod tests {
         // Duration, descending: the longest first.
         s.sort = Some(Column::Duration);
         assert_eq!(titles(&visible(&all, &s)), ["Gamma", "Alpha", "Beta"]);
+
+        // Plays, descending: the most played first, the uncounted last.
+        let mut counted = all.clone();
+        counted[0].plays = Some(9);
+        counted[1].plays = Some(250);
+        counted[3].plays = Some(40);
+        s.filter.clear();
+        s.sort = Some(Column::Plays);
+        assert_eq!(
+            titles(&visible(&counted, &s)),
+            ["Alpha", "Other", "Beta", "Gamma"]
+        );
     }
 
     #[test]
@@ -2056,6 +2252,7 @@ mod tests {
             Some(Column::Artist),
             Some(Column::Album),
             Some(Column::Added),
+            Some(Column::Plays),
             Some(Column::Duration),
             None,
         ];
@@ -2141,6 +2338,7 @@ mod tests {
         mixed[0].album = "X".into();
         mixed[1].album = "Y".into();
         mixed[0].added = Some("2020-01-01T00:00:00".into());
+        mixed[1].plays = Some(0);
         assert_eq!(sortable(&mixed), Column::ALL);
 
         let cols = sortable(&one_album);
@@ -2153,7 +2351,7 @@ mod tests {
         assert_eq!(
             s.sort,
             Some(Column::Duration),
-            "album and added are skipped"
+            "album, added and plays are skipped"
         );
         s.next_sort(&cols);
         assert_eq!(s.sort, None);
