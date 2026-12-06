@@ -2228,13 +2228,14 @@ impl App {
         let outbox = &mut self.scrobble_outbox;
         let stopped = music::Report::Stopped;
         outbox.tell(&listen, Heard::Report(listen.id.clone(), stopped, played));
-        if listen.play.earned(played, scrobbling::Threshold::default()) {
+        let rule = crate::scrobble::threshold(&self.config.scrobble);
+        if listen.play.earned(played, rule) {
             outbox.tell(&listen, Heard::Played(listen.id.clone(), listen.play.at));
             if let Some(play) = listen.scrobbled() {
                 let play = play.clone();
                 outbox
                     .finished
-                    .push(crate::scrobble::Listened { play, played });
+                    .push(crate::scrobble::Listened { play, played, rule });
             }
         }
         // After the stop, which takes the place of a move still waiting
