@@ -658,8 +658,14 @@ impl App {
                 };
                 let in_tracks = state.in_tracks(tab);
                 if in_tracks {
+                    // In the order drawn: the results as they came put the
+                    // selection on another track than the one a sort lit.
+                    let rows = searchview::track_rows(&state.results, tab);
                     (
-                        searchview::track_rows(&state.results, tab),
+                        tracklist::visible(&rows, &state.tracks)
+                            .into_iter()
+                            .cloned()
+                            .collect(),
                         state.tracks.selected,
                         Some("Search".to_string()),
                     )

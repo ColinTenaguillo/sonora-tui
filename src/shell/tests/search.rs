@@ -87,6 +87,51 @@ fn top_results_start_on_the_first_section_drawn() {
 }
 
 #[test]
+fn enter_plays_the_search_row_the_sort_put_under_the_selection() {
+    // Enter queued the results in the order they came, at the place the
+    // sorted list had the selection: the queue stood on another track
+    // than the one lit, and the next key played the results' next.
+    // Top's tracks are two sections down; the Tracks tab is the next tab.
+    for (tab, keys) in [
+        ("Top", vec![KeyCode::Char('j'), KeyCode::Char('j')]),
+        ("Tracks", vec![KeyCode::Tab]),
+    ] {
+        let mut app = signed_in(sidebar::Section::Music);
+        app.update(Action::BeginSearch);
+        for c in "daft punk".chars() {
+            key(&mut app, KeyCode::Char(c));
+        }
+        key(&mut app, KeyCode::Enter);
+        app.update(Action::SearchLoaded(Box::new(some_results())));
+        drawn(&mut app);
+        for k in keys {
+            press(&mut app, k);
+        }
+        press(&mut app, KeyCode::Char('I'));
+        let screen = drawn(&mut app);
+        let rows: Vec<&str> = screen.lines().filter(|l| l.contains("Track ")).collect();
+        let lit = rows
+            .iter()
+            .position(|l| l.contains('▐'))
+            .unwrap_or_else(|| panic!("{tab}: a lit row:\n{screen}"));
+        let title = |row: &str| row.find("Track ").map(|i| row[i..i + 7].to_string());
+        let (list, at, _) = app.selected_list();
+        let queued = |i: usize| Some(list[i].title.clone());
+        assert_eq!(
+            queued(at),
+            title(rows[lit]),
+            "{tab}: from the lit row:\n{screen}"
+        );
+        assert_eq!(
+            queued(at + 1),
+            title(rows[lit + 1]),
+            "{tab}: then the next:\n{screen}"
+        );
+        assert_eq!(list[at].title, "Track 5", "{tab}: sorted Z to A");
+    }
+}
+
+#[test]
 fn a_track_in_top_results_still_plays_rather_than_opening() {
     // The track list is read by `selected_track`; a track has nothing
     // to open, and saying otherwise would have enter open a view for
