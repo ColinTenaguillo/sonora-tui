@@ -130,12 +130,42 @@ impl Session {
         Arc::new(Self::open(Arc::new(Sample::default()), session))
     }
 
+    /// The same, on a service that serves what it has, with no levels
+    /// to choose from.
+    #[doc(hidden)]
+    pub fn sample_without_levels() -> Arc<Self> {
+        use super::sample::Sample;
+        Arc::new(Self::open(Arc::new(Sample::default()), Sample::levelless()))
+    }
+
     /// The same, on a service with no radio at all.
     #[doc(hidden)]
     pub fn sample_without_radio() -> Arc<Self> {
         use super::sample::Sample;
         let session = Sample::offering(true, false);
         Arc::new(Self::open(Arc::new(Sample::default()), session))
+    }
+
+    /// The level the service serves for the quality setting, as Sonora
+    /// picks it out of the ones it streams at, through its player or as it
+    /// signed in: two settings it serves alike ask for the same, so going
+    /// from one to the other fetches nothing again. A service with none
+    /// serves what it has, and is asked for it the same way each time.
+    pub fn serves(&self, setting: crate::domain::Quality) -> music::Quality {
+        use crate::domain::Quality;
+        use music::features::Qualities;
+        let levels = self.playback.qualities();
+        let levels = levels.or_else(|| self.features.get::<Qualities>().map(|q| q.0));
+        let wanted = match setting {
+            Quality::HiResLossless => music::Quality::HiRes,
+            Quality::Lossless => music::Quality::Lossless,
+            Quality::High => music::Quality::High,
+            Quality::Low => music::Quality::Low,
+        };
+        match levels {
+            Some(levels) if !levels.is_empty() => wanted.within(levels),
+            _ => music::Quality::default(),
+        }
     }
 
     /// Whether a track, or a whole collection, can start a radio.
@@ -1089,6 +1119,28 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_setting_asks_for_the_best_level_the_service_serves_at_or_below_it() {
+        use crate::domain::Quality;
+        // High and lossless offered: hi-res falls to lossless, and low,
+        // below them both, rises to the lowest.
+        let session = super::Session::sample();
+        let cases = [
+            (Quality::HiResLossless, music::Quality::Lossless),
+            (Quality::Lossless, music::Quality::Lossless),
+            (Quality::High, music::Quality::High),
+            (Quality::Low, music::Quality::High),
+        ];
+        for (setting, served) in cases {
+            assert_eq!(session.serves(setting), served, "{setting:?}");
+        }
+        // None offered: whatever it has, asked for the same way each time.
+        let session = super::Session::sample_without_levels();
+        for setting in [Quality::HiResLossless, Quality::Low] {
+            assert_eq!(session.serves(setting), music::Quality::default());
+        }
+    }
+
     #[tokio::test]
     async fn an_artists_tracks_are_all_the_service_gives_not_the_ten_of_their_page() {
         let given = (0..30)

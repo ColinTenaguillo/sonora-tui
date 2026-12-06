@@ -21,17 +21,27 @@ struct Meta {
     sample_rate: u32,
 }
 
+impl Meta {
+    /// A stream nobody described: the badge is left blank rather than
+    /// carrying another stream's word.
+    const UNDESCRIBED: Self = Self {
+        bit_depth: None,
+        delivered: crate::domain::Quality::Lossless,
+        sample_rate: 0,
+    };
+}
+
 /// What an engine is started with, from the user's settings. The
 /// equaliser is a shared handle: the engine keeps reading it, so a preset
-/// chosen later reaches the output without a restart. The rest is read
-/// once, at the start: changing a flag restarts the engine, and a changed
-/// quality starts a fresh one at the next track.
+/// chosen later reaches the output without a restart. The rest goes to
+/// the engine running through `Cmd::Retune`, and to each one started.
 #[derive(Clone, Debug)]
 pub struct Options {
     pub normalisation: bool,
     pub gapless: bool,
-    /// What every service is asked for, where it has levels to choose from.
-    pub quality: crate::domain::Quality,
+    /// The level the service is asked for: the one it serves for the
+    /// setting, as the session works it out.
+    pub quality: music::Quality,
     pub equalizer: music::Equalizer,
 }
 
@@ -40,7 +50,7 @@ impl Default for Options {
         Self {
             normalisation: false,
             gapless: true,
-            quality: crate::domain::Quality::HiResLossless,
+            quality: music::Quality::default(),
             equalizer: music::equalizer::EqualizerWriter::new(
                 false,
                 music::equalizer::Preset::Flat.curve(),
@@ -89,15 +99,19 @@ pub enum Cmd {
         factory: Arc<dyn music::PlaybackFactory>,
         options: Options,
     },
-    /// What to ask for from the next track on. An engine asks for one
-    /// quality from its start, so another one is a fresh engine at the next
-    /// track, past any the running one has already joined to.
-    Quality(crate::domain::Quality),
+    /// New settings, for the engine running and every one started after
+    /// it. One that reads them only as it starts ends here, and a new
+    /// quality drops what the running one fetched: either way `Reload`
+    /// asks for the track again.
+    Retune(Options),
     /// Fetch and play a track.
     Play(TrackId),
     /// The same, from a position into it: what a restarted engine picks
     /// the track back up with.
     PlayAt(TrackId, Duration),
+    /// The same, left paused there: a paused track loaded again to play,
+    /// then paused, was heard a moment in between.
+    PausedAt(TrackId, Duration),
     /// Fetch the track that plays next, so it starts at once and a gapless
     /// engine lines it up behind the one playing.
     Preload(TrackId),
@@ -156,6 +170,15 @@ pub enum PlaybackEvent {
         sample_rate: u32,
         delivered: crate::domain::Quality,
     },
+    /// What the track playing arrives as now that it was loaded again,
+    /// at another quality: the badge's word, and nothing starts over.
+    /// Named, as the shell may have moved on to another track since.
+    Stream {
+        id: TrackId,
+        bit_depth: Option<u8>,
+        sample_rate: u32,
+        delivered: crate::domain::Quality,
+    },
     Position(Duration),
     /// How long the stream of the track `id` is, once opened. The only
     /// word on it for a track that came without a duration, as YouTube
@@ -186,6 +209,9 @@ pub enum PlaybackEvent {
     OutputChanged {
         heard: Option<(TrackId, Duration)>,
     },
+    /// The track has to be loaded again, where it was: new settings ended
+    /// the engine, or a new quality dropped what it had fetched.
+    Reload,
     Error(String),
 }
 
@@ -211,7 +237,7 @@ fn config(options: &Options) -> music::PlaybackConfig {
             normalisation: options.normalisation,
             gapless: options.gapless,
             ask: music::Ask {
-                quality: engine_quality(options.quality),
+                quality: options.quality,
                 // The server-side conversion is one of sonora's desktop
                 // features the TUI has no screen for yet, as below.
                 transcode: music::Transcode::default(),
@@ -227,18 +253,6 @@ fn config(options: &Options) -> music::PlaybackConfig {
         meter: music::Meter::default(),
         analyzer: music::Analyzer::default(),
         vault: None,
-    }
-}
-
-/// The setting's level as sonora names it. A service takes the best it
-/// serves at or below it.
-fn engine_quality(wanted: crate::domain::Quality) -> music::Quality {
-    use crate::domain::Quality;
-    match wanted {
-        Quality::HiResLossless => music::Quality::HiRes,
-        Quality::Lossless => music::Quality::Lossless,
-        Quality::High => music::Quality::High,
-        Quality::Low => music::Quality::Low,
     }
 }
 
@@ -268,8 +282,8 @@ fn forward_commands(
 /// attached, and dropping it ends it, so between a `Stop` and the next
 /// track nothing holds the stream or the output.
 struct Commands {
-    /// The running engine, and the quality it asks for.
-    engine: Option<(Box<dyn music::Player>, crate::domain::Quality)>,
+    /// The running engine.
+    engine: Option<Box<dyn music::Player>>,
     /// What the next engine starts with.
     attached: Option<Attached>,
     /// Kept across engines: the level is set once at startup, before any
@@ -296,47 +310,51 @@ impl Commands {
                 self.engine = None;
                 self.attached = Some(Attached { factory, options });
             }
-            Cmd::Quality(wanted) => {
-                if let Some(attached) = self.attached.as_mut() {
-                    attached.options.quality = wanted;
-                }
-            }
+            Cmd::Retune(options) => self.retune(options),
             Cmd::Stop => self.engine = None,
             cmd => {
-                if self.ready_for(&cmd) {
-                    let player = self.engine.as_ref().map(|(player, _)| &**player);
-                    let gapless = self.attached.as_ref().is_some_and(|a| a.options.gapless);
-                    let (volume, segue) = (&mut self.volume, &self.segue);
-                    command(player, cmd, gapless, volume, segue, &self.events);
+                if self.engine.is_none()
+                    && matches!(cmd, Cmd::Play(_) | Cmd::PlayAt(..) | Cmd::PausedAt(..))
+                {
+                    self.engine = self
+                        .attached
+                        .as_ref()
+                        .map(|a| a.start(self.volume, &self.segue, &self.events));
                 }
+                let gapless = self.attached.as_ref().is_some_and(|a| a.options.gapless);
+                let (volume, segue) = (&mut self.volume, &self.segue);
+                command(
+                    self.engine.as_deref(),
+                    cmd,
+                    gapless,
+                    volume,
+                    segue,
+                    &self.events,
+                );
             }
         }
     }
 
-    /// Ends or starts the engine `cmd` needs, and says whether it still
-    /// goes to it. One asking for another quality than the settings keeps
-    /// only the track it has already joined to, which is being heard: the
-    /// next one starts a fresh engine rather than being lined up on it.
-    fn ready_for(&mut self, cmd: &Cmd) -> bool {
-        let wanted = self.attached.as_ref().map(|a| a.options.quality);
-        let stale = self
-            .engine
-            .as_ref()
-            .is_some_and(|(_, q)| Some(*q) != wanted);
-        match cmd {
-            Cmd::Preload(_) if stale => return false,
-            Cmd::Play(id) if stale && lock(&self.segue).joined.as_ref() != Some(id) => {
-                self.engine = None
-            }
-            _ => {}
+    /// New settings, kept for the engines to come and handed to the one
+    /// running. Sonora's own takes them as it plays, though a new quality
+    /// reaches only what it fetches next; Spotify's Soloist reads them only
+    /// as it starts, and ends here for the reload to start another.
+    fn retune(&mut self, options: Options) {
+        let Some(attached) = self.attached.as_mut() else {
+            return;
+        };
+        let asked_anew = attached.options.quality != options.quality;
+        attached.options = options;
+        let Some(player) = self.engine.as_ref() else {
+            return;
+        };
+        let taken = player.retune(config(&attached.options).tuning);
+        if !taken {
+            self.engine = None;
         }
-        if self.engine.is_none() && matches!(cmd, Cmd::Play(_) | Cmd::PlayAt(..)) {
-            self.engine = self.attached.as_ref().map(|a| {
-                let player = a.start(self.volume, &self.segue, &self.events);
-                (player, a.options.quality)
-            });
+        if asked_anew || !taken {
+            let _ = self.events.send(PlaybackEvent::Reload);
         }
-        true
     }
 }
 
@@ -398,7 +416,7 @@ fn command(
 ) {
     match &cmd {
         Cmd::Volume(v) => *volume = v.clamp(0.0, 1.0),
-        Cmd::PlayAt(..) => *lock(segue) = Segue::default(),
+        Cmd::PlayAt(..) | Cmd::PausedAt(..) => *lock(segue) = Segue::default(),
         _ => {}
     }
     let Some(player) = player else {
@@ -412,7 +430,7 @@ fn command(
     };
     match cmd {
         // Taken by `Commands::handle` before it gets here.
-        Cmd::Attach { .. } | Cmd::Quality(_) | Cmd::Stop => {}
+        Cmd::Attach { .. } | Cmd::Retune(_) | Cmd::Stop => {}
         Cmd::Play(id) => {
             let seamless = lock(segue).seamless(&id);
             if let Err(error) = player.load(&engine_id(&id), Duration::ZERO, seamless) {
@@ -421,6 +439,11 @@ fn command(
         }
         Cmd::PlayAt(id, at) => {
             if let Err(error) = player.load(&engine_id(&id), at, false) {
+                tracing::error!("could not ask for track {id}: {error}");
+            }
+        }
+        Cmd::PausedAt(id, at) => {
+            if let Err(error) = player.load_paused_at(&engine_id(&id), at) {
                 tracing::error!("could not ask for track {id}: {error}");
             }
         }
@@ -492,13 +515,9 @@ struct Starts {
 impl Starts {
     /// The `Started` of a track the shell has not been told of yet.
     fn start(&mut self, id: music::TrackId) -> PlaybackEvent {
-        // A stream nobody described still started: the badge is left
-        // blank rather than the track left looking stopped.
-        let found = self.signals.remove(&id).unwrap_or(Meta {
-            bit_depth: None,
-            delivered: crate::domain::Quality::Lossless,
-            sample_rate: 0,
-        });
+        // A stream nobody described still started, rather than the track
+        // left looking stopped.
+        let found = self.signals.remove(&id).unwrap_or(Meta::UNDESCRIBED);
         self.announced = Some(id);
         PlaybackEvent::Started {
             bit_depth: found.bit_depth,
@@ -546,10 +565,19 @@ fn translate(event: music::PlaybackEvent, starts: &mut Starts) -> Option<Playbac
         starts.announced = None;
     }
     match event {
+        // The track playing, loaded again at another quality, is not
+        // started again: its new signal alone says what it is now.
+        Engine::Signal { id, track } if starts.announced.as_ref() == Some(&id) => {
+            let found = signal_meta(&track).unwrap_or(Meta::UNDESCRIBED);
+            Some(PlaybackEvent::Stream {
+                id: shell_id(&id),
+                bit_depth: found.bit_depth,
+                sample_rate: found.sample_rate,
+                delivered: found.delivered,
+            })
+        }
         Engine::Signal { id, track } => {
-            if let Some(found) = signal_meta(&track) {
-                starts.signals.insert(id, found);
-            }
+            starts.signals.insert(id, signal_meta(&track)?);
             None
         }
         Engine::Playing { id: Some(id), .. } if starts.announced.as_ref() != Some(&id) => {
@@ -749,6 +777,61 @@ mod tests {
     }
 
     #[test]
+    fn the_track_playing_loaded_again_at_another_quality_says_what_it_now_is() {
+        // A new quality loads the track playing again where it was, which
+        // starts nothing: the new stream's signal alone says what arrived.
+        let mut starts = Starts {
+            announced: Some("1".into()),
+            ..Starts::default()
+        };
+        let aac = Some(music::Encoding::Aac { kbps: 320 });
+        let event = translate(signal("1", aac, 44_100), &mut starts);
+        assert!(
+            matches!(
+                &event,
+                Some(PlaybackEvent::Stream {
+                    id,
+                    bit_depth: None,
+                    sample_rate: 44_100,
+                    delivered: Quality::High,
+                }) if id.as_str() == "1"
+            ),
+            "{event:?}"
+        );
+        // One that names no encoding clears the badge, as a start does,
+        // rather than leave the old stream's word on the new one.
+        let event = translate(signal("1", None, 44_100), &mut starts);
+        assert!(
+            matches!(
+                event,
+                Some(PlaybackEvent::Stream {
+                    bit_depth: None,
+                    sample_rate: 0,
+                    ..
+                })
+            ),
+            "{event:?}"
+        );
+        // The track after it says so ahead of its start, which tells it.
+        assert!(translate(signal("2", aac, 48_000), &mut starts).is_none());
+        let next = music::PlaybackEvent::Playing {
+            id: Some("2".into()),
+            at: Duration::ZERO,
+        };
+        let event = translate(next, &mut starts);
+        assert!(
+            matches!(
+                event,
+                Some(PlaybackEvent::Started {
+                    sample_rate: 48_000,
+                    ..
+                })
+            ),
+            "{event:?}"
+        );
+    }
+
+    #[test]
     fn a_stream_that_says_nothing_about_itself_is_still_announced() {
         // The track started all the same, and a shell that never hears so
         // draws it stopped.
@@ -871,26 +954,18 @@ mod tests {
     }
 
     #[test]
-    fn an_engine_starts_at_the_quality_the_settings_ask_for() {
-        let cases = [
-            (Quality::HiResLossless, "hi-res"),
-            (Quality::Lossless, "lossless"),
-            (Quality::High, "high"),
-            (Quality::Low, "low"),
-        ];
-        for (quality, named) in cases {
-            let engine = Recorder::default();
-            let (out, _events) = tokio::sync::mpsc::unbounded_channel();
-            let options = Options {
-                quality,
-                ..Options::default()
-            };
-            attach(&engine, &options, 1.0, &Arc::default(), &out);
-            assert_eq!(
-                engine.0.lock().unwrap().first().map(String::as_str),
-                Some(format!("start {named}").as_str())
-            );
-        }
+    fn an_engine_starts_at_the_level_it_is_asked_for() {
+        let engine = Recorder::default();
+        let (out, _events) = tokio::sync::mpsc::unbounded_channel();
+        let options = Options {
+            quality: music::Quality::Low,
+            ..Options::default()
+        };
+        attach(&engine, &options, 1.0, &Arc::default(), &out);
+        assert_eq!(
+            engine.0.lock().unwrap().first().map(String::as_str),
+            Some("start low")
+        );
     }
 
     #[test]
@@ -1040,9 +1115,11 @@ mod tests {
 
     /// An engine that writes down what it was asked, and a stream that
     /// ends at once, so the command thread can be driven to the end. The
-    /// `true` ones are engines a factory started, and note when they end.
+    /// `true` ones are engines a factory started, and note when they end;
+    /// the fixed ones read their settings only as they start, as Spotify's
+    /// Soloist does.
     #[derive(Clone, Default)]
-    struct Recorder(Arc<Mutex<Vec<String>>>, bool);
+    struct Recorder(Arc<Mutex<Vec<String>>>, bool, bool);
 
     impl Drop for Recorder {
         fn drop(&mut self) {
@@ -1065,8 +1142,8 @@ mod tests {
             self.note(format!("load {id} {}s seamless={seamless}", at.as_secs()));
             Ok(())
         }
-        fn load_paused_at(&self, id: &music::TrackId, _at: Duration) -> anyhow::Result<()> {
-            self.note(format!("load_paused_at {id}"));
+        fn load_paused_at(&self, id: &music::TrackId, at: Duration) -> anyhow::Result<()> {
+            self.note(format!("load {id} {}s paused", at.as_secs()));
             Ok(())
         }
         fn preload(&self, id: &music::TrackId, segue: bool) -> anyhow::Result<()> {
@@ -1088,6 +1165,11 @@ mod tests {
         fn set_gain(&self, gain: f32) {
             self.note(format!("gain {gain}"));
         }
+        fn retune(&self, tuning: music::Tuning) -> bool {
+            let (normalised, quality) = (tuning.normalisation, tuning.ask.quality.id());
+            self.note(format!("retune normalisation={normalised} {quality}"));
+            !self.2
+        }
     }
 
     struct Silent;
@@ -1105,7 +1187,10 @@ mod tests {
             config: music::PlaybackConfig,
         ) -> (Box<dyn music::Player>, Box<dyn music::PlaybackEvents>) {
             self.note(format!("start {}", config.tuning.ask.quality.id()));
-            (Box::new(Recorder(self.0.clone(), true)), Box::new(Silent))
+            (
+                Box::new(Recorder(self.0.clone(), true, self.2)),
+                Box::new(Silent),
+            )
         }
     }
 
@@ -1167,10 +1252,10 @@ mod tests {
                 ..Options::default()
             },
         };
-        commands.handle(attach(Quality::Lossless));
+        commands.handle(attach(music::Quality::Lossless));
         assert!(engine.0.lock().unwrap().is_empty());
         commands.handle(Cmd::Play(TrackId::from("a")));
-        commands.handle(attach(Quality::Low));
+        commands.handle(attach(music::Quality::Low));
         commands.handle(Cmd::PlayAt(TrackId::from("a"), Duration::from_secs(5)));
         assert_eq!(
             *engine.0.lock().unwrap(),
@@ -1187,41 +1272,92 @@ mod tests {
     }
 
     #[test]
-    fn a_new_quality_waits_out_the_track_already_joined_to() {
-        // Changed while a plays, with b already joined behind it: b is
-        // being heard, so it goes on, and c is not lined up on the old
-        // engine but starts a fresh one at the new quality.
+    fn a_track_loaded_again_paused_starts_an_engine_and_stays_paused_on_it() {
+        // Loaded to play and paused after, it was heard a moment.
         let engine = Recorder::default();
         let mut commands = Commands::new(tokio::sync::mpsc::unbounded_channel().0);
+        commands.handle(Cmd::Attach {
+            factory: Arc::new(engine.clone()),
+            options: Options::default(),
+        });
+        commands.handle(Cmd::PausedAt(TrackId::from("a"), Duration::from_secs(5)));
+        assert_eq!(
+            *engine.0.lock().unwrap(),
+            ["start hi-res", "gain 1", "load a 5s paused"]
+        );
+    }
+
+    /// The settings by default, with these two changed.
+    fn tuned(normalisation: bool, quality: music::Quality) -> Options {
+        Options {
+            normalisation,
+            quality,
+            ..Options::default()
+        }
+    }
+
+    #[test]
+    fn the_engine_running_takes_new_settings_and_a_new_quality_asks_for_its_track_again() {
+        // Normalisation is heard as the track plays. A new quality reaches
+        // only what is fetched next, so the track is asked for again, on
+        // the same engine. Before any engine, they are the first one's.
+        let engine = Recorder::default();
+        let (out, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let mut commands = Commands::new(out);
+        let id = |s: &str| TrackId::from(s);
+        commands.handle(Cmd::Attach {
+            factory: Arc::new(engine.clone()),
+            options: Options::default(),
+        });
+        for cmd in [
+            Cmd::Retune(tuned(false, music::Quality::Lossless)),
+            Cmd::Play(id("a")),
+            Cmd::Retune(tuned(true, music::Quality::Lossless)),
+        ] {
+            commands.handle(cmd);
+        }
+        assert!(events.try_recv().is_err(), "nothing to ask for again");
+        commands.handle(Cmd::Retune(tuned(true, music::Quality::Low)));
+        assert!(matches!(events.try_recv(), Ok(PlaybackEvent::Reload)));
+        commands.handle(Cmd::PlayAt(id("a"), Duration::from_secs(5)));
+        assert_eq!(
+            *engine.0.lock().unwrap(),
+            [
+                "start lossless",
+                "gain 1",
+                "load a 0s seamless=false",
+                "retune normalisation=true lossless",
+                "retune normalisation=true low",
+                "load a 5s seamless=false",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_engine_that_reads_its_settings_only_as_it_starts_ends_for_one_that_has_them() {
+        let engine = Recorder(Arc::default(), false, true);
+        let (out, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let mut commands = Commands::new(out);
         let id = |s: &str| TrackId::from(s);
         commands.handle(Cmd::Attach {
             factory: Arc::new(engine.clone()),
             options: Options::default(),
         });
         commands.handle(Cmd::Play(id("a")));
-        commands.handle(Cmd::Preload(id("b")));
-        lock(&commands.segue).ended();
-        for cmd in [
-            Cmd::Quality(Quality::Low),
-            Cmd::Play(id("b")),
-            Cmd::Preload(id("c")),
-            Cmd::Quality(Quality::Low),
-            Cmd::Play(id("c")),
-        ] {
-            commands.handle(cmd);
-        }
+        commands.handle(Cmd::Retune(tuned(true, music::Quality::Low)));
+        assert!(matches!(events.try_recv(), Ok(PlaybackEvent::Reload)));
+        commands.handle(Cmd::PlayAt(id("a"), Duration::from_secs(5)));
         assert_eq!(
             *engine.0.lock().unwrap(),
             [
                 "start hi-res",
                 "gain 1",
                 "load a 0s seamless=false",
-                "preload b segue=true",
-                "load b 0s seamless=true",
+                "retune normalisation=true low",
                 "end",
                 "start low",
                 "gain 1",
-                "load c 0s seamless=false",
+                "load a 5s seamless=false",
             ]
         );
     }
@@ -1280,28 +1416,25 @@ mod tests {
 
     #[test]
     fn a_play_at_an_offset_forgets_the_track_lined_up() {
-        // Joined by the engine, then started over at an offset: a later
-        // play of the same track is a fresh load, not a seamless join.
+        // Joined by the engine, then started over at an offset, playing or
+        // paused: a later play of the same track is a fresh load, not a
+        // seamless join.
         let b = TrackId::from("b");
-        let segue: SharedSegue = Arc::new(Mutex::new(Segue {
-            lined_up: Some(b.clone()),
-            joined: Some(b.clone()),
-        }));
-        let (out, _events) = tokio::sync::mpsc::unbounded_channel();
-        let mut volume = 1.0;
-        command(
-            None,
-            Cmd::PlayAt(b, Duration::from_secs(5)),
-            true,
-            &mut volume,
-            &segue,
-            &out,
-        );
-        let after = lock(&segue);
-        assert_eq!(
-            (after.lined_up.as_ref(), after.joined.as_ref()),
-            (None, None)
-        );
+        let at = Duration::from_secs(5);
+        for load in [Cmd::PlayAt(b.clone(), at), Cmd::PausedAt(b.clone(), at)] {
+            let segue: SharedSegue = Arc::new(Mutex::new(Segue {
+                lined_up: Some(b.clone()),
+                joined: Some(b.clone()),
+            }));
+            let (out, _events) = tokio::sync::mpsc::unbounded_channel();
+            let mut volume = 1.0;
+            command(None, load, true, &mut volume, &segue, &out);
+            let after = lock(&segue);
+            assert_eq!(
+                (after.lined_up.as_ref(), after.joined.as_ref()),
+                (None, None)
+            );
+        }
     }
 
     #[test]
@@ -1319,8 +1452,8 @@ mod tests {
                 factory: Arc::new(engine.clone()),
                 options: Options::default(),
             },
-            // The quality it runs at already: the same engine.
-            Cmd::Quality(crate::domain::Quality::HiResLossless),
+            // Nothing running to take it: kept for the one that starts.
+            Cmd::Retune(Options::default()),
             Cmd::Play(id("a")),
             Cmd::Preload(id("b")),
             // Lined up but not joined: a skip to it is a fresh load.
@@ -1333,10 +1466,10 @@ mod tests {
             Cmd::Stop,
             // Another one: a fresh engine, at the level kept, for the
             // track that follows.
-            Cmd::Quality(crate::domain::Quality::Low),
+            Cmd::Retune(tuned(false, music::Quality::Low)),
             Cmd::Play(id("d")),
-            // Changed while one plays: that one ends, the next starts.
-            Cmd::Quality(crate::domain::Quality::High),
+            // Changed while one plays: the same engine takes it.
+            Cmd::Retune(tuned(false, music::Quality::High)),
             Cmd::Play(id("e")),
         ] {
             tx.send(cmd).unwrap();
@@ -1361,9 +1494,7 @@ mod tests {
                 "start low",
                 "gain 1",
                 "load d 0s seamless=false",
-                "end",
-                "start high",
-                "gain 1",
+                "retune normalisation=false high",
                 "load e 0s seamless=false",
                 "end",
             ]

@@ -173,7 +173,9 @@ by the provider's own credential store, never written to the config.
 What each view shows is what the service answers with. The mixes are
 TIDAL's; a Subsonic server has no Explore; the local library has no radio. The quality badge shows on any service that names how its stream
 is encoded. The audio quality in Settings is asked of every service that
-has levels to choose from, starting with the next track.
+has levels to choose from, from the track playing, which is fetched again
+where it was; a server or the local files, which have none, play on. Normalisation and gapless are heard as it plays, on any
+service but Spotify through Soloist, which starts its player again.
 
 ### Subsonic
 

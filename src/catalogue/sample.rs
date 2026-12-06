@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{bail, Result};
 use async_trait::async_trait;
-use music::features::{PlaylistOrder, PlaylistVisibility, Radio};
+use music::features::{PlaylistOrder, PlaylistVisibility, Qualities, Radio};
 use music::{
     Album, AlbumDetail, Artist, ArtistProfile, Catalog, Features, InputSource, MediaKind, MusicApi,
     MusicProvider, PlaybackConfig, PlaybackEvent, PlaybackEvents, PlaybackFactory, Player,
@@ -84,26 +84,32 @@ macro_rules! nothing {
 
 impl Sample {
     pub(super) fn session() -> ProviderSession {
-        Self::on(None, true, true)
+        Self::on(None, true, true, true)
     }
 
     pub(super) fn shelved(shelf: Arc<Shelf>) -> ProviderSession {
-        Self::on(Some(shelf), true, true)
+        Self::on(Some(shelf), true, true, true)
+    }
+
+    /// The same as `session`, with no stream levels to choose from.
+    pub(super) fn levelless() -> ProviderSession {
+        Self::on(None, true, true, false)
     }
 
     /// The same as `session`, with or without the order of a playlist and
     /// the radio, for what the shell does on a service that lacks either.
     pub(super) fn offering(order: bool, radio: bool) -> ProviderSession {
-        Self::on(None, order, radio)
+        Self::on(None, order, radio, true)
     }
 
-    fn on(shelf: Option<Arc<Shelf>>, order: bool, radio: bool) -> ProviderSession {
+    fn on(shelf: Option<Arc<Shelf>>, order: bool, radio: bool, levels: bool) -> ProviderSession {
         let whole = shelf.as_ref().is_some_and(|s| s.all_tracks.is_some());
         let api = Arc::new(Sample { shelf });
         // Everything the shell reads offered, nothing done.
         let features = Features::default()
             .with_if::<dyn PlaylistOrder>(order, || api.clone())
             .with_if::<dyn Radio>(radio, || api.clone())
+            .with_if::<Qualities>(levels, || Arc::new(Qualities(LEVELS)))
             .with::<dyn PlaylistVisibility>(api.clone());
         ProviderSession {
             profile: UserProfile::default(),
@@ -118,6 +124,23 @@ impl Sample {
         }
     }
 }
+
+/// A lossy level and a lossless one, as a streaming service offers.
+const LEVELS: &[music::Offer] = &[
+    music::Offer {
+        quality: music::Quality::High,
+        encoding: music::Encoding::Aac { kbps: 320 },
+        up_to: false,
+    },
+    music::Offer {
+        quality: music::Quality::Lossless,
+        encoding: music::Encoding::Flac {
+            depth: 16,
+            rate: 44_100,
+        },
+        up_to: false,
+    },
+];
 
 impl Sample {
     fn tracks_under(&self, id: &str) -> Result<Vec<Track>> {
