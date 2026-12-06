@@ -2033,6 +2033,91 @@ fn words_a_source_could_not_be_asked_for_are_asked_again_when_the_pane_opens_aga
     );
 }
 
+/// What the scrobblers were last told to show, taken from the outbox: the
+/// title playing and how far into it, or nothing.
+fn shown(app: &mut App) -> Option<String> {
+    use crate::scrobble::Now;
+    let now = app.scrobble_outbox.now_playing.take();
+    now.map(|now| match now {
+        Now::Playing { play, at, .. } => format!("{} at {}s", play.title, at.as_secs()),
+        Now::Stopped => "nothing".to_owned(),
+    })
+}
+
+#[test]
+fn the_scrobblers_show_the_track_from_where_it_plays_and_nothing_once_it_stops() {
+    // teal.fm keeps a status until the moment it works out the track ends,
+    // from where it was told the track is: each move tells it again, and
+    // a stop takes it back.
+    let secs = std::time::Duration::from_secs;
+    let mut app = signed_in(sidebar::Section::Tracks);
+    let track = |title: &str| {
+        let mut track = crate::domain::Track::sample(title, "Someone", secs(200));
+        track.id = crate::domain::TrackId::from(title);
+        track
+    };
+    let start = |app: &mut App, title: &str| {
+        // Loaded, as choosing it does.
+        app.now_playing.track = Some(track(title));
+        app.unloaded = false;
+        app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+            bit_depth: None,
+            sample_rate: 44_100,
+            delivered: crate::domain::Quality::Lossless,
+        }));
+    };
+    start(&mut app, "Song");
+    assert_eq!(shown(&mut app).as_deref(), Some("Song at 0s"));
+    hear(&mut app, 0, 30);
+    assert_eq!(shown(&mut app), None, "playing on is no news");
+    app.update(Action::TogglePause);
+    assert_eq!(shown(&mut app).as_deref(), Some("nothing"), "paused");
+    app.update(Action::SeekForward);
+    assert_eq!(shown(&mut app), None, "moved while showing nothing");
+    app.update(Action::TogglePause);
+    assert_eq!(shown(&mut app).as_deref(), Some("Song at 40s"), "resumed");
+    app.update(Action::SeekForward);
+    assert_eq!(shown(&mut app).as_deref(), Some("Song at 50s"), "moved");
+    hear(&mut app, 50, 200);
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    let over = shown(&mut app);
+    assert_eq!(over.as_deref(), Some("nothing"), "over, nothing after it");
+
+    // Another chosen and not started yet stopped it at once: a move now
+    // is not of the one shown.
+    start(&mut app, "Loaded over");
+    assert_eq!(shown(&mut app).as_deref(), Some("Loaded over at 0s"));
+    app.now_playing.track = Some(track("Chosen"));
+    app.update(Action::SeekForward);
+    let chosen = shown(&mut app);
+    assert_eq!(chosen.as_deref(), Some("nothing"), "another chosen");
+
+    start(&mut app, "Given up");
+    let message = "cannot seek".to_owned();
+    let id = crate::domain::TrackId::from("Given up");
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Failed {
+        id,
+        message,
+    }));
+    let given_up = shown(&mut app);
+    assert_eq!(
+        given_up.as_deref(),
+        Some("nothing"),
+        "given up on as it played"
+    );
+
+    start(&mut app, "Refused");
+    let refused = crate::playback::PlaybackEvent::Error("gone".into());
+    app.update(Action::Playback(refused));
+    let stopped = shown(&mut app);
+    assert_eq!(stopped.as_deref(), Some("nothing"), "the engine stopped");
+
+    start(&mut app, "Left");
+    app.update(Action::SwitchProvider);
+    let left = shown(&mut app);
+    assert_eq!(left.as_deref(), Some("nothing"), "the service left");
+}
+
 #[test]
 fn a_track_whose_stream_broke_is_left_for_the_next_as_a_skip_is() {
     // Finished is for a track that got to its end, as Sonora reports it.
@@ -2077,30 +2162,20 @@ fn a_track_that_played_long_enough_becomes_a_listen_in_the_outbox() {
     };
     started(&mut app, "First");
     assert_eq!(
-        app.scrobble_outbox
-            .now_playing
-            .as_ref()
-            .map(|p| p.title.as_str()),
-        Some("First"),
+        shown(&mut app).as_deref(),
+        Some("First at 0s"),
         "the services hear what started"
     );
     assert!(app.listen.is_some());
 
     // Skipped after twenty seconds: not a listen.
-    app.scrobble_outbox.now_playing = None;
     hear(&mut app, 0, 20);
     started(&mut app, "Second");
     assert!(
         app.scrobble_outbox.finished.is_empty(),
         "twenty seconds of two hundred"
     );
-    assert_eq!(
-        app.scrobble_outbox
-            .now_playing
-            .as_ref()
-            .map(|p| p.title.as_str()),
-        Some("Second")
-    );
+    assert_eq!(shown(&mut app).as_deref(), Some("Second at 0s"));
 
     // Played to the end: a listen.
     hear(&mut app, 0, 199);
@@ -2309,7 +2384,7 @@ fn a_file_with_no_tags_played_to_the_end_counts_on_its_server_and_nowhere_else()
         sample_rate: 44_100,
         delivered: crate::domain::Quality::Lossless,
     }));
-    assert!(app.scrobble_outbox.now_playing.is_none(), "no scrobbler");
+    assert_eq!(shown(&mut app), None, "no scrobbler");
     hear(&mut app, 0, 199);
     app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
     assert!(matches!(
@@ -2403,6 +2478,13 @@ fn a_track_whose_length_comes_after_its_start_counts_when_played_through() {
         id: None,
         duration: secs(200),
     }));
+    assert!(
+        matches!(
+            &app.scrobble_outbox.now_playing,
+            Some(crate::scrobble::Now::Playing { play, .. }) if play.duration == secs(200)
+        ),
+        "the services are shown how long it is, which teal.fm keeps its status for"
+    );
     hear(&mut app, 0, 199);
     app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
     assert!(

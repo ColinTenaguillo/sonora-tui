@@ -2016,6 +2016,7 @@ impl App {
         // The music stops here: a listen it earned is filed, and the outbox
         // is carried over for the loop to send on, as it would have.
         self.settle_listen(self.now_playing.position, music::Cause::Listener);
+        self.show_now_playing();
         let kept = std::mem::take(self);
         let history: Vec<crate::domain::Track> = kept.queue.history().cloned().collect();
         *self = App {
@@ -2288,22 +2289,35 @@ impl App {
         listen.began = self.left.unwrap_or(music::Cause::Listener);
         listen.shuffle = self.queue.shuffled();
         let outbox = &mut self.scrobble_outbox;
-        outbox.now_playing = listen.scrobbled().cloned();
         outbox.tell(
             &listen,
             Heard::Report(id.clone(), music::Report::Playing, at),
         );
         outbox.tell(&listen, Heard::Began(id));
         self.listen = Some(listen);
+        self.show_now_playing();
     }
 
-    /// A pause, a resume or a seek, told to the service.
+    /// What the scrobblers show: the listen in progress, from where the
+    /// bar is, while it plays, and nothing once the music stops.
+    fn show_now_playing(&mut self) {
+        let heard_start = self.listening_to_now_playing();
+        let playing = self.now_playing.playing && heard_start;
+        let listen = self.listen.as_ref().filter(|_| playing);
+        let play = listen.and_then(|l| l.scrobbled()).cloned();
+        let at = self.now_playing.position;
+        self.scrobble_outbox.show(play.map(|play| (play, at)));
+    }
+
+    /// A pause, a resume or a seek, told to the service and shown by the
+    /// scrobblers.
     fn tell_moved(&mut self) {
         let report = match self.now_playing.playing {
             true => music::Report::Playing,
             false => music::Report::Paused,
         };
         self.tell_where(report);
+        self.show_now_playing();
     }
 
     /// A track playing on, told to the service every ten seconds: Plex
@@ -4965,6 +4979,7 @@ impl App {
                 // over, however far it got.
                 self.settle_listen(self.now_playing.position, music::Cause::Listener);
                 self.now_playing.playing = false;
+                self.show_now_playing();
                 None
             }
             // The engine's verdicts on a track it could not play,
@@ -4979,6 +4994,7 @@ impl App {
                     false => music::Cause::Skipped,
                 };
                 self.settle_listen(self.now_playing.position, left);
+                self.show_now_playing();
                 Some(Action::PlaybackFailed { id, message })
             }
             PlaybackEvent::SessionExpired => Some(Action::SessionExpired),
@@ -5031,7 +5047,11 @@ impl App {
         // service's figure, rounded or estimated, can run past. It begins
         // as the stream starts, after this, or has begun already.
         match self.listen.as_mut().filter(|l| l.id == track.id) {
-            Some(listen) => listen.play.duration = length,
+            Some(listen) => {
+                listen.play.duration = length;
+                // teal.fm keeps its status for the rest of the track.
+                self.show_now_playing();
+            }
             None => self.stream_length = Some((track.id.clone(), length)),
         }
         None
@@ -5142,6 +5162,7 @@ impl App {
         self.left = None;
         self.unloaded = true;
         self.forget_line_up();
+        self.show_now_playing();
         if next {
             // The next one, as sonora holds it after the timer.
             self.now_playing.track = self.queue.current().cloned();

@@ -1033,6 +1033,7 @@ fn remove_queued(app: &mut App, at: usize, cmd_tx: &std::sync::mpsc::Sender<crat
                 app.settle_listen(app.now_playing.position, music::Cause::Listener);
                 app.now_playing.playing = false;
                 app.now_playing.track = None;
+                app.show_now_playing();
             }
         }
     }
@@ -1635,6 +1636,7 @@ async fn shut_down(app: &mut App) {
     // briefly, since nothing runs after this: a listen still going out
     // stays in the backlog file for the next run.
     app.settle_listen(app.now_playing.position, music::Cause::Listener);
+    app.show_now_playing();
     let sending = crate::scrobble::drain(&app.scrobblers, &mut app.scrobble_outbox);
     let heard = app.scrobble_outbox.close();
     let heard = async move {
@@ -2575,15 +2577,64 @@ mod tests {
         assert_eq!(weighed, Some(secs(200)));
     }
 
+    /// A scrobbler that keeps what it was told to show as playing.
+    #[derive(Default)]
+    struct Shown(std::sync::Mutex<Vec<String>>);
+
+    #[async_trait::async_trait]
+    impl scrobbling::Service for Shown {
+        fn id(&self) -> &'static str {
+            "shown"
+        }
+
+        fn link(&self) -> scrobbling::Link {
+            scrobbling::Link::Token
+        }
+
+        async fn connect(&self, _: scrobbling::Secret) -> anyhow::Result<scrobbling::Account> {
+            Ok(scrobbling::Account::default())
+        }
+
+        async fn now_playing(
+            &self,
+            _: &scrobbling::Account,
+            play: &scrobbling::Play,
+            at: std::time::Duration,
+        ) -> anyhow::Result<()> {
+            let shown = format!("{} at {}s", play.title, at.as_secs());
+            self.0.lock().expect("shown").push(shown);
+            Ok(())
+        }
+
+        async fn stopped(&self, _: &scrobbling::Account) -> anyhow::Result<()> {
+            self.0.lock().expect("shown").push("nothing".to_owned());
+            Ok(())
+        }
+
+        async fn scrobble(
+            &self,
+            _: &scrobbling::Account,
+            _: &[scrobbling::Play],
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
     #[tokio::test]
     async fn the_service_hears_each_start_pause_seek_and_stop_and_each_listen_earned() {
         use crate::playback::PlaybackEvent;
         use std::time::Duration;
         let shelf = std::sync::Arc::new(crate::catalogue::Shelf::default());
+        let shown = std::sync::Arc::new(Shown::default());
         let mut app = App {
             session: Some(crate::catalogue::Session::sample_with(
                 std::sync::Arc::clone(&shelf),
             )),
+            scrobblers: vec![crate::scrobble::Linked {
+                service: shown.clone(),
+                account: scrobbling::Account::default(),
+                enabled: true,
+            }],
             ..App::default()
         };
         let (action_tx, _actions) = tokio::sync::mpsc::unbounded_channel();
@@ -2690,6 +2741,17 @@ mod tests {
                 "1 Stopped at 10s",
                 "1 streamed 0s, Listener to Listener",
             ]
+        );
+        // The scrobblers show it from where it plays, and nothing once the
+        // music stops: paused, or the next chosen and paused before it
+        // started, run out, taken out of the queue, or the app quit.
+        let (playing, nothing) = ("Song at 0s", "nothing");
+        assert_eq!(
+            *shown.0.lock().expect("shown"),
+            [playing, nothing, "Song at 40s", nothing, playing, nothing]
+                .into_iter()
+                .chain([playing, nothing, playing, nothing])
+                .collect::<Vec<_>>()
         );
     }
 
