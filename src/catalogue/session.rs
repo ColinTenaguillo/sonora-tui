@@ -894,11 +894,11 @@ impl Session {
         self.api.streamed(stream).await.map_err(error)
     }
 
-    /// A track that began, one more play where a service counts them so.
-    /// The playlist it was queued from goes unnamed: the queue keeps the
-    /// name of what it plays from, not its id.
-    pub async fn report_play(&self, id: &TrackId) -> Result<()> {
-        self.api.report_play(&id.0, None).await.map_err(error)
+    /// A track that began, one more play where a service counts them so,
+    /// and the playlist it was queued from: Apple Music files the play
+    /// under it.
+    pub async fn report_play(&self, id: &TrackId, playlist: Option<&str>) -> Result<()> {
+        self.api.report_play(&id.0, playlist).await.map_err(error)
     }
 
     pub async fn set_track_favourite(&self, id: &TrackId, on: bool) -> Result<()> {

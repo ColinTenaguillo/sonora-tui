@@ -387,8 +387,8 @@ pub enum Heard {
     /// A finished listen that began then, sent as a scrobble is: once it
     /// ends, and only if it earned one.
     Played(TrackId, SystemTime),
-    /// The track began.
-    Began(TrackId),
+    /// The track began, from the playlist it was queued from if any.
+    Began(TrackId, Option<String>),
     /// The track was left, however soon: how long it played, and why it
     /// began and ended.
     Streamed(crate::catalogue::Streamed),
@@ -504,7 +504,7 @@ impl Queue {
             let progress = |(_, h): &Told| matches!(h, Heard::Report(_, Report::Progress, _));
             let moved =
                 |(_, h): &Told| matches!(h, Heard::Report(_, Report::Playing | Report::Paused, _));
-            let began = |(_, h): &Told| matches!(h, Heard::Began(_));
+            let began = |(_, h): &Told| matches!(h, Heard::Began(..));
             let told = &self.told;
             let oldest = told
                 .iter()
@@ -879,11 +879,12 @@ async fn tell(session: &Session, heard: Heard) {
     let told = match &heard {
         Heard::Report(id, report, at) => session.report(id, *report, *at).await,
         Heard::Played(id, at) => session.played(id, *at).await,
-        Heard::Began(id) => session.report_play(id).await,
+        Heard::Began(id, playlist) => session.report_play(id, playlist.as_deref()).await,
         Heard::Streamed(stream) => session.streamed(stream).await,
     };
-    if let Err(error) = told {
-        tracing::warn!("{} did not take {heard:?}: {error}", session.name());
+    match told {
+        Ok(()) => tracing::debug!("{} took {heard:?}", session.name()),
+        Err(error) => tracing::warn!("{} did not take {heard:?}: {error}", session.name()),
     }
 }
 
@@ -1827,7 +1828,7 @@ mod tests {
         let paused = Heard::Report(id(), Report::Paused, Duration::from_secs(5));
         let mut outbox = Outbox {
             heard: vec![
-                (Arc::clone(&refusing), Heard::Began(id())),
+                (Arc::clone(&refusing), Heard::Began(id(), None)),
                 (Arc::clone(&heard), paused),
             ],
             ..Outbox::default()
@@ -1842,7 +1843,7 @@ mod tests {
         // the one task that sends it.
         outbox.heard = vec![
             (refusing, Heard::Played(id(), SystemTime::UNIX_EPOCH)),
-            (heard, Heard::Began(id())),
+            (heard, Heard::Began(id(), None)),
         ];
         drain(&[], &mut outbox);
         hears(&shelf, 2).await;
@@ -1896,7 +1897,7 @@ mod tests {
         queue.push((Arc::clone(&one), report(Playing, 0)));
         queue.push((Arc::clone(&one), report(Progress, 10)));
         for n in 1..HEARD_CAP as u64 {
-            queue.push((Arc::clone(&one), Heard::Began(TrackId::from(n))));
+            queue.push((Arc::clone(&one), Heard::Began(TrackId::from(n), None)));
         }
         let progress = |(_, heard): &Told| matches!(heard, Heard::Report(_, Progress, _));
         assert!(!queue.told.iter().any(progress));
@@ -1914,7 +1915,7 @@ mod tests {
         let mut queue = Queue::default();
         for told in [
             (&one, report("1", Playing, 0)),
-            (&one, Heard::Began(TrackId::from("1"))),
+            (&one, Heard::Began(TrackId::from("1"), None)),
             (&one, report("1", Paused, 1)),
             // A held seek key: only where it landed goes.
             (&one, report("1", Paused, 2)),
@@ -1936,7 +1937,7 @@ mod tests {
             told,
             [
                 report("1", Playing, 0),
-                Heard::Began(TrackId::from("1")),
+                Heard::Began(TrackId::from("1"), None),
                 report("1", Paused, 2),
                 report("1", Paused, 3),
                 report("2", Stopped, 4),
@@ -1946,7 +1947,12 @@ mod tests {
 
         // Full: the oldest move goes first, then the oldest start; a stop,
         // Jellyfin's count, stays.
-        let began = |n: usize| (Arc::clone(&one), Heard::Began(TrackId::from(n as u64)));
+        let began = |n: usize| {
+            (
+                Arc::clone(&one),
+                Heard::Began(TrackId::from(n as u64), None),
+            )
+        };
         let mut queue = Queue::default();
         queue.push((Arc::clone(&one), report("1", Stopped, 1)));
         queue.push(began(0));

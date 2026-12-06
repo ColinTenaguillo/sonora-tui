@@ -341,7 +341,7 @@ fn r_in_the_queue_starts_the_radio_of_the_selected_entry() {
     a.id = crate::domain::TrackId::from(1);
     let mut b = crate::domain::Track::sample("Queued", "B", std::time::Duration::from_secs(1));
     b.id = crate::domain::TrackId::from(2);
-    app.queue.start_context(vec![a.clone(), b], 0, None);
+    app.queue.start_context(vec![a.clone(), b], 0, None, None);
     app.now_playing.track = Some(a);
     app.last_main_height = 40;
     key(&mut app, KeyCode::Char('Q'));
@@ -1827,7 +1827,7 @@ fn the_queue_moves_past_a_blocked_track_when_the_one_before_ends() {
     let mut c = crate::domain::Track::sample("After", "C", secs(1));
     c.id = crate::domain::TrackId::from(3);
     app.queue
-        .start_context(vec![a.clone(), b.clone(), c], 0, None);
+        .start_context(vec![a.clone(), b.clone(), c], 0, None, None);
     app.now_playing.track = Some(a);
 
     let next = app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
@@ -1851,7 +1851,7 @@ fn the_queue_moves_past_a_blocked_track_when_the_one_before_ends() {
     let mut d = crate::domain::Track::sample("Also generated", "D", secs(1));
     d.id = crate::domain::TrackId::from(4);
     d.ai = true;
-    app.queue.start_context(vec![b, d], 0, None);
+    app.queue.start_context(vec![b, d], 0, None, None);
     let next = app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
     assert!(next.is_none(), "got {next:?}");
     assert!(!app.now_playing.playing);
@@ -1896,7 +1896,7 @@ fn r_does_nothing_inside_the_radio_it_would_open() {
     let secs = |n| std::time::Duration::from_secs(n);
     let mut seed = crate::domain::Track::sample("Seed", "A", secs(1));
     seed.id = crate::domain::TrackId::from(1);
-    app.queue.start_context(vec![seed.clone()], 0, None);
+    app.queue.start_context(vec![seed.clone()], 0, None, None);
     app.now_playing.track = Some(seed.clone());
     app.update(Action::PlayTrackRadio);
     assert!(
@@ -2130,7 +2130,7 @@ fn a_track_whose_stream_broke_is_left_for_the_next_as_a_skip_is() {
         track
     };
     app.queue
-        .start_context(vec![track("Broke"), track("Next")], 0, None);
+        .start_context(vec![track("Broke"), track("Next")], 0, None, None);
     app.now_playing.track = Some(track("Broke"));
     app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
         bit_depth: None,
@@ -2571,7 +2571,7 @@ fn an_engine_started_again_under_a_track_keeps_its_listen_and_a_replay_counts_ag
             Heard::Played(..),
             Heard::Streamed(streamed),
             Heard::Report(_, Playing, start),
-            Heard::Began(again),
+            Heard::Began(again, None),
         ] if streamed.stopped == music::Cause::Finished
             && *end == secs(200)
             && start.is_zero()

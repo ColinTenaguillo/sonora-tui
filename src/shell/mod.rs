@@ -691,6 +691,19 @@ impl App {
         }
     }
 
+    /// The playlist whose tracks the list under the selection is: an opened
+    /// one, for the service to file what plays from it under it.
+    fn selected_playlist(&self) -> Option<String> {
+        let open = self
+            .open
+            .as_ref()
+            .filter(|_| self.showing() == Showing::Tracks)?;
+        match &open.target {
+            Some(Collection::Playlist(id)) => Some(id.clone()),
+            _ => None,
+        }
+    }
+
     /// The tracks of the row the selected card sits in, and where the card
     /// is among them: a row of new tracks plays on like an album does, and
     /// the queue shows it under the row's own heading. A track card that is
@@ -2293,7 +2306,8 @@ impl App {
             &listen,
             Heard::Report(id.clone(), music::Report::Playing, at),
         );
-        outbox.tell(&listen, Heard::Began(id));
+        let playlist = self.queue.playlist_of(&id).map(str::to_owned);
+        outbox.tell(&listen, Heard::Began(id, playlist));
         self.listen = Some(listen);
         self.show_now_playing();
     }
