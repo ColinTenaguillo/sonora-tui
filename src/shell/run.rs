@@ -570,6 +570,9 @@ pub async fn run(
     app.apply_equalizer();
     choose_output(&config.audio);
     restore_history(&mut app);
+    // Kept whether or not an account is linked yet: one linked later from
+    // Settings takes what an earlier run left.
+    app.scrobble_outbox.backlog = crate::scrobble::Backlog::kept();
     resume_session(&mut app, &config).await;
 
     let (action_tx, action_rx) = tokio::sync::mpsc::unbounded_channel::<Action>();
@@ -1612,7 +1615,8 @@ async fn shut_down(app: &mut App) {
     }
     // On the way out: the listen in progress, if it earned it, the track's
     // stop for the service it came from, and whatever is waiting. Awaited,
-    // briefly, since nothing runs after this.
+    // briefly, since nothing runs after this: a listen still going out
+    // stays in the backlog file for the next run.
     app.settle_listen(app.now_playing.position, music::Cause::Listener);
     let sending = crate::scrobble::drain(&app.scrobblers, &mut app.scrobble_outbox);
     let heard = app.scrobble_outbox.close();

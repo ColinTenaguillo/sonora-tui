@@ -9,20 +9,21 @@
 //! unless it asks for more, or four minutes unless it says they do not
 //! count. A service may narrow it, as teal.fm does for a short track.
 //!
-//! A submission that fails is kept, per service, and goes out again with
-//! the next one -- a listen earned on a train is filed when the network
-//! is back. One the service rejects for good is dropped once it takes
-//! another. Kept in memory: the app's last drain on the way out is the
-//! last try, and a backlog is capped so a service that is gone for good
-//! cannot grow one without end.
+//! A listen waits in a backlog, per service, until the service takes it,
+//! and goes out with the next one if it fails -- a listen earned on a
+//! train is filed when the network is back. One the service rejects for
+//! good is dropped once it takes another. The backlog is kept in a file
+//! beside the accounts, so what the way out could not send goes on the
+//! next run, and it is capped so a service that is gone for good cannot
+//! grow one without end.
 //!
 //! The service the track came from hears of it too, through the session,
 //! as Sonora tells it: a server of the listener's own keeps its play
 //! counts, recently played and now playing from what it hears.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -261,10 +262,16 @@ fn save(file: &Path, linked: &[Linked]) -> anyhow::Result<()> {
             (l.service.id(), kept)
         })
         .collect();
+    write_private(file, &serde_json::to_string_pretty(&accounts)?)
+}
+
+/// `text` in `file`, readable by the owner alone. Written beside it and
+/// moved over it, so a run cut short mid-write leaves the old one whole.
+fn write_private(file: &Path, text: &str) -> anyhow::Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let text = serde_json::to_string_pretty(&accounts)?;
+    let beside = file.with_extension("tmp");
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -273,7 +280,8 @@ fn save(file: &Path, linked: &[Linked]) -> anyhow::Result<()> {
         options.mode(0o600);
     }
     use std::io::Write as _;
-    options.open(file)?.write_all(text.as_bytes())?;
+    options.open(&beside)?.write_all(text.as_bytes())?;
+    std::fs::rename(&beside, file)?;
     Ok(())
 }
 
@@ -401,10 +409,15 @@ pub struct Outbox {
     pub now_playing: Option<Play>,
     pub finished: Vec<Listened>,
     pub heard: Vec<Told>,
-    /// The listens a service refused, by its id, to go out again with
-    /// the next batch. Shared with the requests in flight, which put a
-    /// batch back here when it fails.
+    /// The listens each service has yet to take, shared with the sends in
+    /// flight, which take out what the service took.
     pub backlog: Backlog,
+    /// One send at a time per service, held for the whole of it, so the
+    /// listens go in the order they ended however long a send takes.
+    filing: HashMap<&'static str, Arc<tokio::sync::Mutex<()>>>,
+    /// Whether what waits goes with the next drain even with nothing new:
+    /// the accounts were just linked, and the last run left some.
+    resend: bool,
     hearing: Hearing,
     announcing: Announcing,
 }
@@ -528,6 +541,12 @@ impl Outbox {
         waiting.more.notify_one();
     }
 
+    /// What waits in the backlog goes with the next drain, new listens or
+    /// not: the accounts it goes to are linked.
+    pub fn send_waiting(&mut self) {
+        self.resend = true;
+    }
+
     /// The queue closed, for the way out: what it holds still goes, and
     /// the handle given back ends once it has.
     pub fn close(&mut self) -> Option<tokio::task::JoinHandle<()>> {
@@ -554,30 +573,153 @@ async fn send_heard(waiting: Arc<Waiting>) {
     }
 }
 
-/// Listens a service has not taken yet, by service id.
-pub type Backlog = Arc<Mutex<HashMap<String, Vec<Play>>>>;
+/// The listens each account has not taken yet, oldest first, by the
+/// account they were heard for, and the file they are kept in when there
+/// is one.
+#[derive(Debug, Clone, Default)]
+pub struct Backlog {
+    plays: Arc<Mutex<HashMap<String, VecDeque<Play>>>>,
+    file: Option<Arc<KeptFile>>,
+}
 
-/// The most listens kept back for one service.
+/// The backlog's file, and the lock that makes it this run's alone.
+#[derive(Debug)]
+struct KeptFile {
+    path: PathBuf,
+    _lock: std::fs::File,
+}
+
+/// The most listens kept back for one account.
 const BACKLOG_CAP: usize = 200;
 
-/// `plays` back into the backlog for `service`, oldest dropped past the cap.
-fn keep(backlog: &Backlog, service: &str, plays: Vec<Play>) {
-    let mut all = backlog.lock().unwrap_or_else(|p| p.into_inner());
-    let kept = all.entry(service.to_owned()).or_default();
-    kept.extend(plays);
-    if kept.len() > BACKLOG_CAP {
-        let over = kept.len() - BACKLOG_CAP;
+impl Backlog {
+    /// The backlog kept beside the accounts.
+    pub fn kept() -> Self {
+        let file = crate::config::paths::scrobble_backlog_file();
+        file.map(Self::kept_in).unwrap_or_default()
+    }
+
+    /// The backlog kept in `path`, as the last run left it, if no other
+    /// run keeps it: two would send the same listens and write over each
+    /// other's. That run's backlog, and one that does not read, which is
+    /// set aside rather than written over, leave this one starting empty.
+    fn kept_in(path: PathBuf) -> Self {
+        let lock = match lock(&path) {
+            Ok(lock) => lock,
+            Err(error) => {
+                tracing::warn!("scrobbling: the listens to send are not kept: {error:#}");
+                return Self::default();
+            }
+        };
+        let plays = std::fs::read(&path).map_or_else(
+            |_| HashMap::new(),
+            |bytes| {
+                serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+                    let aside = path.with_extension("unreadable");
+                    tracing::warn!(
+                        "scrobbling: {} does not read, set aside: {error}",
+                        path.display()
+                    );
+                    let _ = std::fs::rename(&path, aside);
+                    HashMap::new()
+                })
+            },
+        );
+        Self {
+            plays: Arc::new(Mutex::new(plays)),
+            file: Some(Arc::new(KeptFile { path, _lock: lock })),
+        }
+    }
+
+    fn plays(&self) -> std::sync::MutexGuard<'_, HashMap<String, VecDeque<Play>>> {
+        self.plays.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// `plays` after what `account` owes already, the oldest dropped past
+    /// the cap.
+    fn push(&self, account: &str, plays: impl IntoIterator<Item = Play>) {
+        let mut plays = plays.into_iter().peekable();
+        if plays.peek().is_none() {
+            return;
+        }
+        let mut all = self.plays();
+        let kept = all.entry(account.to_owned()).or_default();
+        kept.extend(plays);
+        let over = kept.len().saturating_sub(BACKLOG_CAP);
         kept.drain(..over);
+        self.save(&all);
+    }
+
+    /// The `count` oldest listens `account` owes, but those `passed`.
+    fn oldest(&self, account: &str, passed: &[Play], count: usize) -> Vec<Play> {
+        let all = self.plays();
+        let kept = all.get(account).into_iter().flatten();
+        let left = kept.filter(|k| !passed.iter().any(|p| same(k, p)));
+        left.take(count).cloned().collect()
+    }
+
+    /// `plays` out of what `account` owes: the service took them, or
+    /// rejected them for good. Found by what played and when, not by place,
+    /// as the cap may have dropped the oldest while they were sent.
+    fn remove(&self, account: &str, plays: &[Play]) {
+        let mut all = self.plays();
+        let Some(kept) = all.get_mut(account) else {
+            return;
+        };
+        let before = kept.len();
+        kept.retain(|k| !plays.iter().any(|p| same(k, p)));
+        if kept.len() == before {
+            return;
+        }
+        if kept.is_empty() {
+            all.remove(account);
+        }
+        self.save(&all);
+    }
+
+    fn owes(&self, account: &str) -> bool {
+        self.plays().contains_key(account)
+    }
+
+    fn save(&self, all: &HashMap<String, VecDeque<Play>>) {
+        let Some(file) = &self.file else {
+            return;
+        };
+        let written = serde_json::to_string(all)
+            .map_err(anyhow::Error::from)
+            .and_then(|text| write_private(&file.path, &text));
+        if let Err(error) = written {
+            tracing::warn!("scrobbling: could not keep the listens to send: {error:#}");
+        }
     }
 }
 
-/// What `service` still owes, taken out to be sent.
-fn owed(backlog: &Backlog, service: &str) -> Vec<Play> {
-    backlog
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .remove(service)
-        .unwrap_or_default()
+/// The lock beside `path` that one run holds for as long as it keeps the
+/// backlog.
+fn lock(path: &Path) -> anyhow::Result<std::fs::File> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("lock"))?;
+    lock.try_lock()
+        .map_err(|error| anyhow::anyhow!("another run keeps them: {error}"))?;
+    Ok(lock)
+}
+
+/// Whether two listens are one: what played, and when it began.
+fn same(a: &Play, b: &Play) -> bool {
+    (a.at, &a.artist, &a.title) == (b.at, &b.artist, &b.title)
+}
+
+/// Whom a service's listens are owed to: the account, on its server, so
+/// those heard for one are never sent to another linked after it.
+fn owed_by(l: &Linked) -> String {
+    let account = &l.account;
+    format!("{} {} {}", l.service.id(), account.server, account.name)
 }
 
 type Sending = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -589,9 +731,8 @@ type Sending = Pin<Box<dyn Future<Output = ()> + Send>>;
 ///
 /// A service is sent the listens its own rule counts, which may be fewer
 /// than the general one: teal.fm takes a short track only if it ran to the
-/// end. They go one at a time, as sonora sends them, so a service that
-/// refuses one partway has filed the ones before it, and only that one and
-/// those after it are kept, rather than sending again what was filed.
+/// end. They join the backlog of the account they were heard for, which
+/// [`file`] sends from, one send at a time per service.
 pub fn drain(linked: &[Linked], outbox: &mut Outbox) -> Vec<Sending> {
     outbox.queue_heard();
     let mut sending: Vec<Sending> = Vec::new();
@@ -623,58 +764,73 @@ pub fn drain(linked: &[Linked], outbox: &mut Outbox) -> Vec<Sending> {
         }
     }
     let listened: Vec<Listened> = std::mem::take(&mut outbox.finished);
-    if !listened.is_empty() {
-        for l in linked.iter().filter(|l| l.enabled).cloned() {
-            // What the service still owes goes first, so the order holds.
-            let backlog = Arc::clone(&outbox.backlog);
-            let mut batch = owed(&backlog, l.service.id());
-            batch.extend(
-                listened
-                    .iter()
-                    .filter(|f| l.service.earned(&f.play, f.played, f.rule))
-                    .map(|f| f.play.clone()),
-            );
-            if batch.is_empty() {
-                continue;
-            }
-            sending.push(Box::pin(file_one_by_one(l, batch, backlog)));
+    let resend = std::mem::take(&mut outbox.resend);
+    if listened.is_empty() && !resend {
+        return sending;
+    }
+    for l in linked.iter().filter(|l| l.enabled).cloned() {
+        let (id, owed) = (l.service.id(), owed_by(&l));
+        // Behind what the account is still owed, so the order holds.
+        let earned = listened
+            .iter()
+            .filter(|f| l.service.earned(&f.play, f.played, f.rule));
+        outbox.backlog.push(&owed, earned.map(|f| f.play.clone()));
+        if !outbox.backlog.owes(&owed) {
+            continue;
         }
+        let backlog = outbox.backlog.clone();
+        let turn = Arc::clone(outbox.filing.entry(id).or_default());
+        sending.push(Box::pin(async move {
+            let _turn = turn.lock().await;
+            file(l, backlog).await;
+        }));
     }
     sending
 }
 
-/// Sends `batch` to the service a listen at a time, and keeps for the next
-/// try the one that fails and every one after it. A listen the service
-/// rejects for good is dropped, so it holds up none after it, but only
-/// when the service took another: teal.fm and Maloja answer a fault of the
-/// account or the address as a rejection too, which would drop every
-/// listen until it is mended.
-async fn file_one_by_one(l: Linked, batch: Vec<Play>, backlog: Backlog) {
-    let id = l.service.id();
-    let (mut filed, mut rejected, mut unsent) = (0, Vec::new(), Vec::new());
-    let mut left = batch.into_iter();
-    while let Some(play) = left.next() {
-        let one = std::slice::from_ref(&play);
-        match l.service.scrobble(&l.account, one).await {
-            Ok(()) => filed += 1,
+/// Sends what the service owes, oldest first, as many at a time as one of
+/// its requests takes, and takes out of the backlog what it took, so a
+/// send cut short on the way out leaves the rest for the next run. A lot
+/// it rejects goes again a listen at a time. A listen it rejects for good
+/// is dropped, so it holds up none after it, but only once the service
+/// takes another: teal.fm and Maloja answer a fault of the account or the
+/// address as a rejection too, which would drop every listen until it is
+/// mended. Any other failure stops here, and what is left waits.
+async fn file(l: Linked, backlog: Backlog) {
+    let (id, owed) = (l.service.id(), owed_by(&l));
+    let batch = l.service.batch().max(1);
+    // The listens rejected, at the front, and how many more go one at a time.
+    let (mut filed, mut rejected, mut alone) = (0, Vec::new(), 0);
+    loop {
+        let size = if alone > 0 { 1 } else { batch };
+        let plays = backlog.oldest(&owed, &rejected, size);
+        if plays.is_empty() {
+            break;
+        }
+        match l.service.scrobble(&l.account, &plays).await {
+            Ok(()) => {
+                filed += plays.len();
+                rejected.extend(plays.iter().cloned());
+                backlog.remove(&owed, &std::mem::take(&mut rejected));
+            }
+            Err(error) if scrobbling::Rejected::in_error(&error) && plays.len() > 1 => {
+                tracing::warn!("scrobbling: {id} rejected a lot, sending it one by one: {error:#}");
+                alone = plays.len();
+                continue;
+            }
             Err(error) if scrobbling::Rejected::in_error(&error) => {
                 tracing::warn!("scrobbling: {id} rejected a listen: {error:#}");
-                rejected.push(play);
+                rejected.extend(plays.iter().cloned());
             }
             Err(error) => {
                 tracing::warn!("scrobbling: {id} refused a listen: {error:#}");
-                unsent = std::iter::once(play).chain(left).collect();
                 break;
             }
         }
+        alone = alone.saturating_sub(plays.len());
     }
-    let mut kept = if filed > 0 { Vec::new() } else { rejected };
-    kept.append(&mut unsent);
-    tracing::info!(
-        "scrobbled {filed} to {id}, {} kept for the next try",
-        kept.len()
-    );
-    keep(&backlog, id, kept);
+    let kept = backlog.plays().get(&owed).map_or(0, VecDeque::len);
+    tracing::info!("scrobbled {filed} to {id}, {kept} kept for the next try");
 }
 
 /// A failure goes to the log alone: a service's own record of what played
@@ -937,34 +1093,26 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_batch_is_kept_and_goes_out_first_next_time_up_to_a_cap() {
+    fn each_service_owes_its_own_listens_oldest_first_up_to_a_cap() {
         let backlog = Backlog::default();
-        let play = |title: &str| Play {
-            artist: "A".into(),
-            title: title.into(),
-            album: None,
-            duration: Duration::from_secs(200),
-            at: SystemTime::UNIX_EPOCH,
-            isrc: None,
-        };
-        keep(&backlog, "lastfm", vec![play("one"), play("two")]);
+        let titles = |plays: Vec<Play>| plays.into_iter().map(|p| p.title).collect::<Vec<_>>();
+        backlog.push("lastfm", [song("one"), song("two")]);
+        backlog.push("listenbrainz", []);
         assert!(
-            owed(&backlog, "listenbrainz").is_empty(),
+            !backlog.owes("listenbrainz"),
             "another service owes nothing"
         );
-        let again = owed(&backlog, "lastfm");
-        assert_eq!(
-            again.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(),
-            ["one", "two"]
-        );
-        assert!(owed(&backlog, "lastfm").is_empty(), "taken out once");
+        assert_eq!(titles(backlog.oldest("lastfm", &[], 5)), ["one", "two"]);
+        let passed = [song("one")];
+        assert_eq!(titles(backlog.oldest("lastfm", &passed, 5)), ["two"]);
+        // By what it is, not where: the cap may have moved it.
+        let passed = [song("two")];
+        assert_eq!(titles(backlog.oldest("lastfm", &passed, 5)), ["one"]);
+        backlog.remove("lastfm", &[song("two"), song("one")]);
+        assert!(!backlog.owes("lastfm"), "taken out once taken");
 
-        keep(
-            &backlog,
-            "lastfm",
-            (0..BACKLOG_CAP + 5).map(|i| play(&i.to_string())).collect(),
-        );
-        let kept = owed(&backlog, "lastfm");
+        backlog.push("lastfm", (0..BACKLOG_CAP + 5).map(|i| song(&i.to_string())));
+        let kept = backlog.oldest("lastfm", &[], BACKLOG_CAP + 5);
         assert_eq!(kept.len(), BACKLOG_CAP);
         assert_eq!(kept[0].title, "5", "the oldest go first");
     }
@@ -1075,12 +1223,26 @@ mod tests {
         playing: Mutex<Vec<String>>,
         /// How far into each the track was said to be.
         into: Mutex<Vec<Duration>>,
+        /// How many listens one call takes. Unset, it says none, which is
+        /// taken as one.
+        batch: usize,
+        /// Its id, `fake` when unset: a backlog is kept by service.
+        name: &'static str,
+        /// How many listens each call sent.
+        calls: Mutex<Vec<usize>>,
+        /// A title whose call does not answer until this is cleared, as a
+        /// service gone quiet.
+        stall: Mutex<Option<String>>,
     }
 
     #[async_trait::async_trait]
     impl Service for Fake {
         fn id(&self) -> &'static str {
-            "fake"
+            if self.name.is_empty() {
+                "fake"
+            } else {
+                self.name
+            }
         }
 
         fn link(&self) -> scrobbling::Link {
@@ -1101,17 +1263,37 @@ mod tests {
             Ok(())
         }
 
+        fn batch(&self) -> usize {
+            self.batch
+        }
+
+        /// A call that fails files none of its listens.
         async fn scrobble(&self, _: &Account, plays: &[Play]) -> anyhow::Result<()> {
+            self.calls.lock().expect("lock").push(plays.len());
+            let is = |of: &Mutex<Option<String>>, play: &Play| {
+                of.lock().expect("lock").as_deref() == Some(play.title.as_str())
+            };
             for play in plays {
-                if self.refuse.lock().expect("lock").as_deref() == Some(play.title.as_str()) {
+                // Asked again at once, so a test can clear it and see the
+                // call answer.
+                futures::future::poll_fn(|cx| match is(&self.stall, play) {
+                    true => {
+                        cx.waker().wake_by_ref();
+                        std::task::Poll::Pending
+                    }
+                    false => std::task::Poll::Ready(()),
+                })
+                .await;
+                if is(&self.refuse, play) {
                     anyhow::bail!("refused {}", play.title);
                 }
-                if self.reject.lock().expect("lock").as_deref() == Some(play.title.as_str()) {
+                if is(&self.reject, play) {
                     let why = format!("rejected {}", play.title);
                     return Err(scrobbling::Rejected(why).into());
                 }
-                self.filed.lock().expect("lock").push(play.title.clone());
             }
+            let titles = plays.iter().map(|p| p.title.clone());
+            self.filed.lock().expect("lock").extend(titles);
             Ok(())
         }
     }
@@ -1146,6 +1328,7 @@ mod tests {
         let loose = Arc::new(Fake::default());
         let strict = Arc::new(Fake {
             whole: true,
+            name: "strict",
             ..Fake::default()
         });
         let mut outbox = Outbox {
@@ -1368,6 +1551,176 @@ mod tests {
             ["One", "Three", "Four"],
             "the rejected one is not sent again"
         );
+    }
+
+    #[test]
+    fn listens_reach_a_service_in_the_order_they_ended_however_the_sends_overlap() {
+        use futures::FutureExt;
+        let fake = Arc::new(Fake::default());
+        *fake.stall.lock().expect("lock") = Some("One".into());
+        let linked = [linked_to(&fake)];
+        let mut outbox = Outbox {
+            finished: ["One", "Two"].map(|t| listened(&song(t), 100)).into(),
+            ..Outbox::default()
+        };
+        let mut first = drain(&linked, &mut outbox).pop().expect("a send");
+        assert!((&mut first).now_or_never().is_none(), "One is going out");
+        outbox.finished.push(listened(&song("Three"), 100));
+        let mut second = drain(&linked, &mut outbox).pop().expect("a send");
+        assert!((&mut second).now_or_never().is_none(), "behind the first");
+        assert_eq!(*fake.calls.lock().expect("lock"), [1], "One sent once");
+
+        *fake.stall.lock().expect("lock") = None;
+        futures::executor::block_on(futures::future::join(first, second));
+        assert_eq!(*fake.filed.lock().expect("lock"), ["One", "Two", "Three"]);
+    }
+
+    #[test]
+    fn a_listen_whose_send_is_cut_short_goes_with_the_next() {
+        use futures::FutureExt;
+        // The way out waits a few seconds, then drops what is still sending.
+        let fake = Arc::new(Fake::default());
+        *fake.stall.lock().expect("lock") = Some("One".into());
+        let linked = [linked_to(&fake)];
+        let mut outbox = Outbox {
+            finished: vec![listened(&song("One"), 100)],
+            ..Outbox::default()
+        };
+        for sending in drain(&linked, &mut outbox) {
+            assert!(sending.now_or_never().is_none(), "still sending");
+        }
+        *fake.stall.lock().expect("lock") = None;
+        outbox.finished.push(listened(&song("Two"), 100));
+        send(&linked, &mut outbox);
+        assert_eq!(*fake.filed.lock().expect("lock"), ["One", "Two"]);
+    }
+
+    #[test]
+    fn the_listens_a_service_has_not_taken_are_kept_for_the_next_run() {
+        let dir = std::env::temp_dir().join(format!("sonora-tui-backlog-{}", std::process::id()));
+        let file = dir.join("scrobble-backlog.json");
+        let fake = Arc::new(Fake::default());
+        *fake.refuse.lock().expect("lock") = Some("One".into());
+        let linked = [linked_to(&fake)];
+        let mut outbox = Outbox {
+            finished: vec![listened(&song("One"), 100)],
+            backlog: Backlog::kept_in(file.clone()),
+            ..Outbox::default()
+        };
+        send(&linked, &mut outbox);
+        assert!(fake.filed.lock().expect("lock").is_empty());
+        drop(outbox);
+
+        // The next run, with nothing new to send: what waits goes once the
+        // accounts are linked.
+        *fake.refuse.lock().expect("lock") = None;
+        let mut outbox = Outbox {
+            backlog: Backlog::kept_in(file.clone()),
+            ..Outbox::default()
+        };
+        outbox.send_waiting();
+        send(&linked, &mut outbox);
+        assert_eq!(*fake.filed.lock().expect("lock"), ["One"]);
+        let left = std::fs::read_to_string(&file).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!left.contains("One"), "taken, so no longer kept: {left}");
+    }
+
+    #[test]
+    fn a_second_run_keeps_its_listens_to_itself_and_leaves_the_file_to_the_first() {
+        let dir = std::env::temp_dir().join(format!("sonora-tui-locked-{}", std::process::id()));
+        let file = dir.join("scrobble-backlog.json");
+        let first = Backlog::kept_in(file.clone());
+        first.push("lastfm", [song("First")]);
+        let second = Backlog::kept_in(file.clone());
+        assert!(!second.owes("lastfm"), "not sent twice");
+        second.push("lastfm", [song("Second")]);
+        assert!(second.owes("lastfm"), "kept for this run");
+        let kept = std::fs::read_to_string(&file).unwrap_or_default();
+        drop((first, second));
+        let after = Backlog::kept_in(file.clone());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(kept.contains("First") && !kept.contains("Second"), "{kept}");
+        assert!(
+            after.owes("lastfm"),
+            "the file is free once the first is done"
+        );
+    }
+
+    #[test]
+    fn a_backlog_that_does_not_read_is_set_aside_rather_than_written_over() {
+        let dir = std::env::temp_dir().join(format!("sonora-tui-unread-{}", std::process::id()));
+        let file = dir.join("scrobble-backlog.json");
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(&file, "{\"lastfm\": [half a list");
+        let backlog = Backlog::kept_in(file.clone());
+        backlog.push("lastfm", [song("New")]);
+        let aside = std::fs::read_to_string(file.with_extension("unreadable"));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(backlog.owes("lastfm"));
+        assert_eq!(aside.ok().as_deref(), Some("{\"lastfm\": [half a list"));
+    }
+
+    #[test]
+    fn a_write_a_crash_left_halfway_spoils_none_after_it() {
+        let dir = std::env::temp_dir().join(format!("sonora-tui-halfway-{}", std::process::id()));
+        let file = dir.join("scrobble-backlog.json");
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(file.with_extension("tmp"), "x".repeat(4096));
+        let backlog = Backlog::kept_in(file.clone());
+        backlog.push("lastfm", [song("Kept")]);
+        drop(backlog);
+        let again = Backlog::kept_in(file.clone());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(again.owes("lastfm"));
+    }
+
+    #[test]
+    fn listens_heard_for_one_account_never_go_to_another_linked_after_it() {
+        let fake = Arc::new(Fake::default());
+        *fake.refuse.lock().expect("lock") = Some("Alice's".into());
+        let as_named = |name: &str| Linked {
+            account: Account {
+                name: name.into(),
+                ..Account::default()
+            },
+            ..linked_to(&fake)
+        };
+        let mut outbox = Outbox {
+            finished: vec![listened(&song("Alice's"), 100)],
+            ..Outbox::default()
+        };
+        send(&[as_named("alice")], &mut outbox);
+        *fake.refuse.lock().expect("lock") = None;
+
+        outbox.send_waiting();
+        send(&[as_named("bob")], &mut outbox);
+        assert!(fake.filed.lock().expect("lock").is_empty(), "not Bob's");
+        outbox.send_waiting();
+        send(&[as_named("alice")], &mut outbox);
+        assert_eq!(*fake.filed.lock().expect("lock"), ["Alice's"]);
+    }
+
+    #[test]
+    fn a_service_takes_its_listens_as_many_at_a_time_as_it_can_and_a_rejected_lot_one_by_one() {
+        let fake = Arc::new(Fake {
+            batch: 2,
+            ..Fake::default()
+        });
+        *fake.reject.lock().expect("lock") = Some("Four".into());
+        let linked = [linked_to(&fake)];
+        let mut outbox = Outbox {
+            finished: ["One", "Two", "Three", "Four", "Five"]
+                .map(|t| listened(&song(t), 100))
+                .into(),
+            ..Outbox::default()
+        };
+        send(&linked, &mut outbox);
+        assert_eq!(
+            *fake.filed.lock().expect("lock"),
+            ["One", "Two", "Three", "Five"]
+        );
+        assert_eq!(*fake.calls.lock().expect("lock"), [2, 2, 1, 1, 1]);
     }
 
     #[test]

@@ -1135,3 +1135,93 @@ fn a_reading_the_last_session_asked_for_lands_on_nothing() {
         assert!(app.tracks.is_empty(), "after {named}");
     }
 }
+
+/// A Last.fm that files what it is sent, or refuses it while told to.
+#[cfg(unix)]
+#[derive(Default)]
+struct Taker {
+    refusing: std::sync::atomic::AtomicBool,
+    filed: std::sync::Mutex<Vec<String>>,
+}
+
+#[cfg(unix)]
+#[async_trait::async_trait]
+impl scrobbling::Service for Taker {
+    fn id(&self) -> &'static str {
+        "lastfm"
+    }
+
+    fn link(&self) -> scrobbling::Link {
+        scrobbling::Link::Token
+    }
+
+    async fn connect(&self, _: scrobbling::Secret) -> anyhow::Result<scrobbling::Account> {
+        Ok(scrobbling::Account::default())
+    }
+
+    async fn now_playing(
+        &self,
+        _: &scrobbling::Account,
+        _: &scrobbling::Play,
+        _: std::time::Duration,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    async fn scrobble(
+        &self,
+        _: &scrobbling::Account,
+        plays: &[scrobbling::Play],
+    ) -> anyhow::Result<()> {
+        if self.refusing.load(std::sync::atomic::Ordering::Relaxed) {
+            anyhow::bail!("offline");
+        }
+        let titles = plays.iter().map(|p| p.title.clone());
+        self.filed.lock().expect("filed").extend(titles);
+        Ok(())
+    }
+}
+
+// Switching writes the accounts file, which only a unix test keeps away
+// from the user's own.
+#[cfg(unix)]
+#[test]
+fn a_scrobbler_switched_back_on_is_sent_at_once_what_it_was_owed() {
+    let taker = std::sync::Arc::new(Taker::default());
+    taker
+        .refusing
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let mut app = signed_in(sidebar::Section::Settings);
+    while app.settings.current() != settings::Setting::LastfmLink {
+        app.settings.next();
+    }
+    app.scrobblers = vec![crate::scrobble::Linked {
+        service: taker.clone(),
+        account: scrobbling::Account::default(),
+        enabled: true,
+    }];
+    let send = |app: &mut App| {
+        let sending = crate::scrobble::drain(&app.scrobblers, &mut app.scrobble_outbox);
+        futures::executor::block_on(futures::future::join_all(sending));
+    };
+    let track =
+        crate::domain::Track::sample("Owed", "Someone", std::time::Duration::from_secs(200));
+    let listen = crate::scrobble::Listen::of(&track, None, std::time::SystemTime::UNIX_EPOCH);
+    app.scrobble_outbox
+        .finished
+        .push(crate::scrobble::Listened {
+            play: listen.scrobbled().cloned().expect("a listen"),
+            played: std::time::Duration::from_secs(200),
+            rule: scrobbling::Threshold::default(),
+        });
+    send(&mut app);
+
+    press(&mut app, KeyCode::Enter);
+    taker
+        .refusing
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.status.as_deref(), Some("scrobbling to Last.fm again"));
+    send(&mut app);
+    assert_eq!(*taker.filed.lock().expect("filed"), ["Owed"]);
+}

@@ -4501,6 +4501,8 @@ impl App {
             self.tell(words.join("; "));
         }
         self.scrobblers = linked;
+        // What the last run could not send goes to the accounts now linked.
+        self.scrobble_outbox.send_waiting();
         None
     }
 
@@ -5141,6 +5143,10 @@ impl App {
             return Some(Action::SettingChanged(which));
         };
         linked.enabled = !linked.enabled;
+        if linked.enabled {
+            // What it was owed while off goes now, not with the next listen.
+            self.scrobble_outbox.send_waiting();
+        }
         let said = match linked.enabled {
             true => format!("scrobbling to {} again", linked.label()),
             false => format!("{} off", linked.label()),

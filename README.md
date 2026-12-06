@@ -435,7 +435,12 @@ four_minutes = false  # whether four minutes count a long track anyway; they do 
 
 Last.fm and Libre.fm approve the account in the browser, once, at the first
 start after. The linked accounts are kept in `scrobble.json` beside the
-config, mode `0600`.
+config, mode `0600`. A listen a service has not taken yet waits in
+`scrobble-backlog.json` beside it, oldest first and up to two hundred a
+service, and goes out with the next one, or on the next start once the
+accounts are linked: one earned offline, or still going out when the app
+quit, is filed later rather than lost. A second copy of the app open at the
+same time keeps its own in memory, so the two never send the same listen.
 
 teal.fm reads the listens from your Bluesky or other atproto account, so
 the app writes them there itself, signed in with the handle (or the DID)
@@ -591,6 +596,7 @@ What does not go through it:
 | Config | `~/.config/sonora-tui/config.toml`, mode `0600` | `~/Library/Application Support/sonora-tui/config.toml`, mode `0600` | `%APPDATA%\sonora-tui\config\config.toml`, under your profile's own access rules |
 | Service sessions | `~/.local/share/sonora/accounts`, mode `0600` | `~/Library/Application Support/sonora/accounts`, mode `0600` | `%LOCALAPPDATA%\sonora\accounts`, under your profile's own access rules |
 | Scrobbling accounts | `scrobble.json` alongside the config, mode `0600` | same | `scrobble.json` alongside the config, under your profile's own access rules |
+| Listens not sent yet | `scrobble-backlog.json` alongside the config, mode `0600` | same | `scrobble-backlog.json` alongside the config, under your profile's own access rules |
 | Local-files index, Widevine module | under the cache directory | same | same |
 | Log | `~/.cache/sonora-tui/sonora-tui.log` | `~/Library/Caches/sonora-tui/sonora-tui.log` | `%LOCALAPPDATA%\sonora-tui\cache\sonora-tui.log` |
 
@@ -611,9 +617,6 @@ under the new name on the first start.
   reports what the service delivered, not what reached the speakers.
 - **No videos.** This plays audio, so the video rows on genre pages are left
   out.
-- **A refused scrobble is retried** with the next batch, in memory, up to
-  two hundred listens a service; nothing survives quitting but the one last
-  try on the way out.
 - **A card's year is what the service sends.** Spotify and YouTube Music
   send none on their home shelves, so their album cards there have no year;
   the album page and the Albums view do.
