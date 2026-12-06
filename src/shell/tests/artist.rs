@@ -499,15 +499,14 @@ fn back_onto_an_artists_page_lands_where_the_user_left() {
 
 #[test]
 fn a_track_card_without_ids_still_opens_its_album_and_artist() {
-    // Reported: `a` and `c` did nothing, on every page. A card from the
-    // home page names its album and artist and carries the id of
-    // neither, so the guards that need one failed and the key fell
-    // through in silence. `R` had the same gap and filled it by
-    // fetching the track; these do the same.
+    // Reported: `a` and `c` did nothing, on every page. A card's track
+    // can name its album and artist and carry the id of neither, so the
+    // guards that need one failed and the key fell through in silence.
+    // `R` had the same gap and filled it by fetching the track; these do
+    // the same.
     let mut app = signed_in(sidebar::Section::Music);
     app.last_main_width = 120;
-    let mut card = carousel::Card::new("Song", "Someone");
-    card.target = Some(carousel::Target::Track("42".into()));
+    let card = track_card("Song", "Someone", "42");
     app.home.rows = vec![home::Row {
         heading: "Songs".into(),
         kind: crate::browse::RowKind::Carousel,
@@ -1001,11 +1000,10 @@ fn picking_the_artist_whose_page_is_up_opens_it_no_second_time() {
 
 #[test]
 fn a_track_card_credited_to_several_artists_asks_once_the_track_names_them() {
-    // A card carries no ids: the track is fetched, and the wait it opened
-    // gives way to the list when the track names several.
+    // A card whose track carries no ids: the track is fetched, and the
+    // wait it opened gives way to the list when the track names several.
     let mut app = signed_in(sidebar::Section::Music);
-    let mut card = carousel::Card::new("Get Lucky", "Daft Punk, Pharrell Williams");
-    card.target = Some(carousel::Target::Track("42".into()));
+    let card = track_card("Get Lucky", "Daft Punk, Pharrell Williams", "42");
     app.home.rows = vec![home::Row {
         heading: "Songs".into(),
         kind: crate::browse::RowKind::Carousel,
@@ -1059,8 +1057,7 @@ fn a_late_list_of_artists_for_a_wait_since_left_is_dropped() {
 /// no ids: the wait is up while the track is looked up.
 fn waiting_on_a_collaborations_artists() -> App {
     let mut app = signed_in(sidebar::Section::Music);
-    let mut card = carousel::Card::new("Get Lucky", "Daft Punk, Pharrell Williams");
-    card.target = Some(carousel::Target::Track("42".into()));
+    let card = track_card("Get Lucky", "Daft Punk, Pharrell Williams", "42");
     app.home.rows = vec![home::Row {
         heading: "Songs".into(),
         kind: crate::browse::RowKind::Carousel,

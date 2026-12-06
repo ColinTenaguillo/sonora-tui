@@ -97,7 +97,7 @@ impl FromStr for Quality {
 }
 
 // Serialised as the history, which outlives the run that played it.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Track {
     pub id: TrackId,
     pub title: String,
@@ -135,7 +135,7 @@ pub struct Track {
 }
 
 /// An artist a track is credited to, and the id of their page.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Credit {
     pub id: String,
     pub name: String,

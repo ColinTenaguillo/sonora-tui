@@ -1473,8 +1473,12 @@ fn r_on_a_home_track_card_opens_its_radio() {
     // the station is built on that: the key works on the page most people
     // start from.
     let mut app = app();
+    let track = sonora_tui::domain::Track {
+        id: sonora_tui::domain::TrackId::from("42"),
+        ..sonora_tui::domain::Track::sample("A Track", "Someone", std::time::Duration::ZERO)
+    };
     let mut card = sonora_tui::shell::carousel::Card::new("A Track", "Someone");
-    card.target = Some(sonora_tui::shell::carousel::Target::Track("42".into()));
+    card.target = Some(sonora_tui::shell::carousel::Target::Track(Box::new(track)));
     app.home.rows.push(sonora_tui::shell::home::Row {
         heading: "New Tracks".into(),
         kind: sonora_tui::browse::RowKind::Carousel,

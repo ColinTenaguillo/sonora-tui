@@ -981,11 +981,7 @@ fn playing_from_a_row_of_track_cards_queues_the_row() {
     let mut app = signed_in(sidebar::Section::Music);
     app.last_main_width = 120;
     let mut cards: Vec<carousel::Card> = (1..=3)
-        .map(|i| {
-            let mut c = carousel::Card::new(format!("Song {i}"), "Someone");
-            c.target = Some(carousel::Target::Track(i.to_string()));
-            c
-        })
+        .map(|i| track_card(&format!("Song {i}"), "Someone", &i.to_string()))
         .collect();
     // A card that is not a track in the middle of them: it is skipped,
     // and the place of the one after it is counted among the tracks.
@@ -1015,6 +1011,38 @@ fn playing_from_a_row_of_track_cards_queues_the_row() {
     // On the card that is not a track there is nothing to play.
     app.home.rows[0].state.selected = 2;
     assert!(app.selected_list().0.is_empty());
+}
+
+#[test]
+fn a_track_played_from_a_card_is_the_whole_track_the_page_gave() {
+    // A home or genre card kept a title, a line of artists and a cover:
+    // played from it, the bar named no album, `c` had no album to open,
+    // and the scrobblers had no ISRC to look the recording up by.
+    let mut app = signed_in(sidebar::Section::Music);
+    let track = crate::domain::Track {
+        id: crate::domain::TrackId::from("7"),
+        album: "Kind of Blue".into(),
+        album_id: Some("al-1".into()),
+        isrc: Some("USSM15900113".into()),
+        ..crate::domain::Track::sample("So What", "Miles Davis", Duration::from_secs(562))
+    };
+    let card = carousel::Card {
+        target: Some(carousel::Target::Track(Box::new(track.clone()))),
+        ..carousel::Card::new("So What", "Miles Davis")
+    };
+    app.home.rows = vec![home::Row {
+        heading: "Songs".into(),
+        kind: crate::browse::RowKind::Carousel,
+        cards: vec![card],
+        state: Default::default(),
+    }];
+    app.home.row = 0;
+    let (list, at, _) = app.selected_list();
+    assert_eq!(list.get(at), Some(&track), "what plays");
+    // Its album opens at once: there is no track to look up first.
+    let open = key(&mut app, KeyCode::Char('c')).expect("c on the card");
+    app.update(open);
+    assert!(drawn(&mut app).contains("Kind of Blue"));
 }
 
 #[test]

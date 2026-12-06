@@ -235,8 +235,7 @@ fn the_keys_act_on_what_is_drawn_not_on_the_hidden_track_list() {
         id: crate::domain::TrackId::from(1),
         ..crate::domain::Track::sample("Hidden", "Favourite", std::time::Duration::from_secs(1))
     }];
-    let mut card = carousel::Card::new("Song", "Someone");
-    card.target = Some(carousel::Target::Track("42".into()));
+    let card = track_card("Song", "Someone", "42");
     app.home.rows = vec![home::Row {
         heading: "Songs".into(),
         kind: crate::browse::RowKind::Carousel,

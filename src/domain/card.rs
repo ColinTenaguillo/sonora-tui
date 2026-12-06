@@ -9,7 +9,9 @@ use super::Section;
 pub enum Target {
     Playlist(String),
     Album(String),
-    Track(String),
+    /// The whole track, as a list row has it: playing from the card names,
+    /// times and scrobbles it as playing it from its album does.
+    Track(Box<super::Track>),
     /// An artist's own page. A profile card opened nothing before; it is
     /// the one kind of card the app drew with nowhere to go.
     Artist(String),
@@ -36,12 +38,6 @@ pub struct Card {
     pub round: bool,
     /// What enter opens or plays. `None` on a card the API gave no id for.
     pub target: Option<Target>,
-    /// How long a track card's track runs. Zero for anything that is not a
-    /// track, and for a track the API did not say. Carried on the card
-    /// because playing from one is all the player knows until the stream
-    /// starts — without it the bar had no duration to divide by and drew
-    /// itself full over a track that had just begun.
-    pub duration: std::time::Duration,
 }
 
 impl Card {

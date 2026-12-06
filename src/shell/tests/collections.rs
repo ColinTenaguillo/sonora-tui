@@ -508,11 +508,7 @@ fn a_track_card_is_not_a_collection() {
     app.home.rows = vec![home::Row {
         kind: crate::browse::RowKind::Carousel,
         heading: "New Tracks".into(),
-        cards: vec![carousel::Card {
-            title: "Bass Persuades".into(),
-            target: Some(carousel::Target::Track("9".into())),
-            ..Default::default()
-        }],
+        cards: vec![track_card("Bass Persuades", "", "9")],
         state: carousel::CarouselState::default(),
     }];
 
