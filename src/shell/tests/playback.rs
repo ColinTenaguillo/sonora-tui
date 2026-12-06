@@ -2383,8 +2383,8 @@ fn sleep_at_the_end_of_the_track_pauses_there_and_preloads_nothing() {
         app.update(Action::Playback(
             crate::playback::PlaybackEvent::Downloaded(id)
         ))
-        .is_none(),
-        "nothing lined up behind a track the music stops after"
+        .is_some_and(|a| matches!(a, Action::Unline)),
+        "what was lined up behind a track the music stops after is taken back"
     );
     let next = app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
     assert!(matches!(next, Some(Action::TogglePause)), "got {next:?}");
