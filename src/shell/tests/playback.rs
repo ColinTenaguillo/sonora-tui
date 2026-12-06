@@ -208,6 +208,54 @@ fn the_quality_badge_shows_the_delivered_bit_depth() {
 }
 
 #[test]
+fn the_badge_follows_the_track_playing_into_its_new_stream_and_the_listen_goes_on() {
+    use crate::playback::PlaybackEvent;
+    use std::time::Duration;
+    let mut app = App::default();
+    app.now_playing.track = Some(crate::domain::Track::sample(
+        "t",
+        "a",
+        Duration::from_secs(200),
+    ));
+    app.update(Action::Playback(PlaybackEvent::Started {
+        bit_depth: Some(24),
+        sample_rate: 96_000,
+        delivered: crate::domain::Quality::HiResLossless,
+    }));
+    app.update(Action::Playback(PlaybackEvent::Position(
+        Duration::from_secs(70),
+    )));
+    // When it began and how far it got: a new listen starts at another time.
+    let listen = format!("{:?}", app.listen);
+    assert!(app.listen.is_some());
+    // The word of a stream the engine has since left is not this one's.
+    let id = |app: &App| app.now_playing.track.as_ref().map(|t| t.id.clone());
+    let stream = |id| {
+        Action::Playback(PlaybackEvent::Stream {
+            id,
+            bit_depth: None,
+            sample_rate: 44_100,
+            delivered: crate::domain::Quality::High,
+        })
+    };
+    app.update(stream(crate::domain::TrackId::from("left")));
+    assert_eq!(app.now_playing.quality.as_deref(), Some("24-bit 96.0kHz"));
+    app.update(stream(id(&app).unwrap()));
+    assert_eq!(app.now_playing.quality.as_deref(), Some("44.1kHz"));
+    assert_eq!(
+        app.now_playing.tier,
+        crate::shell::nowplaying::Tier::Low,
+        "lossy"
+    );
+    assert_eq!(
+        app.now_playing.position,
+        Duration::from_secs(70),
+        "where it was"
+    );
+    assert_eq!(format!("{:?}", app.listen), listen, "the same listen");
+}
+
+#[test]
 fn the_quality_badge_omits_bit_depth_when_unknown() {
     let mut app = App::default();
     app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
@@ -700,7 +748,7 @@ fn the_volume_steps_and_stops_at_both_ends() {
 fn changing_the_volume_reaches_the_player() {
     // A level you cannot hear yourself setting is one you set by
     // guessing, so the change is sent on rather than waiting for the
-    // next track. Changing the quality has nothing to send.
+    // next track. So is the quality, for the track playing.
     let mut app = signed_in(sidebar::Section::Settings);
     app.settings.next(); // past Service
     app.settings.next();
@@ -711,10 +759,10 @@ fn changing_the_volume_reaches_the_player() {
     );
 
     app.settings.previous(); // back to Quality
-    assert!(
-        app.update(Action::CarouselNext).is_none(),
-        "quality is read when the next track starts, not sent now"
-    );
+    assert!(matches!(
+        app.update(Action::CarouselNext),
+        Some(Action::Retune(settings::Setting::Quality))
+    ));
 }
 
 #[test]
@@ -2545,8 +2593,9 @@ fn an_engine_started_again_under_a_track_keeps_its_listen_and_a_replay_counts_ag
     hear(&mut app, 0, 180);
     app.scrobble_outbox.heard.clear();
 
-    // The output changed, or Gapless was switched: a new engine picks the
-    // track up where it was, and says it started.
+    // The output changed, or an engine that reads its settings only as it
+    // starts took new ones: a new engine picks the track up where it was,
+    // and says it started.
     started(&mut app);
     assert_eq!(heard(&app), [Heard::Report(id.clone(), Playing, secs(180))]);
     assert_eq!(app.now_playing.position, secs(180), "picked up there");
@@ -3147,8 +3196,8 @@ fn the_output_row_names_the_device_and_the_default() {
 
 #[test]
 fn stepping_a_row_hands_on_what_has_to_follow_it() {
-    // Heard at once, an engine started again, something off the loop told,
-    // or nothing at all: what each row's change sets going.
+    // Heard at once, handed to the engine as it plays, something off the
+    // loop told, or nothing at all: what each row's change sets going.
     let step = |row: settings::Setting| {
         let mut app = on_setting(row);
         app.update(Action::CarouselNext)
@@ -3157,14 +3206,13 @@ fn stepping_a_row_hands_on_what_has_to_follow_it() {
         step(settings::Setting::Equalizer).is_none(),
         "heard at once"
     );
-    assert!(matches!(
-        step(settings::Setting::Normalisation),
-        Some(Action::RestartEngine)
-    ));
-    assert!(matches!(
-        step(settings::Setting::Gapless),
-        Some(Action::RestartEngine)
-    ));
+    for row in [
+        settings::Setting::Normalisation,
+        settings::Setting::Gapless,
+        settings::Setting::Quality,
+    ] {
+        assert!(matches!(step(row), Some(Action::Retune(r)) if r == row));
+    }
     assert!(matches!(
         step(settings::Setting::Theme),
         Some(Action::SettingChanged(settings::Setting::Theme))

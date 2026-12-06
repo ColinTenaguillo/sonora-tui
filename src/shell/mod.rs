@@ -393,9 +393,13 @@ pub enum Action {
     /// Take back the track lined up behind the one playing: what follows
     /// it changed.
     Unline,
-    /// A setting the engine reads once at its start changed, or its audio
-    /// output went away: start it again, on the same track and position.
+    /// The audio output went away, or another was opened: start the
+    /// engine again, on the same track and position.
     RestartEngine,
+    /// A setting the engine takes as it plays changed: hand it over.
+    Retune(settings::Setting),
+    /// The engine asked for the track playing again, where it was.
+    ReloadTrack,
     /// The sleep timer's next step: 15, 30, 45, 60 minutes, the end of the
     /// track, off.
     CycleSleep,
@@ -1381,6 +1385,14 @@ pub struct App {
     /// the end of the queue leaves the last, or the end-of-track sleep timer
     /// the next: play loads it, and there is nothing to pause or seek in.
     pub unloaded: bool,
+    /// The track in the bar was chosen and has not said it started: the
+    /// position is still the one of the track before it.
+    pub starting: bool,
+    /// A setting reached the engine since the track playing was last
+    /// loaded. The engine asks for it again when the change needs a load;
+    /// one loaded or chosen since has the setting already, and the ask is
+    /// let go.
+    pub retuned: bool,
     /// The track playing once all of it is fetched, the moment to fetch
     /// the next without the two sharing the line.
     pub fetched: Option<crate::domain::TrackId>,
@@ -1975,10 +1987,10 @@ impl App {
                 self.apply_equalizer();
                 None
             }
-            // Read once when the engine starts, so it starts again.
-            settings::Setting::Normalisation | settings::Setting::Gapless => {
-                Some(Action::RestartEngine)
-            }
+            // Heard now, on the track playing.
+            settings::Setting::Normalisation
+            | settings::Setting::Gapless
+            | settings::Setting::Quality => Some(Action::Retune(which)),
             // The output module reads it; the loop tells it.
             settings::Setting::MatchRate => Some(Action::SettingChanged(which)),
             // The icons are already swapped -- `cycle` does that, so the row
@@ -1989,7 +2001,6 @@ impl App {
             settings::Setting::Output
             // Its libraries are picked from the list Enter opens.
             | settings::Setting::Library
-            | settings::Setting::Quality
             | settings::Setting::Autoplay
             | settings::Setting::Explicit
             | settings::Setting::Ai
@@ -2074,7 +2085,11 @@ impl App {
         crate::playback::Options {
             normalisation: self.config.audio.normalisation,
             gapless: self.config.audio.gapless,
-            quality: self.config.audio.quality(),
+            quality: self
+                .session
+                .as_ref()
+                .map(|s| s.serves(self.config.audio.quality()))
+                .unwrap_or_default(),
             equalizer: self.equalizer.0.reader(),
         }
     }
@@ -2382,10 +2397,10 @@ impl App {
     }
 
     /// A track the engine says started is a new listen, unless it is the
-    /// one in progress: a new engine -- another output, Gapless or
-    /// Normalisation switched -- picks it up where it was and says so. A
-    /// replay starts after the end, or a failure, has settled the listen.
-    /// A track paused stays so: the restart paused the new engine too.
+    /// one in progress: a new engine -- another output, or one that takes
+    /// new settings only as it starts -- picks it up where it was and says
+    /// so. A replay starts after the end, or a failure, has settled the
+    /// listen.
     fn listen_from_start(&mut self) {
         if self.listening_to_now_playing() {
             return self.tell_moved();
@@ -3419,6 +3434,8 @@ impl App {
             | Action::Preload(_)
             | Action::Unline
             | Action::RestartEngine
+            | Action::Retune(_)
+            | Action::ReloadTrack
             | Action::LoadLyrics(_)
             | Action::PlayQueued
             | Action::Autoplay { .. }
@@ -4963,6 +4980,17 @@ impl App {
                 sample_rate,
                 delivered,
             } => self.on_started(bit_depth, sample_rate, delivered),
+            PlaybackEvent::Stream {
+                id,
+                bit_depth,
+                sample_rate,
+                delivered,
+            } => {
+                if self.now_playing.track.as_ref().is_some_and(|t| t.id == id) {
+                    self.show_stream(bit_depth, sample_rate, delivered);
+                }
+                None
+            }
             // The whole track is here: fetch the next one, so it
             // starts at once and a gapless engine joins the two.
             // Not with the sleep timer set to the end of the
@@ -4973,6 +5001,7 @@ impl App {
                 self.spectrum = Some(bands);
                 None
             }
+            PlaybackEvent::Reload => self.retuned.then_some(Action::ReloadTrack),
             trouble => self.on_engine_trouble(trouble),
         }
     }
@@ -5072,7 +5101,23 @@ impl App {
         sample_rate: u32,
         delivered: crate::domain::Quality,
     ) -> Option<Action> {
-        // Report what was DELIVERED.
+        self.show_stream(bit_depth, sample_rate, delivered);
+        self.ran_dry = false;
+        self.starting = false;
+        self.listen_from_start();
+        // A new track: the lyrics pane follows it from the
+        // top, and asks for its words if it is open.
+        self.lyrics.restart();
+        self.lyrics_wanted()
+    }
+
+    /// The badge: what the stream playing DELIVERED.
+    fn show_stream(
+        &mut self,
+        bit_depth: Option<u8>,
+        sample_rate: u32,
+        delivered: crate::domain::Quality,
+    ) {
         let bits = bit_depth.map(|b| format!("{b}-bit ")).unwrap_or_default();
         // Two decimals, then one trailing zero dropped:
         // 44.1, 48.0, 22.05. A fixed ".1" rounded HE-AAC's
@@ -5083,12 +5128,6 @@ impl App {
         // badge, rather than "0.0kHz".
         self.now_playing.quality = (sample_rate > 0).then(|| format!("{bits}{khz}kHz"));
         self.now_playing.tier = nowplaying::Tier::of_quality(delivered, bit_depth, sample_rate);
-        self.ran_dry = false;
-        self.listen_from_start();
-        // A new track: the lyrics pane follows it from the
-        // top, and asks for its words if it is open.
-        self.lyrics.restart();
-        self.lyrics_wanted()
     }
 
     fn on_downloaded(&mut self, id: crate::domain::TrackId) -> Option<Action> {

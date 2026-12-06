@@ -150,20 +150,6 @@ fn the_settings_view_draws_what_the_config_holds() {
 }
 
 #[test]
-fn playback_asks_for_the_configured_quality() {
-    // The setting existed in the file for weeks and was read nowhere:
-    // the request site named HI_RES_LOSSLESS outright, so changing it
-    // did nothing at all. The request itself now lives in the engine's
-    // fetch, which has the matching check; this is the half that hands
-    // it the setting.
-    let source = include_str!("../run.rs");
-    assert!(
-        source.contains("app.config.audio.quality()"),
-        "no request site reads the configured quality"
-    );
-}
-
-#[test]
 fn a_changed_setting_is_written_to_the_file() {
     // There is no "apply", so a setting that only lived in memory would
     // be silently lost on quit.

@@ -279,9 +279,6 @@ fn start_track(
         app.say(format!("{} — {why}", track.title));
         return;
     }
-    // What the user asked for, not what this build prefers. The response
-    // still says what was actually delivered, and the badge reads that.
-    let wanted = app.config.audio.quality();
     // Remembered as it starts rather than as it ends: a track skipped half
     // way through is still one the user heard and may want to name later.
     app.queue.remember(&track);
@@ -290,7 +287,6 @@ fn start_track(
     }
     // The engine fetches the stream itself and reports back as events: a
     // rejected session as `SessionExpired`, anything else as `Failed`.
-    let _ = cmd_tx.send(crate::playback::Cmd::Quality(wanted));
     let _ = cmd_tx.send(crate::playback::Cmd::Play(track.id.clone()));
     // What the stream of an earlier load said is not this one's.
     app.stream_length = None;
@@ -298,6 +294,8 @@ fn start_track(
     app.now_playing.track = Some(track);
     app.now_playing.playing = true;
     app.unloaded = false;
+    app.starting = true;
+    app.retuned = false;
 }
 
 /// The app a config opens on, before anything is spawned: the keys, the
@@ -833,6 +831,8 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         }
         Action::LoadLyrics(id) => load_lyrics(app, id, action_tx),
         Action::RestartEngine => restart_engine(app, cmd_tx),
+        Action::Retune(which) => retune(app, *which, cmd_tx),
+        Action::ReloadTrack => reload_track(app, cmd_tx),
         Action::SeekForward => seek(app, true, cmd_tx),
         Action::SeekBack => seek(app, false, cmd_tx),
         _ => {}
@@ -1549,8 +1549,6 @@ fn load_lyrics(
     }
 }
 
-/// A fresh engine on the same session, picking the track back up where
-/// it was, paused if it was paused.
 /// The outputs the system offers, read off the loop: listing opens
 /// devices on some systems.
 fn list_outputs(action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
@@ -1599,24 +1597,54 @@ fn use_output(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>)
     });
 }
 
+/// A fresh engine on the same session, picking the track back up where
+/// it was, paused if it was paused.
 fn restart_engine(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>) {
-    app.forget_line_up();
     if let Some(session) = &app.session {
         let _ = cmd_tx.send(crate::playback::Cmd::Attach {
             factory: session.playback(),
             options: app.playback_options(),
         });
-        // A track waiting with nothing loaded stays so: loading it would
-        // start a listen, and the bar, for a track nobody played.
-        if let Some(track) = app.now_playing.track.as_ref().filter(|_| !app.unloaded) {
-            let _ = cmd_tx.send(crate::playback::Cmd::PlayAt(
-                track.id.clone(),
-                app.now_playing.position,
-            ));
-            if !app.now_playing.playing {
-                let _ = cmd_tx.send(crate::playback::Cmd::Pause);
-            }
-        }
+        reload_track(app, cmd_tx);
+    }
+}
+
+/// The track playing loaded again where it was, paused if it was.
+fn reload_track(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>) {
+    use crate::playback::Cmd;
+    app.forget_line_up();
+    app.retuned = false;
+    // One chosen and not yet started is loaded from its top: until it
+    // starts, the position is still the track's before it.
+    let at = match app.starting {
+        true => std::time::Duration::ZERO,
+        false => app.now_playing.position,
+    };
+    // A track waiting with nothing loaded stays so: loading it would
+    // start a listen, and the bar, for a track nobody played.
+    if let Some(track) = app.now_playing.track.as_ref().filter(|_| !app.unloaded) {
+        let id = track.id.clone();
+        let load = match app.now_playing.playing {
+            true => Cmd::PlayAt(id, at),
+            false => Cmd::PausedAt(id, at),
+        };
+        let _ = cmd_tx.send(load);
+    }
+}
+
+/// The audio settings, handed to the engine as it plays. A track lined up
+/// behind the one playing was joined, or not, by the old gapless setting:
+/// it is taken back, and the next pass lines it up again.
+fn retune(
+    app: &mut App,
+    which: crate::shell::settings::Setting,
+    cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>,
+) {
+    let _ = cmd_tx.send(crate::playback::Cmd::Retune(app.playback_options()));
+    app.retuned = true;
+    let gapless = which == crate::shell::settings::Setting::Gapless;
+    if gapless && app.lined_up.take().is_some() {
+        let _ = cmd_tx.send(crate::playback::Cmd::Unline);
     }
 }
 
@@ -2502,6 +2530,7 @@ mod tests {
         told.filter_map(|cmd| match cmd {
             Cmd::Play(id) => Some(format!("play {id}")),
             Cmd::PlayAt(id, _) => Some(format!("load {id}")),
+            Cmd::PausedAt(id, _) => Some(format!("load {id} paused")),
             Cmd::Preload(id) => Some(format!("preload {id}")),
             Cmd::Pause => Some("pause".to_owned()),
             Cmd::Resume => Some("resume".to_owned()),
@@ -2567,7 +2596,7 @@ mod tests {
         looped.press(' ').await;
         let _ = told(&looped);
         looped.carry_out(Action::RestartEngine).await;
-        assert_eq!(told(&looped), ["load 1", "pause"]);
+        assert_eq!(told(&looped), ["load 1 paused"]);
     }
 
     #[tokio::test]
@@ -3657,24 +3686,105 @@ mod tests {
     }
 
     #[test]
-    fn a_track_is_asked_for_at_the_quality_in_the_settings_and_not_at_all_signed_out() {
-        use crate::domain::{Quality, Track};
+    fn a_setting_is_handed_to_the_engine_playing_and_a_reload_picks_the_track_up_where_it_was() {
+        use crate::domain::{Quality, Track, TrackId};
         use crate::playback::Cmd;
-        let track = || Some(Track::sample("t", "a", std::time::Duration::from_secs(200)));
+        use crate::shell::settings::Setting;
+        use std::time::Duration;
         let (tx, rx) = std::sync::mpsc::channel();
-
-        super::start_track(&mut App::default(), track(), &tx);
-        assert!(rx.try_recv().is_err(), "signed out: no engine to ask");
+        let told = || rx.try_iter().collect::<Vec<_>>();
+        super::start_track(
+            &mut App::default(),
+            Some(Track::sample("t", "a", Duration::ZERO)),
+            &tx,
+        );
+        assert!(told().is_empty(), "signed out: no engine to ask");
 
         let mut app = App {
             session: Some(crate::catalogue::Session::sample()),
             ..App::default()
         };
+        let track = Track::sample("t", "a", Duration::from_secs(200));
+        super::start_track(&mut app, Some(track.clone()), &tx);
+        assert!(matches!(told().as_slice(), [Cmd::Play(_)]), "as set");
+        app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+            bit_depth: None,
+            sample_rate: 44_100,
+            delivered: Quality::High,
+        }));
+        app.now_playing.place(Duration::from_secs(40));
+        app.lined_up = Some((track.id.clone(), TrackId::from("next")));
+
         app.config.audio.set_quality(Quality::High);
-        super::start_track(&mut app, track(), &tx);
-        // In this order: the engine that plays it is the one told.
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Quality(Quality::High))));
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Play(_))));
+        super::retune(&mut app, Setting::Quality, &tx);
+        assert!(matches!(
+            told().as_slice(),
+            [Cmd::Retune(o)] if o.quality == music::Quality::High
+        ));
+        assert!(app.lined_up.is_some(), "lined up for the same join");
+        // Joined or not by the old setting: taken back, to line up again.
+        app.config.audio.gapless = false;
+        super::retune(&mut app, Setting::Gapless, &tx);
+        assert!(matches!(
+            told().as_slice(),
+            [Cmd::Retune(o), Cmd::Unline] if !o.gapless
+        ));
+        assert_eq!(app.lined_up, None);
+
+        super::reload_track(&mut app, &tx);
+        assert!(matches!(
+            told().as_slice(),
+            [Cmd::PlayAt(id, at)] if *id == track.id && at.as_secs() == 40
+        ));
+        // Paused, and its listen settled by an engine that gave up on it:
+        // still where it was, and loaded paused, so nothing is heard.
+        app.update(Action::Playback(crate::playback::PlaybackEvent::Error(
+            "refused".into(),
+        )));
+        assert!(app.listen.is_none() && !app.now_playing.playing);
+        super::reload_track(&mut app, &tx);
+        assert!(matches!(
+            told().as_slice(),
+            [Cmd::PausedAt(id, at)] if *id == track.id && at.as_secs() == 40
+        ));
+        app.now_playing.playing = true;
+
+        // The engine asks for the track again after a setting; one loaded
+        // or chosen since has the setting already, and the ask is let go.
+        let reload =
+            |app: &mut App| app.update(Action::Playback(crate::playback::PlaybackEvent::Reload));
+        super::retune(&mut app, Setting::Normalisation, &tx);
+        assert!(matches!(reload(&mut app), Some(Action::ReloadTrack)));
+        super::reload_track(&mut app, &tx);
+        assert!(reload(&mut app).is_none(), "loaded since");
+        told();
+
+        // Two settings the service serves the same way ask for the same
+        // level, so the engine has nothing to fetch again.
+        for setting in [Quality::HiResLossless, Quality::Lossless] {
+            app.config.audio.set_quality(setting);
+            super::retune(&mut app, Setting::Quality, &tx);
+            assert!(matches!(
+                told().as_slice(),
+                [Cmd::Retune(o)] if o.quality == music::Quality::Lossless
+            ));
+        }
+
+        // A track chosen and not yet started is loaded again from its top,
+        // not where the one before it was.
+        let next = Track {
+            id: TrackId::from(1),
+            ..Track::sample("u", "a", Duration::from_secs(200))
+        };
+        super::retune(&mut app, Setting::Normalisation, &tx);
+        super::start_track(&mut app, Some(next.clone()), &tx);
+        told();
+        assert!(reload(&mut app).is_none(), "chosen since");
+        super::reload_track(&mut app, &tx);
+        assert!(matches!(
+            told().as_slice(),
+            [Cmd::PlayAt(id, at)] if *id == next.id && at.is_zero()
+        ));
     }
 
     #[test]
