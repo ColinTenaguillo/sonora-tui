@@ -292,6 +292,8 @@ fn start_track(
     // rejected session as `SessionExpired`, anything else as `Failed`.
     let _ = cmd_tx.send(crate::playback::Cmd::Quality(wanted));
     let _ = cmd_tx.send(crate::playback::Cmd::Play(track.id.clone()));
+    // What the stream of an earlier load said is not this one's.
+    app.stream_length = None;
     app.forget_line_up();
     app.now_playing.track = Some(track);
     app.now_playing.playing = true;
@@ -2546,6 +2548,33 @@ mod tests {
         assert_eq!(looped.line_up(), ["preload 2"]);
     }
 
+    #[test]
+    fn a_stream_length_said_for_a_load_is_not_kept_for_the_next() {
+        let mut app = App {
+            session: Some(crate::catalogue::Session::sample()),
+            ..App::default()
+        };
+        let (cmd_tx, _commands) = std::sync::mpsc::channel();
+        let secs = std::time::Duration::from_secs;
+        let mut track = crate::domain::Track::sample("Song", "Someone", secs(200));
+        track.id = crate::domain::TrackId::from("song");
+        super::start_track(&mut app, Some(track.clone()), &cmd_tx);
+        let length = crate::playback::PlaybackEvent::Length {
+            id: Some(track.id.clone()),
+            duration: secs(160),
+        };
+        app.update(Action::Playback(length));
+        // That load never started; chosen again, its stream says nothing.
+        super::start_track(&mut app, Some(track), &cmd_tx);
+        app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+            bit_depth: None,
+            sample_rate: 44_100,
+            delivered: crate::domain::Quality::Lossless,
+        }));
+        let weighed = app.listen.as_ref().map(|l| l.play.duration);
+        assert_eq!(weighed, Some(secs(200)));
+    }
+
     #[tokio::test]
     async fn the_service_hears_each_start_pause_seek_and_stop_and_each_listen_earned() {
         use crate::playback::PlaybackEvent;
@@ -2645,9 +2674,10 @@ mod tests {
                 "2 began",
                 // Its audio ran out at 150 s of the 200 listed: told where
                 // it stopped, and a listen of the time heard, past half.
+                // Nothing came after it: left as a stop is.
                 "2 Stopped at 150s",
                 "2 played",
-                "2 streamed 150s, Skipped to Finished",
+                "2 streamed 150s, Skipped to Listener",
                 "3 Playing at 0s",
                 "3 began",
                 "3 Progress at 20s",

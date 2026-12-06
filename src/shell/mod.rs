@@ -2212,6 +2212,12 @@ impl App {
     /// The service the track came from hears it stop where it got to and,
     /// under the same rule and at the same moment, the listen.
     fn settle_listen(&mut self, played: Duration, left: music::Cause) {
+        self.settle(played, left, false);
+    }
+
+    /// `settle_listen`, for a track the engine ran out when `ran_out`:
+    /// `left` is then what moved on should it fall short of its end.
+    fn settle(&mut self, played: Duration, left: music::Cause, ran_out: bool) {
         use crate::scrobble::Heard;
         // Left this close to its end, a track played out, whatever moved on.
         const NEAR_END: Duration = Duration::from_secs(3);
@@ -2220,10 +2226,13 @@ impl App {
         };
         let length = listen.play.duration;
         let played_out = !length.is_zero() && played + NEAR_END >= length;
-        // Run out, it got to its end, a moment after the last report of
-        // where the audio was. One left near its end did not.
-        let ran_out = played_out && left == music::Cause::Finished;
-        let played = if ran_out { length } else { played };
+        // Run out near its end, it got there, a moment after the last
+        // report of where the audio was. One left near its end did not.
+        let played = if ran_out && played_out {
+            length
+        } else {
+            played
+        };
         let left = if played_out {
             music::Cause::Finished
         } else {
@@ -5021,9 +5030,9 @@ impl App {
         // A listen is weighed against the audio there is, which the
         // service's figure, rounded or estimated, can run past. It begins
         // as the stream starts, after this, or has begun already.
-        self.stream_length = Some((track.id.clone(), length));
-        if let Some(listen) = self.listen.as_mut().filter(|l| l.id == track.id) {
-            listen.play.duration = length;
+        match self.listen.as_mut().filter(|l| l.id == track.id) {
+            Some(listen) => listen.play.duration = length,
+            None => self.stream_length = Some((track.id.clone(), length)),
         }
         None
     }
@@ -5102,11 +5111,6 @@ impl App {
     }
 
     fn on_finished(&mut self) -> Option<Action> {
-        // Where the audio stopped is where it got to, not how much there
-        // was: a stream that broke ends as one that played out does. Near
-        // enough to its end, it played out.
-        self.settle_listen(self.now_playing.position, music::Cause::Finished);
-        self.now_playing.place(std::time::Duration::ZERO);
         // The sleep timer set to the end of the track: this
         // is it. Nothing is lined up behind it while the
         // timer is set, so the engine stops here.
@@ -5117,7 +5121,19 @@ impl App {
         // that ends, not to the skip button.
         let ended = self.queue.position();
         let next = self.queue.advance().is_some() && self.skip_blocked(true);
-        if next && !asleep {
+        let goes_on = next && !asleep;
+        // Where the audio stopped is where it got to, not how much there
+        // was: a stream that broke ends as one that played out does. Near
+        // enough to its end, it played out; short of it, it was left as
+        // Sonora leaves it, for the next track as a skip is, or for
+        // nothing as a stop is.
+        let short = match goes_on {
+            true => music::Cause::Skipped,
+            false => music::Cause::Listener,
+        };
+        self.settle(self.now_playing.position, short, true);
+        self.now_playing.place(std::time::Duration::ZERO);
+        if goes_on {
             return Some(Action::PlayQueued);
         }
         // Nothing is loaded now: the track in the bar waits,

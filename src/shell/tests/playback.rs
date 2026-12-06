@@ -2034,6 +2034,34 @@ fn words_a_source_could_not_be_asked_for_are_asked_again_when_the_pane_opens_aga
 }
 
 #[test]
+fn a_track_whose_stream_broke_is_left_for_the_next_as_a_skip_is() {
+    // Finished is for a track that got to its end, as Sonora reports it.
+    use crate::scrobble::Heard;
+    let secs = std::time::Duration::from_secs;
+    let mut app = signed_in(sidebar::Section::Tracks);
+    let track = |title: &str| {
+        let mut track = crate::domain::Track::sample(title, "Someone", secs(200));
+        track.id = crate::domain::TrackId::from(title);
+        track
+    };
+    app.queue
+        .start_context(vec![track("Broke"), track("Next")], 0, None);
+    app.now_playing.track = Some(track("Broke"));
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+        bit_depth: None,
+        sample_rate: 44_100,
+        delivered: crate::domain::Quality::Lossless,
+    }));
+    hear(&mut app, 0, 60);
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    let left = heard(&app).into_iter().find_map(|heard| match heard {
+        Heard::Streamed(s) => Some(s.stopped),
+        _ => None,
+    });
+    assert_eq!(left, Some(music::Cause::Skipped));
+}
+
+#[test]
 fn a_track_that_played_long_enough_becomes_a_listen_in_the_outbox() {
     let mut app = signed_in(sidebar::Section::Tracks);
     let started = |app: &mut App, title: &str| {
@@ -2137,6 +2165,17 @@ fn a_listen_counts_by_the_share_of_the_track_the_config_asks_for() {
     start(&mut app, "Listed long", 210);
     hear(&mut app, 0, 160);
     app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    // Said once it had started, it is that listen's alone.
+    start(&mut app, "Said late", 210);
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Length {
+        id: Some(crate::domain::TrackId::from("Said late")),
+        duration: secs(160),
+    }));
+    hear(&mut app, 0, 160);
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    start(&mut app, "Said late", 210);
+    hear(&mut app, 0, 160);
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
     // A stream that says it is of no length says nothing.
     opened(&mut app, "Said naught", 200, Some(0));
     hear(&mut app, 0, 200);
@@ -2164,7 +2203,10 @@ fn a_listen_counts_by_the_share_of_the_track_the_config_asks_for() {
         .iter()
         .map(|f| f.play.title.as_str())
         .collect();
-    assert_eq!(filed, ["Most of it", "Listed long", "Said naught"]);
+    assert_eq!(
+        filed,
+        ["Most of it", "Listed long", "Said late", "Said naught"]
+    );
 }
 
 #[test]
@@ -2549,8 +2591,9 @@ fn each_track_left_hands_its_service_how_long_it_played_and_why_it_began_and_end
     reach(&mut app, 1, 5);
     let stopped = crate::playback::PlaybackEvent::Error("gone".into());
     app.update(Action::Playback(stopped));
-    // Played out with nothing after it, or with the sleep timer set to
-    // its end: the next, started later, is the listener's own.
+    // Ended by the engine far from its end, its stream broken, with
+    // nothing after it or with the sleep timer set to its end: left as a
+    // stop is, and the next, started later, is the listener's own.
     let finished = || Action::Playback(crate::playback::PlaybackEvent::Finished);
     start(&mut app, "Four");
     reach(&mut app, 1, 3);
@@ -2597,8 +2640,8 @@ fn each_track_left_hands_its_service_how_long_it_played_and_why_it_began_and_end
             ("One".to_owned(), secs(42), Listener, Skipped, false),
             ("Two".to_owned(), secs(197), Skipped, Finished, false),
             ("Three".to_owned(), secs(5), Finished, Listener, true),
-            ("Four".to_owned(), secs(3), Listener, Finished, true),
-            ("Five".to_owned(), secs(4), Listener, Finished, true),
+            ("Four".to_owned(), secs(3), Listener, Listener, true),
+            ("Five".to_owned(), secs(4), Listener, Listener, true),
             ("Six".to_owned(), secs(2), Listener, Listener, true),
         ]
     );
