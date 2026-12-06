@@ -76,9 +76,9 @@ impl Tab {
 /// The tab draws an artist row, an album row and a track list at once, so a
 /// single index cannot say where the cursor is; moving down off the end of
 /// one section steps into the next. Results start it on the first section
-/// they draw, as the page shows two from the top; the default stands only
-/// for a page with nothing on it yet, where the keys are a list's rather
-/// than a grid's.
+/// they draw, which the page opens scrolled to; the default stands only for
+/// a page with nothing on it yet, where the keys are a list's rather than a
+/// grid's.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum TopSection {
     Artists,
@@ -322,6 +322,40 @@ fn card_section_rows(section: TopSection) -> u16 {
 
 /// The clear line between one section and the next.
 const SECTION_GAP: u16 = 1;
+
+/// The scroll that shows section `at`, moving the page as little as it can
+/// from `from`. The sections differ in height, so how many a body shows
+/// depends on where it is scrolled to.
+pub fn scroll_for(results: &Results, from: usize, at: usize, body: u16) -> usize {
+    let mut scroll = from.min(at);
+    while at >= scroll + sections_in_view(results, scroll, body).max(1) {
+        scroll += 1;
+    }
+    scroll
+}
+
+/// How many sections from `scroll` a body this high shows: a row of cards
+/// once it is drawn whole, names and all, and the tracks once a row of them
+/// is, as `render_top` draws them.
+fn sections_in_view(results: &Results, scroll: usize, body: u16) -> usize {
+    let mut y = 0;
+    let mut shown = 0;
+    for section in TopSection::present(results).into_iter().skip(scroll) {
+        let fits = match section {
+            TopSection::Tracks => {
+                let rows = body.saturating_sub(y + 1);
+                tracklist::visible_rows_of(rows, None, tracklist::Chrome::Bare) > 0
+            }
+            _ => y + card_section_rows(section) - SECTION_GAP <= body,
+        };
+        if !fits {
+            break;
+        }
+        shown += 1;
+        y += card_section_rows(section);
+    }
+    shown
+}
 
 /// The rows the track list has once the sections above it are drawn.
 ///
@@ -826,6 +860,27 @@ mod tests {
         let top = geometry::text(&draw_at(0, 40));
         let tracks = geometry::text(&draw_at(1, 40));
         assert_ne!(top, tracks, "the two tabs show different things");
+    }
+
+    #[test]
+    fn a_section_counts_as_shown_exactly_when_it_is_drawn_whole() {
+        // The keys scroll by this count, so it has to agree with what is
+        // drawn: a row of cards down to its last line of text, the tracks
+        // once a row of them shows.
+        let r = results();
+        let last_lines = ["Artist 0", "2001", "Track 0"];
+        for scroll in 0..3 {
+            for body in 1..50 {
+                let text = geometry::text(&draw_top(100, HEADER_ROWS + body, scroll));
+                let drawn = last_lines.iter().skip(scroll);
+                let drawn = drawn.take_while(|line| text.contains(*line)).count();
+                let counted = sections_in_view(&r, scroll, body);
+                assert_eq!(counted, drawn, "scroll {scroll}, body {body}:\n{text}");
+            }
+        }
+        // Too short for any of them, the page still stops at the one moved
+        // into rather than running past it.
+        assert_eq!(scroll_for(&r, 0, 1, 2), 1);
     }
 
     /// Top results scrolled to its `scroll`th section.

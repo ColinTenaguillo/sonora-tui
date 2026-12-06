@@ -153,9 +153,18 @@ fn draw_main(
 }
 
 fn draw_search(frame: &mut ratatui::Frame, app: &mut App, area: ratatui::layout::Rect) {
-    let Some(search) = app.search.as_ref() else {
+    let Some(search) = app.search.as_mut() else {
         return;
     };
+    // Top results is scrolled to its selection on a key, against the room
+    // there was then; a window resized since would leave it off screen.
+    let present = searchview::TopSection::present(&search.results);
+    if let Some(at) = present.iter().position(|s| *s == search.top) {
+        let body = area.height.saturating_sub(searchview::HEADER_ROWS);
+        let from = search.top_scroll;
+        search.top_scroll = searchview::scroll_for(&search.results, from, at, body);
+    }
+    let search = &*search;
     let liked = liked(&app.favourites);
     // `artwork` needs &mut while the renderer borrows `app`, so take it
     // out for the duration and put it back — as the other views do.

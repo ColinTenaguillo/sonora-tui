@@ -489,6 +489,65 @@ fn moving_down_top_results_walks_out_of_one_section_into_the_next() {
 }
 
 #[test]
+fn moving_into_top_results_scrolls_each_section_into_a_short_window() {
+    // The page was taken to show two sections whatever its height: in a
+    // window of thirty rows the albums filled it, and j moved into tracks
+    // drawn below the bar.
+    let mut app = signed_in(sidebar::Section::Music);
+    app.update(Action::BeginSearch);
+    for c in "daft punk".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    key(&mut app, KeyCode::Enter);
+    app.update(Action::SearchLoaded(Box::new(some_results())));
+    drawn(&mut app);
+    for (section, name) in [("Albums", "Album 0"), ("Tracks", "Track 0")] {
+        press(&mut app, KeyCode::Char('j'));
+        let screen = drawn(&mut app);
+        assert!(
+            screen.contains(section),
+            "{section} is on screen:\n{screen}"
+        );
+        assert!(screen.contains(name), "{name} is on screen:\n{screen}");
+    }
+    let screen = drawn(&mut app);
+    let lit = screen
+        .lines()
+        .find(|l| l.contains('\u{2590}') && l.contains("Track "));
+    assert!(lit.is_some_and(|l| l.contains("Track 0")), "{screen}");
+}
+
+#[test]
+fn a_window_made_shorter_scrolls_top_results_to_the_selection_again() {
+    // The page was scrolled only on a key: shrunk under a selection in the
+    // tracks, it went on showing the artists and albums, and Enter played
+    // a track off screen.
+    let draw_at = |app: &mut App, height| {
+        let backend = ratatui::backend::TestBackend::new(100, height);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw(f, app)).unwrap();
+        geometry::text(terminal.backend().buffer())
+    };
+    let mut app = signed_in(sidebar::Section::Music);
+    app.update(Action::BeginSearch);
+    for c in "daft punk".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    key(&mut app, KeyCode::Enter);
+    app.update(Action::SearchLoaded(Box::new(some_results())));
+    draw_at(&mut app, 70);
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('j'));
+    let tall = draw_at(&mut app, 70);
+    assert!(tall.contains("Artists"), "all three fit:\n{tall}");
+    let short = draw_at(&mut app, 30);
+    let lit = short
+        .lines()
+        .find(|l| l.contains('\u{2590}') && l.contains("Track "));
+    assert!(lit.is_some_and(|l| l.contains("Track 0")), "{short}");
+}
+
+#[test]
 fn moving_down_the_top_results_tracks_keeps_the_selection_on_screen() {
     // Reported: the selection ran below the pane instead of the list
     // scrolling to keep it in view. The list was scrolled against the
