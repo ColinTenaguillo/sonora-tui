@@ -41,6 +41,12 @@ pub mod paths {
         project().map(|p| p.config_dir().join("scrobble.json"))
     }
 
+    /// The listens the scrobbling services have yet to take, beside their
+    /// accounts: they outlive a run that could not send them.
+    pub fn scrobble_backlog_file() -> Option<PathBuf> {
+        project().map(|p| p.config_dir().join("scrobble-backlog.json"))
+    }
+
     /// Where the token used to live. Only for migrating it forward on the
     /// first run after the move — a user who is signed in should not be
     /// signed out by a change to where a file sits.
