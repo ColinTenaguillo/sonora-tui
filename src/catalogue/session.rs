@@ -306,6 +306,7 @@ fn track(t: music::Track) -> Track {
         album_id: t.album_id.as_ref().map(ToString::to_string),
         artists,
         isrc: t.meta.isrc.clone(),
+        plays: t.meta.playcount,
     }
 }
 
@@ -1609,10 +1610,12 @@ mod tests {
         assert_eq!(t.album_id.as_deref(), Some("al-1"), "c opens the album");
         assert_eq!(t.added.as_deref(), Some("2021-03-20"));
         assert_eq!(t.isrc, None);
+        assert_eq!(t.plays, None);
 
         let coded = track(music::Track {
             meta: music::TrackMeta {
                 isrc: Some("USCO15900003".into()),
+                playcount: Some(42),
                 ..Default::default()
             }
             .into(),
@@ -1623,6 +1626,7 @@ mod tests {
             Some("USCO15900003"),
             "for a scrobbler"
         );
+        assert_eq!(coded.plays, Some(42), "for the plays column");
     }
 
     #[test]

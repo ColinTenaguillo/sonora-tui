@@ -1034,6 +1034,7 @@ fn a_track_played_from_a_card_is_the_whole_track_the_page_gave() {
         album: "Kind of Blue".into(),
         album_id: Some("al-1".into()),
         isrc: Some("USSM15900113".into()),
+        plays: None,
         ..crate::domain::Track::sample("So What", "Miles Davis", Duration::from_secs(562))
     };
     let card = carousel::Card {

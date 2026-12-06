@@ -132,6 +132,11 @@ pub struct Track {
     /// looks the listen up on MusicBrainz by before its artist and title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isrc: Option<String>,
+    /// How many times it was played, when the service counts: the user's
+    /// own plays on a server of theirs, everyone's on Spotify. Left out of
+    /// the history, where it would only go stale.
+    #[serde(skip)]
+    pub plays: Option<u64>,
 }
 
 /// An artist a track is credited to, and the id of their page.
@@ -160,6 +165,7 @@ impl Track {
             album_id: None,
             artists: Vec::new(),
             isrc: None,
+            plays: None,
         }
     }
 

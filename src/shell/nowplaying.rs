@@ -1739,6 +1739,7 @@ mod tests {
                         album_id: None,
                         artists: Vec::new(),
                         isrc: None,
+                        plays: None,
                     }),
                     playing,
                     ..Default::default()
