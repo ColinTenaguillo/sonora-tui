@@ -4,9 +4,10 @@
 //! The services and their protocols come from sonora's `scrobble` crate. This
 //! links the ones the config names, keeps their accounts in a file beside
 //! the token, turns a track into a listen, and sends what the shell puts in
-//! the outbox. Whether a listen counts is the services' own rule, and lives
-//! with them: thirty seconds at least, and half the track or four minutes,
-//! which a service may narrow, as teal.fm does for a short track.
+//! the outbox. Whether a listen counts is sonora's rule, on the time heard:
+//! a track of thirty seconds at least, and the config's share of it, half
+//! unless it asks for more, or four minutes unless it says they do not
+//! count. A service may narrow it, as teal.fm does for a short track.
 //!
 //! A submission that fails is kept, per service, and goes out again with
 //! the next one -- a listen earned on a train is filed when the network
@@ -318,6 +319,22 @@ impl Listen {
             began: music::Cause::Listener,
             shuffle: false,
         }
+    }
+
+    /// How long it has played once the bar is at `at`. The engine says
+    /// where it is four times a second, so a step longer than two seconds
+    /// is a seek, and one back is too: neither was heard.
+    pub fn heard_at(&self, at: Duration) -> Duration {
+        const STEP: Duration = Duration::from_secs(2);
+        let step = at.checked_sub(self.last).filter(|s| *s <= STEP);
+        self.played + step.unwrap_or_default()
+    }
+
+    /// The audio ran out where the bar was last heard. A service's length
+    /// can run past it, a rounded or estimated one, and the listen is
+    /// weighed against what there was to hear.
+    pub fn ran_out(&mut self) {
+        self.play.duration = self.play.duration.min(self.last);
     }
 
     /// The listen as the scrobblers take it. A track with no artist or no

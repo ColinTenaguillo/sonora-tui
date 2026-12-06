@@ -2458,7 +2458,9 @@ mod tests {
         play(&mut app, 2);
         step(&mut app, Action::TogglePause).await;
         step(&mut app, started()).await;
-        step(&mut app, at(150)).await;
+        for s in 1..=150 {
+            step(&mut app, at(s)).await;
+        }
         step(&mut app, Action::Playback(PlaybackEvent::Finished)).await;
         // Taken out of the queue while it plays, with nothing after it.
         let mut three = crate::domain::Track::sample("Song", "Someone", Duration::from_secs(200));
@@ -2480,8 +2482,13 @@ mod tests {
         super::shut_down(&mut app).await;
 
         let heard = shelf.heard.lock().expect("heard").clone();
+        // Told where it is every ten seconds as it plays through.
+        let progress = (1..=15).map(|n| format!("2 Progress at {}s", n * 10));
+        let (before, after) = heard.split_at(heard.len().min(10));
+        let (through, after) = after.split_at(after.len().min(15));
+        assert!(through.iter().cloned().eq(progress), "{through:?}");
         assert_eq!(
-            heard,
+            [before, after].concat(),
             [
                 "1 Playing at 0s",
                 "1 began",
@@ -2498,11 +2505,11 @@ mod tests {
                 "1 streamed 0s, Listener to Skipped",
                 "2 Playing at 0s",
                 "2 began",
-                "2 Progress at 150s",
-                // Played to the end: the whole of it, and a listen.
+                // Played through to 150 s and then the end: a listen, of
+                // the time heard.
                 "2 Stopped at 200s",
                 "2 played",
-                "2 streamed 0s, Skipped to Finished",
+                "2 streamed 150s, Skipped to Finished",
                 "3 Playing at 0s",
                 "3 began",
                 "3 Progress at 20s",
