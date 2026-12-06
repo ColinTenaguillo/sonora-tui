@@ -312,13 +312,17 @@ impl NetworkConfig {
 }
 
 /// A client for the requests this app makes itself: the covers, the
-/// lyrics. reqwest is built without a TLS provider of its own, so that
+/// lyrics. It checks certificates with sonora's one shared verifier, so the
+/// system's roots are read once rather than by each client built, and it
+/// is built afresh, since reqwest reads the proxy settings as a client is
+/// built. reqwest is built without a TLS provider of its own, so that
 /// sonora's crates and this one agree on ring, and it panics when none is
 /// installed: this installs ring first, which `main` has already done and
 /// a test has not.
 pub fn http() -> reqwest::Client {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::new()
+    let builder = music::tls::preconfigure(reqwest::Client::builder());
+    builder.build().unwrap_or_default()
 }
 
 /// The folders the local-files provider reads.

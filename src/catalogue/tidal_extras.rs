@@ -34,7 +34,7 @@ impl TidalExtras {
     pub(super) fn new(api: Arc<dyn MusicApi>) -> Self {
         // Bounded, so a radio that never answers falls back to sonora's
         // station rather than loading for ever.
-        let http = reqwest::Client::builder()
+        let http = music::tls::preconfigure(reqwest::Client::builder())
             .connect_timeout(std::time::Duration::from_secs(10))
             .timeout(std::time::Duration::from_secs(20))
             .build()
