@@ -336,6 +336,8 @@ fn o_sorts_the_track_list_by_a_column_and_i_reverses_it_over_the_filter() {
     let first = |app: &App| app.selected_track().expect("a track").title;
     assert_eq!(first(&app), "Beta", "until O, the list is in its own order");
 
+    // The key walks the columns the list is drawn with.
+    drawn(&mut app);
     key(&mut app, KeyCode::Char('O'));
     assert_eq!(first(&app), "Alpha", "O sorts by title");
     key(&mut app, KeyCode::Char('I'));
@@ -349,6 +351,25 @@ fn o_sorts_the_track_list_by_a_column_and_i_reverses_it_over_the_filter() {
     // Every key that moves through the list moves through the sorted one.
     app.tracklist.selected = 2;
     assert_eq!(first(&app), "Alpha");
+}
+
+#[test]
+fn o_walks_a_column_exactly_where_the_list_draws_it() {
+    // A column dropped for room, or for the rows the filter keeps, and
+    // then sorted by would look like a key that scrambles the list.
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.tracks = counted_tracks();
+    let mut widths = std::collections::HashSet::new();
+    for width in 80..=130 {
+        for filter in ["", "plain"] {
+            app.set_filter(filter.into());
+            let [added, plays] = drawn_and_walked(&mut app, width, |a| a.tracklist.sort);
+            assert_eq!(added.0, added.1, "ADDED at {width} filtered by {filter:?}");
+            assert_eq!(plays.0, plays.1, "PLAYS at {width} filtered by {filter:?}");
+            widths.insert(plays.0);
+        }
+    }
+    assert_eq!(widths.len(), 2, "drawn at some widths and not at others");
 }
 
 #[test]
@@ -367,6 +388,7 @@ fn o_sorts_an_opened_album_too() {
         "Beta",
         "an album keeps its track order until O"
     );
+    drawn(&mut app);
     key(&mut app, KeyCode::Char('O'));
     assert_eq!(first(&app), "Alpha", "O sorts the album by title");
 }

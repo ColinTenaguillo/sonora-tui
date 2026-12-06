@@ -816,6 +816,7 @@ fn o_sorts_an_album_page_by_title_and_keeps_track_order_until_then() {
         "Beta",
         "the album keeps its track order until O"
     );
+    drawn(&mut app);
     key(&mut app, KeyCode::Char('O'));
     assert_eq!(first(&app), "Alpha", "O sorts the album by title");
     key(&mut app, KeyCode::Char('I'));
@@ -849,6 +850,28 @@ fn an_album_page_of(titles: &[&str]) -> App {
 }
 
 #[test]
+fn o_walks_a_column_exactly_where_an_artist_page_draws_it() {
+    // The page holds back a scrollbar column of its own, so its list is a
+    // column narrower than the Tracks section's in the same window.
+    let mut app = an_album_page_of(&[]);
+    let mut page = app.artist.page.take().expect("a page");
+    page.kind = crate::library::PageKind::Artist;
+    page.top_tracks = counted_tracks();
+    app.artist.page = Some(page);
+    let mut widths = std::collections::HashSet::new();
+    for width in 80..=130 {
+        for filter in ["", "plain"] {
+            app.artist.tracks.filter = filter.into();
+            let [added, plays] = drawn_and_walked(&mut app, width, |a| a.artist.tracks.sort);
+            assert_eq!(added.0, added.1, "ADDED at {width} filtered by {filter:?}");
+            assert_eq!(plays.0, plays.1, "PLAYS at {width} filtered by {filter:?}");
+            widths.insert(plays.0);
+        }
+    }
+    assert_eq!(widths.len(), 2, "drawn at some widths and not at others");
+}
+
+#[test]
 fn the_filter_narrows_an_album_page_and_o_walks_only_its_columns() {
     // `/` on an album page typed into the Tracks section's filter, which
     // the page never read: the box took the keys and nothing changed.
@@ -866,6 +889,7 @@ fn the_filter_narrows_an_album_page_and_o_walks_only_its_columns() {
 
     // One album, no dates: the album and added columns are not drawn, so
     // the walk goes title, artist, time and back.
+    drawn(&mut app);
     key(&mut app, KeyCode::Char('O'));
     key(&mut app, KeyCode::Char('O'));
     assert_eq!(app.artist.tracks.sort, Some(tracklist::Column::Artist));

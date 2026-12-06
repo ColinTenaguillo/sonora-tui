@@ -197,6 +197,44 @@ fn some_tracks(titles: &[&str]) -> Vec<crate::domain::Track> {
         .collect()
 }
 
+/// Tracks from three albums: two added on a day and counted, two plain.
+fn counted_tracks() -> Vec<crate::domain::Track> {
+    let mut tracks = some_tracks(&["Counted one", "Counted two", "Plain one", "Plain two"]);
+    for (i, t) in tracks.iter_mut().enumerate() {
+        t.id = crate::domain::TrackId::from(i as u64 + 1);
+        t.album = format!("Album {}", i % 3);
+        if i < 2 {
+            (t.added, t.plays) = (Some("2020-01-01".into()), Some(10 + i as u64));
+        }
+    }
+    tracks
+}
+
+/// The list drawn `width` wide, then walked by O from its own order: for
+/// ADDED and for PLAYS, whether the header showed it and whether O
+/// stopped on it.
+fn drawn_and_walked(
+    app: &mut App,
+    width: u16,
+    sort: fn(&App) -> Option<tracklist::Column>,
+) -> [(bool, bool); 2] {
+    let backend = ratatui::backend::TestBackend::new(width, 60);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    terminal.draw(|f| draw(f, app)).unwrap();
+    let shown = geometry::text(terminal.backend().buffer());
+    let mut walked = Vec::new();
+    key(app, KeyCode::Char('O'));
+    while let Some(column) = sort(app) {
+        walked.push(column);
+        key(app, KeyCode::Char('O'));
+    }
+    let both = |header: &str, column| (shown.contains(header), walked.contains(&column));
+    [
+        both("ADDED", tracklist::Column::Added),
+        both("PLAYS", tracklist::Column::Plays),
+    ]
+}
+
 fn some_results() -> crate::search::Results {
     crate::search::Results {
         query: "daft punk".into(),
