@@ -2052,6 +2052,38 @@ fn a_track_that_played_long_enough_becomes_a_listen_in_the_outbox() {
 }
 
 #[test]
+fn a_listen_counts_by_the_share_of_the_track_the_config_asks_for() {
+    // Some scrobble only what they nearly heard through, and not a long
+    // mix left after four minutes.
+    let secs = std::time::Duration::from_secs;
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.config.scrobble.percent = Some(80);
+    app.config.scrobble.four_minutes = Some(false);
+    let left_at = |app: &mut App, title: &str, length: u64, at: u64| {
+        let mut track = crate::domain::Track::sample(title, "Someone", secs(length));
+        track.id = crate::domain::TrackId::from(title);
+        app.now_playing.track = Some(track);
+        app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+            bit_depth: None,
+            sample_rate: 44_100,
+            delivered: crate::domain::Quality::Lossless,
+        }));
+        app.now_playing.position = secs(at);
+    };
+    left_at(&mut app, "Three quarters", 200, 150);
+    left_at(&mut app, "Most of it", 200, 170);
+    left_at(&mut app, "Four minutes of a mix", 600, 250);
+    left_at(&mut app, "Last", 200, 0);
+    let filed: Vec<_> = app
+        .scrobble_outbox
+        .finished
+        .iter()
+        .map(|f| f.play.title.as_str())
+        .collect();
+    assert_eq!(filed, ["Most of it"]);
+}
+
+#[test]
 fn a_listen_earned_before_the_engine_refuses_the_next_track_is_still_filed() {
     let mut app = signed_in(sidebar::Section::Tracks);
     app.now_playing.track = Some(crate::domain::Track::sample(

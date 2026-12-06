@@ -369,6 +369,15 @@ pub struct ScrobbleConfig {
     /// teal.fm: the account's handle and an app password, which sonora
     /// signs in to the account's own server with.
     pub tealfm: Option<TealfmConfig>,
+    /// The percent of a track that has to play before it scrobbles, from
+    /// 50 to 100. Unset, half. A whole number outside that range is held
+    /// within it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub percent: Option<i64>,
+    /// Whether four minutes of listening scrobble a track however long it
+    /// is. Unset, they do.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub four_minutes: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

@@ -418,7 +418,8 @@ way: synced over plain, a close match over a loose one.
 
 Name a service in the config and listens go to it: what is playing now, and
 each track once it has run half its length or four minutes, as the services
-themselves count it.
+themselves count it. `percent` and `four_minutes` below ask for more of a
+track, and the server it came from counts its plays by the same rule.
 
 ```toml
 [scrobble]
@@ -428,6 +429,8 @@ lastfm = { key = "an API key", secret = "its secret" }   # from last.fm/api/acco
 librefm = true
 maloja = { url = "https://maloja.example.org", key = "an API key" }
 tealfm = { handle = "you.bsky.social", password = "an app password" }   # from bsky.app/settings/app-passwords
+percent = 80          # of a track, from 50 to 100, before it counts; half if left out
+four_minutes = false  # whether four minutes count a long track anyway; they do if left out
 ```
 
 Last.fm and Libre.fm approve the account in the browser, once, at the first

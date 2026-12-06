@@ -336,6 +336,24 @@ impl Listen {
 pub struct Listened {
     pub play: Play,
     pub played: std::time::Duration,
+    /// The share it had to reach, as the config asked when it ended: the
+    /// rule a service adds its own to.
+    pub rule: Threshold,
+}
+
+/// How much of a track has to play before it counts, as the config asks:
+/// sonora's rule where it says nothing, and a share held within what the
+/// services allow, as sonora holds a hand-edited one.
+pub fn threshold(config: &ScrobbleConfig) -> Threshold {
+    let default = Threshold::default();
+    let range = scrobbling::PERCENT_RANGE;
+    Threshold {
+        percent: config.percent.map_or(default.percent, |p| {
+            let (low, high) = (i64::from(*range.start()), i64::from(*range.end()));
+            u8::try_from(p.clamp(low, high)).unwrap_or(default.percent)
+        }),
+        full_play: config.four_minutes.unwrap_or(default.full_play),
+    }
 }
 
 /// What the service a track came from hears of it, as Sonora tells it.
@@ -597,7 +615,7 @@ pub fn drain(linked: &[Linked], outbox: &mut Outbox) -> Vec<Sending> {
             batch.extend(
                 listened
                     .iter()
-                    .filter(|f| l.service.earned(&f.play, f.played, Threshold::default()))
+                    .filter(|f| l.service.earned(&f.play, f.played, f.rule))
                     .map(|f| f.play.clone()),
             );
             if batch.is_empty() {
@@ -886,6 +904,7 @@ mod tests {
                 key: "mk".into(),
             }),
             tealfm: None,
+            ..ScrobbleConfig::default()
         };
         assert!(
             matches!(secret_for(&config, "lastfm"), Some(Secret::Keys { key, secret }) if key == "k" && secret == "s")
@@ -994,10 +1013,29 @@ mod tests {
         assert_eq!(linked_label(), "ListenBrainz");
     }
 
+    #[test]
+    fn the_share_a_listen_needs_is_the_config_s_within_what_the_services_allow() {
+        let rule = |percent, four_minutes| {
+            threshold(&ScrobbleConfig {
+                percent,
+                four_minutes,
+                ..ScrobbleConfig::default()
+            })
+        };
+        let threshold = |percent, full_play| Threshold { percent, full_play };
+        assert_eq!(rule(None, None), Threshold::default(), "none set");
+        assert_eq!(rule(Some(80), Some(false)), threshold(80, false));
+        assert_eq!(rule(Some(30), None), threshold(50, true), "half at least");
+        assert_eq!(rule(Some(120), None), threshold(100, true));
+        assert_eq!(rule(Some(300), None), threshold(100, true));
+        assert_eq!(rule(Some(-1), None), threshold(50, true));
+    }
+
     fn listened(play: &Play, seconds: u64) -> Listened {
         Listened {
             play: play.clone(),
             played: Duration::from_secs(seconds),
+            rule: Threshold::default(),
         }
     }
 
@@ -1099,6 +1137,21 @@ mod tests {
             ["Whole"],
             "a listen skipped before the end is not one to this service"
         );
+
+        // Weighed by the rule it was heard under, the config's.
+        let stricter = Threshold {
+            percent: 80,
+            full_play: true,
+        };
+        let mut outbox = Outbox {
+            finished: vec![Listened {
+                rule: stricter,
+                ..listened(&song("Most"), 60)
+            }],
+            ..Outbox::default()
+        };
+        send(&[linked_to(&loose)], &mut outbox);
+        assert_eq!(*loose.filed.lock().expect("lock"), ["Half", "Whole"]);
     }
 
     #[test]
