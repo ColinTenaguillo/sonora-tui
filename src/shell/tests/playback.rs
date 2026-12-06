@@ -2745,11 +2745,23 @@ fn libraries() -> Vec<music::Library> {
             name: Some("Jazz".into()),
         },
         music::Library { id: 2, name: None },
+        music::Library {
+            id: 3,
+            name: Some("Blues".into()),
+        },
     ]
 }
 
+/// The ids of the libraries a `UseLibrary` asks for.
+fn asked(action: Option<Action>) -> Option<Vec<i64>> {
+    match action? {
+        Action::UseLibrary(libraries) => Some(libraries.iter().map(|l| l.id).collect()),
+        _ => None,
+    }
+}
+
 #[test]
-fn the_library_row_steps_through_the_servers_libraries_and_reads_the_one_picked_on_enter() {
+fn the_library_row_names_every_library_read_and_enter_lists_them_to_tick() {
     let mut app = on_setting(settings::Setting::Library);
     // Enter as the loop carries it out.
     let enter = |app: &mut App| key(app, KeyCode::Enter).and_then(|a| app.update(a));
@@ -2769,40 +2781,140 @@ fn the_library_row_steps_through_the_servers_libraries_and_reads_the_one_picked_
     app.update(Action::LibrariesListed {
         slug: "tidal",
         offered: libraries(),
-        in_use: None,
+        several: true,
+        in_use: Vec::new(),
     });
     assert!(app.libraries.is_none());
 
+    // An account kept on two of the three, as Sonora can keep it: the row
+    // named the first alone, and Enter on it cut the account down to it.
     app.update(Action::LibrariesListed {
         slug: "jellyfin",
         offered: libraries(),
-        in_use: Some(libraries()[0].clone()),
+        several: true,
+        in_use: libraries()[..2].to_vec(),
     });
-    assert!(drawn(&mut app).contains("Jazz"), "the library in use");
     assert!(
-        enter(&mut app).is_none(),
-        "the library already read is not opened again"
-    );
-
-    press(&mut app, KeyCode::Char('l'));
-    assert!(
-        drawn(&mut app).contains("Library 2, Enter to read it"),
+        drawn(&mut app).contains("Jazz, Library 2"),
         "{}",
         drawn(&mut app)
     );
-    press(&mut app, KeyCode::Char('l'));
-    assert!(drawn(&mut app).contains("All libraries, Enter to read it"));
-    press(&mut app, KeyCode::Char('h'));
-    assert!(matches!(
-        enter(&mut app),
-        Some(Action::UseLibrary(Some(library))) if library.id == 2
-    ));
+    assert!(enter(&mut app).is_none(), "the list opens");
+    let screen = drawn(&mut app);
+    for row in [
+        "[ ] All libraries",
+        "[x] Jazz",
+        "[x] Library 2",
+        "[ ] Blues",
+    ] {
+        assert!(screen.contains(row), "{row}:\n{screen}");
+    }
+    assert!(
+        enter(&mut app).is_none(),
+        "the libraries already read are not opened again"
+    );
+    assert!(!drawn(&mut app).contains("Read which libraries?"), "closed");
+
+    // The list starts on the first library read: down to Library 2,
+    // untick it, down to Blues, tick it. The key play/pause moved to is
+    // not Space in the list.
+    let binds = [("play_pause".to_string(), "tab".to_string())].into();
+    app.keymap = crate::shell::keymap::Keymap::from_config(&binds).0;
+    enter(&mut app);
+    press(&mut app, KeyCode::Tab);
+    assert!(drawn(&mut app).contains("[x] Jazz"), "Tab ticks nothing");
+    for code in [KeyCode::Char('j'), KeyCode::Char(' ')] {
+        press(&mut app, code);
+    }
+    for code in [KeyCode::Char('j'), KeyCode::Char(' ')] {
+        press(&mut app, code);
+    }
+    assert!(drawn(&mut app).contains("[x] Blues"));
+    assert_eq!(asked(key(&mut app, KeyCode::Enter)), Some(vec![1, 3]));
     // Kept, the choice is read by a session opened again.
     assert!(matches!(
         app.update(Action::ReloadSession),
         Some(Action::BeginLogin)
     ));
     assert!(app.session.is_none());
+}
+
+#[test]
+fn a_library_read_that_the_server_no_longer_lists_can_still_be_unticked() {
+    let mut app = on_setting(settings::Setting::Library);
+    app.provider = Some(std::sync::Arc::new(HeldSignIn { at: "https://nd" }));
+    let old = music::Library {
+        id: 7,
+        name: Some("Old".into()),
+    };
+    app.update(Action::LibrariesListed {
+        slug: "jellyfin",
+        offered: libraries(),
+        several: true,
+        in_use: vec![old],
+    });
+    press(&mut app, KeyCode::Enter);
+    let screen = drawn(&mut app);
+    assert!(
+        screen.contains("[x] Old") && screen.contains("[ ] Blues"),
+        "{screen}"
+    );
+    // It is the last row, the one the list opened on: down stays there.
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char(' '));
+    let enter = key(&mut app, KeyCode::Enter);
+    assert_eq!(asked(enter), Some(vec![]), "the whole server");
+}
+
+#[test]
+fn a_server_that_reads_one_library_at_a_time_is_named_by_the_first_kept_and_kept_on_it() {
+    // Kept on two while the server read them together: it reads the
+    // first alone now, and Enter on it opens nothing again.
+    let mut app = on_setting(settings::Setting::Library);
+    app.provider = Some(std::sync::Arc::new(HeldSignIn { at: "https://nd" }));
+    app.update(Action::LibrariesListed {
+        slug: "jellyfin",
+        offered: libraries(),
+        several: false,
+        in_use: libraries()[..2].to_vec(),
+    });
+    assert!(!drawn(&mut app).contains("Jazz, Library 2"));
+    press(&mut app, KeyCode::Enter);
+    let screen = drawn(&mut app);
+    assert!(
+        screen.contains("(*) Jazz") && screen.contains("( ) Library 2"),
+        "{screen}"
+    );
+    assert!(key(&mut app, KeyCode::Enter).is_none());
+}
+
+#[test]
+fn on_a_server_that_reads_one_library_at_a_time_enter_reads_the_one_highlighted() {
+    let mut app = on_setting(settings::Setting::Library);
+    let enter = |app: &mut App| key(app, KeyCode::Enter).and_then(|a| app.update(a));
+    app.provider = Some(std::sync::Arc::new(HeldSignIn { at: "https://nd" }));
+    app.update(Action::LibrariesListed {
+        slug: "jellyfin",
+        offered: libraries(),
+        several: false,
+        in_use: Vec::new(),
+    });
+    assert!(drawn(&mut app).contains("All libraries"));
+    enter(&mut app);
+    // Nothing to tick: Space on Jazz leaves the whole server read.
+    for code in [KeyCode::Char('j'), KeyCode::Char('j'), KeyCode::Char('k')] {
+        press(&mut app, code);
+    }
+    press(&mut app, KeyCode::Char(' '));
+    let screen = drawn(&mut app);
+    assert!(screen.contains("Read which library?"), "{screen}");
+    assert!(screen.contains("(*) All libraries") && screen.contains("( ) Jazz"));
+    assert_eq!(asked(key(&mut app, KeyCode::Enter)), Some(vec![1]));
+
+    // Esc leaves the account as it was.
+    enter(&mut app);
+    assert!(key(&mut app, KeyCode::Esc).is_none());
+    assert!(!drawn(&mut app).contains("Read which library?"));
 }
 
 #[test]

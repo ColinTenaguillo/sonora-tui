@@ -187,9 +187,12 @@ username = "you"
 ```
 
 A server that keeps several libraries apart (Navidrome's, for one) can be
-read one library at a time: the Subsonic library row in Settings steps
-through them with `h`/`l`, and Enter opens the session again on the one
-picked.
+read one library at a time, or a few together: Enter on the Subsonic
+library row in Settings lists them. Navidrome 0.58 and later reads several
+at once, and Space ticks as many as wanted; any other server reads the one
+highlighted. Enter opens the session again on the choice. The row names
+every library the account reads, those picked in Sonora included, since
+both keep the same sign-in.
 
 ### Jellyfin
 
