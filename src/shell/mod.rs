@@ -1359,6 +1359,10 @@ pub struct App {
     pub equalizer: Equaliser,
     /// The sleep timer, when one is set.
     pub sleep: Option<Sleep>,
+    /// The track in the bar waits paused with nothing loaded behind it, as
+    /// the end of the queue leaves the last, or the end-of-track sleep timer
+    /// the next: play loads it, and there is nothing to pause or seek in.
+    pub unloaded: bool,
     /// The track playing once all of it is fetched, the moment to fetch
     /// the next without the two sharing the line.
     pub fetched: Option<crate::domain::TrackId>,
@@ -1779,7 +1783,7 @@ impl App {
     /// nowhere when nothing is playing. Asked by the bar, which moves at
     /// once, and for the command to the player, so the two cannot disagree.
     pub fn seek_target(&self, forward: bool) -> Option<std::time::Duration> {
-        let track = self.now_playing.track.as_ref()?;
+        let track = self.now_playing.track.as_ref().filter(|_| !self.unloaded)?;
         let at = self.now_playing.position;
         Some(if forward {
             // A track of unknown length has no end to stop short of.
@@ -3778,11 +3782,7 @@ impl App {
             Action::QueueNext => self.queue_next(),
             Action::QueuePrevious => self.queue_previous(),
             Action::PlaybackFailed { id, message } => self.on_playback_failed(id, message),
-            Action::TogglePause => {
-                self.now_playing.playing = !self.now_playing.playing;
-                self.tell_moved();
-                None
-            }
+            Action::TogglePause => self.toggle_pause(),
             Action::SeekForward => self.seek(true),
             Action::SeekBack => self.seek(false),
             Action::Playback(event) => self.on_playback(event),
@@ -4884,6 +4884,17 @@ impl App {
         None
     }
 
+    /// Play or pause. With nothing loaded there is nothing to pause or
+    /// resume: play loads the track waiting in the bar.
+    fn toggle_pause(&mut self) -> Option<Action> {
+        if self.unloaded {
+            return Some(Action::PlayQueued);
+        }
+        self.now_playing.playing = !self.now_playing.playing;
+        self.tell_moved();
+        None
+    }
+
     fn seek(&mut self, forward: bool) -> Option<Action> {
         if let Some(to) = self.seek_target(forward) {
             self.now_playing.seek_to(to);
@@ -5074,22 +5085,36 @@ impl App {
         self.now_playing.place(std::time::Duration::ZERO);
         // The sleep timer set to the end of the track: this
         // is it. Nothing is lined up behind it while the
-        // timer is set, so the engine stops here; the pause
-        // has the bar say so.
-        if self.sleep == Some(Sleep::EndOfTrack) {
-            self.sleep = None;
-            self.left = None;
-            return self.now_playing.playing.then_some(Action::TogglePause);
-        }
+        // timer is set, so the engine stops here.
+        let asleep = self.sleep.take_if(|s| *s == Sleep::EndOfTrack).is_some();
         // A track ending on its own moves the queue on, which
         // is what makes an album play through. `advance`
         // rather than `next`: repeat-one applies to a track
         // that ends, not to the skip button.
-        if self.queue.advance().is_some() && self.skip_blocked(true) {
+        let ended = self.queue.position();
+        let next = self.queue.advance().is_some() && self.skip_blocked(true);
+        if next && !asleep {
             return Some(Action::PlayQueued);
         }
+        // Nothing is loaded now: the track in the bar waits,
+        // paused, and play loads it.
         self.now_playing.playing = false;
         self.left = None;
+        self.unloaded = true;
+        self.forget_line_up();
+        if next {
+            // The next one, as sonora holds it after the timer.
+            self.now_playing.track = self.queue.current().cloned();
+            self.now_playing.quality = None;
+            self.now_playing.tier = nowplaying::Tier::default();
+            return None;
+        }
+        // Nothing playable follows: the queue goes back to the
+        // track that ended, which the bar still shows.
+        self.queue.jump_to(ended);
+        if asleep {
+            return None;
+        }
         // The queue is out. The radio was asked for while
         // the last track played; if it has not landed, or
         // was never asked for, this is the last resort.
