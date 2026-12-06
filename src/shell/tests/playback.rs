@@ -2314,6 +2314,59 @@ fn an_engine_started_again_under_a_track_keeps_its_listen_and_a_replay_counts_ag
 }
 
 #[test]
+fn a_track_playing_on_tells_its_server_where_it_has_got_to_every_ten_seconds() {
+    // Plex moves its playhead only when told: between a start and a pause
+    // its dashboard would stand still.
+    use crate::scrobble::Heard;
+    use music::Report::{Paused, Playing, Progress};
+    let secs = std::time::Duration::from_secs;
+    let mut app = signed_in(sidebar::Section::Tracks);
+    let track = crate::domain::Track::sample("Song", "Someone", secs(200));
+    let id = track.id.clone();
+    app.now_playing.track = Some(track);
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+        bit_depth: None,
+        sample_rate: 44_100,
+        delivered: crate::domain::Quality::Lossless,
+    }));
+    app.scrobble_outbox.heard.clear();
+    let reach = |app: &mut App, from, to| {
+        for at in from..=to {
+            let at = crate::playback::PlaybackEvent::Position(secs(at));
+            app.update(Action::Playback(at));
+        }
+        std::mem::take(&mut app.scrobble_outbox.heard)
+            .into_iter()
+            .map(|(_, heard)| heard)
+            .collect::<Vec<_>>()
+    };
+    let report = |report, at| Heard::Report(id.clone(), report, secs(at));
+    assert_eq!(
+        reach(&mut app, 1, 25),
+        [report(Progress, 10), report(Progress, 20)]
+    );
+
+    // Counted from where it last heard: a pause and a resume at 25.
+    app.update(Action::TogglePause);
+    app.update(Action::TogglePause);
+    assert_eq!(
+        reach(&mut app, 26, 36),
+        [
+            report(Paused, 25),
+            report(Playing, 25),
+            report(Progress, 35)
+        ]
+    );
+
+    // Back near the start, as the same track picked again plays without
+    // saying it started: told at once, then on from there.
+    assert_eq!(
+        reach(&mut app, 2, 12),
+        [report(Progress, 2), report(Progress, 12)]
+    );
+}
+
+#[test]
 fn s_steps_the_sleep_timer_through_its_stops_and_round_to_off() {
     let mut app = signed_in(sidebar::Section::Tracks);
     assert!(matches!(

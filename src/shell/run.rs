@@ -2379,6 +2379,8 @@ mod tests {
             [
                 "1 Playing at 0s",
                 "1 began",
+                // Ten seconds or more on from where it last heard.
+                "1 Progress at 30s",
                 "1 Paused at 30s",
                 "1 Paused at 40s",
                 "1 Playing at 40s",
@@ -2386,14 +2388,17 @@ mod tests {
                 "1 Stopped at 40s",
                 "2 Playing at 0s",
                 "2 began",
+                "2 Progress at 150s",
                 // Played to the end: the whole of it, and a listen.
                 "2 Stopped at 200s",
                 "2 played",
                 "3 Playing at 0s",
                 "3 began",
+                "3 Progress at 20s",
                 "3 Stopped at 20s",
                 "1 Playing at 0s",
                 "1 began",
+                "1 Progress at 10s",
                 "1 Stopped at 10s",
             ]
         );
