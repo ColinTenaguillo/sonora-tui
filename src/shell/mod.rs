@@ -386,6 +386,9 @@ pub enum Action {
     SetVolume(f32),
     /// Fetch the track that plays next, ahead of time.
     Preload(crate::domain::TrackId),
+    /// Take back the track lined up behind the one playing: what follows
+    /// it changed.
+    Unline,
     /// A setting the engine reads once at its start changed, or its audio
     /// output went away: start it again, on the same track and position.
     RestartEngine,
@@ -1356,6 +1359,14 @@ pub struct App {
     pub equalizer: Equaliser,
     /// The sleep timer, when one is set.
     pub sleep: Option<Sleep>,
+    /// The track playing once all of it is fetched, the moment to fetch
+    /// the next without the two sharing the line.
+    pub fetched: Option<crate::domain::TrackId>,
+    /// The track lined up behind the one playing, as (playing, next). One
+    /// lined up behind a track since left went with it. Kept once asked: a
+    /// preload the engine refuses, or drops as it waits to restart at
+    /// another quality, is not asked again until what follows changes.
+    pub lined_up: Option<(crate::domain::TrackId, crate::domain::TrackId)>,
     /// The service the config names, signed in or not. `None` in a test,
     /// where nothing may sign in or out for real.
     pub provider: Option<std::sync::Arc<dyn crate::catalogue::Provider>>,
@@ -3169,13 +3180,18 @@ impl App {
         }
     }
 
-    /// Apply one action. Returns a follow-up action when one is implied.
-    ///
+    /// Apply one action. Returns a follow-up action when one is implied;
+    /// once the chain settles, the engine is told of any change to what
+    /// follows the track playing.
+    pub fn update(&mut self, action: Action) -> Option<Action> {
+        self.route(action).or_else(|| self.reline())
+    }
+
     /// Only routes: each action goes to the handler for its concern, below,
     /// and the match is exhaustive so a new action cannot be left unrouted.
     /// The guards that pick between arms sharing a pattern -- `SeeAll`,
     /// `ActivateSelection` -- live in their handler, in their old order.
-    pub fn update(&mut self, action: Action) -> Option<Action> {
+    fn route(&mut self, action: Action) -> Option<Action> {
         match action {
             a @ (Action::Quit
             | Action::Key(..)
@@ -3292,6 +3308,7 @@ impl App {
             | Action::LoadFavourites
             | Action::SetVolume(_)
             | Action::Preload(_)
+            | Action::Unline
             | Action::RestartEngine
             | Action::LoadLyrics(_)
             | Action::PlayQueued
@@ -4924,16 +4941,51 @@ impl App {
     }
 
     fn on_downloaded(&mut self, id: crate::domain::TrackId) -> Option<Action> {
-        if self.now_playing.track.as_ref().is_some_and(|t| t.id == id)
-            && self.sleep != Some(Sleep::EndOfTrack)
-        {
-            if let Some(next) = self.queue.upcoming() {
-                if self.why_blocked(next).is_none() {
-                    return Some(Action::Preload(next.id.clone()));
-                }
+        self.fetched = Some(id);
+        None
+    }
+
+    /// A play, or a fresh engine, settles what the engine had lined up,
+    /// joined or dropped, and the track it starts says again once all of
+    /// it is here: a track started over is fetched over.
+    fn forget_line_up(&mut self) {
+        (self.fetched, self.lined_up) = (None, None);
+    }
+
+    /// What to line up behind the track playing: the next in the queue,
+    /// once the one playing is all here, so it starts at once and a
+    /// gapless engine joins the two. None with the sleep timer set to the
+    /// end of the track, as the music stops there.
+    fn wanted_next(&self) -> Option<crate::domain::TrackId> {
+        let playing = self.now_playing.track.as_ref()?;
+        if self.fetched.as_ref() != Some(&playing.id) || self.sleep == Some(Sleep::EndOfTrack) {
+            return None;
+        }
+        let next = self.queue.upcoming()?;
+        self.why_blocked(next).is_none().then(|| next.id.clone())
+    }
+
+    /// Brings what the engine has lined up in step with what follows,
+    /// whatever changed it: the track all fetched, the queue edited,
+    /// repeat, the sleep timer. A track lined up and no longer wanted is
+    /// taken back first, as the engine would join it all the same.
+    fn reline(&mut self) -> Option<Action> {
+        let playing = self.now_playing.track.as_ref().map(|t| t.id.clone());
+        let was = self
+            .lined_up
+            .take()
+            .filter(|(behind, _)| Some(behind) == playing.as_ref());
+        match (was, self.wanted_next()) {
+            (Some((_, was)), wanted) if wanted.as_ref() != Some(&was) => Some(Action::Unline),
+            (None, Some(next)) => {
+                self.lined_up = playing.map(|playing| (playing, next.clone()));
+                Some(Action::Preload(next))
+            }
+            (was, _) => {
+                self.lined_up = was;
+                None
             }
         }
-        None
     }
 
     fn on_finished(&mut self) -> Option<Action> {
@@ -4942,8 +4994,9 @@ impl App {
         self.settle_listen(whole.unwrap_or(self.now_playing.position));
         self.now_playing.place(std::time::Duration::ZERO);
         // The sleep timer set to the end of the track: this
-        // is it. Paused rather than left, since a gapless
-        // engine may already have the next lined up.
+        // is it. Nothing is lined up behind it while the
+        // timer is set, so the engine stops here; the pause
+        // has the bar say so.
         if self.sleep == Some(Sleep::EndOfTrack) {
             self.sleep = None;
             return self.now_playing.playing.then_some(Action::TogglePause);

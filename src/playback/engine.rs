@@ -101,6 +101,8 @@ pub enum Cmd {
     /// Fetch the track that plays next, so it starts at once and a gapless
     /// engine lines it up behind the one playing.
     Preload(TrackId),
+    /// Take back the track lined up: what follows the one playing changed.
+    Unline,
     Pause,
     Resume,
     Seek(Duration),
@@ -423,6 +425,10 @@ fn command(
             Ok(()) => {}
             Err(error) => tracing::warn!("could not preload track {id}: {error}"),
         },
+        Cmd::Unline => {
+            player.unline();
+            lock(segue).lined_up = None;
+        }
         Cmd::Pause => player.pause(),
         Cmd::Resume => player.play(),
         Cmd::Seek(to) => player.seek(to),
@@ -1056,6 +1062,9 @@ mod tests {
             self.note(format!("preload {id} segue={segue}"));
             Ok(())
         }
+        fn unline(&self) {
+            self.note("unline".into());
+        }
         fn play(&self) {
             self.note("play".into());
         }
@@ -1203,6 +1212,28 @@ mod tests {
                 "gain 1",
                 "load c 0s seamless=false",
             ]
+        );
+    }
+
+    #[test]
+    fn a_track_taken_back_is_no_longer_joined() {
+        // Lined up, then what follows changed: the next play of it is a
+        // fresh load, not the join the engine no longer has.
+        let engine = Recorder::default();
+        let mut commands = Commands::new(tokio::sync::mpsc::unbounded_channel().0);
+        let id = |s: &str| TrackId::from(s);
+        commands.handle(Cmd::Attach {
+            factory: Arc::new(engine.clone()),
+            options: Options::default(),
+        });
+        for cmd in [Cmd::Play(id("a")), Cmd::Preload(id("b")), Cmd::Unline] {
+            commands.handle(cmd);
+        }
+        lock(&commands.segue).ended();
+        commands.handle(Cmd::Play(id("b")));
+        assert_eq!(
+            engine.0.lock().unwrap()[3..],
+            ["preload b segue=true", "unline", "load b 0s seamless=false"]
         );
     }
 

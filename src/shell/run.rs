@@ -292,6 +292,7 @@ fn start_track(
     // rejected session as `SessionExpired`, anything else as `Failed`.
     let _ = cmd_tx.send(crate::playback::Cmd::Quality(wanted));
     let _ = cmd_tx.send(crate::playback::Cmd::Play(track.id.clone()));
+    app.forget_line_up();
     app.now_playing.track = Some(track);
     app.now_playing.playing = true;
 }
@@ -820,6 +821,9 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         Action::DownloadCdm => download_cdm(app, action_tx),
         Action::Preload(id) => {
             let _ = cmd_tx.send(crate::playback::Cmd::Preload(id.clone()));
+        }
+        Action::Unline => {
+            let _ = cmd_tx.send(crate::playback::Cmd::Unline);
         }
         Action::LoadLyrics(id) => load_lyrics(app, id, action_tx),
         Action::RestartEngine => restart_engine(app, cmd_tx),
@@ -1575,7 +1579,8 @@ fn use_output(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>)
     });
 }
 
-fn restart_engine(app: &App, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>) {
+fn restart_engine(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>) {
+    app.forget_line_up();
     if let Some(session) = &app.session {
         let _ = cmd_tx.send(crate::playback::Cmd::Attach {
             factory: session.playback(),
@@ -2298,6 +2303,112 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_restarted_engine_has_the_next_lined_up_again_once_the_track_is_fetched_again() {
+        use crate::playback::{Cmd, PlaybackEvent};
+        let mut tracks = vec![
+            crate::domain::Track::sample("One", "Someone", std::time::Duration::from_secs(100)),
+            crate::domain::Track::sample("Two", "Someone", std::time::Duration::from_secs(100)),
+        ];
+        tracks[1].id = crate::domain::TrackId::from(2);
+        let mut app = App {
+            session: Some(crate::catalogue::Session::sample()),
+            queue: crate::playback::Queue::new(tracks, 0),
+            ..App::default()
+        };
+        app.now_playing.track = app.queue.current().cloned();
+        let (action_tx, _actions) = tokio::sync::mpsc::unbounded_channel();
+        let (cmd_tx, commands) = std::sync::mpsc::channel();
+        let out = super::Outlets { action_tx, cmd_tx };
+        let mut fetched = crate::shell::RequestId::default();
+        let mut step = |app: &mut App, action: Action| {
+            super::settle(app, Some(action), &out, &mut fetched);
+            let sent = commands.try_iter();
+            sent.filter(|c| matches!(c, Cmd::Preload(_))).count()
+        };
+        let one = app.queue.current().map(|t| t.id.clone()).unwrap();
+        let downloaded = || Action::Playback(PlaybackEvent::Downloaded(one.clone()));
+        assert_eq!(step(&mut app, downloaded()), 1);
+        assert_eq!(step(&mut app, Action::RestartEngine), 0, "not yet");
+        assert_eq!(step(&mut app, downloaded()), 1, "on the fresh engine");
+    }
+
+    /// Song 1 of `songs`, started with Enter in Tracks and all of it
+    /// fetched, so Song 2 is lined up behind it.
+    async fn playing(songs: &[&str]) -> Looped {
+        let song = |id: &&str| music::Track {
+            id: Some((*id).into()),
+            name: format!("Song {id}"),
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(songs.iter().map(song).collect()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        looped.press_code(KeyCode::Enter).await;
+        let playing = looped.app.now_playing.track.as_ref().map(|t| &*t.title);
+        assert_eq!(playing, Some("Song 1"));
+        assert!(looped.line_up().is_empty(), "not before it is all here");
+        looped.all_fetched().await;
+        assert_eq!(looped.line_up(), ["preload 2"]);
+        looped
+    }
+
+    #[tokio::test]
+    async fn taking_the_next_out_of_the_queue_lines_up_the_one_after_it_instead() {
+        let mut looped = playing(&["1", "2", "3"]).await;
+        // Opening the queue and moving in it are the view's own.
+        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        assert!(looped.app.on_key(key('Q')).is_none());
+        while looped
+            .app
+            .selected_track()
+            .is_some_and(|t| t.title != "Song 2")
+        {
+            assert!(looped.app.on_key(key('j')).is_none());
+        }
+        looped.press('x').await;
+        assert_eq!(
+            looped.app.queue.upcoming().map(|t| &*t.title),
+            Some("Song 3")
+        );
+        assert_eq!(looped.line_up(), ["unline", "preload 3"]);
+    }
+
+    #[tokio::test]
+    async fn the_sleep_timer_set_to_the_end_of_the_track_takes_the_next_back_and_off_lines_it_up_again(
+    ) {
+        let mut looped = playing(&["1", "2"]).await;
+        while looped.app.sleep != Some(crate::shell::Sleep::EndOfTrack) {
+            looped.press('S').await;
+        }
+        assert_eq!(looped.line_up(), ["unline"]);
+        looped.press('S').await;
+        assert_eq!(looped.app.sleep, None);
+        assert_eq!(looped.line_up(), ["preload 2"]);
+    }
+
+    #[tokio::test]
+    async fn skipping_to_the_next_takes_nothing_back_and_lines_up_the_one_after_once_it_is_here() {
+        let mut looped = playing(&["1", "2", "3"]).await;
+        looped.press('n').await;
+        assert!(looped.line_up().is_empty(), "not before it is all here");
+        looped.all_fetched().await;
+        assert_eq!(looped.line_up(), ["preload 3"]);
+    }
+
+    #[tokio::test]
+    async fn the_track_playing_started_again_has_the_next_lined_up_again_once_it_is_here() {
+        // A fresh load drops what the engine had lined up behind it.
+        let mut looped = playing(&["1", "2"]).await;
+        looped.press_code(KeyCode::Enter).await;
+        assert!(looped.line_up().is_empty(), "not before it is all here");
+        looped.all_fetched().await;
+        assert_eq!(looped.line_up(), ["preload 2"]);
+    }
+
+    #[tokio::test]
     async fn the_service_hears_each_start_pause_seek_and_stop_and_each_listen_earned() {
         use crate::playback::PlaybackEvent;
         use std::time::Duration;
@@ -2489,6 +2600,7 @@ mod tests {
         rx: tokio::sync::mpsc::UnboundedReceiver<Action>,
         fetched: crate::shell::RequestId,
         shelf: std::sync::Arc<crate::catalogue::Shelf>,
+        commands: std::sync::mpsc::Receiver<crate::playback::Cmd>,
     }
 
     impl Looped {
@@ -2504,13 +2616,14 @@ mod tests {
                 app.sidebar.next();
             }
             let (action_tx, rx) = tokio::sync::mpsc::unbounded_channel();
-            let cmd_tx = std::sync::mpsc::channel().0;
+            let (cmd_tx, commands) = std::sync::mpsc::channel();
             let mut looped = Self {
                 app,
                 out: super::Outlets { action_tx, cmd_tx },
                 rx,
                 fetched: crate::shell::RequestId::default(),
                 shelf,
+                commands,
             };
             looped.carry_out(Action::LoadFavourites).await;
             looped
@@ -2535,9 +2648,33 @@ mod tests {
         }
 
         async fn press(&mut self, key: char) {
-            let pressed = KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE);
+            self.press_code(KeyCode::Char(key)).await;
+        }
+
+        async fn press_code(&mut self, key: KeyCode) {
+            let pressed = KeyEvent::new(key, KeyModifiers::NONE);
             let action = self.app.on_key(pressed).expect("the key is bound");
             self.carry_out(action).await;
+        }
+
+        /// What the engine was told to line up or take back since last asked.
+        fn line_up(&self) -> Vec<String> {
+            use crate::playback::Cmd;
+            let told = self.commands.try_iter();
+            told.filter_map(|cmd| match cmd {
+                Cmd::Preload(id) => Some(format!("preload {id}")),
+                Cmd::Unline => Some("unline".to_owned()),
+                _ => None,
+            })
+            .collect()
+        }
+
+        /// The engine says all of the track playing is here.
+        async fn all_fetched(&mut self) {
+            let playing = self.app.now_playing.track.as_ref().expect("playing");
+            let id = playing.id.clone();
+            let done = crate::playback::PlaybackEvent::Downloaded(id);
+            self.carry_out(Action::Playback(done)).await;
         }
 
         fn edits(&self) -> Vec<String> {
