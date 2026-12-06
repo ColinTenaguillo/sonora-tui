@@ -2120,7 +2120,7 @@ impl App {
     )> {
         let session = self.session.as_ref()?;
         let track = self.now_playing.track.as_ref().filter(|t| t.id == *id)?;
-        let query = lyricsview::query(track, session.slug());
+        let query = lyricsview::query(track, session.slug(), session.kind());
         Some((query, session.lyrics()))
     }
 
@@ -2228,7 +2228,7 @@ impl App {
         let outbox = &mut self.scrobble_outbox;
         let stopped = music::Report::Stopped;
         outbox.tell(&listen, Heard::Report(listen.id.clone(), stopped, played));
-        if listen.play.earned(played) {
+        if listen.play.earned(played, scrobbling::Threshold::default()) {
             outbox.tell(&listen, Heard::Played(listen.id.clone(), listen.play.at));
             if let Some(play) = listen.scrobbled() {
                 let play = play.clone();

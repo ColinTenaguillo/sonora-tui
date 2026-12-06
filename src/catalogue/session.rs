@@ -148,10 +148,16 @@ impl Session {
         self.name
     }
 
-    /// The service's short name, which a lyrics provider that is the
-    /// service itself keys its lookups by.
+    /// The account's short name: the service's own for its first account,
+    /// with a suffix for a further one of a service that keeps several.
     pub fn slug(&self) -> &'static str {
         self.provider.slug()
+    }
+
+    /// The service this account is one of: the slug again, but for a second
+    /// account of a service that keeps several.
+    pub fn kind(&self) -> &'static str {
+        self.provider.kind()
     }
 
     /// The lyrics the service keeps itself, where it has any.
@@ -214,12 +220,14 @@ const NO_RADIO: &str = "the service has no radio";
 /// service will not stream, and a service's own radio can list some.
 async fn topped_up<F, Fut>(
     mut tracks: Vec<music::Track>,
-    next: Option<String>,
+    next: Option<logic::station::Next>,
     more: F,
 ) -> Vec<music::Track>
 where
-    F: FnOnce(String) -> Fut,
-    Fut: std::future::Future<Output = anyhow::Result<(Vec<music::Track>, Option<String>)>>,
+    F: FnOnce(logic::station::Next) -> Fut,
+    Fut: std::future::Future<
+        Output = anyhow::Result<(Vec<music::Track>, Option<logic::station::Next>)>,
+    >,
 {
     tracks.retain(|track| track.playable);
     let Some(from) = next.filter(|_| tracks.len() < logic::station::LOOKAHEAD) else {
@@ -277,7 +285,7 @@ fn track(t: music::Track) -> Track {
         .filter(|a| !a.channel)
         .filter_map(|a| {
             Some(Credit {
-                id: a.id.clone()?,
+                id: a.id.as_ref()?.to_string(),
                 name: a.name.clone(),
             })
         })
@@ -294,7 +302,7 @@ fn track(t: music::Track) -> Track {
         explicit: t.explicit,
         ai: false,
         radio: None,
-        album_id: t.album_id.as_deref().map(str::to_owned),
+        album_id: t.album_id.as_ref().map(ToString::to_string),
         artists,
     }
 }
@@ -307,7 +315,7 @@ fn track_id(id: music::TrackId) -> TrackId {
 
 fn album(a: music::Album) -> Album {
     Album {
-        id: a.id,
+        id: a.id.to_string(),
         title: a.name,
         artist: a.artists,
         year: (a.year != 0).then(|| a.year.to_string()),
@@ -319,7 +327,7 @@ fn album(a: music::Album) -> Album {
 
 fn artist(a: music::SavedArtist) -> Artist {
     Artist {
-        id: a.id,
+        id: a.id.to_string(),
         name: a.name,
         picture: a.cover,
     }
@@ -328,10 +336,10 @@ fn artist(a: music::SavedArtist) -> Artist {
 fn playlist(p: music::Playlist) -> Playlist {
     // Sonora offers no visibility for a playlist imported from disk, and
     // its local library calls every one private.
-    let public = (!music::is_local_id(&p.id)).then_some(p.public);
+    let public = (!p.id.is_local()).then_some(p.public);
     Playlist {
         takes_tracks: p.takes_tracks(),
-        uuid: p.id,
+        uuid: p.id.to_string(),
         title: p.name,
         track_count: p.track_count,
         duration: None,
@@ -475,7 +483,7 @@ fn faceless(sections: &[GenreSection]) -> Vec<String> {
     let items = sections.iter().flat_map(|section| &section.items);
     let mut ids: Vec<String> = items
         .filter_map(|item| match item {
-            GenreItem::Artist(artist) if artist.cover.is_none() => Some(artist.id.clone()),
+            GenreItem::Artist(artist) if artist.cover.is_none() => Some(artist.id.to_string()),
             _ => None,
         })
         .collect();
@@ -494,7 +502,7 @@ fn portrayed(
             artist.cover = artist
                 .cover
                 .take()
-                .or_else(|| portraits.get(&artist.id).cloned());
+                .or_else(|| portraits.get(artist.id.as_str()).cloned());
         }
     }
     sections
@@ -514,7 +522,7 @@ fn artists_behind(tracks: &[music::Track], albums: &[music::Album]) -> Vec<Shown
         );
     for (artist, cover) in refs.filter(|(artist, _)| !artist.channel) {
         let Some(id) = &artist.id else { continue };
-        match seen.iter_mut().find(|(b, _)| &b.id == id) {
+        match seen.iter_mut().find(|(b, _)| b.id == id.as_str()) {
             Some(entry) => {
                 entry.1 += 1;
                 if entry.0.cover.is_none() {
@@ -523,7 +531,7 @@ fn artists_behind(tracks: &[music::Track], albums: &[music::Album]) -> Vec<Shown
             }
             None => seen.push((
                 ShownArtist {
-                    id: id.clone(),
+                    id: id.to_string(),
                     name: artist.name.clone(),
                     picture: None,
                     cover: cover.map(str::to_owned),
@@ -587,14 +595,14 @@ fn card(item: GenreItem) -> Card {
             title: a.name,
             subtitle: a.artists,
             cover_url: a.cover,
-            target: Some(Target::Album(a.id)),
+            target: Some(Target::Album(a.id.to_string())),
             ..Card::default()
         },
         GenreItem::Artist(a) => Card {
             title: a.name,
             cover_url: a.cover,
             round: true,
-            target: Some(Target::Artist(a.id)),
+            target: Some(Target::Artist(a.id.to_string())),
             ..Card::default()
         },
         GenreItem::Playlist(p) => Card {
@@ -602,13 +610,13 @@ fn card(item: GenreItem) -> Card {
             subtitle: p.owner,
             detail: tracks_held(p.track_count),
             cover_url: p.cover,
-            target: Some(Target::Playlist(p.id)),
+            target: Some(Target::Playlist(p.id.to_string())),
             ..Card::default()
         },
         GenreItem::Genre(g) => Card {
             title: g.name,
             cover_url: g.cover,
-            target: Some(Target::Page(g.id)),
+            target: Some(Target::Page(g.id.to_string())),
             ..Card::default()
         },
     }
@@ -825,9 +833,9 @@ impl Session {
             self.api.playlists()
         );
         FavouriteIds {
-            albums: ids("albums", albums, |a| a.id),
-            artists: ids("artists", artists, |a| a.id),
-            playlists: ids("playlists", playlists, |p| p.id),
+            albums: ids("albums", albums, |a| a.id.to_string()),
+            artists: ids("artists", artists, |a| a.id.to_string()),
+            playlists: ids("playlists", playlists, |p| p.id.to_string()),
             asked,
         }
     }
@@ -1129,7 +1137,7 @@ mod tests {
     async fn a_favourites_listing_that_fails_leaves_its_kind_unread_and_no_other() {
         let shelf = crate::catalogue::Shelf {
             saved_artists: vec![music::SavedArtist {
-                id: "nina".into(),
+                id: music::ItemId::provider("nina"),
                 ..Default::default()
             }]
             .into(),
@@ -1193,7 +1201,7 @@ mod tests {
     fn an_artist_shown_without_a_picture_is_given_the_portrait_found() {
         let artist = |id: &str, cover: Option<&str>| {
             super::GenreItem::Artist(music::SavedArtist {
-                id: id.into(),
+                id: music::ItemId::provider(id),
                 name: id.to_uppercase(),
                 cover: cover.map(Into::into),
                 added_at: None,
@@ -1244,10 +1252,11 @@ mod tests {
                 .filter_map(|t| Some(t.id?.to_string()))
                 .collect()
         };
+        let next = || logic::station::Next::Provider("next".into());
         let asked = std::cell::RefCell::new(Vec::new());
         let more = |answer: anyhow::Result<Vec<music::Track>>| {
             let asked = &asked;
-            move |from: String| {
+            move |from: logic::station::Next| {
                 asked.borrow_mut().push(from);
                 async move { answer.map(|tracks| (tracks, None)) }
             }
@@ -1257,11 +1266,11 @@ mod tests {
         // too, the song not twice.
         let tracks = wait(super::topped_up(
             vec![song("1")],
-            Some("next".into()),
+            Some(next()),
             more(Ok(vec![song("1"), song("2"), song("3")])),
         ));
         assert_eq!(ids(tracks), ["1", "2", "3"]);
-        assert_eq!(asked.take(), ["next"]);
+        assert_eq!(asked.take(), [next()]);
 
         // Long enough already, or with nothing after it: nothing more asked.
         let long: Vec<_> = (0..logic::station::LOOKAHEAD)
@@ -1269,7 +1278,7 @@ mod tests {
             .collect();
         let tracks = wait(super::topped_up(
             long,
-            Some("next".into()),
+            Some(next()),
             more(Ok(vec![song("x")])),
         ));
         assert_eq!(tracks.len(), logic::station::LOOKAHEAD);
@@ -1284,7 +1293,7 @@ mod tests {
         // A next stretch that fails leaves the first one to play.
         let tracks = wait(super::topped_up(
             vec![song("1")],
-            Some("next".into()),
+            Some(next()),
             more(Err(anyhow::anyhow!("down"))),
         ));
         assert_eq!(ids(tracks), ["1"]);
@@ -1482,7 +1491,7 @@ mod tests {
                 .iter()
                 .map(|(name, id)| music::ArtistRef {
                     name: (*name).into(),
-                    id: id.map(Into::into),
+                    id: id.map(music::ItemId::provider),
                     ..Default::default()
                 })
                 .collect();
@@ -1558,11 +1567,11 @@ mod tests {
             artists: "Miles Davis".into(),
             artist_refs: Arc::from([music::ArtistRef {
                 name: "Miles Davis".into(),
-                id: Some("ar-1".into()),
+                id: Some(music::ItemId::provider("ar-1")),
                 ..Default::default()
             }]),
             album: "Kind of Blue".into(),
-            album_id: Some("al-1".into()),
+            album_id: Some(music::ItemId::provider("al-1")),
             cover: Some("https://x/c.jpg".into()),
             duration: Duration::from_secs(562),
             added_at: Some(1_616_247_907),
@@ -1600,7 +1609,7 @@ mod tests {
             .chain([
                 music::ArtistRef {
                     name: "John Coltrane".into(),
-                    id: Some("ar-2".into()),
+                    id: Some(music::ItemId::provider("ar-2")),
                     ..Default::default()
                 },
                 music::ArtistRef {
@@ -1611,7 +1620,7 @@ mod tests {
                 // A video channel on YouTube: an id, and no artist page.
                 music::ArtistRef {
                     name: "Fan Uploads".into(),
-                    id: Some("UC-1".into()),
+                    id: Some(music::ItemId::provider("UC-1")),
                     channel: true,
                 },
             ])
@@ -1627,7 +1636,7 @@ mod tests {
         assert_eq!(t.duration, Duration::from_secs(562), "the bar needs it");
 
         let g = card(GenreItem::Genre(music::Genre {
-            id: "rock".into(),
+            id: music::ItemId::provider("rock"),
             name: "Rock".into(),
             cover: None,
         }));
@@ -1638,7 +1647,8 @@ mod tests {
     fn a_playlist_on_disk_has_no_visibility_and_one_on_a_service_keeps_its_own() {
         let listed = |id: &str, public: bool| {
             playlist(music::Playlist {
-                id: id.into(),
+                // Read back from text, which tells the music folder's apart.
+                id: music::ItemId::read(id),
                 name: "Mine".into(),
                 owner: "Me".into(),
                 owner_id: String::new(),
@@ -1664,7 +1674,7 @@ mod tests {
     fn a_playlist_takes_tracks_when_it_is_yours_or_shared_and_the_service_does_not_fill_it() {
         let takes = |owned, collaborative, read_only| {
             playlist(music::Playlist {
-                id: "pl-1".into(),
+                id: music::ItemId::provider("pl-1"),
                 owned,
                 collaborative,
                 read_only,
@@ -1681,7 +1691,7 @@ mod tests {
     #[test]
     fn an_artist_card_is_round_and_a_playlist_card_counts_its_tracks() {
         let a = card(GenreItem::Artist(music::SavedArtist {
-            id: "ar-1".into(),
+            id: music::ItemId::provider("ar-1"),
             name: "Daft Punk".into(),
             cover: None,
             added_at: None,
@@ -1691,7 +1701,7 @@ mod tests {
 
         let playlist = |track_count| {
             card(GenreItem::Playlist(music::Playlist {
-                id: "pl-1".into(),
+                id: music::ItemId::provider("pl-1"),
                 name: "Mix".into(),
                 owner: "TIDAL".into(),
                 owner_id: String::new(),
@@ -1718,7 +1728,7 @@ mod tests {
         // YouTube's home shelves carry "Single • Artist", never a year.
         let album = |year, release_type| {
             card(GenreItem::Album(music::Album {
-                id: "al-1".into(),
+                id: music::ItemId::provider("al-1"),
                 name: "Le Plus Beau".into(),
                 artists: "TeddyBear".into(),
                 artist_refs: Vec::new(),
@@ -1748,7 +1758,7 @@ mod tests {
             GenreSection {
                 title: "Genres".into(),
                 items: vec![GenreItem::Genre(music::Genre {
-                    id: "rock".into(),
+                    id: music::ItemId::provider("rock"),
                     name: "Rock".into(),
                     cover: None,
                 })],
@@ -1765,7 +1775,7 @@ mod tests {
     #[test]
     fn eps_and_singles_go_under_the_albums() {
         let release = |name: &str, release_type| music::Album {
-            id: name.into(),
+            id: music::ItemId::provider(name),
             name: name.into(),
             artists: String::new(),
             artist_refs: Vec::new(),

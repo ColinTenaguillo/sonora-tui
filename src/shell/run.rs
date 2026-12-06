@@ -1998,10 +1998,10 @@ mod tests {
         // knowing only the track opens.
         let named = music::Track {
             album: "Discovery".into(),
-            album_id: Some("9".into()),
+            album_id: Some(music::ItemId::provider("9")),
             artist_refs: std::sync::Arc::from([music::ArtistRef {
                 name: "Daft Punk".into(),
-                id: Some("8847".into()),
+                id: Some(music::ItemId::provider("8847")),
                 ..Default::default()
             }]),
             ..track("1")
@@ -2534,7 +2534,7 @@ mod tests {
         // or the playlist made for it.
         let shelf = std::sync::Arc::new(crate::catalogue::Shelf {
             playlists: vec![music::Playlist {
-                id: "mine".into(),
+                id: music::ItemId::provider("mine"),
                 name: "Mine".into(),
                 ..Default::default()
             }],
@@ -2814,7 +2814,7 @@ mod tests {
         // card, and `F` on one never followed would unfollow it.
         let _plain = crate::shell::icons::Fixed::at(false);
         let artist = |name: &str| music::SavedArtist {
-            id: name.to_lowercase(),
+            id: music::ItemId::provider(name.to_lowercase()),
             name: name.into(),
             ..Default::default()
         };
@@ -2879,7 +2879,7 @@ mod tests {
     /// A server's library of `ARTISTS`, the `followed` among them.
     fn artists_on_a_server(followed: &[&str]) -> crate::catalogue::Shelf {
         let artist = |name: &str| music::SavedArtist {
-            id: name.to_lowercase(),
+            id: music::ItemId::provider(name.to_lowercase()),
             name: name.into(),
             ..Default::default()
         };
@@ -2904,7 +2904,10 @@ mod tests {
 
         // Otis unfollowed on another device, then F on Ella here.
         let followed = &looped.shelf.saved_artists;
-        followed.lock().expect("held").retain(|a| a.id != "otis");
+        followed
+            .lock()
+            .expect("held")
+            .retain(|a| a.id.as_str() != "otis");
         looped.press('F').await;
         assert_eq!(looped.edits(), ["ella followed: true"]);
         let after = [("Ella", true), ("Nina", true), ("Otis", false)];
@@ -3016,7 +3019,7 @@ mod tests {
         // the reading F asks for at once does not have it yet.
         let _plain = crate::shell::icons::Fixed::at(false);
         let album = |name: &str| music::Album {
-            id: name.to_lowercase(),
+            id: music::ItemId::provider(name.to_lowercase()),
             name: name.into(),
             ..Default::default()
         };
@@ -3051,7 +3054,7 @@ mod tests {
     /// taken only a while after, as Apple Music's library does.
     fn albums_that_lag() -> crate::catalogue::Shelf {
         let album = |name: &str| music::Album {
-            id: name.to_lowercase(),
+            id: music::ItemId::provider(name.to_lowercase()),
             name: name.into(),
             ..Default::default()
         };
@@ -3076,7 +3079,7 @@ mod tests {
         let shelf = std::sync::Arc::clone(&looped.shelf);
         let held = shelf.saved_albums.as_ref().expect("starred albums");
         held.lock().expect("held").push(music::Album {
-            id: "ascension".into(),
+            id: music::ItemId::provider("ascension"),
             ..Default::default()
         });
         let session = looped.app.session.clone().expect("signed in");
@@ -3128,7 +3131,7 @@ mod tests {
         let _plain = crate::shell::icons::Fixed::at(false);
         let shelf = crate::catalogue::Shelf {
             playlists: vec![music::Playlist {
-                id: "mine".into(),
+                id: music::ItemId::provider("mine"),
                 name: "Mine".into(),
                 ..Default::default()
             }],
@@ -3164,7 +3167,7 @@ mod tests {
         let _plain = crate::shell::icons::Fixed::at(false);
         let shelf = crate::catalogue::Shelf {
             playlists: vec![music::Playlist {
-                id: "mine".into(),
+                id: music::ItemId::provider("mine"),
                 name: "Mine".into(),
                 ..Default::default()
             }],
@@ -3205,7 +3208,7 @@ mod tests {
         // files holds every album, and only the ones starred are hearted.
         let _plain = crate::shell::icons::Fixed::at(false);
         let album = |name: &str| music::Album {
-            id: name.to_lowercase(),
+            id: music::ItemId::provider(name.to_lowercase()),
             name: name.into(),
             ..Default::default()
         };
