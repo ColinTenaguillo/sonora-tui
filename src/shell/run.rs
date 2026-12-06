@@ -2643,9 +2643,9 @@ mod tests {
                 "1 streamed 0s, Listener to Skipped",
                 "2 Playing at 0s",
                 "2 began",
-                // Played through to 150 s and then the end: a listen, of
-                // the time heard.
-                "2 Stopped at 200s",
+                // Its audio ran out at 150 s of the 200 listed: told where
+                // it stopped, and a listen of the time heard, past half.
+                "2 Stopped at 150s",
                 "2 played",
                 "2 streamed 150s, Skipped to Finished",
                 "3 Playing at 0s",

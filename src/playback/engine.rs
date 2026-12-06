@@ -157,10 +157,14 @@ pub enum PlaybackEvent {
         delivered: crate::domain::Quality,
     },
     Position(Duration),
-    /// How long the stream is, once opened. The only word on it for a
-    /// track that came without a duration, as YouTube Music's quick
-    /// picks do: the bar had a running clock over nothing to fill.
-    Length(Duration),
+    /// How long the stream of the track `id` is, once opened. The only
+    /// word on it for a track that came without a duration, as YouTube
+    /// Music's quick picks do: the bar had a running clock over nothing
+    /// to fill.
+    Length {
+        id: Option<TrackId>,
+        duration: Duration,
+    },
     /// The engine that just started, and its spectrum: one per attach.
     Spectrum(Bands),
     /// The whole of this track has arrived, so the next can be fetched
@@ -588,7 +592,10 @@ fn translate(event: music::PlaybackEvent, starts: &mut Starts) -> Option<Playbac
         Engine::Blocked => Some(PlaybackEvent::Error(
             "the service refuses this network; no track will load until it changes".into(),
         )),
-        Engine::Length { duration, .. } => Some(PlaybackEvent::Length(duration)),
+        Engine::Length { id, duration } => Some(PlaybackEvent::Length {
+            id: id.as_ref().map(shell_id),
+            duration,
+        }),
         Engine::OutputChanged { heard } => Some(PlaybackEvent::OutputChanged {
             heard: heard.map(|(id, at)| (shell_id(&id), at)),
         }),
@@ -630,7 +637,11 @@ mod tests {
             },
             &mut Starts::default(),
         );
-        assert!(matches!(got, Some(PlaybackEvent::Length(d)) if d == Duration::from_secs(90)));
+        assert!(matches!(
+            got,
+            Some(PlaybackEvent::Length { id: Some(id), duration })
+                if id == TrackId::from("t") && duration == Duration::from_secs(90)
+        ));
     }
 
     #[test]

@@ -1508,6 +1508,9 @@ pub struct App {
     /// The listen in progress: the track playing, as a service files it,
     /// and as the service it came from heard it start.
     pub listen: Option<crate::scrobble::Listen>,
+    /// How long the stream of a track is, as the engine said once it
+    /// opened it: what a listen of it is weighed against.
+    pub stream_length: Option<(crate::domain::TrackId, std::time::Duration)>,
     /// What the loop sends on: the track that started, the listens that
     /// earned a submission, what the service the track came from hears.
     pub scrobble_outbox: crate::scrobble::Outbox,
@@ -2217,6 +2220,10 @@ impl App {
         };
         let length = listen.play.duration;
         let played_out = !length.is_zero() && played + NEAR_END >= length;
+        // Run out, it got to its end, a moment after the last report of
+        // where the audio was. One left near its end did not.
+        let ran_out = played_out && left == music::Cause::Finished;
+        let played = if ran_out { length } else { played };
         let left = if played_out {
             music::Cause::Finished
         } else {
@@ -2263,6 +2270,10 @@ impl App {
         let (id, at) = (track.id.clone(), self.now_playing.position);
         let now = std::time::SystemTime::now();
         let mut listen = crate::scrobble::Listen::of(track, self.session.clone(), now);
+        // What a stream said is of that load alone.
+        if let Some((_, length)) = self.stream_length.take().filter(|(id, _)| *id == track.id) {
+            listen.play.duration = length;
+        }
         listen.told = at;
         listen.last = at;
         listen.began = self.left.unwrap_or(music::Cause::Listener);
@@ -4914,7 +4925,7 @@ impl App {
         use crate::playback::PlaybackEvent;
         match event {
             PlaybackEvent::Position(p) => self.on_position(p),
-            PlaybackEvent::Length(length) => self.on_length(length),
+            PlaybackEvent::Length { id, duration } => self.on_length(id, duration),
             PlaybackEvent::Started {
                 bit_depth,
                 sample_rate,
@@ -4989,21 +5000,30 @@ impl App {
         self.autoplay_seed()
     }
 
-    fn on_length(&mut self, length: std::time::Duration) -> Option<Action> {
+    fn on_length(
+        &mut self,
+        id: Option<crate::domain::TrackId>,
+        length: std::time::Duration,
+    ) -> Option<Action> {
+        // One that names no track is of the one playing. One of no length
+        // says nothing.
+        if length.is_zero() {
+            return None;
+        }
+        let playing = self.now_playing.track.as_mut();
+        let track = playing.filter(|t| id.as_ref().is_none_or(|id| *id == t.id))?;
         // A track that came without a duration -- YouTube
         // Music's quick picks -- drew a clock over an
         // empty bar. The stream knows how long it is.
-        if let Some(track) = self.now_playing.track.as_mut() {
-            if track.duration.is_zero() {
-                track.duration = length;
-            }
+        if track.duration.is_zero() {
+            track.duration = length;
         }
-        // The listen took the track's duration as it began, and whether
-        // it is earned is weighed against it.
-        if let (Some(track), Some(listen)) = (&self.now_playing.track, self.listen.as_mut()) {
-            if listen.id == track.id {
-                listen.play.duration = track.duration;
-            }
+        // A listen is weighed against the audio there is, which the
+        // service's figure, rounded or estimated, can run past. It begins
+        // as the stream starts, after this, or has begun already.
+        self.stream_length = Some((track.id.clone(), length));
+        if let Some(listen) = self.listen.as_mut().filter(|l| l.id == track.id) {
+            listen.play.duration = length;
         }
         None
     }
@@ -5082,13 +5102,10 @@ impl App {
     }
 
     fn on_finished(&mut self) -> Option<Action> {
-        // Played to the end: the bar is there, whatever was heard.
-        let whole = self.listen.as_ref().map(|l| l.play.duration);
-        let played = whole.unwrap_or(self.now_playing.position);
-        if let Some(listen) = self.listen.as_mut() {
-            listen.ran_out();
-        }
-        self.settle_listen(played, music::Cause::Finished);
+        // Where the audio stopped is where it got to, not how much there
+        // was: a stream that broke ends as one that played out does. Near
+        // enough to its end, it played out.
+        self.settle_listen(self.now_playing.position, music::Cause::Finished);
         self.now_playing.place(std::time::Duration::ZERO);
         // The sleep timer set to the end of the track: this
         // is it. Nothing is lined up behind it while the

@@ -8,6 +8,10 @@
 //! a track of thirty seconds at least, and the config's share of it, half
 //! unless it asks for more, or four minutes unless it says they do not
 //! count. A service may narrow it, as teal.fm does for a short track.
+//! The length a listen is weighed against is the stream's own, when it
+//! says it as it opens, a service's figure being rounded or estimated. A
+//! stream that breaks ends as one that played out does: what was heard of
+//! it is all it counts by.
 //!
 //! A listen waits in a backlog, per service, until the service takes it,
 //! and goes out with the next one if it fails -- a listen earned on a
@@ -335,13 +339,6 @@ impl Listen {
         const STEP: Duration = Duration::from_secs(2);
         let step = at.checked_sub(self.last).filter(|s| *s <= STEP);
         self.played + step.unwrap_or_default()
-    }
-
-    /// The audio ran out where the bar was last heard. A service's length
-    /// can run past it, a rounded or estimated one, and the listen is
-    /// weighed against what there was to hear.
-    pub fn ran_out(&mut self) {
-        self.play.duration = self.play.duration.min(self.last);
     }
 
     /// The listen as the scrobblers take it. A track with no artist or no

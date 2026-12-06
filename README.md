@@ -422,7 +422,9 @@ way: synced over plain, a close match over a loose one.
 Name a service in the config and listens go to it: what is playing now, and
 each track once half its length or four minutes of it have been heard,
 seeks left out, as the services themselves count it. `percent` and `four_minutes` below ask for more of a
-track, and the server it came from counts its plays by the same rule.
+track, and the server it came from counts its plays by the same rule. The
+length is the stream's own when it says it, and a track whose stream broke
+off counts by what was heard of it.
 
 ```toml
 [scrobble]
