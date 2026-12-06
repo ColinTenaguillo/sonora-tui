@@ -2589,13 +2589,63 @@ fn sleep_at_the_end_of_the_track_pauses_there_and_preloads_nothing() {
         "what was lined up behind a track the music stops after is taken back"
     );
     let next = app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
-    assert!(matches!(next, Some(Action::TogglePause)), "got {next:?}");
+    assert!(next.is_none(), "the engine stopped there: got {next:?}");
     assert!(app.sleep.is_none());
-    assert_eq!(
-        app.queue.current().unwrap().title,
-        "One",
-        "the queue did not move on"
-    );
+    assert!(!app.now_playing.playing);
+    let shown = app.now_playing.track.as_ref().map(|t| t.title.as_str());
+    assert_eq!(shown, Some("Two"), "the next waits in the bar, not loaded");
+    assert_eq!(app.queue.current().unwrap().title, "Two");
+
+    // The one waiting is one the user allows: a generated track is passed
+    // over, as the queue passes it over when it plays on.
+    app.config.playback.ai = false;
+    let mut tracks = some_tracks(&["One", "Generated", "Three"]);
+    tracks[1].ai = true;
+    app.queue = crate::playback::Queue::new(tracks, 0);
+    app.now_playing.track = app.queue.current().cloned();
+    app.now_playing.playing = true;
+    app.sleep = Some(Sleep::EndOfTrack);
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    let shown = app.now_playing.track.as_ref().map(|t| t.title.as_str());
+    assert_eq!(shown, Some("Three"));
+}
+
+#[test]
+fn at_the_end_of_the_queue_the_last_track_waits_and_play_starts_it_again() {
+    // What is left is a generated track the user does not allow, so the
+    // queue is out: the bar keeps the track that ended, and the queue goes
+    // back to it rather than sit on one never shown.
+    let _plain = icons::Fixed::at(false);
+    let mut tracks = some_tracks(&["One", "Generated"]);
+    tracks[1].ai = true;
+    for asleep in [false, true] {
+        let mut app = signed_in(sidebar::Section::Tracks);
+        app.config.playback.ai = false;
+        app.queue = crate::playback::Queue::new(tracks.clone(), 0);
+        app.now_playing.track = app.queue.current().cloned();
+        app.now_playing.playing = true;
+        app.sleep = asleep.then_some(Sleep::EndOfTrack);
+        app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+        let screen = drawn(&mut app);
+        assert!(screen.contains(icons::pause()), "paused: {screen}");
+        assert_eq!(app.queue.current().map(|t| &*t.title), Some("One"));
+
+        // A radio landing later goes on by itself, unless the timer
+        // stopped the music.
+        // Asked for by the queue's last track.
+        let seed = tracks[1].id.clone();
+        let mut radio = some_tracks(&["Radio"]);
+        radio[0].id = crate::domain::TrackId::from(9);
+        let next = app.update(Action::QueueRadio {
+            seed,
+            tracks: radio,
+        });
+        assert_eq!(next.is_some(), !asleep, "asleep {asleep}: got {next:?}");
+        if asleep {
+            let next = app.update(Action::TogglePause);
+            assert!(matches!(next, Some(Action::PlayQueued)), "got {next:?}");
+        }
+    }
 }
 
 /// The settings page with `row` selected.

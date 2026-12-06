@@ -295,6 +295,7 @@ fn start_track(
     app.forget_line_up();
     app.now_playing.track = Some(track);
     app.now_playing.playing = true;
+    app.unloaded = false;
 }
 
 /// The app a config opens on, before anything is spawned: the keys, the
@@ -1450,6 +1451,10 @@ fn load_explore(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action
 }
 
 fn toggle_pause(app: &App, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>) {
+    // Nothing loaded to pause or resume: play loads the track held.
+    if app.unloaded {
+        return;
+    }
     let cmd = if app.now_playing.playing {
         crate::playback::Cmd::Pause
     } else {
@@ -1589,7 +1594,9 @@ fn restart_engine(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::playbac
             factory: session.playback(),
             options: app.playback_options(),
         });
-        if let Some(track) = &app.now_playing.track {
+        // A track waiting with nothing loaded stays so: loading it would
+        // start a listen, and the bar, for a track nobody played.
+        if let Some(track) = app.now_playing.track.as_ref().filter(|_| !app.unloaded) {
             let _ = cmd_tx.send(crate::playback::Cmd::PlayAt(
                 track.id.clone(),
                 app.now_playing.position,
@@ -2393,6 +2400,98 @@ mod tests {
         assert_eq!(looped.line_up(), ["preload 2"]);
     }
 
+    /// What the engine was told, besides the stream's quality, since last
+    /// asked.
+    fn told(looped: &Looped) -> Vec<String> {
+        use crate::playback::Cmd;
+        let told = looped.commands.try_iter();
+        told.filter_map(|cmd| match cmd {
+            Cmd::Play(id) => Some(format!("play {id}")),
+            Cmd::PlayAt(id, _) => Some(format!("load {id}")),
+            Cmd::Preload(id) => Some(format!("preload {id}")),
+            Cmd::Pause => Some("pause".to_owned()),
+            Cmd::Resume => Some("resume".to_owned()),
+            Cmd::Seek(_) => Some("seek".to_owned()),
+            _ => None,
+        })
+        .collect()
+    }
+
+    /// The sleep timer set to the end of the track, and the track ended.
+    async fn slept(looped: &mut Looped) {
+        while looped.app.sleep != Some(crate::shell::Sleep::EndOfTrack) {
+            looped.press('S').await;
+        }
+        let _ = told(looped);
+        let ended = crate::playback::PlaybackEvent::Finished;
+        looped.carry_out(Action::Playback(ended)).await;
+    }
+
+    #[tokio::test]
+    async fn after_the_end_of_track_timer_the_next_track_waits_paused_and_only_play_starts_it() {
+        use crate::playback::PlaybackEvent;
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = playing(&["1", "2"]).await;
+        let started = PlaybackEvent::Started {
+            bit_depth: Some(24),
+            sample_rate: 96_000,
+            delivered: crate::domain::Quality::HiResLossless,
+        };
+        looped.carry_out(Action::Playback(started)).await;
+        slept(&mut looped).await;
+        assert!(told(&looped).is_empty(), "the engine has nothing to stop");
+        let bar = looped.bar();
+        assert!(bar.contains("Song 2"), "the next waits in the bar: {bar}");
+        assert!(bar.contains(crate::shell::icons::pause()), "paused: {bar}");
+        assert!(
+            !bar.contains("96.0kHz"),
+            "the last one's quality went with it: {bar}"
+        );
+        assert_eq!(looped.app.sleep, None, "the timer is spent");
+
+        // Nothing is loaded to seek in, and an engine started again, for
+        // another output, is not handed it to play.
+        looped.press('.').await;
+        looped.carry_out(Action::RestartEngine).await;
+        assert!(told(&looped).is_empty());
+        assert!(looped.bar().contains("0:00"), "{}", looped.bar());
+
+        looped.press(' ').await;
+        assert_eq!(told(&looped), ["play 2"]);
+        assert!(
+            looped.bar().contains(crate::shell::icons::play()),
+            "playing"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_engine_started_again_loads_the_track_and_keeps_it_paused_only_if_it_was() {
+        let mut looped = playing(&["1", "2"]).await;
+        let _ = told(&looped);
+        looped.carry_out(Action::RestartEngine).await;
+        assert_eq!(told(&looped), ["load 1"]);
+        looped.press(' ').await;
+        let _ = told(&looped);
+        looped.carry_out(Action::RestartEngine).await;
+        assert_eq!(told(&looped), ["load 1", "pause"]);
+    }
+
+    #[tokio::test]
+    async fn the_track_repeated_waits_after_the_end_of_track_timer_with_nothing_lined_up() {
+        let mut looped = playing(&["1", "2"]).await;
+        while looped.app.queue.repeat != crate::playback::Repeat::One {
+            looped.press('r').await;
+        }
+        slept(&mut looped).await;
+        assert!(looped.bar().contains("Song 1"));
+        // A change to the queue lines up again what follows the track
+        // loaded: there is none.
+        looped.press('r').await;
+        assert!(told(&looped).is_empty());
+        looped.press(' ').await;
+        assert_eq!(told(&looped), ["play 1"]);
+    }
+
     #[tokio::test]
     async fn skipping_to_the_next_takes_nothing_back_and_lines_up_the_one_after_once_it_is_here() {
         let mut looped = playing(&["1", "2", "3"]).await;
@@ -2698,6 +2797,15 @@ mod tests {
 
         fn edits(&self) -> Vec<String> {
             self.shelf.edits.lock().expect("edits").clone()
+        }
+
+        /// The player bar, as drawn: the screen's last lines.
+        fn bar(&mut self) -> String {
+            let app = &mut self.app;
+            let buf = crate::shell::geometry::draw(100, 30, |f, _, _| crate::shell::draw(f, app));
+            let text = crate::shell::geometry::text(&buf);
+            let lines: Vec<&str> = text.lines().collect();
+            lines[lines.len().saturating_sub(4)..].join("\n")
         }
 
         /// Each of `names` drawn, and whether a heart is drawn after it.
