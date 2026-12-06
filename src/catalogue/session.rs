@@ -305,6 +305,7 @@ fn track(t: music::Track) -> Track {
         radio: None,
         album_id: t.album_id.as_ref().map(ToString::to_string),
         artists,
+        isrc: t.meta.isrc.clone(),
     }
 }
 
@@ -1598,6 +1599,21 @@ mod tests {
         );
         assert_eq!(t.album_id.as_deref(), Some("al-1"), "c opens the album");
         assert_eq!(t.added.as_deref(), Some("2021-03-20"));
+        assert_eq!(t.isrc, None);
+
+        let coded = track(music::Track {
+            meta: music::TrackMeta {
+                isrc: Some("USCO15900003".into()),
+                ..Default::default()
+            }
+            .into(),
+            ..a_track("tr-9")
+        });
+        assert_eq!(
+            coded.isrc.as_deref(),
+            Some("USCO15900003"),
+            "for a scrobbler"
+        );
     }
 
     #[test]

@@ -1738,6 +1738,7 @@ mod tests {
                         radio: None,
                         album_id: None,
                         artists: Vec::new(),
+                        isrc: None,
                     }),
                     playing,
                     ..Default::default()

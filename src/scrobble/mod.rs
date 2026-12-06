@@ -306,8 +306,7 @@ impl Listen {
             album: (!track.album.trim().is_empty()).then(|| track.album.clone()),
             duration: track.duration,
             at,
-            // The shell's tracks do not carry one.
-            isrc: None,
+            isrc: track.isrc.clone(),
         };
         Self {
             id: track.id.clone(),
@@ -983,6 +982,12 @@ mod tests {
         let rule = Threshold::default();
         assert!(play.earned(Duration::from_secs(100), rule), "half of it");
         assert!(!play.earned(Duration::from_secs(99), rule));
+        assert!(play.isrc.is_none());
+
+        // Which recording it is, for a service that looks it up by that.
+        track.isrc = Some("USCO15900003".into());
+        let play = play_of(&track, SystemTime::UNIX_EPOCH).expect("a listen");
+        assert_eq!(play.isrc.as_deref(), Some("USCO15900003"));
 
         track.artist = String::new();
         assert!(play_of(&track, SystemTime::UNIX_EPOCH).is_none());
