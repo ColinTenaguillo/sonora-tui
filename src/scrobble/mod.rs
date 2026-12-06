@@ -398,12 +398,32 @@ pub enum Heard {
 /// track came from, though the app may have left it since.
 pub type Told = (Arc<Session>, Heard);
 
-/// What the shell has decided and not yet sent: the track that just
-/// started, the listens that earned a submission, and what the service
-/// they came from hears, in the order it happened.
+/// What the services are to show as playing, as Sonora tells them: the
+/// track from where it is, as it starts, resumes or moves, and nothing
+/// once the music stops.
+#[derive(Debug, Clone)]
+pub enum Now {
+    /// `play` from `at` into it, as of `told`: by the time it goes out the
+    /// track has played on.
+    Playing {
+        play: Play,
+        at: Duration,
+        told: std::time::Instant,
+    },
+    /// Nothing: a pause, the end of the music, the way out.
+    Stopped,
+}
+
+/// What the shell has decided and not yet sent: what plays now, the
+/// listens that earned a submission, and what the service they came from
+/// hears, in the order it happened.
 #[derive(Debug, Default)]
 pub struct Outbox {
-    pub now_playing: Option<Play>,
+    /// What the services are to show next, if it changed.
+    pub now_playing: Option<Now>,
+    /// Whether they were last told something plays, which only then has
+    /// to be taken back.
+    showing: bool,
     pub finished: Vec<Listened>,
     pub heard: Vec<Told>,
     /// The listens each service has yet to take, shared with the sends in
@@ -515,6 +535,18 @@ fn outdates(told: &Told, last: &Told) -> bool {
 }
 
 impl Outbox {
+    /// `playing`, from that far into it, is what the services show now, or
+    /// nothing when it is `None`.
+    pub fn show(&mut self, playing: Option<(Play, Duration)>) {
+        let told = std::time::Instant::now();
+        self.now_playing = match playing {
+            Some((play, at)) => Some(Now::Playing { play, at, told }),
+            None if self.showing => Some(Now::Stopped),
+            None => return,
+        };
+        self.showing = matches!(self.now_playing, Some(Now::Playing { .. }));
+    }
+
     /// What the session `listen` came from hears of it, for the loop to send.
     pub fn tell(&mut self, listen: &Listen, heard: Heard) {
         if let Some(session) = &listen.session {
@@ -721,6 +753,41 @@ fn owed_by(l: &Linked) -> String {
 
 type Sending = Pin<Box<dyn Future<Output = ()> + Send>>;
 
+/// What plays now, or that nothing does, as one request per service.
+fn announce(linked: &[Linked], announcing: &mut Announcing, now: Now) -> Vec<Sending> {
+    let order = announcing.told.fetch_add(1, Ordering::Relaxed) + 1;
+    let mut sending: Vec<Sending> = Vec::new();
+    for l in linked.iter().filter(|l| l.enabled).cloned() {
+        let now = now.clone();
+        let told = Arc::clone(&announcing.told);
+        let turn = Arc::clone(announcing.turn.entry(l.service.id()).or_default());
+        sending.push(Box::pin(async move {
+            let _turn = turn.lock().await;
+            if told.load(Ordering::Relaxed) > order {
+                return;
+            }
+            let told = match &now {
+                // Maybe sent later than told, after its turn: a service
+                // that keeps the status for the rest of the track counts
+                // from where it is by then.
+                Now::Playing { play, at, told } => {
+                    let into = *at + told.elapsed();
+                    l.service.now_playing(&l.account, play, into).await
+                }
+                Now::Stopped => l.service.stopped(&l.account).await,
+            };
+            if let Err(error) = told {
+                let what = match now {
+                    Now::Playing { .. } => "now playing",
+                    Now::Stopped => "taking now playing back",
+                };
+                tracing::info!("scrobbling: {} {what} failed: {error:#}", l.service.id());
+            }
+        }));
+    }
+    sending
+}
+
 /// Everything in the outbox, as one request per service, and the outbox
 /// emptied. The caller runs them: spawned while the app runs, awaited on
 /// the way out. What the services the tracks came from heard goes into
@@ -733,32 +800,8 @@ type Sending = Pin<Box<dyn Future<Output = ()> + Send>>;
 pub fn drain(linked: &[Linked], outbox: &mut Outbox) -> Vec<Sending> {
     outbox.queue_heard();
     let mut sending: Vec<Sending> = Vec::new();
-    if let Some(play) = outbox.now_playing.take() {
-        let announcing = &mut outbox.announcing;
-        let order = announcing.told.fetch_add(1, Ordering::Relaxed) + 1;
-        for l in linked.iter().filter(|l| l.enabled).cloned() {
-            let play = play.clone();
-            let told = Arc::clone(&announcing.told);
-            let turn = Arc::clone(announcing.turn.entry(l.service.id()).or_default());
-            sending.push(Box::pin(async move {
-                let _turn = turn.lock().await;
-                if told.load(Ordering::Relaxed) > order {
-                    return;
-                }
-                // Told once, as the listen begins, but maybe sent later,
-                // after its turn: a service that keeps the status for the
-                // rest of the track counts from where it is by then.
-                let into = SystemTime::now().duration_since(play.at);
-                let into = into.unwrap_or_default();
-                let told = l.service.now_playing(&l.account, &play, into);
-                if let Err(error) = told.await {
-                    tracing::info!(
-                        "scrobbling: {} now playing failed: {error:#}",
-                        l.service.id()
-                    );
-                }
-            }));
-        }
+    if let Some(now) = outbox.now_playing.take() {
+        sending = announce(linked, &mut outbox.announcing, now);
     }
     let listened: Vec<Listened> = std::mem::take(&mut outbox.finished);
     let resend = std::mem::take(&mut outbox.resend);
@@ -1155,7 +1198,7 @@ mod tests {
         )
         .expect("a listen");
         let mut outbox = Outbox {
-            now_playing: Some(play.clone()),
+            now_playing: showing("Song"),
             finished: vec![listened(&play, 200), listened(&play, 200)],
             ..Outbox::default()
         };
@@ -1220,6 +1263,8 @@ mod tests {
         playing: Mutex<Vec<String>>,
         /// How far into each the track was said to be.
         into: Mutex<Vec<Duration>>,
+        /// How many times it was told nothing plays any more.
+        stopped: Mutex<usize>,
         /// How many listens one call takes. Unset, it says none, which is
         /// taken as one.
         batch: usize,
@@ -1257,6 +1302,11 @@ mod tests {
         async fn now_playing(&self, _: &Account, play: &Play, at: Duration) -> anyhow::Result<()> {
             self.playing.lock().expect("lock").push(play.title.clone());
             self.into.lock().expect("lock").push(at);
+            Ok(())
+        }
+
+        async fn stopped(&self, _: &Account) -> anyhow::Result<()> {
+            *self.stopped.lock().expect("lock") += 1;
             Ok(())
         }
 
@@ -1316,6 +1366,13 @@ mod tests {
         .expect("a listen")
     }
 
+    /// `title` shown as playing from its start.
+    fn showing(title: &str) -> Option<Now> {
+        let mut outbox = Outbox::default();
+        outbox.show(Some((song(title), Duration::ZERO)));
+        outbox.now_playing
+    }
+
     fn send(linked: &[Linked], outbox: &mut Outbox) {
         futures::executor::block_on(futures::future::join_all(drain(linked, outbox)));
     }
@@ -1361,11 +1418,11 @@ mod tests {
         let fake = Arc::new(Fake::default());
         let linked = [linked_to(&fake)];
         let mut outbox = Outbox {
-            now_playing: Some(song("Skipped")),
+            now_playing: showing("Skipped"),
             ..Outbox::default()
         };
         let skipped = drain(&linked, &mut outbox);
-        outbox.now_playing = Some(song("Next"));
+        outbox.now_playing = showing("Next");
         let next = drain(&linked, &mut outbox);
         // The request for the next track goes out first.
         let both = next.into_iter().chain(skipped);
@@ -1418,7 +1475,7 @@ mod tests {
         }];
         let mut outbox = Outbox::default();
         let mut tell = |title: &str| {
-            outbox.now_playing = Some(song(title));
+            outbox.now_playing = showing(title);
             drain(&linked, &mut outbox)
         };
         let mut playing = tell("Playing").pop().expect("a request");
@@ -1469,15 +1526,36 @@ mod tests {
         // Sent late, behind a slow request: a service that keeps the
         // status for the rest of the track would keep it past its end.
         let fake = Arc::new(Fake::default());
-        let mut late = song("Playing");
-        late.at = SystemTime::now() - Duration::from_secs(30);
+        let told = std::time::Instant::now() - Duration::from_secs(30);
+        let late = Now::Playing {
+            play: song("Playing"),
+            at: Duration::from_secs(5),
+            told,
+        };
         let mut outbox = Outbox {
             now_playing: Some(late),
             ..Outbox::default()
         };
         send(&[linked_to(&fake)], &mut outbox);
         let into = fake.into.lock().expect("lock")[0];
-        assert!((30..40).contains(&into.as_secs()), "{into:?}");
+        assert!((35..45).contains(&into.as_secs()), "{into:?}");
+    }
+
+    #[test]
+    fn a_service_shows_the_track_from_where_it_plays_and_nothing_once_it_stops() {
+        let fake = Arc::new(Fake::default());
+        let linked = [linked_to(&fake)];
+        let mut outbox = Outbox::default();
+        outbox.show(Some((song("Playing"), Duration::from_secs(42))));
+        send(&linked, &mut outbox);
+        outbox.show(None);
+        send(&linked, &mut outbox);
+        // Showing nothing, it has nothing to take back.
+        outbox.show(None);
+        send(&linked, &mut outbox);
+        assert_eq!(*fake.playing.lock().expect("lock"), ["Playing"]);
+        assert_eq!(fake.into.lock().expect("lock")[0].as_secs(), 42);
+        assert_eq!(*fake.stopped.lock().expect("lock"), 1);
     }
 
     #[test]
@@ -1491,7 +1569,7 @@ mod tests {
         };
         let linked = [stuck, linked_to(&fake)];
         let mut outbox = Outbox {
-            now_playing: Some(song("Playing")),
+            now_playing: showing("Playing"),
             ..Outbox::default()
         };
         let mut sending = drain(&linked, &mut outbox).into_iter();

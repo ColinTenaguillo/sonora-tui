@@ -419,7 +419,9 @@ way: synced over plain, a close match over a loose one.
 
 ## Scrobbling
 
-Name a service in the config and listens go to it: what is playing now, and
+Name a service in the config and listens go to it: what is playing now,
+from where it is as it starts, resumes or moves, and taken back once the
+music pauses or stops, and
 each track once half its length or four minutes of it have been heard,
 seeks left out, as the services themselves count it. `percent` and `four_minutes` below ask for more of a
 track, and the server it came from counts its plays by the same rule. The
