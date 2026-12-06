@@ -75,7 +75,10 @@ impl Tab {
 ///
 /// The tab draws an artist row, an album row and a track list at once, so a
 /// single index cannot say where the cursor is; moving down off the end of
-/// one section steps into the next.
+/// one section steps into the next. Results start it on the first section
+/// they draw, as the page shows two from the top; the default stands only
+/// for a page with nothing on it yet, where the keys are a list's rather
+/// than a grid's.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum TopSection {
     Artists,
