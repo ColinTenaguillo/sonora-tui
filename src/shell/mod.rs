@@ -4496,7 +4496,11 @@ impl App {
                 state.playlists = grid::GridState::default();
                 state.top_artists = carousel::CarouselState::default();
                 state.top_albums = carousel::CarouselState::default();
-                state.top = searchview::TopSection::default();
+                // On the first section drawn. It was the tracks, the last
+                // of three on a page that shows two from the top: the keys
+                // moved a selection no one could see, and Enter played it.
+                let present = searchview::TopSection::present(&state.results);
+                state.top = present.first().copied().unwrap_or_default();
                 state.top_scroll = 0;
             } else {
                 tracing::info!(

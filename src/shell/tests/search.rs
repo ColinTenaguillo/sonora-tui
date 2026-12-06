@@ -50,6 +50,43 @@ fn enter_opens_the_artist_and_album_rows_of_top_results() {
 }
 
 #[test]
+fn top_results_start_on_the_first_section_drawn() {
+    // Reported: after a search nothing was highlighted, j and k seemed to
+    // do nothing, and Enter played a track nobody could see. The selection
+    // started in the tracks, the last of three sections, on a page that
+    // shows two from the top.
+    let cases = [
+        (true, true, "Artist 0"),
+        (false, true, "Album 0"),
+        (false, false, "Track 0"),
+    ];
+    for (artists, albums, first) in cases {
+        let mut app = signed_in(sidebar::Section::Music);
+        app.update(Action::BeginSearch);
+        for c in "daft punk".chars() {
+            key(&mut app, KeyCode::Char(c));
+        }
+        let mut results = some_results();
+        if !artists {
+            results.artists.clear();
+        }
+        if !albums {
+            results.albums.clear();
+        }
+        key(&mut app, KeyCode::Enter);
+        app.update(Action::SearchLoaded(Box::new(results)));
+        let screen = drawn(&mut app);
+        let chosen = match app.selected_collection() {
+            Some(Collection::Artist(_)) => app.selected_card().map(|c| c.title),
+            Some(Collection::Album(_)) => app.selected_card().map(|c| c.title),
+            _ => app.selected_track().map(|t| t.title),
+        };
+        assert_eq!(chosen.as_deref(), Some(first), "{screen}");
+        assert!(screen.contains(first), "{first} is drawn:\n{screen}");
+    }
+}
+
+#[test]
 fn a_track_in_top_results_still_plays_rather_than_opening() {
     // The track list is read by `selected_track`; a track has nothing
     // to open, and saying otherwise would have enter open a view for
@@ -212,10 +249,16 @@ fn j_and_k_reach_the_search_list_through_the_keys() {
         Some(Action::TrackPrevious)
     ));
 
-    // And the action actually moves the search selection, which now
-    // lives in the track list's own state.
-    app.update(Action::TrackNext);
-    assert_eq!(app.search.as_ref().unwrap().tracks.selected, 1);
+    // And the action actually moves the search selection: down out of the
+    // artists, where Top results starts, into the albums, the tracks, and
+    // along them.
+    app.last_main_width = 100;
+    for (section, track) in [("Albums", 0), ("Tracks", 0), ("Tracks", 1)] {
+        app.update(Action::TrackNext);
+        let state = app.search.as_ref().unwrap();
+        assert_eq!(format!("{:?}", state.top), section);
+        assert_eq!(state.tracks.selected, track, "in {section}");
+    }
 }
 
 #[test]
@@ -868,7 +911,7 @@ fn new_results_start_every_tab_from_its_first_row() {
     }
     assert!(app.search.as_ref().unwrap().tracks.selected > 0);
 
-    app.search.as_mut().unwrap().top = searchview::TopSection::Artists;
+    app.search.as_mut().unwrap().top = searchview::TopSection::Tracks;
 
     // The same query again, with fresh results.
     app.update(Action::SearchLoaded(Box::new(some_results())));
@@ -876,8 +919,8 @@ fn new_results_start_every_tab_from_its_first_row() {
     assert_eq!(state.tracks.selected, 0);
     assert_eq!(
         state.top,
-        searchview::TopSection::default(),
-        "Top results starts where a first search does"
+        searchview::TopSection::Artists,
+        "Top results starts where a first search does, on its first section"
     );
 }
 
