@@ -284,8 +284,14 @@ fn forward_commands(
 struct Commands {
     /// The running engine.
     engine: Option<Box<dyn music::Player>>,
+    /// Whether the engine running is the one of stations.
+    tuned_in: bool,
     /// What the next engine starts with.
     attached: Option<Attached>,
+    /// What plays an internet radio station, which belongs to no account:
+    /// sonora's engine of files and stations, whatever the service. None
+    /// only were sonora to stop handing it over.
+    stations: Option<Arc<dyn music::PlaybackFactory>>,
     /// Kept across engines: the level is set once at startup, before any
     /// session, and a fresh engine starts at full.
     volume: f32,
@@ -297,7 +303,9 @@ impl Commands {
     fn new(events: tokio::sync::mpsc::UnboundedSender<PlaybackEvent>) -> Self {
         Self {
             engine: None,
+            tuned_in: false,
             attached: None,
+            stations: crate::catalogue::station_engine(),
             volume: 1.0,
             segue: Arc::default(),
             events,
@@ -312,14 +320,18 @@ impl Commands {
             }
             Cmd::Retune(options) => self.retune(options),
             Cmd::Stop => self.engine = None,
+            // Lined up on one engine, a track would never join one
+            // playing on the other.
+            Cmd::Preload(id) if is_station(&id) != self.tuned_in => {}
             cmd => {
-                if self.engine.is_none()
-                    && matches!(cmd, Cmd::Play(_) | Cmd::PlayAt(..) | Cmd::PausedAt(..))
-                {
-                    self.engine = self
-                        .attached
-                        .as_ref()
-                        .map(|a| a.start(self.volume, &self.segue, &self.events));
+                if let Some(station) = loads_station(&cmd) {
+                    if self.tuned_in != station {
+                        self.engine = None;
+                    }
+                    if self.engine.is_none() {
+                        self.engine = self.start(station);
+                        self.tuned_in = station;
+                    }
                 }
                 let gapless = self.attached.as_ref().is_some_and(|a| a.options.gapless);
                 let (volume, segue) = (&mut self.volume, &self.segue);
@@ -333,6 +345,17 @@ impl Commands {
                 );
             }
         }
+    }
+
+    /// An engine on the factory attached, or on the one of stations.
+    fn start(&self, station: bool) -> Option<Box<dyn music::Player>> {
+        let attached = self.attached.as_ref()?;
+        let factory = match station {
+            true => self.stations.as_deref()?,
+            false => &*attached.factory,
+        };
+        let (volume, segue, events) = (self.volume, &self.segue, &self.events);
+        Some(attach(factory, &attached.options, volume, segue, events))
     }
 
     /// New settings, kept for the engines to come and handed to the one
@@ -364,14 +387,17 @@ struct Attached {
     options: Options,
 }
 
-impl Attached {
-    fn start(
-        &self,
-        volume: f32,
-        segue: &SharedSegue,
-        events: &tokio::sync::mpsc::UnboundedSender<PlaybackEvent>,
-    ) -> Box<dyn music::Player> {
-        attach(&*self.factory, &self.options, volume, segue, events)
+/// Whether `id` is an internet radio station's.
+fn is_station(id: &TrackId) -> bool {
+    engine_id(id).is_station()
+}
+
+/// Whether the track `cmd` loads is a station's, for a command that loads
+/// one.
+fn loads_station(cmd: &Cmd) -> Option<bool> {
+    match cmd {
+        Cmd::Play(id) | Cmd::PlayAt(id, _) | Cmd::PausedAt(id, _) => Some(is_station(id)),
+        _ => None,
     }
 }
 
@@ -1267,6 +1293,60 @@ mod tests {
                 "start low",
                 "gain 1",
                 "load a 5s seamless=false",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_station_plays_on_the_engine_of_stations_and_a_track_after_it_on_the_services() {
+        // A station belongs to no account: sonora's engine of files and
+        // stations plays it, whatever the service, at the level kept.
+        let (service, radio) = (Recorder::default(), Recorder::default());
+        let mut commands = Commands {
+            stations: Some(Arc::new(radio.clone())),
+            ..Commands::new(tokio::sync::mpsc::unbounded_channel().0)
+        };
+        let station = || TrackId::from("station:http://radio.test/live");
+        for cmd in [
+            Cmd::Volume(0.5),
+            Cmd::Attach {
+                factory: Arc::new(service.clone()),
+                options: Options::default(),
+            },
+            Cmd::Play(TrackId::from("a")),
+            // Nothing is lined up behind a track on another engine.
+            Cmd::Preload(station()),
+            Cmd::Play(station()),
+            Cmd::Pause,
+            Cmd::Preload(TrackId::from("b")),
+            Cmd::Resume,
+            Cmd::PausedAt(station(), Duration::ZERO),
+            Cmd::Play(TrackId::from("b")),
+        ] {
+            commands.handle(cmd);
+        }
+        assert_eq!(
+            *service.0.lock().unwrap(),
+            [
+                "start hi-res",
+                "gain 0.5",
+                "load a 0s seamless=false",
+                "end",
+                "start hi-res",
+                "gain 0.5",
+                "load b 0s seamless=false",
+            ]
+        );
+        assert_eq!(
+            *radio.0.lock().unwrap(),
+            [
+                "start hi-res",
+                "gain 0.5",
+                "load station:http://radio.test/live 0s seamless=false",
+                "pause",
+                "play",
+                "load station:http://radio.test/live 0s paused",
+                "end",
             ]
         );
     }

@@ -150,19 +150,29 @@ pub fn provider_for(config: &Config) -> anyhow::Result<Arc<dyn Provider>> {
         ProviderKind::Apple => Arc::new(apple::AppleProvider::new()),
         ProviderKind::Deezer => Arc::new(deezer::DeezerProvider::new()),
         ProviderKind::Youtube => Arc::new(youtube::YouTubeProvider::new()),
-        // Its index and artwork go under this app's own cache rather than
-        // sonora's, so the two never read each other's files.
-        ProviderKind::Local => {
-            let dir = crate::config::paths::cache_dir()
-                .unwrap_or_else(std::env::temp_dir)
-                .join("local");
-            Arc::new(local::LocalProvider::new(
-                dir.clone(),
-                storage::Database::at(dir.join("state.sqlite")),
-                storage::Cache::at(dir.join("cache.sqlite")),
-            ))
-        }
+        ProviderKind::Local => Arc::new(local_files()),
     })
+}
+
+/// The service of the music folders. Its index and artwork go under this
+/// app's own cache rather than sonora's, so the two never read each
+/// other's files. Built, it has opened nothing yet.
+fn local_files() -> local::LocalProvider {
+    let dir = crate::config::paths::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("local");
+    local::LocalProvider::new(
+        dir.clone(),
+        storage::Database::at(dir.join("state.sqlite")),
+        storage::Cache::at(dir.join("cache.sqlite")),
+    )
+}
+
+/// What plays an internet radio station, whatever the service: sonora's
+/// engine of files and stations, which needs no sign-in.
+pub fn station_engine() -> Option<Arc<dyn music::PlaybackFactory>> {
+    use music::MusicProvider as _;
+    local_files().playback_factory()
 }
 
 #[cfg(test)]
