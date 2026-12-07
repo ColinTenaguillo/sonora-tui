@@ -137,6 +137,7 @@ pub const ACTIONS: &[(&str, char)] = &[
     ("next_tab", 't'),
     ("play_pause", ' '),
     ("favourite", 'A'),
+    ("share", 'y'),
     ("queue_next", 'n'),
     ("queue_previous", 'p'),
     ("seek_forward", '.'),

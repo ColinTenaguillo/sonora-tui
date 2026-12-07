@@ -182,6 +182,19 @@ pub enum Action {
     UseOutput,
     /// The output opened, by its label, or why it did not.
     OutputOpened(Result<String, String>),
+    /// Ask the service for a link to `target`, which `title` names.
+    Share {
+        target: crate::domain::Target,
+        title: String,
+        request: RequestId,
+    },
+    /// The link, under the title it was asked for by, or why there is none.
+    /// Named by its request: a server may take a while to make one, and an
+    /// answer for an earlier `y` than the last is dropped.
+    Shared {
+        request: RequestId,
+        link: Result<(String, String), String>,
+    },
     /// The service took an edit. The playlists are reloaded alongside;
     /// an open playlist that was edited is reloaded, a deleted one closed.
     PlaylistEdited {
@@ -1350,6 +1363,11 @@ impl std::fmt::Debug for Equaliser {
 #[derive(Debug, Default)]
 pub struct App {
     pub should_quit: bool,
+    /// Text for the terminal's clipboard, which the loop writes out after
+    /// the frame: a share link.
+    pub clipboard: Option<String>,
+    /// The share link last asked for, the one answer taken.
+    pub share_asked: RequestId,
     pub status: Option<String>,
     /// When the status was put up, so it can be taken down again.
     ///
@@ -3427,10 +3445,17 @@ impl App {
             a @ (Action::OutputsListed(..)
             | Action::LibrariesListed { .. }
             | Action::OutputOpened(..)) => self.on_choices_action(a),
+            Action::Shared { request, link } => {
+                if request == self.share_asked {
+                    self.on_shared(link);
+                }
+                None
+            }
             // The loop does these: it has the client, the engine and the
             // devices, and owns the channel to the audio thread. Nothing here
             // changes until it answers.
             Action::UseLibrary(_)
+            | Action::Share { .. }
             | Action::ReorderPlaylist { .. }
             | Action::LookForCdm
             | Action::DownloadCdm
@@ -6461,6 +6486,40 @@ impl App {
         ))
     }
 
+    /// The link `y` asks for: the selected track's, else the card's.
+    fn share_key(&mut self) -> Option<Action> {
+        let (target, title) = match self.selected_track() {
+            Some(track) => {
+                let title = track.title.clone();
+                (crate::domain::Target::Track(Box::new(track)), title)
+            }
+            None => {
+                let card = self.selected_card()?;
+                (card.target?, card.title)
+            }
+        };
+        let request = self.next_request();
+        self.share_asked = request;
+        Some(Action::Share {
+            target,
+            title,
+            request,
+        })
+    }
+
+    /// The link put on the clipboard and shown, for a terminal that does
+    /// not pass the clipboard on, which nothing here can tell; or why
+    /// there is none.
+    fn on_shared(&mut self, link: Result<(String, String), String>) {
+        match link {
+            Ok((title, link)) => {
+                self.say(format!("link to {title} sent to the clipboard: {link}"));
+                self.clipboard = Some(link);
+            }
+            Err(why) => self.say(why),
+        }
+    }
+
     /// The radio of what is under the selection: an album, a playlist or
     /// an artist's card, as `e` and `F` take it, else the selected track,
     /// or whatever is playing. `R` reaches this from anywhere, which is
@@ -6776,6 +6835,7 @@ impl App {
                 }
                 None
             }
+            KeyCode::Char('y') => self.share_key(),
             KeyCode::Char('N') => {
                 self.prompt = Some(playlistedit::Prompt::NewPlaylist {
                     name: String::new(),

@@ -305,6 +305,7 @@ Press `?` in the app for the full list.
 | `Space` | Pause / resume |
 | `A` | Favourite the track, or take it out again |
 | `F` | Favourite the artist, album, playlist or mix under the cursor, or the one whose view is open; again to take it out |
+| `y` | Copy a link to the selected track, album, playlist or artist; a Navidrome server makes a share for it. It is shown in the status bar, and sent to the clipboard through the terminal (OSC 52), which most pass on; in tmux, with `set -g set-clipboard on` |
 | `P` | Add the selected track, or every track of the album or playlist card under the cursor, to one of your playlists or one shared with you (Spotify, Apple Music, Jellyfin say which those are) — a list with covers and sizes, `/` to search it — or to a new one named on the spot. A smart playlist, whose tracks the server chooses, is not offered |
 | `N` | New playlist |
 | `m` / `D` | Rename, or delete after a `y`, the playlist open or under the cursor — yours only |
@@ -341,8 +342,8 @@ The names are `down`, `up`, `left`, `right`, `sidebar_next`,
 `sidebar_previous`, `back`, `forward`, `filter`, `sort`, `sort_reverse`,
 `search`, `see_all`, `biography`, `open_album`, `open_artist`,
 `track_radio`, `sleep`, `lyrics`, `zen`, `next_tab`, `play_pause`,
-`favourite`, `queue_next`, `queue_previous`, `seek_forward`, `seek_back`,
-`shuffle`, `repeat`, `queue`, `history`, `queue_track_next`,
+`favourite`, `share`, `queue_next`, `queue_previous`, `seek_forward`,
+`seek_back`, `shuffle`, `repeat`, `queue`, `history`, `queue_track_next`,
 `queue_track_last`, `help` and `quit`. A key is one character, or `space`,
 `tab`, `enter` or `esc`. A rebound action leaves its default key: binding
 `quit` to `x` frees `q`. An unknown action, an unreadable key or a key bound
