@@ -15,13 +15,15 @@ use super::*;
 /// takes signs out instead, as a load does.
 /// What a playlist edit did: what the status says, the playlist it was
 /// to, whether that is gone, and how many tracks it gained or lost,
-/// counted in place; none after a batch, whose sizes are read back.
+/// counted in place; none after a batch, whose sizes are read back. A
+/// cover given or taken off carries the one the playlist shows now.
 #[derive(Debug, PartialEq)]
 struct Edited {
     said: String,
     uuid: String,
     deleted: bool,
     count_delta: i32,
+    cover: Option<Option<String>>,
 }
 
 impl Edited {
@@ -32,6 +34,7 @@ impl Edited {
             uuid: uuid.into(),
             deleted: false,
             count_delta: 0,
+            cover: None,
         }
     }
 }
@@ -45,6 +48,12 @@ async fn finish_edit(
         Ok(edited) => {
             if edited.count_delta == 0 {
                 read_playlists_again(client, tx).await;
+            }
+            // After the reading: a service may list the old cover for a
+            // while after it took the new one.
+            if let Some(cover) = edited.cover {
+                let uuid = edited.uuid.clone();
+                let _ = tx.send(Action::PlaylistCovered { uuid, cover });
             }
             let _ = tx.send(Action::PlaylistEdited {
                 message: edited.said,
@@ -1354,6 +1363,55 @@ async fn import(
     Ok(Edited::of(said, made.uuid))
 }
 
+/// The picture at `image` made the cover of the playlist `uuid`, or its
+/// cover taken off for none. Only a file is opened, and one that is no
+/// picture is refused before it is read: a path typed wrong may name a
+/// pipe, which would hold the open, or a film. A service may answer with
+/// no cover, or with the one it showed `before`, for a while after it
+/// took the new one, as Jellyfin keeps one address for every cover of a
+/// playlist: the picture itself shows then, as Sonora's own app does.
+async fn cover(
+    client: &crate::catalogue::Session,
+    uuid: String,
+    image: Option<&std::path::Path>,
+    before: Option<String>,
+) -> crate::catalogue::Result<Edited> {
+    let picture = match image {
+        Some(path) => Some(picture(path).await?),
+        None => None,
+    };
+    let told = client.set_playlist_cover(&uuid, picture.as_deref()).await?;
+    let shown = match image {
+        Some(path) if told.is_none() || told == before => {
+            Some(format!("file://{}", path.display()))
+        }
+        _ => told,
+    };
+    let said = match image {
+        Some(_) => "cover set",
+        None => "cover taken off",
+    };
+    Ok(Edited {
+        cover: Some(shown),
+        ..Edited::of(said, uuid)
+    })
+}
+
+/// The bytes of the picture at `path`, or why it cannot be a cover.
+async fn picture(path: &std::path::Path) -> crate::catalogue::Result<Vec<u8>> {
+    use music::cover::Unusable;
+    let refused =
+        |why: String| crate::catalogue::Error::Other(format!("{}: {why}", path.display()));
+    let file = tokio::fs::metadata(path).await.is_ok_and(|m| m.is_file());
+    if !file {
+        return Err(refused(Unusable::Unopenable.to_string()));
+    }
+    music::cover::check_file(path).map_err(|e| refused(e.to_string()))?;
+    tokio::fs::read(path)
+        .await
+        .map_err(|e| refused(e.to_string()))
+}
+
 async fn apply_edit(
     client: &crate::catalogue::Session,
     edit: playlistedit::Edit,
@@ -1363,6 +1421,11 @@ async fn apply_edit(
         Edit::AddTo { uuid, title, what } => add_to(client, uuid, &title, &what).await,
         Edit::Create { name, then_add } => create(client, &name, then_add.as_ref()).await,
         Edit::Import { path } => import(client, &path).await,
+        Edit::Cover {
+            uuid,
+            image,
+            before,
+        } => cover(client, uuid, image.as_deref(), before).await,
         Edit::Rename { uuid, name } => client
             .rename_playlist(&uuid, &name)
             .await
@@ -3843,6 +3906,157 @@ mod tests {
         looped.press('F').await;
         let sent = looped.edits();
         assert_eq!(sent[1], "album ascension saved: true", "{sent:?}");
+    }
+
+    /// A folder of its own under the system's temporary one, emptied.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("sonora-tui-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        dir
+    }
+
+    #[tokio::test]
+    async fn a_cover_given_to_a_playlist_shows_on_its_card_and_its_heading_and_none_takes_it_off() {
+        use crate::shell::playlistedit::Edit;
+        let shelf = crate::catalogue::Shelf {
+            files: true,
+            playlists: vec![music::Playlist {
+                id: music::ItemId::provider("mine"),
+                name: "Mine".into(),
+                owned: true,
+                ..Default::default()
+            }],
+            tracks: [("mine".to_owned(), Vec::new())].into(),
+            saved_tracks: Some(Vec::new()),
+            saved_albums: Some(Vec::new().into()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Playlists).await;
+        // Opened with a cover the listing does not have, as from a search.
+        looped.app.open = Some(crate::shell::OpenCollection {
+            title: "Mine".into(),
+            subtitle: String::new(),
+            detail: String::new(),
+            cover: Some("https://covers.test/found.jpg".into()),
+            round_cover: false,
+            came_from: Section::Playlists,
+            request: crate::shell::RequestId::default(),
+            target: Some(crate::shell::Collection::Playlist("mine".into())),
+        });
+        let heading = |looped: &Looped| looped.app.open.as_ref().and_then(|o| o.cover.clone());
+        let card = |looped: &Looped| {
+            let mine = looped.app.playlists.iter().find(|p| p.uuid == "mine");
+            mine.and_then(|p| p.cover.clone())
+        };
+        // An edit of anything else leaves the heading's cover alone.
+        let renamed = Edit::Rename {
+            uuid: "mine".into(),
+            name: "Mine".into(),
+        };
+        looped.carry_out(Action::Edit(renamed)).await;
+        let found = Some("https://covers.test/found.jpg".to_string());
+        assert_eq!(heading(&looped), found, "a rename keeps it");
+        let dir = scratch("cover");
+        let sleeve = dir.join("sleeve.png");
+        let picture = [b"\x89PNG\r\n\x1a\n".as_slice(), &[0; 24]].concat();
+        std::fs::write(&sleeve, &picture).expect("a picture");
+        let given = |before: Option<String>| Edit::Cover {
+            uuid: "mine".into(),
+            image: Some(sleeve.clone()),
+            before,
+        };
+        looped.carry_out(Action::Edit(given(found))).await;
+        let told = "file:///covers/mine-32.jpg".to_string();
+        assert_eq!(looped.edits()[1], format!("cover mine: {told}"));
+        assert_eq!(looped.app.status.as_deref(), Some("cover set"));
+        assert_eq!(card(&looped), Some(told.clone()));
+        assert_eq!(heading(&looped), Some(told.clone()), "the heading shows it");
+        // Told the cover it showed before, the picture itself shows,
+        // whatever the service lists.
+        looped.carry_out(Action::Edit(given(Some(told)))).await;
+        let itself = Some(format!("file://{}", sleeve.display()));
+        assert_eq!(card(&looped), itself);
+        assert_eq!(heading(&looped), itself);
+        let taken = Edit::Cover {
+            uuid: "mine".into(),
+            image: None,
+            before: itself,
+        };
+        looped.carry_out(Action::Edit(taken)).await;
+        assert_eq!(looped.edits()[3], "cover mine: off");
+        assert_eq!(looped.app.status.as_deref(), Some("cover taken off"));
+        assert_eq!(card(&looped), None);
+        assert_eq!(heading(&looped), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_cover_the_service_does_not_name_shows_as_the_picture_itself() {
+        use crate::shell::playlistedit::Edit;
+        let shelf = crate::catalogue::Shelf {
+            files: true,
+            covers_unsaid: true,
+            ..Default::default()
+        };
+        let session = crate::catalogue::Session::sample_with(std::sync::Arc::new(shelf));
+        let dir = scratch("unsaid-cover");
+        let sleeve = dir.join("sleeve.png");
+        let picture = [b"\x89PNG\r\n\x1a\n".as_slice(), &[0; 24]].concat();
+        std::fs::write(&sleeve, &picture).expect("a picture");
+        let given = Edit::Cover {
+            uuid: "mine".into(),
+            image: Some(sleeve.clone()),
+            before: Some("https://covers.test/old.jpg".into()),
+        };
+        let done = super::apply_edit(&session, given).await.expect("taken");
+        let itself = format!("file://{}", sleeve.display());
+        assert_eq!(done.cover, Some(Some(itself)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_cover_that_is_no_picture_or_no_file_is_refused_before_the_service_hears_of_it() {
+        use crate::shell::playlistedit::Edit;
+        let shelf = std::sync::Arc::new(crate::catalogue::Shelf {
+            files: true,
+            ..Default::default()
+        });
+        let session = crate::catalogue::Session::sample_with(std::sync::Arc::clone(&shelf));
+        let dir = scratch("not-a-cover");
+        let words = dir.join("notes.png");
+        std::fs::write(&words, "not a picture").expect("a text");
+        // A pipe would hold the open until something wrote to it.
+        let pipe = cfg!(unix).then(|| {
+            let pipe = dir.join("pipe.png");
+            let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+            assert!(made.is_ok_and(|s| s.success()), "a pipe");
+            (pipe, "the file cannot be read")
+        });
+        let refusals = [
+            (words, "the file is not a picture Sonora can read"),
+            (dir.join("missing.png"), "the file cannot be read"),
+            (dir.clone(), "the file cannot be read"),
+        ]
+        .into_iter()
+        .chain(pipe);
+        for (path, why) in refusals {
+            let cover = Edit::Cover {
+                uuid: "mine".into(),
+                image: Some(path.clone()),
+                before: None,
+            };
+            let asked = super::apply_edit(&session, cover);
+            let wait = std::time::Duration::from_secs(5);
+            let answered = tokio::time::timeout(wait, asked).await.expect("answered");
+            let refused = answered.expect_err("refused");
+            assert_eq!(refused.to_string(), format!("{}: {why}", path.display()));
+        }
+        assert!(
+            shelf.edits.lock().expect("edits").is_empty(),
+            "nothing sent"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

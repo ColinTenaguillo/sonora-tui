@@ -252,6 +252,12 @@ pub enum Action {
         /// again, which was the slow part.
         count_delta: i32,
     },
+    /// The cover the playlist `uuid` shows now, after one was given to it
+    /// or taken off.
+    PlaylistCovered {
+        uuid: String,
+        cover: Option<String>,
+    },
     /// Signed in, or a stored session resumed.
     SessionOpened(std::sync::Arc<crate::catalogue::Session>),
     BeginLogin,
@@ -3544,6 +3550,7 @@ impl App {
             | Action::RemoveFromPlaylist { .. }
             | Action::RemovalRefused { .. }
             | Action::PlaylistEdited { .. }
+            | Action::PlaylistCovered { .. }
             | Action::PlaylistReordered { .. }
             | Action::FavouriteChanged { .. }) => self.on_library_action(a),
             a @ (Action::SettingTyped(..)
@@ -4171,6 +4178,7 @@ impl App {
                 deleted,
                 count_delta,
             } => self.on_playlist_edited(message, uuid, deleted, count_delta),
+            Action::PlaylistCovered { uuid, cover } => self.on_playlist_covered(&uuid, cover),
             Action::FavouriteChanged { id, favourite } => self.on_favourite_changed(id, favourite),
             Action::PlaylistReordered {
                 uuid,
@@ -4979,6 +4987,10 @@ impl App {
                 format!("making the playlist {}…", carousel::visibility(public))
             }
             Edit::Import { path } => format!("reading {}…", path.display()),
+            Edit::Cover {
+                image: Some(path), ..
+            } => format!("setting the cover to {}…", path.display()),
+            Edit::Cover { image: None, .. } => "taking the cover off…".to_string(),
         });
         None
     }
@@ -5001,6 +5013,25 @@ impl App {
             }
             other => unreachable!("{other:?} is routed elsewhere by update"),
         }
+        None
+    }
+
+    /// `cover` on the playlist `uuid`'s card and on every heading of it,
+    /// open or gone back from. Only a cover edit changes a heading's
+    /// cover: the one a playlist was opened with may come from elsewhere
+    /// than the listing, a search or the home page.
+    fn on_playlist_covered(&mut self, uuid: &str, cover: Option<String>) -> Option<Action> {
+        if let Some(p) = self.playlists.iter_mut().find(|p| p.uuid == uuid) {
+            p.cover.clone_from(&cover);
+        }
+        let levels = self.back.iter_mut().chain(&mut self.forward);
+        let gone_back_from = levels.filter_map(|level| level.open.as_mut());
+        for open in gone_back_from.chain(self.open.as_mut()) {
+            if open.is_playlist(uuid) {
+                open.cover.clone_from(&cover);
+            }
+        }
+        self.refresh_collection_home();
         None
     }
 
@@ -7011,6 +7042,7 @@ impl App {
             KeyCode::Char('V') => self.toggle_visibility(),
             KeyCode::Char('M') => self.import_key(),
             KeyCode::Char('X') => self.export_key(),
+            KeyCode::Char('C') => self.cover_key(),
             KeyCode::Char('d') => self.delete_file_key(),
             KeyCode::Char('T') => self.tags_key(),
             KeyCode::Char('A') => Some(Action::ToggleFavourite),
@@ -7090,6 +7122,26 @@ impl App {
             let path = self.in_music_folder(&format!("{file}.m3u8"));
             self.prompt = Some(playlistedit::Prompt::export(p.uuid, p.title, path));
         }
+        None
+    }
+
+    /// `C` asks for the picture the playlist in hand takes as its cover,
+    /// starting from the music folder, as a cover often lies with the
+    /// music, and a path typed from nothing would start wherever the app
+    /// was started.
+    fn cover_key(&mut self) -> Option<Action> {
+        let covers = self.session.as_ref().is_some_and(|s| s.covers_playlists());
+        if !covers {
+            self.say(crate::catalogue::NO_PLAYLIST_COVERS);
+            return None;
+        }
+        let p = self.own_playlist_in_hand()?;
+        self.prompt = Some(playlistedit::Prompt::Cover {
+            uuid: p.uuid,
+            title: p.title,
+            path: self.in_music_folder(""),
+            before: p.cover,
+        });
         None
     }
 

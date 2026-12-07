@@ -117,3 +117,112 @@ fn m_and_x_say_a_service_keeps_no_playlists_in_files() {
         app.status = None;
     }
 }
+
+#[test]
+fn c_asks_for_a_picture_from_the_music_folder_for_the_playlist_in_hand_and_an_emptied_path_takes_its_cover_off(
+) {
+    let mut app = on_files();
+    key(&mut app, KeyCode::Char('C'));
+    assert!(
+        app.prompt.is_none(),
+        "no playlist in hand, nothing to cover"
+    );
+    app.playlists[0].cover = Some("https://covers.test/mine.jpg".into());
+    with_open_playlist(&mut app, "mine");
+    assert!(key(&mut app, KeyCode::Char('C')).is_none());
+    let screen = drawn(&mut app);
+    assert!(screen.contains("A cover for \"Mine\""), "{screen}");
+    assert!(screen.contains("picture: ~/Music/_"), "{screen}");
+    for c in "sleeve.png".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    let wanted = in_music("sleeve.png");
+    let sent = key(&mut app, KeyCode::Enter).expect("the cover is sent");
+    assert!(
+        matches!(
+            &sent,
+            Action::Edit(playlistedit::Edit::Cover { uuid, image: Some(at), before })
+                if uuid == "mine"
+                    && *at == wanted
+                    && before.as_deref() == Some("https://covers.test/mine.jpg")
+        ),
+        "{sent:?}"
+    );
+    assert!(app.prompt.is_none(), "the question is gone");
+    // As it was sent: on Windows the music folder's "/" stays in it.
+    let Action::Edit(playlistedit::Edit::Cover {
+        image: Some(at), ..
+    }) = &sent
+    else {
+        unreachable!("a cover is sent")
+    };
+    let said = format!("setting the cover to {}…", at.display());
+    app.update(sent);
+    assert_eq!(app.status.as_deref(), Some(said.as_str()));
+    key(&mut app, KeyCode::Char('C'));
+    for _ in "~/Music/".chars() {
+        key(&mut app, KeyCode::Backspace);
+    }
+    let sent = key(&mut app, KeyCode::Enter).expect("no cover is sent");
+    assert!(
+        matches!(
+            &sent,
+            Action::Edit(playlistedit::Edit::Cover { uuid, image: None, .. }) if uuid == "mine"
+        ),
+        "{sent:?}"
+    );
+    app.update(sent);
+    assert_eq!(app.status.as_deref(), Some("taking the cover off…"));
+    let screen = drawn(&mut app);
+    assert!(screen.contains("taking the cover off"), "{screen}");
+}
+
+#[test]
+fn c_says_a_service_keeps_no_covers_and_takes_none_for_a_playlist_of_someone_else() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.playlists = vec![owned_playlist("mine", "Mine", true)];
+    with_open_playlist(&mut app, "mine");
+    key(&mut app, KeyCode::Char('C'));
+    assert!(app.prompt.is_none());
+    let screen = drawn(&mut app);
+    assert!(
+        screen.contains("this service keeps no playlist covers"),
+        "{screen}"
+    );
+    let mut app = on_files();
+    app.playlists = vec![owned_playlist("theirs", "Theirs", false)];
+    with_open_playlist(&mut app, "theirs");
+    key(&mut app, KeyCode::Char('C'));
+    assert!(app.prompt.is_none());
+    let screen = drawn(&mut app);
+    assert!(screen.contains("not one of your playlists"), "{screen}");
+}
+
+#[test]
+fn a_cover_answered_once_the_playlist_was_left_shows_on_its_heading_back_there_and_at_home() {
+    let mut app = on_files();
+    // The home page made of the library, as a folder of music has.
+    app.home_from_collection = true;
+    app.update(Action::PlaylistsLoaded(app.playlists.clone()));
+    with_open_playlist(&mut app, "mine");
+    key(&mut app, KeyCode::Char('Q'));
+    assert!(app.open.is_none(), "the queue is up");
+    app.update(Action::PlaylistCovered {
+        uuid: "mine".into(),
+        cover: Some("file:///covers/new.jpg".into()),
+    });
+    let mine = app.playlists.iter().find(|p| p.uuid == "mine");
+    assert_eq!(
+        mine.and_then(|p| p.cover.as_deref()),
+        Some("file:///covers/new.jpg")
+    );
+    let at_home = app.home.rows.iter().flat_map(|row| &row.cards);
+    let card = at_home
+        .filter(|c| c.title == "Mine")
+        .map(|c| c.cover_url.as_deref());
+    assert_eq!(card.collect::<Vec<_>>(), [Some("file:///covers/new.jpg")]);
+    let back = key(&mut app, KeyCode::Esc).expect("escape steps back");
+    app.update(back);
+    let heading = app.open.as_ref().and_then(|o| o.cover.as_deref());
+    assert_eq!(heading, Some("file:///covers/new.jpg"));
+}

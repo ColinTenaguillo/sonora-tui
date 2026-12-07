@@ -75,6 +75,14 @@ pub enum Prompt {
         path: String,
         replacing: bool,
     },
+    /// The picture the playlist `uuid` takes as its cover; none takes its
+    /// cover off. `before` is the cover it shows as it is asked.
+    Cover {
+        uuid: String,
+        title: String,
+        path: String,
+        before: Option<String>,
+    },
     /// Whether the file of the track `id` goes from the disk, `file`
     /// being where it is.
     DeleteFile {
@@ -133,6 +141,11 @@ pub enum Edit {
     },
     Import {
         path: std::path::PathBuf,
+    },
+    Cover {
+        uuid: String,
+        image: Option<std::path::PathBuf>,
+        before: Option<String>,
     },
 }
 
@@ -204,9 +217,30 @@ pub fn on_key(prompt: &mut Prompt, key: KeyCode, takers: &[Playlist]) -> Outcome
         Prompt::Delete { uuid, .. } => {
             yes(key, || Outcome::Done(Edit::Delete { uuid: uuid.clone() }))
         }
+        Prompt::Cover {
+            uuid, path, before, ..
+        } => cover_key(uuid, path, before, key),
         Prompt::DeleteFile { id, title, .. } => yes(key, || Outcome::DeleteFile {
             id: id.clone(),
             title: title.clone(),
+        }),
+    }
+}
+
+/// A key into the path of a cover. Enter with nothing typed takes the
+/// cover off, where any other field waits for something.
+fn cover_key(uuid: &str, path: &mut String, before: &Option<String>, key: KeyCode) -> Outcome {
+    let cover = |image| {
+        Outcome::Done(Edit::Cover {
+            uuid: uuid.to_owned(),
+            image,
+            before: before.clone(),
+        })
+    };
+    match key {
+        KeyCode::Enter if path.trim().is_empty() => cover(None),
+        _ => field_key(path, key, |path| {
+            cover(Some(crate::config::home_path(path)))
         }),
     }
 }
@@ -527,6 +561,17 @@ fn question(prompt: &Prompt, palette: &Palette) -> Vec<Line<'static>> {
                 palette.subtitle(),
             ),
         ],
+        Prompt::Cover { title, path, .. } => vec![
+            Line::from(format!("A cover for \"{title}\"")),
+            Line::from(""),
+            field("picture", path),
+            Line::from(""),
+            Line::styled(
+                "A JPEG, PNG or WebP file. With none, the cover goes.",
+                palette.subtitle(),
+            ),
+            Line::styled("Enter to set it, Esc to close.", palette.subtitle()),
+        ],
         Prompt::AddTo { .. } => unreachable!("drawn by render_list"),
     }
 }
@@ -812,6 +857,45 @@ mod tests {
             matches!(&p, Prompt::AddTo { filter, selected: 0, .. } if filter.is_empty()),
             "{p:?}"
         );
+    }
+
+    #[test]
+    fn a_cover_is_the_picture_at_the_path_typed_and_nothing_typed_takes_it_off() {
+        let cover = |path: &str| Prompt::Cover {
+            uuid: "a".into(),
+            title: "Mine".into(),
+            path: path.into(),
+            before: Some("old".into()),
+        };
+        let mut p = cover("~/Pictures/sleeve.pn");
+        on_key(&mut p, KeyCode::Char('g'), &[]);
+        let wanted = crate::config::home_path("~/Pictures/sleeve.png");
+        assert!(matches!(
+            on_key(&mut p, KeyCode::Enter, &[]),
+            Outcome::Done(Edit::Cover { uuid, image: Some(at), before })
+                if uuid == "a" && at == wanted && before.as_deref() == Some("old")
+        ));
+        let mut p = cover(" x");
+        on_key(&mut p, KeyCode::Backspace, &[]);
+        assert!(matches!(
+            on_key(&mut p, KeyCode::Enter, &[]),
+            Outcome::Done(Edit::Cover { uuid, image: None, before })
+                if uuid == "a" && before.as_deref() == Some("old")
+        ));
+        let left = on_key(&mut cover("x"), KeyCode::Esc, &[]);
+        assert!(matches!(left, Outcome::Closed), "{left:?}");
+        let buf = crate::shell::geometry::draw(90, 30, |f, a, pal| {
+            render(f, a, pal, &cover("~/a.png"), &[], None)
+        });
+        let text = crate::shell::geometry::text(&buf);
+        for line in [
+            "A cover for \"Mine\"",
+            "picture: ~/a.png_",
+            "A JPEG, PNG or WebP file. With none, the cover goes.",
+            "Enter to set it, Esc to close.",
+        ] {
+            assert!(text.contains(line), "{line}: {text}");
+        }
     }
 
     #[test]

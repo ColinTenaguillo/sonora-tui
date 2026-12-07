@@ -9,8 +9,8 @@ use std::time::{Duration, SystemTime};
 use anyhow::{bail, Result};
 use async_trait::async_trait;
 use music::features::{
-    FileDeletion, PlaylistFiles, PlaylistOrder, PlaylistVisibility, Qualities, Radio, ServerShares,
-    TagEditing,
+    FileDeletion, PlaylistCovers, PlaylistFiles, PlaylistOrder, PlaylistVisibility, Qualities,
+    Radio, ServerShares, TagEditing,
 };
 use music::{
     Album, AlbumDetail, Artist, ArtistProfile, Catalog, Features, InputSource, MediaKind, MusicApi,
@@ -87,6 +87,12 @@ pub struct Shelf {
     /// The tags last written into a file, by its track's id: what reading
     /// them answers, and what the track is listed as.
     pub tags: Mutex<HashMap<String, TrackTags>>,
+    /// The cover each playlist was given, or none for one taken off, by
+    /// its id.
+    pub covers: Mutex<HashMap<String, Option<String>>>,
+    /// A cover given is taken without the service saying which it shows
+    /// now, as one whose write answers nothing may.
+    pub covers_unsaid: bool,
 }
 
 /// What `held` holds now.
@@ -154,6 +160,7 @@ impl Sample {
             .with_if::<dyn PlaylistFiles>(files, || api.clone())
             .with_if::<dyn FileDeletion>(files, || api.clone())
             .with_if::<dyn TagEditing>(files, || api.clone())
+            .with_if::<dyn PlaylistCovers>(files, || api.clone())
             .with_if::<Qualities>(levels, || Arc::new(Qualities(LEVELS)))
             .with::<dyn PlaylistVisibility>(api.clone());
         ProviderSession {
@@ -347,11 +354,17 @@ impl MusicApi for Sample {
             s.began, s.stopped
         ))
     }
+    /// With the covers given since, as a service keeps them.
     async fn playlists(&self) -> Result<Vec<Playlist>> {
-        match &self.shelf {
-            Some(shelf) => Ok(shelf.playlists.clone()),
-            None => nothing!(),
-        }
+        let Some(shelf) = &self.shelf else { nothing!() };
+        let covers = shelf.covers.lock().map(|c| c.clone()).unwrap_or_default();
+        let covered = |mut p: Playlist| {
+            if let Some(cover) = covers.get(&p.id.to_string()) {
+                p.cover.clone_from(cover);
+            }
+            p
+        };
+        Ok(shelf.playlists.iter().cloned().map(covered).collect())
     }
     async fn create_playlist(&self, name: &str) -> Result<String> {
         self.note(format!("create {name}"))
@@ -483,6 +496,26 @@ impl FileDeletion for Sample {
             bail!("cannot delete {path}: permission denied");
         }
         self.note(format!("delete {id}"))
+    }
+}
+
+#[async_trait]
+impl PlaylistCovers for Sample {
+    /// Notes "cover {playlist}: {cover}", the cover named after the
+    /// playlist and the picture's size, or "off" for none.
+    async fn edit_playlist_appearance(
+        &self,
+        id: &str,
+        _: Option<&str>,
+        image: Option<&[u8]>,
+    ) -> Result<Option<String>> {
+        let cover = image.map(|bytes| format!("file:///covers/{id}-{}.jpg", bytes.len()));
+        self.note(format!("cover {id}: {}", cover.as_deref().unwrap_or("off")))?;
+        if let Some(mut covers) = self.shelf.as_ref().and_then(|s| s.covers.lock().ok()) {
+            covers.insert(id.to_owned(), cover.clone());
+        }
+        let unsaid = self.shelf.as_ref().is_some_and(|s| s.covers_unsaid);
+        Ok(cover.filter(|_| !unsaid))
     }
 }
 
