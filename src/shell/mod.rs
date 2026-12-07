@@ -195,6 +195,17 @@ pub enum Action {
         request: RequestId,
         link: Result<(String, String), String>,
     },
+    /// Write the playlist `uuid`, which `title` names, to `path`.
+    ExportPlaylist {
+        uuid: String,
+        title: String,
+        path: std::path::PathBuf,
+    },
+    /// The playlist `title` is in the file at `path`.
+    PlaylistExported {
+        title: String,
+        path: std::path::PathBuf,
+    },
     /// The service took an edit. The playlists are reloaded alongside;
     /// an open playlist that was edited is reloaded, a deleted one closed.
     PlaylistEdited {
@@ -3451,11 +3462,16 @@ impl App {
                 }
                 None
             }
+            Action::PlaylistExported { title, path } => {
+                self.say(format!("{title} written to {}", path.display()));
+                None
+            }
             // The loop does these: it has the client, the engine and the
             // devices, and owns the channel to the audio thread. Nothing here
             // changes until it answers.
             Action::UseLibrary(_)
             | Action::Share { .. }
+            | Action::ExportPlaylist { .. }
             | Action::ReorderPlaylist { .. }
             | Action::LookForCdm
             | Action::DownloadCdm
@@ -4846,6 +4862,7 @@ impl App {
             Edit::Visibility { public, .. } => {
                 format!("making the playlist {}…", carousel::visibility(public))
             }
+            Edit::Import { path } => format!("reading {}…", path.display()),
         });
         None
     }
@@ -5874,6 +5891,11 @@ impl App {
                 self.repaint = Repaint::Wipe;
                 Some(Action::Edit(edit))
             }
+            playlistedit::Outcome::Export { uuid, title, path } => {
+                self.prompt = None;
+                self.repaint = Repaint::Wipe;
+                Some(Action::ExportPlaylist { uuid, title, path })
+            }
         }
     }
 
@@ -6844,6 +6866,8 @@ impl App {
             }
             KeyCode::Char('m') | KeyCode::Char('D') => self.playlist_prompt(code),
             KeyCode::Char('V') => self.toggle_visibility(),
+            KeyCode::Char('M') => self.import_key(),
+            KeyCode::Char('X') => self.export_key(),
             KeyCode::Char('A') => Some(Action::ToggleFavourite),
             // The web client's "See all": the page hands back six items per
             // row, and this opens the rest of them.
@@ -6900,6 +6924,56 @@ impl App {
             });
         }
         None
+    }
+
+    /// `M` asks for the M3U file or the folder of music a new playlist is
+    /// made of, starting from the music folder.
+    fn import_key(&mut self) -> Option<Action> {
+        if !self.lacks_playlist_files() {
+            let path = self.in_music_folder("");
+            self.prompt = Some(playlistedit::Prompt::Import { path });
+        }
+        None
+    }
+
+    /// `X` asks where the playlist in hand is written, starting from a file
+    /// of its name in the music folder.
+    fn export_key(&mut self) -> Option<Action> {
+        let p = self.playlist_in_hand()?.clone();
+        if !self.lacks_playlist_files() {
+            let file = playlistedit::file_name(&p.title);
+            let path = self.in_music_folder(&format!("{file}.m3u8"));
+            self.prompt = Some(playlistedit::Prompt::export(p.uuid, p.title, path));
+        }
+        None
+    }
+
+    /// Whether the service keeps no playlists in files, said when so.
+    fn lacks_playlist_files(&mut self) -> bool {
+        let lacks = !self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.keeps_playlist_files());
+        if lacks {
+            self.say(crate::catalogue::NO_PLAYLIST_FILES);
+        }
+        lacks
+    }
+
+    /// `file` in the first music folder, spelt as the config spells it, so
+    /// `~` shows as `~`; in the home folder when there is none. A folder
+    /// written with its separator keeps it, as a root needs it.
+    fn in_music_folder(&self, file: &str) -> String {
+        let folder = (self.config.local.folders.iter())
+            .map(|f| f.trim())
+            .find(|f| !f.is_empty())
+            .unwrap_or("~");
+        let between = if folder.ends_with(['/', '\\']) {
+            ""
+        } else {
+            "/"
+        };
+        format!("{folder}{between}{file}")
     }
 
     /// `V` makes the playlist in hand private, or public again.

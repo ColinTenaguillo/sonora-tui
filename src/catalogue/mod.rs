@@ -22,7 +22,7 @@ use crate::config::{Config, ProviderKind};
 pub use carried::tidal_sign_in as carry_tidal_sign_in_over;
 #[doc(hidden)]
 pub use sample::Shelf;
-pub use session::{Session, Streamed};
+pub use session::{Session, Streamed, NO_PLAYLIST_FILES};
 
 /// What a request to the service can fail with, as the shell tells them
 /// apart: a session the service no longer accepts, and everything else

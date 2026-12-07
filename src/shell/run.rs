@@ -843,6 +843,7 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
             title,
             request,
         } => share(app, target, title, *request, action_tx),
+        Action::ExportPlaylist { uuid, title, path } => export(app, uuid, title, path, action_tx),
         Action::DownloadCdm => download_cdm(app, action_tx),
         Action::Preload(id) => {
             let _ = cmd_tx.send(crate::playback::Cmd::Preload(id.clone()));
@@ -1243,6 +1244,21 @@ async fn create(
         .map(|()| (format!("added to {name}"), uuid, false, 0))
 }
 
+/// A new playlist of the file or folder at `path`, saying how many
+/// tracks it holds and how many the library lacked.
+async fn import(
+    client: &crate::catalogue::Session,
+    path: &std::path::Path,
+) -> crate::catalogue::Result<(String, String, bool, i32)> {
+    let (made, left_out) = client.import_playlist(path).await?;
+    let held = super::carousel::collection_detail(made.track_count, None);
+    let mut said = format!("{} made: {held}", made.title);
+    if left_out > 0 {
+        said.push_str(&format!(", {left_out} not in the library left out"));
+    }
+    Ok((said, made.uuid, false, 0))
+}
+
 async fn apply_edit(
     client: &crate::catalogue::Session,
     edit: playlistedit::Edit,
@@ -1251,6 +1267,7 @@ async fn apply_edit(
     match edit {
         Edit::AddTo { uuid, title, what } => add_to(client, uuid, &title, &what).await,
         Edit::Create { name, then_add } => create(client, &name, then_add.as_ref()).await,
+        Edit::Import { path } => import(client, &path).await,
         Edit::Rename { uuid, name } => client
             .rename_playlist(&uuid, &name)
             .await
@@ -1285,6 +1302,35 @@ fn share(
             let link = client.share_link(&target).await;
             let _ = tx.send(shared(request, title, link));
         });
+    }
+}
+
+/// The playlist `uuid` written to `path`, off the loop, as the disk may be
+/// slow.
+fn export(
+    app: &App,
+    uuid: &str,
+    title: &str,
+    path: &std::path::Path,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    if let Some(session) = &app.session {
+        let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
+        let (uuid, title, path) = (uuid.to_owned(), title.to_owned(), path.to_owned());
+        tokio::spawn(async move {
+            let done = client.export_playlist(&uuid, &path).await;
+            let _ = tx.send(exported(title, path, done));
+        });
+    }
+}
+
+/// What writing `title` to `path` came to; an expired sign-in is told as
+/// one, as any request's is.
+fn exported(title: String, path: std::path::PathBuf, done: crate::catalogue::Result<()>) -> Action {
+    match done {
+        Ok(()) => Action::PlaylistExported { title, path },
+        Err(crate::catalogue::Error::Unauthorized) => Action::SessionExpired,
+        Err(e) => Action::Error(e.to_string()),
     }
 }
 
@@ -1973,7 +2019,7 @@ fn unsettle(buf: &mut ratatui::buffer::Buffer) {
 #[cfg(test)]
 mod tests {
     use super::{
-        after_window, open_sign_in_window, repaint, shared, showing, unsettle, watch,
+        after_window, exported, open_sign_in_window, repaint, shared, showing, unsettle, watch,
         write_clipboard,
     };
     use crate::shell::sidebar::Section;
@@ -2390,6 +2436,58 @@ mod tests {
                 ..
             }]
         ));
+    }
+
+    #[tokio::test]
+    async fn a_playlist_made_from_a_file_says_how_many_tracks_it_holds_and_how_many_were_left_out()
+    {
+        use crate::shell::playlistedit::Edit;
+        let shelf = crate::catalogue::Shelf {
+            playlist_files: true,
+            ..Default::default()
+        };
+        let client = crate::catalogue::Session::sample_with(std::sync::Arc::new(shelf));
+        let made = |path: &str| {
+            let edit = Edit::Import { path: path.into() };
+            let client = std::sync::Arc::clone(&client);
+            async move { super::apply_edit(&client, edit).await }
+        };
+        let said = |message: &str, uuid: &str| Some((message.into(), uuid.into(), false, 0));
+        assert_eq!(
+            made("/music/Road trip.m3u").await.ok(),
+            said(
+                "Road trip made: 2 tracks, 1 not in the library left out",
+                "Road trip"
+            )
+        );
+        assert_eq!(
+            made("/music/all").await.ok(),
+            said("all made: 2 tracks", "all")
+        );
+        let none = made("/music/none.m3u").await.err().map(|e| e.to_string());
+        assert_eq!(
+            none.as_deref(),
+            Some("nothing made of none: 1 not in the library")
+        );
+    }
+
+    #[test]
+    fn a_playlist_written_says_where_and_a_refusal_for_an_expired_sign_in_ends_the_session() {
+        use crate::catalogue::Error;
+        let path = std::path::PathBuf::from("/music/Mine.m3u8");
+        let written = exported("Mine".into(), path.clone(), Ok(()));
+        assert!(
+            matches!(&written, Action::PlaylistExported { title, path: to } if title == "Mine" && *to == path),
+            "{written:?}"
+        );
+        let expired = exported("Mine".into(), path.clone(), Err(Error::Unauthorized));
+        assert!(matches!(expired, Action::SessionExpired), "{expired:?}");
+        let refused = exported(
+            "Mine".into(),
+            path,
+            Err(Error::Other("cannot write".into())),
+        );
+        assert!(matches!(&refused, Action::Error(why) if why == "cannot write"));
     }
 
     #[tokio::test]

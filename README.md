@@ -311,6 +311,8 @@ Press `?` in the app for the full list.
 | `m` / `D` | Rename, or delete after a `y`, the playlist open or under the cursor — yours only |
 | `V` | Make the playlist open or under the cursor private, or public again — yours only, where the service allows it (Deezer does not); a private one says so beside its maker |
 | `x` | In a playlist of yours or one shared with you: take the highlighted track out |
+| `M` | Local files: make a new playlist of an M3U file, or of a folder of music and every folder inside it, from a path that starts in the music folder; files the library does not hold are left out and counted |
+| `X` | Local files: write the playlist open or under the cursor to an M3U8 file, by default one of its name in the music folder |
 | `<` `>` | In a playlist of yours or one shared with you, in its own order: move the highlighted track up / down (Spotify, Subsonic, local files) |
 | `n` / `p` | Next / previous in the queue |
 | `.` / `,` | Ten seconds forward / back in the track |
