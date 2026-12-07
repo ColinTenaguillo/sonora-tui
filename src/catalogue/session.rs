@@ -8,7 +8,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use music::features::{CollectionRadio, PlaylistOrder, PlaylistVisibility, Radio};
+use music::features::{CollectionRadio, PlaylistOrder, PlaylistVisibility, Radio, ServerShares};
 use music::{GenreItem, GenreSection, MusicApi, ProviderSession, ReleaseType};
 
 use super::Error;
@@ -136,6 +136,15 @@ impl Session {
     pub fn sample_without_levels() -> Arc<Self> {
         use super::sample::Sample;
         Arc::new(Self::open(Arc::new(Sample::default()), Sample::levelless()))
+    }
+
+    /// The same, building links to its items or not, and with or without
+    /// a server that makes one on request.
+    #[doc(hidden)]
+    pub fn sample_sharing(links: bool, server: bool) -> Arc<Self> {
+        use super::sample::Sample;
+        let session = Sample::sharing(links, server);
+        Arc::new(Self::open(Arc::new(Sample::default()), session))
     }
 
     /// The same, on a service with no radio at all.
@@ -771,6 +780,29 @@ impl Session {
         self.api.delete_playlist(uuid).await.map_err(error)
     }
 
+    /// A public link to what `target` names: the one the service builds
+    /// from its id, else one its server makes on request, as Navidrome
+    /// does. A page of rows is no item of the service's, and has none.
+    pub async fn share_link(&self, target: &Target) -> Result<String> {
+        use music::MediaKind;
+        let (kind, id) = match target {
+            Target::Track(track) => (MediaKind::Track, track.id.0.as_str()),
+            Target::Album(id) => (MediaKind::Album, id.as_str()),
+            Target::Artist(id) => (MediaKind::Artist, id.as_str()),
+            Target::Playlist(id) => (MediaKind::Playlist, id.as_str()),
+            Target::Page(_) | Target::Section(_) => {
+                return Err(Error::Other("a page has no link to share".to_owned()));
+            }
+        };
+        if let Some(url) = self.api.share_url(kind, id) {
+            return Ok(url);
+        }
+        self.feature::<dyn ServerShares>("no link to share for that")?
+            .server_share(kind, id)
+            .await
+            .map_err(error)
+    }
+
     pub async fn set_playlist_public(&self, uuid: &str, public: bool) -> Result<()> {
         let lacking = "the service has no public or private playlists";
         self.feature::<dyn PlaylistVisibility>(lacking)?
@@ -1119,6 +1151,44 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn a_link_is_the_one_the_service_builds_else_one_its_server_makes() {
+        use crate::domain::Target;
+        let link = |session: std::sync::Arc<super::Session>, target: Target| async move {
+            session.share_link(&target).await.ok()
+        };
+        let album = || Target::Album("7".into());
+        let track = crate::domain::Track::sample("Song", "Artist", std::time::Duration::ZERO);
+        let id = track.id.0.clone();
+        // The service's own, built from the id: nothing is made on a server.
+        let own = super::Session::sample_sharing(true, true);
+        assert_eq!(
+            link(own.clone(), album()).await.as_deref(),
+            Some("https://sample.test/album/7")
+        );
+        let to_track = link(own, Target::Track(Box::new(track))).await;
+        assert_eq!(to_track, Some(format!("https://sample.test/track/{id}")));
+        // None of its own: its server makes one on request.
+        let server = super::Session::sample_sharing(false, true);
+        let made = link(server.clone(), Target::Artist("3".into())).await;
+        assert_eq!(made.as_deref(), Some("https://server.test/share/artist/3"));
+        let made = link(server, Target::Playlist("p".into())).await;
+        assert_eq!(
+            made.as_deref(),
+            Some("https://server.test/share/playlist/p")
+        );
+        // Neither, and a page of rows, which no service names: no link.
+        assert_eq!(
+            link(super::Session::sample_sharing(false, false), album()).await,
+            None
+        );
+        let page = link(
+            super::Session::sample_sharing(true, true),
+            Target::Page("x".into()),
+        );
+        assert_eq!(page.await, None);
+    }
+
     #[test]
     fn a_setting_asks_for_the_best_level_the_service_serves_at_or_below_it() {
         use crate::domain::Quality;

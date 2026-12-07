@@ -654,6 +654,7 @@ async fn run_loop(
 
         let action = inputs.next(app).await;
         settle(app, action, out, &mut fetched);
+        write_clipboard(terminal.backend_mut(), app);
         // What the actions above put in the outbox goes out now, off the
         // loop: a service that is slow must not hold the keys.
         for sending in crate::scrobble::drain(&app.scrobblers, &mut app.scrobble_outbox) {
@@ -665,6 +666,21 @@ async fn run_loop(
         }
     }
     Ok(())
+}
+
+/// What the app holds for the clipboard, sent to the terminal, which passes
+/// it on to the system's (OSC 52). Written as the escape itself, which the
+/// Windows console takes too, where its own API has no call for it.
+fn write_clipboard(out: &mut impl std::io::Write, app: &mut App) {
+    let Some(text) = app.clipboard.take() else {
+        return;
+    };
+    let copy = crossterm::clipboard::CopyToClipboard::to_clipboard_from(text);
+    let mut escape = String::new();
+    let _ = crossterm::Command::write_ansi(&copy, &mut escape);
+    if let Err(error) = out.write_all(escape.as_bytes()).and_then(|()| out.flush()) {
+        tracing::warn!("could not write to the clipboard: {error}");
+    }
 }
 
 fn media_state(app: &App) -> mediakeys::State {
@@ -822,6 +838,11 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
             let _ = cmd_tx.send(crate::playback::Cmd::Volume(*v));
         }
         Action::LookForCdm => look_for_cdm(action_tx),
+        Action::Share {
+            target,
+            title,
+            request,
+        } => share(app, target, title, *request, action_tx),
         Action::DownloadCdm => download_cdm(app, action_tx),
         Action::Preload(id) => {
             let _ = cmd_tx.send(crate::playback::Cmd::Preload(id.clone()));
@@ -1245,6 +1266,37 @@ async fn apply_edit(
                 .await
                 .map(|()| (format!("the playlist is {now} now"), uuid, false, 0))
         }
+    }
+}
+
+/// A link to `target`, asked of the service off the loop: its server may
+/// make one, which takes a request.
+fn share(
+    app: &App,
+    target: &crate::domain::Target,
+    title: &str,
+    request: RequestId,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    if let Some(session) = &app.session {
+        let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
+        let (target, title) = (target.clone(), title.to_owned());
+        tokio::spawn(async move {
+            let link = client.share_link(&target).await;
+            let _ = tx.send(shared(request, title, link));
+        });
+    }
+}
+
+/// The answer to `request`, for the link to `title`; an expired sign-in
+/// is told as one, as any request's is.
+fn shared(request: RequestId, title: String, link: crate::catalogue::Result<String>) -> Action {
+    match link {
+        Err(crate::catalogue::Error::Unauthorized) => Action::SessionExpired,
+        link => Action::Shared {
+            request,
+            link: link.map(|link| (title, link)).map_err(|e| e.to_string()),
+        },
     }
 }
 
@@ -1920,12 +1972,51 @@ fn unsettle(buf: &mut ratatui::buffer::Buffer) {
 
 #[cfg(test)]
 mod tests {
-    use super::{after_window, open_sign_in_window, repaint, showing, unsettle, watch};
+    use super::{
+        after_window, open_sign_in_window, repaint, shared, showing, unsettle, watch,
+        write_clipboard,
+    };
     use crate::shell::sidebar::Section;
     use crate::shell::signin_window::Outcome;
     use crate::shell::{Action, App};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::time::Duration;
+
+    #[test]
+    fn a_share_link_refused_for_an_expired_sign_in_ends_the_session() {
+        use crate::catalogue::Error;
+        use crate::shell::RequestId;
+        let request = RequestId::default();
+        let expired = shared(request, "Album".into(), Err(Error::Unauthorized));
+        assert!(matches!(expired, Action::SessionExpired), "{expired:?}");
+        let had = shared(request, "Album".into(), Ok("https://music.test/a".into()));
+        let wanted = Ok(("Album".to_string(), "https://music.test/a".to_string()));
+        assert!(
+            matches!(&had, Action::Shared { link, .. } if *link == wanted),
+            "{had:?}"
+        );
+        let refused = shared(request, "Album".into(), Err(Error::Other("no link".into())));
+        assert!(
+            matches!(&refused, Action::Shared { link: Err(why), .. } if why.contains("no link"))
+        );
+    }
+
+    #[test]
+    fn a_link_for_the_clipboard_is_sent_to_the_terminal_once() {
+        // The terminal passes on to the system's clipboard what comes in
+        // an OSC 52 escape, its text in base64.
+        let mut app = App {
+            clipboard: Some("https://music.test/album/1".into()),
+            ..App::default()
+        };
+        let mut out = Vec::new();
+        write_clipboard(&mut out, &mut app);
+        let sent = String::from_utf8(out).unwrap();
+        assert_eq!(sent, "\x1b]52;c;aHR0cHM6Ly9tdXNpYy50ZXN0L2FsYnVtLzE=\x1b\\");
+        let mut out = Vec::new();
+        write_clipboard(&mut out, &mut app);
+        assert!(out.is_empty(), "sent again: {out:?}");
+    }
 
     #[test]
     fn the_watch_tells_the_loop_of_each_terminal_that_first_shows_the_app() {

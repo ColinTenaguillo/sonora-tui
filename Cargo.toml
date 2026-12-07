@@ -40,7 +40,8 @@ anyhow = "1"
 async-trait = "0.1"
 # Needed for EventStream, which ratatui's crossterm re-export does not expose.
 # MUST track ratatui's crossterm version, or KeyEvent becomes two distinct types.
-crossterm = { version = "0.29", features = ["event-stream"] }
+# osc52 writes a share link to the clipboard through the terminal.
+crossterm = { version = "0.29", features = ["event-stream", "osc52"] }
 directories = "6.0.0"
 # Discord Rich Presence, over its local socket. Idle unless the config
 # names a Discord application.

@@ -181,6 +181,10 @@ const BINDINGS: &[Binding] = &[
         what: "favourite the artist, album, playlist or mix, or take it out",
     },
     Binding {
+        keys: "y",
+        what: "copy a link to the selected track, album, playlist or artist",
+    },
+    Binding {
         keys: "n p",
         what: "next or previous in the queue",
     },

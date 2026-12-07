@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{bail, Result};
 use async_trait::async_trait;
-use music::features::{PlaylistOrder, PlaylistVisibility, Qualities, Radio};
+use music::features::{PlaylistOrder, PlaylistVisibility, Qualities, Radio, ServerShares};
 use music::{
     Album, AlbumDetail, Artist, ArtistProfile, Catalog, Features, InputSource, MediaKind, MusicApi,
     MusicProvider, PlaybackConfig, PlaybackEvent, PlaybackEvents, PlaybackFactory, Player,
@@ -19,6 +19,9 @@ use music::{
 #[derive(Default)]
 pub(super) struct Sample {
     shelf: Option<Arc<Shelf>>,
+    /// Whether it builds a link to an item from its id, as a streaming
+    /// service does; a server of one's own has none of its own.
+    links: bool,
 }
 
 /// What a sample session holds once a test puts it there: the account's
@@ -96,6 +99,17 @@ impl Sample {
         Self::on(None, true, true, false)
     }
 
+    /// The same as `session`, building links to its items or not, and with
+    /// or without a server that makes one on request.
+    pub(super) fn sharing(links: bool, server: bool) -> ProviderSession {
+        let mut session = Self::session();
+        let api = Arc::new(Sample { shelf: None, links });
+        session.features = std::mem::take(&mut session.features)
+            .with_if::<dyn ServerShares>(server, || api.clone());
+        session.api = api;
+        session
+    }
+
     /// The same as `session`, with or without the order of a playlist and
     /// the radio, for what the shell does on a service that lacks either.
     pub(super) fn offering(order: bool, radio: bool) -> ProviderSession {
@@ -104,7 +118,10 @@ impl Sample {
 
     fn on(shelf: Option<Arc<Shelf>>, order: bool, radio: bool, levels: bool) -> ProviderSession {
         let whole = shelf.as_ref().is_some_and(|s| s.all_tracks.is_some());
-        let api = Arc::new(Sample { shelf });
+        let api = Arc::new(Sample {
+            shelf,
+            links: false,
+        });
         // Everything the shell reads offered, nothing done.
         let features = Features::default()
             .with_if::<dyn PlaylistOrder>(order, || api.clone())
@@ -200,8 +217,10 @@ impl MusicProvider for Sample {
 
 #[async_trait]
 impl MusicApi for Sample {
-    fn share_url(&self, _: MediaKind, _: &str) -> Option<String> {
-        None
+    fn share_url(&self, kind: MediaKind, id: &str) -> Option<String> {
+        let kind = format!("{kind:?}").to_lowercase();
+        self.links
+            .then(|| format!("https://sample.test/{kind}/{id}"))
     }
     async fn credits(&self, _: &str) -> Result<Vec<music::Credit>> {
         nothing!()
@@ -395,6 +414,14 @@ impl Radio for Sample {
 impl PlaylistOrder for Sample {
     async fn reorder_playlist(&self, _: &str, _: &[String], _: &[String]) -> Result<()> {
         nothing!()
+    }
+}
+
+#[async_trait]
+impl ServerShares for Sample {
+    async fn server_share(&self, kind: MediaKind, id: &str) -> Result<String> {
+        let kind = format!("{kind:?}").to_lowercase();
+        Ok(format!("https://server.test/share/{kind}/{id}"))
     }
 }
 
