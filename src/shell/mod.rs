@@ -2255,10 +2255,18 @@ impl App {
             return;
         };
         let length = listen.play.duration;
-        let played_out = !length.is_zero() && played + NEAR_END >= length;
+        // One whose length neither the service nor its stream said played
+        // out by running out. Nothing tells that from a stream that broke,
+        // the rarer of the two: the engine's end names no reason, and its
+        // word that the download is over comes on a break too.
+        let played_out = match length.is_zero() {
+            true => ran_out,
+            false => played + NEAR_END >= length,
+        };
         // Run out near its end, it got there, a moment after the last
-        // report of where the audio was. One left near its end did not.
-        let played = if ran_out && played_out {
+        // report of where the audio was. One left near its end did not,
+        // and one of no length got where the last report put it.
+        let played = if ran_out && played_out && !length.is_zero() {
             length
         } else {
             played
