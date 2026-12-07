@@ -547,7 +547,8 @@ fn render_top<F>(
 
 /// Say nothing before a search has run, that one is running while it is,
 /// and so after one that found nothing — "Nothing found" over an empty
-/// box, or over a query still out, would be a lie.
+/// box, or over a query still out, would be a lie. With older results up,
+/// the tab row is where a search out is told.
 fn render_empty(
     frame: &mut Frame,
     area: Rect,
@@ -556,6 +557,7 @@ fn render_empty(
     pending: bool,
 ) {
     let word = match (pending, results.query.is_empty()) {
+        (true, _) if !results.is_empty() => return,
         (true, _) => super::waiting::animated("Searching…").into_owned(),
         (false, true) => return,
         (false, false) => "Nothing found".to_string(),

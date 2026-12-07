@@ -705,6 +705,23 @@ fn a_search_that_found_only_playlists_says_nothing_found_on_top_results() {
 }
 
 #[test]
+fn a_tab_with_nothing_of_its_kind_says_searching_once_while_older_results_are_up() {
+    // The tab row says a search is out while older results are up, and a
+    // tab with none of its kind among them said so again in its body.
+    let mut app = found_only_playlists();
+    app.update(Action::BeginSearch);
+    for c in " live".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    press(&mut app, KeyCode::Enter);
+    for tab in searchview::Tab::ALL {
+        let screen = drawn_at(&mut app, 50);
+        assert_eq!(screen.matches("Searching").count(), 1, "{tab:?}:\n{screen}");
+        press(&mut app, KeyCode::Tab);
+    }
+}
+
+#[test]
 fn moving_into_top_results_tracks_gives_them_the_room_they_have_under_the_albums_alone() {
     // Counted on as soon as a row of them fit, the tracks could be left a
     // single line under the artists and the albums.
