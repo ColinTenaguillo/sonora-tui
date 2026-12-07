@@ -1221,6 +1221,55 @@ fn what_opens_over_the_panes_is_drawn_on_top_of_them() {
     );
 }
 
+#[test]
+fn the_tracks_section_read_again_after_an_album_lights_its_track_though_a_row_above_it_went() {
+    let song = |n: u64| crate::domain::Track {
+        id: crate::domain::TrackId::from(n),
+        album_id: Some("al-1".into()),
+        album: "Album".into(),
+        ..crate::domain::Track::sample(&format!("Song {n}"), "Band", Duration::from_secs(60))
+    };
+    let read = |app: &mut App, songs: &[u64]| {
+        app.update(Action::TracksLoaded {
+            tracks: songs.iter().copied().map(song).collect(),
+            favourites: None,
+            asked: 1,
+        })
+    };
+    let back_from_its_album = |app: &mut App| {
+        press(app, KeyCode::Char('c'));
+        assert!(app.open.is_some(), "the album is open");
+        let back = key(app, KeyCode::Esc).expect("escape steps back");
+        app.update(back);
+    };
+    let mut app = signed_in(sidebar::Section::Tracks);
+    read(&mut app, &[1, 2, 3, 4]);
+    for _ in 0..2 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    assert_eq!(lit_song(&mut app).as_deref(), Some("Song 3"));
+    back_from_its_album(&mut app);
+    // Song 1 deleted while the album was up: Song 3 is a row higher.
+    read(&mut app, &[2, 3, 4]);
+    assert_eq!(lit_song(&mut app).as_deref(), Some("Song 3"));
+    // Song 2's deletion told on the empty pane, before the section is read
+    // with two tracks come in above.
+    back_from_its_album(&mut app);
+    app.update(Action::FileDeleted {
+        id: crate::domain::TrackId::from(2),
+        title: "Song 2".into(),
+    });
+    read(&mut app, &[6, 7, 3, 4]);
+    assert_eq!(lit_song(&mut app).as_deref(), Some("Song 3"), "deleted");
+    // The queue opened and left over the empty pane, a track come in above.
+    back_from_its_album(&mut app);
+    key(&mut app, KeyCode::Char('Q'));
+    let back = key(&mut app, KeyCode::Esc).expect("escape steps back");
+    app.update(back);
+    read(&mut app, &[5, 6, 7, 3, 4]);
+    assert_eq!(lit_song(&mut app).as_deref(), Some("Song 3"), "queue");
+}
+
 /// The track lit in the Tracks section as drawn, if one is.
 fn lit_song(app: &mut App) -> Option<String> {
     let screen = drawn(app);
