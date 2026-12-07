@@ -1302,7 +1302,7 @@ enum LevelTracks {
 /// The track under the cursor, and how many copies of it the list showed:
 /// one with fewer copies may have lost the very one that was lit.
 #[derive(Debug)]
-struct Lit {
+pub struct Lit {
     id: crate::domain::TrackId,
     copies: usize,
 }
@@ -1501,6 +1501,9 @@ pub struct App {
     /// The track in the bar was chosen and has not said it started: the
     /// position is still the one of the track before it.
     pub starting: bool,
+    /// The track lit in the Tracks section when a view over it was left
+    /// with the pane empty, to be lit again once the section is read.
+    pub awaited: Option<Lit>,
     /// A setting reached the engine since the track playing was last
     /// loaded. The engine asks for it again when the change needs a load;
     /// one loaded or chosen since has the setting already, and the ask is
@@ -3008,7 +3011,7 @@ impl App {
         // -- the same reason Explore's own rows stay behind.
         let tracks = match over_a_section {
             true => LevelTracks::Collection(std::mem::take(&mut self.tracks)),
-            false => LevelTracks::Section(self.lit()),
+            false => LevelTracks::Section(self.lit().or_else(|| self.awaited.take())),
         };
         Level {
             section: self.sidebar.section(),
@@ -3060,8 +3063,8 @@ impl App {
         match level.tracks {
             LevelTracks::Collection(tracks) => self.tracks = tracks,
             // Emptied by a collection opened over it, the section is read
-            // again, and the cursor keeps its row until it is.
-            LevelTracks::Section(_) if self.tracks.is_empty() => {}
+            // again: the track that was lit is lit again once it is.
+            LevelTracks::Section(lit) if self.tracks.is_empty() => self.awaited = lit,
             LevelTracks::Section(lit) => self.find_again(lit),
         }
     }
@@ -4474,7 +4477,8 @@ impl App {
             self.favourites.tracks.read(favourites, asked);
         }
         if self.open.is_none() {
-            self.take_tracks_read_again(tracks);
+            let awaited = self.awaited.take();
+            self.take_tracks_read_again(tracks, awaited);
         }
         None
     }
@@ -4497,7 +4501,7 @@ impl App {
                 // well as an album.
                 let total: std::time::Duration = tracks.iter().map(|t| t.duration).sum();
                 let detail = carousel::collection_detail(tracks.len() as u32, Some(total));
-                self.take_tracks_read_again(tracks);
+                self.take_tracks_read_again(tracks, None);
                 if let Some(open) = self.open.as_mut() {
                     open.detail = detail;
                 }
@@ -4533,8 +4537,11 @@ impl App {
     /// playlist holds it twice. When the track has lost a copy, that one
     /// was taken out, and the selection keeps its row, which the next track
     /// has moved up into -- the one before it when that was the last.
-    fn take_tracks_read_again(&mut self, tracks: Vec<crate::domain::Track>) {
-        let lit = self.lit();
+    /// Into an empty pane, the one to follow is `awaited`: the track lit in
+    /// the Tracks section when a view over it emptied the pane, which only
+    /// the section's own reading lights again.
+    fn take_tracks_read_again(&mut self, tracks: Vec<crate::domain::Track>, awaited: Option<Lit>) {
+        let lit = self.lit().or(awaited);
         self.tracks = tracks;
         self.find_again(lit);
     }
@@ -7174,7 +7181,7 @@ impl App {
         if left.len() < self.tracks.len() {
             retally(&left, self.open.as_mut());
         }
-        self.take_tracks_read_again(left);
+        self.take_tracks_read_again(left, None);
         self.each_held(
             &mut |held| {
                 if without(id, held.tracks, held.cursor) {
