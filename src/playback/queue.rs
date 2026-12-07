@@ -435,6 +435,15 @@ impl Queue {
         self.history.truncate(HISTORY);
     }
 
+    /// `fresh` in place of every copy queued or played, as its file reads
+    /// after its tags were written.
+    pub fn retag(&mut self, fresh: &Track) {
+        let copies = self.tracks.iter_mut().chain(&mut self.history);
+        copies
+            .filter(|t| t.id == fresh.id)
+            .for_each(|t| t.retag(fresh));
+    }
+
     /// Every play of `id` forgotten: a track whose file is gone has nothing
     /// to come back to.
     pub fn forget(&mut self, id: &TrackId) {

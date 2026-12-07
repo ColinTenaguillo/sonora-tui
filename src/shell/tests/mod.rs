@@ -12,6 +12,7 @@ mod playlistfiles;
 mod search;
 mod session;
 mod share;
+mod tags;
 mod zen;
 
 use crossterm::event::KeyModifiers;

@@ -373,7 +373,7 @@ const FIELD: usize = WIDTH as usize - 2 - 2 - 2 - 1;
 
 /// `text` in `room` columns: its end, where the typing is, when it is
 /// longer.
-fn typing_end(text: &str, room: usize) -> String {
+pub(super) fn typing_end(text: &str, room: usize) -> String {
     let count = text.chars().count();
     if count <= room {
         return text.to_owned();
@@ -391,7 +391,7 @@ const WIDTH: u16 = 62;
 /// Title, blank, the search box, blank.
 const HEAD: u16 = 1 + 1 + 3 + 1;
 
-fn frame_block(palette: &Palette, title: &'static str) -> Block<'static> {
+pub(super) fn frame_block(palette: &Palette, title: &'static str) -> Block<'static> {
     Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)

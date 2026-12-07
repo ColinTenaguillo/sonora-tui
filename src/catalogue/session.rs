@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use music::features::{
     CollectionRadio, FileDeletion, PlaylistFiles, PlaylistOrder, PlaylistVisibility, Radio,
-    ServerShares,
+    ServerShares, TagEditing,
 };
 use music::{GenreItem, GenreSection, MusicApi, ProviderSession, ReleaseType};
 
@@ -60,6 +60,9 @@ pub struct Session {
 /// How many readings of the favourites have been asked for, by every
 /// session the app has had: one from a service signed out of is older than
 /// any of the next one's.
+/// The folders read again after a tag write, one write at a time.
+static RESCANS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 static READINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The shell's state derives `Debug`; a session prints as its service.
@@ -116,10 +119,8 @@ impl Session {
     #[doc(hidden)]
     pub fn sample_with(shelf: Arc<super::Shelf>) -> Arc<Self> {
         use super::sample::Sample;
-        Arc::new(Self::open(
-            Arc::new(Sample::default()),
-            Sample::shelved(shelf),
-        ))
+        let provider = Arc::new(Sample::over(Arc::clone(&shelf)));
+        Arc::new(Self::open(provider, Sample::shelved(shelf)))
     }
 
     /// The same, signed in through `provider`, for what a session takes
@@ -337,6 +338,9 @@ pub const NO_PLAYLIST_FILES: &str = "this service keeps no playlists in files";
 
 /// What deleting a track's file asks of a service whose tracks are none.
 pub const NO_FILE_DELETION: &str = "this service keeps no tracks in files";
+
+/// What a service whose tracks are no files says to an edit of their tags.
+pub const NO_TAG_EDITING: &str = "this service keeps no tags in files";
 
 /// sonora reports with `anyhow`; the shell matches on `Error`. The one
 /// case it tells apart, a session the service no longer accepts, is what
@@ -900,6 +904,50 @@ impl Session {
             .map_err(error)
     }
 
+    /// Whether the tracks are files whose tags can be written.
+    pub fn edits_tags(&self) -> bool {
+        self.features.has::<dyn TagEditing>()
+    }
+
+    /// What the file of the track `id` says of it.
+    pub async fn track_tags(&self, id: &TrackId) -> Result<music::TrackTags> {
+        self.feature::<dyn TagEditing>(NO_TAG_EDITING)?
+            .track_tags(&id.0)
+            .await
+            .map_err(error)
+    }
+
+    /// `tags` written into the file of the track `id`, and a year into its
+    /// album's other files too. The session goes on listing the track as it
+    /// was read: see `rescanned`.
+    pub async fn set_track_tags(&self, id: &TrackId, tags: music::TrackTags) -> Result<()> {
+        self.feature::<dyn TagEditing>(NO_TAG_EDITING)?
+            .set_track_tags(&id.0, tags)
+            .await
+            .map_err(error)
+    }
+
+    /// A session over `folders` read again, as a folder of music is read
+    /// once when signed in to. Only what changed since is read: a file whose
+    /// tags were written is, as it was dropped from the scan's index then.
+    /// One at a time: a scan's ticket cancels the one before it, so a
+    /// second write would leave the first one's folder unread.
+    pub async fn rescanned(&self, folders: Vec<std::path::PathBuf>) -> Result<Session> {
+        let _alone = RESCANS.lock().await;
+        let ticket = music::progress::reserve();
+        let scanned = (self.provider)
+            .scan(folders, ticket, music::ScanDepth::Quick)
+            .await
+            .map_err(error)?;
+        Ok(Session::open(Arc::clone(&self.provider), scanned))
+    }
+
+    /// Whether `other` reads the same service as this one, as a session
+    /// read again does.
+    pub fn same_service(&self, other: &Session) -> bool {
+        Arc::ptr_eq(&self.provider, &other.provider)
+    }
+
     /// Deletes the file of `id` from the disk, and with it the track from
     /// its playlists and the stars. The lists the folder was read into at
     /// the start leave it out from now on.
@@ -1317,6 +1365,56 @@ mod tests {
         let session = super::Session::sample_with(shelf);
         let page = session.album_page("al-1", "Kind of Blue").await;
         assert_eq!(page.expect("its page").year, None, "not 0");
+    }
+
+    #[tokio::test]
+    async fn a_track_s_tags_are_read_and_written_and_the_folder_scanned_again_lists_them() {
+        let path = "local:/music/a.flac";
+        let shelf = Arc::new(super::super::Shelf {
+            files: true,
+            all_tracks: Some(vec![a_track(path)]),
+            ..Default::default()
+        });
+        let session = super::Session::sample_with(Arc::clone(&shelf));
+        assert!(session.edits_tags());
+        let id = super::TrackId(path.into());
+        let mut tags = session.track_tags(&id).await.expect("its tags");
+        assert_eq!(
+            (
+                tags.title.as_str(),
+                tags.artists.clone(),
+                tags.album.as_str()
+            ),
+            ("So What", vec!["Miles Davis".to_owned()], "Kind of Blue")
+        );
+        tags.title = "So What (Take 2)".into();
+        tags.artists = vec!["Miles Davis".into(), "John Coltrane".into()];
+        let written = session.set_track_tags(&id, tags).await;
+        assert!(written.is_ok(), "{written:?}");
+        let edits = shelf.edits.lock().expect("edits").clone();
+        assert_eq!(edits, [format!("tags {path}: So What (Take 2)")]);
+        // A folder scanned again lists the track as its tags now say.
+        let fresh = session.rescanned(Vec::new()).await.expect("scanned");
+        let all = fresh.favourite_tracks().await.expect("every track").0;
+        let seen: Vec<(&str, &str)> = all.iter().map(|t| (&*t.title, &*t.artist)).collect();
+        assert_eq!(seen, [("So What (Take 2)", "Miles Davis, John Coltrane")]);
+        let one = fresh.track(&id).await.expect("the track");
+        assert_eq!(one.title, "So What (Take 2)");
+        // A service whose tracks are no files says so.
+        let streaming = super::Session::sample();
+        assert!(!streaming.edits_tags());
+        let refused = streaming.track_tags(&super::TrackId("t1".into())).await;
+        assert_eq!(
+            refused.err().map(|e| e.to_string()).as_deref(),
+            Some(super::NO_TAG_EDITING)
+        );
+        let refused = streaming
+            .set_track_tags(&super::TrackId("t1".into()), Default::default())
+            .await;
+        assert_eq!(
+            refused.err().map(|e| e.to_string()).as_deref(),
+            Some(super::NO_TAG_EDITING)
+        );
     }
 
     #[tokio::test]

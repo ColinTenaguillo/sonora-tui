@@ -54,6 +54,7 @@ pub mod searchview;
 pub mod settings;
 pub mod sidebar;
 pub mod signin_window;
+pub mod tagform;
 pub mod theme;
 pub mod tracklist;
 pub mod waiting;
@@ -215,6 +216,30 @@ pub enum Action {
     FileDeleted {
         id: crate::domain::TrackId,
         title: String,
+    },
+    /// What the file of the track `id` says, read for `T`.
+    ReadTags {
+        id: crate::domain::TrackId,
+        title: String,
+    },
+    /// The file's tags, for the form to open on.
+    TagsRead {
+        id: crate::domain::TrackId,
+        title: String,
+        tags: Box<music::TrackTags>,
+    },
+    /// `tags` written into the file of the track `id`, after Enter on the
+    /// form.
+    WriteTags {
+        id: crate::domain::TrackId,
+        title: String,
+        tags: Box<music::TrackTags>,
+    },
+    /// The file took them and the folder was read again: `session` lists
+    /// it as it is now, and `track` is the track as its file now reads.
+    TagsWritten {
+        session: std::sync::Arc<crate::catalogue::Session>,
+        track: Box<crate::domain::Track>,
     },
     /// The service took an edit. The playlists are reloaded alongside;
     /// an open playlist that was edited is reloaded, a deleted one closed.
@@ -1286,6 +1311,34 @@ fn copies(list: &[&crate::domain::Track], id: &crate::domain::TrackId) -> usize 
     list.iter().filter(|t| t.id == *id).count()
 }
 
+/// The track under the cursor of `list` over `tracks`, as they are shown.
+fn lit_in(tracks: &[crate::domain::Track], list: &tracklist::TrackListState) -> Option<Lit> {
+    let shown = tracklist::visible(tracks, list);
+    let id = shown.get(list.selected)?.id.clone();
+    let copies = copies(&shown, &id);
+    Some(Lit { id, copies })
+}
+
+/// The cursor of `list` on the copy of `lit` nearest its row in `tracks`,
+/// or on its row, kept within them, where it is gone.
+fn follow(tracks: &[crate::domain::Track], list: &mut tracklist::TrackListState, lit: Option<Lit>) {
+    let at = list.selected;
+    let shown = tracklist::visible(tracks, list);
+    let len = shown.len();
+    let found = lit
+        .filter(|l| copies(&shown, &l.id) >= l.copies)
+        .and_then(|l| {
+            let copies = shown.iter().enumerate().filter(|(_, t)| t.id == l.id);
+            copies
+                .min_by_key(|(row, _)| row.abs_diff(at))
+                .map(|(row, _)| row)
+        });
+    match found {
+        Some(row) => list.selected = row,
+        None => list.clamp(len),
+    }
+}
+
 /// A view escape goes back to.
 ///
 /// Opening a collection replaces what the main pane holds, and an artist
@@ -1580,6 +1633,9 @@ pub struct App {
     /// Which of a track's artists `a` opens, while the list is up. It
     /// takes the keys.
     pub artist_pick: Option<artistpick::Pick>,
+    /// The tags of a track's file, while the form `T` opens is up. It
+    /// takes the keys.
+    pub tag_form: Option<tagform::TagForm>,
     /// A text setting being typed into, while its box is up.
     pub setting_edit: Option<settings::Edit>,
     /// The lyrics, on "L".
@@ -3512,6 +3568,20 @@ impl App {
                 self.on_file_deleted(&id, &title);
                 None
             }
+            Action::ReadTags { title, .. } => {
+                self.say(format!("reading the tags of {title}…"));
+                None
+            }
+            Action::TagsRead { id, title, tags } => {
+                let file = crate::catalogue::Session::file_of(&id).to_owned();
+                self.tag_form = Some(tagform::TagForm::new(id, title, file, *tags));
+                None
+            }
+            Action::WriteTags { title, .. } => {
+                self.say(format!("writing the tags of {title}…"));
+                None
+            }
+            Action::TagsWritten { session, track } => self.on_tags_written(session, &track),
             // The loop does these: it has the client, the engine and the
             // devices, and owns the channel to the audio thread. Nothing here
             // changes until it answers.
@@ -4471,33 +4541,15 @@ impl App {
 
     /// The track under the cursor of the list in the pane.
     fn lit(&self) -> Option<Lit> {
-        let shown = tracklist::visible(&self.tracks, &self.tracklist);
-        let id = shown.get(self.tracklist.selected)?.id.clone();
-        let copies = copies(&shown, &id);
-        Some(Lit { id, copies })
+        lit_in(&self.tracks, &self.tracklist)
     }
 
     /// The cursor back on `lit` in the tracks as they are now, the copy
     /// nearest the row it was on; on the same row, kept within the list,
     /// where it is gone or has lost a copy.
     fn find_again(&mut self, lit: Option<Lit>) {
-        let at = self.tracklist.selected;
-        let shown = tracklist::visible(&self.tracks, &self.tracklist);
-        let len = shown.len();
-        let follow = lit
-            .filter(|l| copies(&shown, &l.id) >= l.copies)
-            .and_then(|l| {
-                shown
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, t)| t.id == l.id)
-                    .min_by_key(|(row, _)| row.abs_diff(at))
-                    .map(|(row, _)| row)
-            });
-        match follow {
-            Some(row) => self.tracklist.selected = row,
-            None => self.tracklist.clamp(len),
-        }
+        follow(&self.tracks, &mut self.tracklist, lit);
+        let len = tracklist::visible(&self.tracks, &self.tracklist).len();
         // The list may have moved under the window drawn: a track put back
         // near the top, or a list now shorter than where it was scrolled
         // to, which would leave rows blank under its end.
@@ -5918,6 +5970,11 @@ impl App {
     /// up. What is typed into a playlist prompt or a setting is text, `q`
     /// included, and the keymap does not apply to it.
     fn on_modal_key(&mut self, code: KeyCode) -> Option<Option<Action>> {
+        // First, as it is drawn over the others: it can come up over one
+        // when its tags arrive.
+        if self.tag_form.is_some() {
+            return Some(self.on_tag_form_key(code));
+        }
         if self.prompt.is_some() {
             return Some(self.on_prompt_key(code));
         }
@@ -5980,6 +6037,23 @@ impl App {
         self.repaint = self.repaint.max(Repaint::Redraw);
         match outcome {
             librarypick::Outcome::Read(libraries) => Some(Action::UseLibrary(libraries)),
+            _ => None,
+        }
+    }
+
+    fn on_tag_form_key(&mut self, code: KeyCode) -> Option<Action> {
+        let outcome = self.tag_form.as_mut()?.on_key(code);
+        if matches!(outcome, tagform::Outcome::Kept) {
+            return None;
+        }
+        let form = self.tag_form.take()?;
+        self.repaint = Repaint::Wipe;
+        match outcome {
+            tagform::Outcome::Write(tags) => Some(Action::WriteTags {
+                id: form.id,
+                title: form.title,
+                tags,
+            }),
             _ => None,
         }
     }
@@ -6931,6 +7005,7 @@ impl App {
             KeyCode::Char('M') => self.import_key(),
             KeyCode::Char('X') => self.export_key(),
             KeyCode::Char('d') => self.delete_file_key(),
+            KeyCode::Char('T') => self.tags_key(),
             KeyCode::Char('A') => Some(Action::ToggleFavourite),
             // The web client's "See all": the page hands back six items per
             // row, and this opens the rest of them.
@@ -7027,6 +7102,61 @@ impl App {
             file,
         });
         None
+    }
+
+    /// `T` reads the tags of the file of the track under the cursor, for a
+    /// form to open on.
+    fn tags_key(&mut self) -> Option<Action> {
+        let edits = self.session.as_ref().is_some_and(|s| s.edits_tags());
+        if !edits {
+            self.say(crate::catalogue::NO_TAG_EDITING);
+            return None;
+        }
+        let track = self.selected_track()?;
+        Some(Action::ReadTags {
+            id: track.id,
+            title: track.title,
+        })
+    }
+
+    /// Tags written into a file: the track reads as it now does wherever it
+    /// is held, and the session that read the folder again replaces this
+    /// one, without the engine, so the music goes on. The sections are read
+    /// again from it.
+    fn on_tags_written(
+        &mut self,
+        session: std::sync::Arc<crate::catalogue::Session>,
+        fresh: &crate::domain::Track,
+    ) -> Option<Action> {
+        if !self.on_the_service_of(&session) {
+            return None;
+        }
+        self.session = Some(session);
+        self.say(format!("tags of {} written", fresh.title));
+        let retag = |tracks: &mut [crate::domain::Track]| {
+            let held = tracks.iter_mut().filter(|t| t.id == fresh.id);
+            held.for_each(|t| t.retag(fresh));
+        };
+        // A list in the order of a title, an artist or an album may move
+        // the track: the cursor goes with it.
+        let lit = self.lit();
+        retag(&mut self.tracks);
+        self.find_again(lit);
+        retag(self.now_playing.track.as_mut_slice());
+        let lists = &mut |held: HeldList<'_>| {
+            let lit = lit_in(held.tracks, held.cursor);
+            retag(held.tracks);
+            follow(held.tracks, held.cursor, lit);
+        };
+        self.each_held(lists, &mut |page| recard(fresh, page));
+        Some(Action::LoadFavourites)
+    }
+
+    /// Whether `session` reads the service this one does. A write that
+    /// ends after the service was left, or signed out of, is old news.
+    fn on_the_service_of(&self, session: &crate::catalogue::Session) -> bool {
+        let current = self.session.as_ref();
+        current.is_some_and(|s| s.same_service(session))
     }
 
     /// The file of `id` is gone from the disk: its rows go from the list,
@@ -7249,6 +7379,20 @@ fn without_card(id: &crate::domain::TrackId, page: &mut home::HomeState) {
     });
     page.row = page.row.min(page.rows.len().saturating_sub(1));
     page.scroll = page.scroll.min(page.row);
+}
+
+/// The cards of `fresh` on `page` as its file now reads.
+fn recard(fresh: &crate::domain::Track, page: &mut home::HomeState) {
+    for card in page.rows.iter_mut().flat_map(|row| &mut row.cards) {
+        if let Some(carousel::Target::Track(track)) = &mut card.target {
+            if track.id == fresh.id {
+                track.retag(fresh);
+                card.title = track.title.clone();
+                card.subtitle = track.artist.clone();
+                card.cover_url = track.cover.clone();
+            }
+        }
+    }
 }
 
 /// A list of tracks held somewhere, with the cursor over it and the

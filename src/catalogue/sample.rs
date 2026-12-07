@@ -10,12 +10,13 @@ use anyhow::{bail, Result};
 use async_trait::async_trait;
 use music::features::{
     FileDeletion, PlaylistFiles, PlaylistOrder, PlaylistVisibility, Qualities, Radio, ServerShares,
+    TagEditing,
 };
 use music::{
     Album, AlbumDetail, Artist, ArtistProfile, Catalog, Features, InputSource, MediaKind, MusicApi,
     MusicProvider, PlaybackConfig, PlaybackEvent, PlaybackEvents, PlaybackFactory, Player,
     Playlist, PlaylistDetail, PromptSink, ProviderSession, Report, SavedArtist, Shape, SignIn,
-    Track, TrackId, UserProfile,
+    Track, TrackId, TrackTags, UserProfile,
 };
 
 #[derive(Default)]
@@ -80,8 +81,12 @@ pub struct Shelf {
     /// {playlist} to {path}". A file named "none" names one track the
     /// library lacks, one named "empty" none at all, one named "all" two it
     /// holds, and any other two it holds and one it lacks; what it holds is
-    /// made into a playlist named and known by the file's name.
+    /// made into a playlist named and known by the file's name. Tags
+    /// written are written down as "tags {id}: {title}" and kept in `tags`.
     pub files: bool,
+    /// The tags last written into a file, by its track's id: what reading
+    /// them answers, and what the track is listed as.
+    pub tags: Mutex<HashMap<String, TrackTags>>,
 }
 
 /// What `held` holds now.
@@ -99,6 +104,14 @@ macro_rules! nothing {
 impl Sample {
     pub(super) fn session() -> ProviderSession {
         Self::on(None, true, true, true)
+    }
+
+    /// A provider over `shelf`, which signs in to it again with folders.
+    pub(super) fn over(shelf: Arc<Shelf>) -> Self {
+        Self {
+            shelf: Some(shelf),
+            links: false,
+        }
     }
 
     pub(super) fn shelved(shelf: Arc<Shelf>) -> ProviderSession {
@@ -140,6 +153,7 @@ impl Sample {
             .with_if::<dyn Radio>(radio, || api.clone())
             .with_if::<dyn PlaylistFiles>(files, || api.clone())
             .with_if::<dyn FileDeletion>(files, || api.clone())
+            .with_if::<dyn TagEditing>(files, || api.clone())
             .with_if::<Qualities>(levels, || Arc::new(Qualities(LEVELS)))
             .with::<dyn PlaylistVisibility>(api.clone());
         ProviderSession {
@@ -187,6 +201,20 @@ impl Sample {
         }
     }
 
+    /// `track` as the tags last written into its file name it.
+    fn tagged(&self, mut track: Track) -> Track {
+        let written = self.shelf.as_ref().and_then(|shelf| {
+            let id = track.id.as_ref()?.to_string();
+            let kept = shelf.tags.lock().unwrap_or_else(|e| e.into_inner());
+            kept.get(&id).cloned()
+        });
+        if let Some(tags) = written {
+            track.name = tags.title;
+            track.artists = tags.artists.join(", ").into();
+        }
+        track
+    }
+
     fn note(&self, edit: String) -> Result<()> {
         self.write_down(|shelf| &shelf.edits, edit)
     }
@@ -223,8 +251,13 @@ impl MusicProvider for Sample {
     async fn restore(&self) -> Result<Option<ProviderSession>> {
         Ok(None)
     }
-    async fn sign_in(&self, _: SignIn, _: PromptSink, _: InputSource) -> Result<ProviderSession> {
-        nothing!()
+    /// Folders read again, as a scan does: the same shelf, as its tags
+    /// are now.
+    async fn sign_in(&self, way: SignIn, _: PromptSink, _: InputSource) -> Result<ProviderSession> {
+        match (&self.shelf, way) {
+            (Some(shelf), SignIn::Path(_)) => Ok(Self::shelved(Arc::clone(shelf))),
+            _ => nothing!(),
+        }
     }
     fn sign_out(&self) {}
 }
@@ -275,7 +308,7 @@ impl MusicApi for Sample {
         tokio::task::yield_now().await;
         self.listed("every track");
         match self.shelf.as_ref().and_then(|s| s.all_tracks.clone()) {
-            Some(tracks) => Ok(tracks),
+            Some(tracks) => Ok(tracks.into_iter().map(|t| self.tagged(t)).collect()),
             None => nothing!(),
         }
     }
@@ -288,11 +321,12 @@ impl MusicApi for Sample {
         let held = self.shelf.as_ref().and_then(|shelf| {
             let mut lists: Vec<_> = shelf.tracks.iter().collect();
             lists.sort_by_key(|(under, _)| *under);
-            let mut every = lists.into_iter().flat_map(|(_, tracks)| tracks);
+            let every = lists.into_iter().flat_map(|(_, tracks)| tracks);
+            let mut every = every.chain(shelf.all_tracks.iter().flatten());
             every.find(|track| track.has_id(id)).cloned()
         });
         match held {
-            Some(track) => Ok(track),
+            Some(track) => Ok(self.tagged(track)),
             None => nothing!(),
         }
     }
@@ -449,6 +483,32 @@ impl FileDeletion for Sample {
             bail!("cannot delete {path}: permission denied");
         }
         self.note(format!("delete {id}"))
+    }
+}
+
+#[async_trait]
+impl TagEditing for Sample {
+    /// What the track is listed with.
+    async fn track_tags(&self, id: &str) -> Result<TrackTags> {
+        let Some(shelf) = &self.shelf else { nothing!() };
+        let Some(track) = shelf.all_tracks.iter().flatten().find(|t| t.has_id(id)) else {
+            nothing!()
+        };
+        Ok(TrackTags {
+            title: track.name.clone(),
+            artists: track.artists.split(", ").map(str::to_owned).collect(),
+            album: track.album.to_string(),
+            ..Default::default()
+        })
+    }
+
+    async fn set_track_tags(&self, id: &str, tags: TrackTags) -> Result<()> {
+        self.note(format!("tags {id}: {}", tags.title))?;
+        if let Some(shelf) = &self.shelf {
+            let mut kept = shelf.tags.lock().unwrap_or_else(|e| e.into_inner());
+            kept.insert(id.to_owned(), tags);
+        }
+        Ok(())
     }
 }
 

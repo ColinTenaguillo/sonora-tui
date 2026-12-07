@@ -147,6 +147,16 @@ pub struct Credit {
 }
 
 impl Track {
+    /// `fresh` in this copy's place, as its file reads after its tags were
+    /// written. When it came into the list it is in stays this copy's.
+    pub fn retag(&mut self, fresh: &Track) {
+        let added = self.added.take();
+        *self = Track {
+            added,
+            ..fresh.clone()
+        };
+    }
+
     /// A track with only the fields a caller cares about set. Tests and
     /// previews want a title and an artist, not eight fields of ceremony.
     pub fn sample(title: &str, artist: &str, duration: Duration) -> Self {

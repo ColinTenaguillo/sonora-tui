@@ -691,6 +691,10 @@ fn draw_overlays(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layou
     if let Some(edit) = &app.setting_edit {
         settings::render_edit(frame, frame.area(), &palette, edit);
     }
+    // Over the boxes, as it takes the keys first.
+    if let Some(form) = &app.tag_form {
+        super::tagform::render(frame, frame.area(), &palette, form);
+    }
     if app.showing_help {
         // Clamped here, where the height is known: the key handler only
         // counts.
