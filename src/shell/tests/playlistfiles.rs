@@ -6,7 +6,7 @@ use super::*;
 fn on_files() -> App {
     let mut app = signed_in(sidebar::Section::Tracks);
     let shelf = crate::catalogue::Shelf {
-        playlist_files: true,
+        files: true,
         ..Default::default()
     };
     app.session = Some(crate::catalogue::Session::sample_with(std::sync::Arc::new(

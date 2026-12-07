@@ -9,7 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use music::features::{
-    CollectionRadio, PlaylistFiles, PlaylistOrder, PlaylistVisibility, Radio, ServerShares,
+    CollectionRadio, FileDeletion, PlaylistFiles, PlaylistOrder, PlaylistVisibility, Radio,
+    ServerShares,
 };
 use music::{GenreItem, GenreSection, MusicApi, ProviderSession, ReleaseType};
 
@@ -51,6 +52,9 @@ pub struct Session {
     /// The lyrics the service keeps itself, made once for the session so
     /// that a source holding a client keeps it from one track to the next.
     lyrics: Option<Arc<dyn music::LyricsProvider>>,
+    /// The files deleted since the session began. A folder of music is
+    /// read once, as it is signed in to, and goes on listing them.
+    deleted: std::sync::Mutex<std::collections::HashSet<TrackId>>,
 }
 
 /// How many readings of the favourites have been asked for, by every
@@ -77,6 +81,7 @@ impl Session {
             features: session.features,
             lyrics: provider.own_lyrics(),
             provider,
+            deleted: Default::default(),
         }
     }
 
@@ -183,6 +188,41 @@ impl Session {
     /// as a folder of music's can.
     pub fn keeps_playlist_files(&self) -> bool {
         self.features.has::<dyn PlaylistFiles>()
+    }
+
+    /// Whether the tracks are files the listener can delete, as a folder
+    /// of music's are.
+    pub fn deletes_files(&self) -> bool {
+        self.features.has::<dyn FileDeletion>()
+    }
+
+    /// Where the file of `id` is, as the id of a track in a folder of music
+    /// spells it.
+    pub fn file_of(id: &TrackId) -> &str {
+        id.0.trim_start_matches(music::LOCAL_TRACK_PREFIX)
+    }
+
+    /// `tracks` without the files deleted since the session began.
+    fn on_disk(&self, mut tracks: Vec<Track>) -> Vec<Track> {
+        let deleted = self.deleted.lock().unwrap_or_else(|e| e.into_inner());
+        tracks.retain(|t| !deleted.contains(&t.id));
+        tracks
+    }
+
+    /// `sections` without the files deleted since the session began. A
+    /// row they alone filled is then left out as any empty one is.
+    fn items_on_disk(&self, mut sections: Vec<GenreSection>) -> Vec<GenreSection> {
+        let deleted = self.deleted.lock().unwrap_or_else(|e| e.into_inner());
+        let gone = |t: &music::Track| {
+            let id = track_id(t.id.clone().unwrap_or_default());
+            deleted.contains(&id)
+        };
+        for section in &mut sections {
+            section
+                .items
+                .retain(|item| !matches!(item, GenreItem::Track(t) if gone(t)));
+        }
+        sections
     }
 
     /// Whether a track, or a whole collection, can start a radio.
@@ -294,6 +334,9 @@ where
 
 /// What a service whose playlists are not files says when asked for one.
 pub const NO_PLAYLIST_FILES: &str = "this service keeps no playlists in files";
+
+/// What deleting a track's file asks of a service whose tracks are none.
+pub const NO_FILE_DELETION: &str = "this service keeps no tracks in files";
 
 /// sonora reports with `anyhow`; the shell matches on `Error`. The one
 /// case it tells apart, a session the service no longer accepts, is what
@@ -857,6 +900,19 @@ impl Session {
             .map_err(error)
     }
 
+    /// Deletes the file of `id` from the disk, and with it the track from
+    /// its playlists and the stars. The lists the folder was read into at
+    /// the start leave it out from now on.
+    pub async fn delete_track_file(&self, id: &TrackId) -> Result<()> {
+        self.feature::<dyn FileDeletion>(NO_FILE_DELETION)?
+            .delete_track_file(&id.0)
+            .await
+            .map_err(error)?;
+        let mut deleted = self.deleted.lock().unwrap_or_else(|e| e.into_inner());
+        deleted.insert(id.clone());
+        Ok(())
+    }
+
     /// In one call, which a service with a batch endpoint sends as one
     /// request; sonora sends the rest a track at a time.
     pub async fn add_tracks_to_playlist(&self, uuid: &str, ids: &[TrackId]) -> Result<()> {
@@ -938,7 +994,8 @@ impl Session {
                 None
             }
         };
-        Ok((all, saved))
+        // Last, so a file deleted while the stars were read is left out too.
+        Ok((self.on_disk(all), saved))
     }
 
     /// Read off the saved listings: sonora has no list of ids on its own.
@@ -1037,13 +1094,13 @@ impl Session {
     /// services follow their popular songs with the rest of the catalogue.
     pub async fn artist_tracks(&self, id: &str) -> Result<Vec<Track>> {
         let tracks = self.api.artist_tracks(id).await.map_err(error)?;
-        Ok(tracks.into_iter().map(track).collect())
+        Ok(self.on_disk(tracks.into_iter().map(track).collect()))
     }
 
     /// The album's tracks alone, without the rail a page of it draws.
     pub async fn album_tracks(&self, id: &str) -> Result<Vec<Track>> {
         let tracks = self.api.album_tracks(id).await.map_err(error)?;
-        Ok(tracks.into_iter().map(track).collect())
+        Ok(self.on_disk(tracks.into_iter().map(track).collect()))
     }
 
     /// The album's tracks, and under them the rail the service draws:
@@ -1061,7 +1118,7 @@ impl Session {
             name: title.to_owned(),
             year: (detail.album.year != 0).then(|| detail.album.year.to_string()),
             picture: detail.album.cover_large.or(detail.album.cover),
-            top_tracks: detail.tracks.into_iter().map(track).collect(),
+            top_tracks: self.on_disk(detail.tracks.into_iter().map(track).collect()),
             appears_on: rail.also_like.into_iter().map(album).collect(),
             similar: rail.similar.into_iter().map(artist).collect(),
             ..ArtistPage::default()
@@ -1085,6 +1142,7 @@ impl Session {
             }
             page.appears_on = more.appears_on.into_iter().map(album).collect();
         }
+        page.top_tracks = self.on_disk(page.top_tracks);
         Ok(page)
     }
 
@@ -1115,7 +1173,7 @@ impl Session {
         let portraits = self.portraits(unpictured(&shown)).await;
         let results = Results {
             query: query.to_owned(),
-            tracks: found.tracks.into_iter().map(track).collect(),
+            tracks: self.on_disk(found.tracks.into_iter().map(track).collect()),
             albums: found.albums.into_iter().map(album).collect(),
             artists: pictured(shown, &portraits),
             playlists: found.playlists.into_iter().map(playlist).collect(),
@@ -1155,7 +1213,8 @@ impl Session {
                 },
             );
         }
-        Ok(rows(self.with_portraits(sections).await))
+        let sections = self.with_portraits(sections).await;
+        Ok(rows(self.items_on_disk(sections)))
     }
 
     /// The station as the playlist the service keeps it as, when it keeps
@@ -1201,7 +1260,7 @@ mod tests {
     async fn a_playlist_file_or_folder_becomes_a_new_playlist_and_a_playlist_is_written_to_one() {
         use std::path::Path;
         let shelf = std::sync::Arc::new(super::super::Shelf {
-            playlist_files: true,
+            files: true,
             ..Default::default()
         });
         let session = super::Session::sample_with(std::sync::Arc::clone(&shelf));
@@ -1258,6 +1317,82 @@ mod tests {
         let session = super::Session::sample_with(shelf);
         let page = session.album_page("al-1", "Kind of Blue").await;
         assert_eq!(page.expect("its page").year, None, "not 0");
+    }
+
+    #[tokio::test]
+    async fn a_deleted_file_leaves_the_lists_the_folder_read_at_the_start_still_gives() {
+        let (gone, kept) = ("local:/music/a.flac", "local:/music/b.flac");
+        let locked = "local:/music/locked.flac";
+        let all = || vec![a_track(gone), a_track(kept), a_track(locked)];
+        let shelf = Arc::new(super::super::Shelf {
+            files: true,
+            all_tracks: Some(all()),
+            tracks: [("al-1".to_owned(), all()), ("ar-1".to_owned(), all())].into(),
+            ..Default::default()
+        });
+        let session = super::Session::sample_with(Arc::clone(&shelf));
+        assert!(session.deletes_files());
+        let ids = |tracks: Vec<super::Track>| -> Vec<String> {
+            tracks.into_iter().map(|t| t.id.0).collect()
+        };
+        let lists = || async {
+            let home = session.home().await.expect("the home page");
+            let cards = home.rows.into_iter().flat_map(|row| row.cards);
+            let picks = cards.filter_map(|card| match card.target {
+                Some(super::Target::Track(track)) => Some(*track),
+                _ => None,
+            });
+            [
+                ids(session.favourite_tracks().await.expect("every track").0),
+                ids(session.album_tracks("al-1").await.expect("the album")),
+                ids(session
+                    .album_page("al-1", "Kind of Blue")
+                    .await
+                    .expect("its page")
+                    .top_tracks),
+                ids(session.artist_tracks("ar-1").await.expect("the artist's")),
+                ids(session
+                    .artist_page("ar-1")
+                    .await
+                    .expect("theirs")
+                    .top_tracks),
+                ids(session.search("so what").await.expect("found").0.tracks),
+                ids(picks.collect()),
+            ]
+        };
+        let listing =
+            |each: &[&str]| vec![each.iter().map(|id| id.to_string()).collect::<Vec<_>>(); 7];
+        assert_eq!(lists().await.to_vec(), listing(&[gone, kept, locked]));
+        let deleted = session
+            .delete_track_file(&super::TrackId(gone.into()))
+            .await;
+        assert!(deleted.is_ok(), "{deleted:?}");
+        assert_eq!(lists().await.to_vec(), listing(&[kept, locked]));
+        // One the disk refused is still there, and still listed.
+        let refused = session
+            .delete_track_file(&super::TrackId(locked.into()))
+            .await;
+        assert_eq!(
+            refused.err().map(|e| e.to_string()).as_deref(),
+            Some("cannot delete /music/locked.flac: permission denied")
+        );
+        assert_eq!(lists().await.to_vec(), listing(&[kept, locked]));
+        let edits = shelf.edits.lock().expect("edits").clone();
+        assert_eq!(edits, [format!("delete {gone}")]);
+        assert_eq!(
+            super::Session::file_of(&super::TrackId(gone.into())),
+            "/music/a.flac"
+        );
+        // A service whose tracks are no files says so.
+        let streaming = super::Session::sample();
+        assert!(!streaming.deletes_files());
+        let refused = streaming
+            .delete_track_file(&super::TrackId("t1".into()))
+            .await;
+        assert_eq!(
+            refused.err().map(|e| e.to_string()).as_deref(),
+            Some("this service keeps no tracks in files")
+        );
     }
 
     #[tokio::test]
@@ -1439,6 +1574,7 @@ mod tests {
             shape: signed_in.shape,
             features: signed_in.features,
             lyrics: None,
+            deleted: Default::default(),
         }
     }
 

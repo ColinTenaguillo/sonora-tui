@@ -1,0 +1,223 @@
+use super::*;
+
+fn file(id: &str, title: &str) -> crate::domain::Track {
+    crate::domain::Track {
+        id: crate::domain::TrackId(format!("local:/music/{id}.flac")),
+        ..crate::domain::Track::sample(title, "Band", std::time::Duration::from_secs(60))
+    }
+}
+
+/// Signed in to a folder of music, with Alpha, Beta and Gamma in the
+/// Tracks section and the cursor on `at`.
+fn on_files(at: usize) -> App {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    let shelf = crate::catalogue::Shelf {
+        files: true,
+        ..Default::default()
+    };
+    app.session = Some(crate::catalogue::Session::sample_with(std::sync::Arc::new(
+        shelf,
+    )));
+    app.tracks = vec![file("a", "Alpha"), file("b", "Beta"), file("c", "Gamma")];
+    app.tracklist.selected = at;
+    app
+}
+
+#[test]
+fn d_names_the_file_under_the_cursor_and_deletes_it_only_after_a_y() {
+    let mut app = on_files(1);
+    assert!(key(&mut app, KeyCode::Char('d')).is_none());
+    let screen = drawn(&mut app);
+    for line in [
+        "╭ File ",
+        "Delete \"Beta\" from the disk?",
+        "/music/b.flac",
+        "It cannot be brought back, and leaves every playlist.",
+        "y to delete it, anything else to keep it.",
+    ] {
+        assert!(screen.contains(line), "{line}:\n{screen}");
+    }
+    // Anything but a y keeps the file.
+    assert!(key(&mut app, KeyCode::Enter).is_none());
+    assert!(app.prompt.is_none());
+    key(&mut app, KeyCode::Char('d'));
+    let sent = key(&mut app, KeyCode::Char('y'));
+    let wanted = crate::domain::TrackId("local:/music/b.flac".into());
+    assert!(
+        matches!(&sent, Some(Action::DeleteFile { id, title }) if *id == wanted && title == "Beta"),
+        "{sent:?}"
+    );
+    assert!(app.prompt.is_none());
+    app.update(sent.expect("sent"));
+    assert_eq!(app.status.as_deref(), Some("deleting Beta…"));
+}
+
+#[test]
+fn d_on_a_service_whose_tracks_are_no_files_says_so_and_asks_nothing() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.tracks = vec![file("a", "Alpha")];
+    assert!(key(&mut app, KeyCode::Char('d')).is_none());
+    assert!(app.prompt.is_none());
+    assert_eq!(
+        app.status.as_deref(),
+        Some(crate::catalogue::NO_FILE_DELETION)
+    );
+    // Nor with nothing under the cursor.
+    let mut app = on_files(0);
+    app.tracks.clear();
+    assert!(key(&mut app, KeyCode::Char('d')).is_none());
+    assert!(app.prompt.is_none());
+}
+
+#[test]
+fn a_deleted_file_leaves_the_list_on_screen_and_the_views_gone_back_from() {
+    let mut app = on_files(1);
+    // A playlist gone back from in the history, Beta twice in it, and an
+    // album on screen, their banners counting what they hold.
+    with_open_playlist(&mut app, "road");
+    app.tracks.push(file("b", "Beta"));
+    app.update(Action::CollectionLoaded {
+        request: app.open.as_ref().expect("open").request,
+        tracks: app.tracks.clone(),
+    });
+    app.push_level();
+    app.tracks = vec![file("b", "Beta"), file("c", "Gamma")];
+    app.tracklist.selected = 0;
+    if let Some(open) = app.open.as_mut() {
+        open.detail = "2 tracks".into();
+    }
+    app.update(Action::FileDeleted {
+        id: crate::domain::TrackId("local:/music/b.flac".into()),
+        title: "Beta".into(),
+    });
+    assert_eq!(app.status.as_deref(), Some("Beta deleted from the disk"));
+    let titles = |tracks: &[crate::domain::Track]| -> Vec<String> {
+        tracks.iter().map(|t| t.title.clone()).collect()
+    };
+    assert_eq!(titles(&app.tracks), ["Gamma"]);
+    assert_eq!(app.tracklist.selected, 0, "on what took its place");
+    let banner = |app: &App| app.open.as_ref().map(|o| o.detail.clone());
+    assert_eq!(banner(&app).as_deref(), Some("1 track  (1:00)"));
+    // The status names it; no row does.
+    let listed = |app: &mut App| {
+        let screen = drawn(app);
+        let rows = screen.lines().filter(|l| l.contains("Band"));
+        rows.map(str::trim).collect::<Vec<_>>().join("\n")
+    };
+    assert!(!listed(&mut app).contains("Beta"), "{}", listed(&mut app));
+    app.update(Action::GoBack);
+    assert_eq!(titles(&app.tracks), ["Alpha", "Gamma"]);
+    assert_eq!(banner(&app).as_deref(), Some("2 tracks  (2:00)"));
+    // A list without it keeps its banner, which may count tracks still to
+    // come, here and in the view gone back from.
+    if let Some(open) = app.open.as_mut() {
+        open.detail = "12 tracks".into();
+    }
+    if let Some(open) = app.forward.last_mut().and_then(|l| l.open.as_mut()) {
+        open.detail = "9 tracks".into();
+    }
+    app.update(Action::FileDeleted {
+        id: crate::domain::TrackId("local:/music/z.flac".into()),
+        title: "Zulu".into(),
+    });
+    assert_eq!(banner(&app).as_deref(), Some("12 tracks"));
+    app.update(Action::GoForward);
+    assert_eq!(banner(&app).as_deref(), Some("9 tracks"));
+    assert!(!listed(&mut app).contains("Beta"), "{}", listed(&mut app));
+}
+
+#[test]
+fn a_deleted_file_leaves_the_search_results_and_the_artist_page_held() {
+    let mut app = on_files(0);
+    let both = || vec![file("a", "Alpha"), file("b", "Beta")];
+    // An artist page gone back from, Beta last on it and highlighted.
+    app.artist.page = Some(crate::library::ArtistPage {
+        top_tracks: both(),
+        ..Default::default()
+    });
+    app.artist.tracks.selected = 1;
+    app.push_level();
+    app.artist = artistview::Open::default();
+    app.search = Some(SearchState {
+        results: crate::search::Results {
+            tracks: both(),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    if let Some(search) = app.search.as_mut() {
+        search.tracks.selected = 1;
+    }
+    app.update(Action::FileDeleted {
+        id: crate::domain::TrackId("local:/music/b.flac".into()),
+        title: "Beta".into(),
+    });
+    let titles = |tracks: &[crate::domain::Track]| -> Vec<String> {
+        tracks.iter().map(|t| t.title.clone()).collect()
+    };
+    let search = app.search.as_ref().expect("the search");
+    assert_eq!(titles(&search.results.tracks), ["Alpha"]);
+    assert_eq!(search.tracks.selected, 0, "on what is left");
+    app.update(Action::GoBack);
+    let page = app.artist.page.as_ref().expect("the artist page");
+    assert_eq!(titles(&page.top_tracks), ["Alpha"]);
+    assert_eq!(app.artist.tracks.selected, 0, "on what is left");
+}
+
+#[test]
+fn a_deleted_file_leaves_the_cards_of_the_home_page_and_of_a_page_gone_back_from() {
+    let mut app = on_files(0);
+    let row = |tracks: Vec<crate::domain::Track>| home::Row {
+        heading: "Quick picks".into(),
+        kind: crate::browse::RowKind::Carousel,
+        state: carousel::CarouselState {
+            offset: tracks.len() - 1,
+            selected: tracks.len() - 1,
+        },
+        cards: (tracks.into_iter())
+            .map(|track| carousel::Card {
+                title: track.title.clone(),
+                target: Some(carousel::Target::Track(Box::new(track))),
+                ..Default::default()
+            })
+            .collect(),
+    };
+    let picks = || row(vec![file("a", "Alpha"), file("b", "Beta")]);
+    app.opened_page = Some(home::HomeState {
+        rows: vec![picks()],
+        ..Default::default()
+    });
+    app.push_level();
+    // A row Beta alone filled goes with it, and the selection on it moves up.
+    app.home.rows = vec![picks(), row(vec![file("b", "Beta")])];
+    app.home.row = 1;
+    app.home.scroll = 1;
+    app.explore.rows = vec![picks()];
+    // The page on screen, opened from that one.
+    app.opened_page = Some(home::HomeState {
+        rows: vec![picks()],
+        ..Default::default()
+    });
+    app.update(Action::FileDeleted {
+        id: crate::domain::TrackId("local:/music/b.flac".into()),
+        title: "Beta".into(),
+    });
+    let left = |page: &home::HomeState| -> Vec<(String, usize, usize)> {
+        let rows = page.rows.iter();
+        let titles = |row: &home::Row| {
+            row.cards
+                .iter()
+                .map(|c| c.title.clone())
+                .collect::<Vec<_>>()
+        };
+        rows.map(|row| (titles(row).join(" "), row.state.selected, row.state.offset))
+            .collect()
+    };
+    let alone = vec![("Alpha".to_owned(), 0, 0)];
+    assert_eq!(left(&app.home), alone);
+    assert_eq!((app.home.row, app.home.scroll), (0, 0));
+    assert_eq!(left(&app.explore), alone);
+    assert_eq!(left(app.opened_page.as_ref().expect("the page")), alone);
+    app.update(Action::GoBack);
+    assert_eq!(left(app.opened_page.as_ref().expect("the page")), alone);
+}

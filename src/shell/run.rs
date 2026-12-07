@@ -844,6 +844,8 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
             request,
         } => share(app, target, title, *request, action_tx),
         Action::ExportPlaylist { uuid, title, path } => export(app, uuid, title, path, action_tx),
+        Action::DeleteFile { id, title } => delete_file(app, id, title, action_tx),
+        Action::FileDeleted { id, .. } => forget_track(app, id, cmd_tx),
         Action::DownloadCdm => download_cdm(app, action_tx),
         Action::Preload(id) => {
             let _ = cmd_tx.send(crate::playback::Cmd::Preload(id.clone()));
@@ -1048,17 +1050,66 @@ fn remove_queued(app: &mut App, at: usize, cmd_tx: &std::sync::mpsc::Sender<crat
     if was_playing {
         match app.queue.current().cloned() {
             Some(next) => start_track(app, Some(next), cmd_tx),
-            None => {
-                let _ = cmd_tx.send(crate::playback::Cmd::Stop);
-                // The music stops now, not at whatever plays next: the
-                // service the track came from hears so at once.
-                app.settle_listen(app.now_playing.position, music::Cause::Listener);
-                app.now_playing.playing = false;
-                app.now_playing.track = None;
-                app.show_now_playing();
-            }
+            None => stop_playing(app, cmd_tx),
         }
     }
+}
+
+/// The music stops now, not at whatever plays next: the service the track
+/// came from hears so at once.
+fn stop_playing(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>) {
+    let _ = cmd_tx.send(crate::playback::Cmd::Stop);
+    app.settle_listen(app.now_playing.position, music::Cause::Listener);
+    app.now_playing.playing = false;
+    app.now_playing.track = None;
+    app.show_now_playing();
+}
+
+/// Every place `id` has in the queue and the history taken out. The one
+/// playing gives way to the first track after it that is not `id`, as the
+/// next key would reach it, and the music stops where there is none.
+fn forget_track(
+    app: &mut App,
+    id: &crate::domain::TrackId,
+    cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>,
+) {
+    let playing = app.queue.current().is_some_and(|t| t.id == *id);
+    // Stepped past before anything is taken out, so no copy of it starts.
+    let follows = playing && step_past(&mut app.queue, id);
+    let places: Vec<usize> = (app.queue.entries().into_iter().enumerate())
+        .filter(|(_, (t, _))| t.id == *id)
+        .map(|(at, _)| at)
+        .collect();
+    // From the end, so each place found is still where it was.
+    for at in places.into_iter().rev() {
+        app.queue.remove(at);
+    }
+    let last = app.queue.len().saturating_sub(1);
+    app.queue_list.selected = app.queue_list.selected.min(last);
+    app.queue.forget(id);
+    let played = app.queue.history().count().saturating_sub(1);
+    app.history_list.selected = app.history_list.selected.min(played);
+    if let Some(path) = &app.history_file {
+        crate::playback::save_history(path, app.queue.history());
+    }
+    match (playing, follows) {
+        (true, true) => start_track(app, app.queue.current().cloned(), cmd_tx),
+        (true, false) => stop_playing(app, cmd_tx),
+        (false, _) => {}
+    }
+}
+
+/// The queue moved on from `id` to the first track that is not it, as the
+/// next key moves it; whether there was one.
+fn step_past(queue: &mut crate::playback::Queue, id: &crate::domain::TrackId) -> bool {
+    for _ in 0..queue.len() {
+        match queue.next() {
+            Some(track) if track.id != *id => return true,
+            Some(_) => {}
+            None => return false,
+        }
+    }
+    false
 }
 
 fn jump_in_queue(app: &mut App, at: usize, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>) {
@@ -1319,16 +1370,38 @@ fn export(
         let (uuid, title, path) = (uuid.to_owned(), title.to_owned(), path.to_owned());
         tokio::spawn(async move {
             let done = client.export_playlist(&uuid, &path).await;
-            let _ = tx.send(exported(title, path, done));
+            let _ = tx.send(answered(done, Action::PlaylistExported { title, path }));
         });
     }
 }
 
-/// What writing `title` to `path` came to; an expired sign-in is told as
-/// one, as any request's is.
-fn exported(title: String, path: std::path::PathBuf, done: crate::catalogue::Result<()>) -> Action {
+/// The file of `id` deleted off the loop. The playlists are read again
+/// once it is, as it leaves those that held it.
+fn delete_file(
+    app: &App,
+    id: &crate::domain::TrackId,
+    title: &str,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    if let Some(session) = &app.session {
+        let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
+        let (id, title) = (id.clone(), title.to_owned());
+        tokio::spawn(async move {
+            let done = client.delete_track_file(&id).await;
+            let deleted = done.is_ok();
+            let _ = tx.send(answered(done, Action::FileDeleted { id, title }));
+            if deleted {
+                read_playlists_again(&client, &tx).await;
+            }
+        });
+    }
+}
+
+/// `then`, once `done` went through; an expired sign-in is told as one,
+/// as any request's is.
+fn answered(done: crate::catalogue::Result<()>, then: Action) -> Action {
     match done {
-        Ok(()) => Action::PlaylistExported { title, path },
+        Ok(()) => then,
         Err(crate::catalogue::Error::Unauthorized) => Action::SessionExpired,
         Err(e) => Action::Error(e.to_string()),
     }
@@ -2019,7 +2092,7 @@ fn unsettle(buf: &mut ratatui::buffer::Buffer) {
 #[cfg(test)]
 mod tests {
     use super::{
-        after_window, exported, open_sign_in_window, repaint, shared, showing, unsettle, watch,
+        after_window, open_sign_in_window, repaint, shared, showing, unsettle, watch,
         write_clipboard,
     };
     use crate::shell::sidebar::Section;
@@ -2294,11 +2367,17 @@ mod tests {
             [Action::ArtistLoaded { request, page }]
                 if *request == asked && page.name == "Discovery" && page.top_tracks.len() == 2
         ));
+        // An artist is one, its top tracks the ones the sample keeps under it.
+        let artist = Collection::Artist("8847".into());
+        assert!(matches!(
+            super::opened(&client, &artist, "", asked).await.as_slice(),
+            [Action::ArtistLoaded { request, page }]
+                if *request == asked && page.top_tracks.len() == 1
+        ));
 
         // The sample answers none of these, and each failure is said, to
         // the view that asked.
         let unanswered = [
-            Collection::Artist("8847".into()),
             Collection::Radio(crate::domain::TrackId::from(1)),
             Collection::CollectionRadio {
                 seed: music::RadioSeed::Album,
@@ -2443,7 +2522,7 @@ mod tests {
     {
         use crate::shell::playlistedit::Edit;
         let shelf = crate::catalogue::Shelf {
-            playlist_files: true,
+            files: true,
             ..Default::default()
         };
         let client = crate::catalogue::Session::sample_with(std::sync::Arc::new(shelf));
@@ -2475,18 +2554,18 @@ mod tests {
     fn a_playlist_written_says_where_and_a_refusal_for_an_expired_sign_in_ends_the_session() {
         use crate::catalogue::Error;
         let path = std::path::PathBuf::from("/music/Mine.m3u8");
-        let written = exported("Mine".into(), path.clone(), Ok(()));
+        let exported = |done| {
+            let (title, path) = ("Mine".into(), path.clone());
+            super::answered(done, Action::PlaylistExported { title, path })
+        };
+        let written = exported(Ok(()));
         assert!(
             matches!(&written, Action::PlaylistExported { title, path: to } if title == "Mine" && *to == path),
             "{written:?}"
         );
-        let expired = exported("Mine".into(), path.clone(), Err(Error::Unauthorized));
+        let expired = exported(Err(Error::Unauthorized));
         assert!(matches!(expired, Action::SessionExpired), "{expired:?}");
-        let refused = exported(
-            "Mine".into(),
-            path,
-            Err(Error::Other("cannot write".into())),
-        );
+        let refused = exported(Err(Error::Other("cannot write".into())));
         assert!(matches!(&refused, Action::Error(why) if why == "cannot write"));
     }
 
@@ -3822,6 +3901,144 @@ mod tests {
                 "TracksLoaded"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_file_deleted_as_it_plays_leaves_the_queue_and_the_list_and_the_next_track_starts() {
+        let song = |n: &str| music::Track {
+            id: Some(format!("local:/music/{n}.flac").as_str().into()),
+            name: format!("Song {n}"),
+            playable: true,
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            files: true,
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(["1", "1", "2", "1", "3"].map(song).into()),
+            playlists: vec![music::Playlist {
+                id: music::ItemId::provider("pl-9"),
+                name: "Road".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        looped.press_code(KeyCode::Enter).await;
+        // Read again once the file is gone, as it leaves those holding it.
+        looped.app.playlists.clear();
+        let pressed = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE);
+        assert!(looped.app.on_key(pressed).is_none(), "it asks first");
+        looped.press('y').await;
+        assert_eq!(looped.edits(), ["delete local:/music/1.flac"]);
+        let titles = |tracks: Vec<&crate::domain::Track>| -> Vec<String> {
+            tracks.into_iter().map(|t| t.title.clone()).collect()
+        };
+        let playing = looped.app.now_playing.track.as_ref().map(|t| &*t.title);
+        assert_eq!(playing, Some("Song 2"), "what followed it starts");
+        let queued = looped.app.queue.entries();
+        assert_eq!(
+            titles(queued.into_iter().map(|(t, _)| t).collect()),
+            ["Song 2", "Song 3"]
+        );
+        assert_eq!(
+            titles(looped.app.tracks.iter().collect()),
+            ["Song 2", "Song 3"]
+        );
+        assert_eq!(
+            looped.app.status.as_deref(),
+            Some("Song 1 deleted from the disk")
+        );
+        assert_eq!(looped.app.playlists.len(), 1, "the playlists read again");
+        // Read again, the folder no longer has it.
+        looped.carry_out(Action::LoadFavourites).await;
+        assert_eq!(
+            titles(looped.app.tracks.iter().collect()),
+            ["Song 2", "Song 3"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_deleted_file_playing_last_stops_the_music_and_leaves_the_history() {
+        use crate::playback::Cmd;
+        let song = |n: &str| music::Track {
+            id: Some(format!("local:/music/{n}.flac").as_str().into()),
+            name: format!("Song {n}"),
+            playable: true,
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            files: true,
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(["2", "1", "1"].map(song).into()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        let history = std::env::temp_dir().join(format!("deleted-{}.json", std::process::id()));
+        looped.app.history_file = Some(history.clone());
+        // Song 2 played, then the first copy of Song 1, the other one after it.
+        looped.press_code(KeyCode::Enter).await;
+        looped.press('j').await;
+        looped.press_code(KeyCode::Enter).await;
+        let gone = crate::domain::TrackId("local:/music/1.flac".into());
+        let played = |looped: &Looped| looped.app.queue.history().any(|t| t.id == gone);
+        assert!(played(&looped));
+        // The queue and the history open on their last rows.
+        looped.app.queue_list.selected = 2;
+        looped.app.history_list.selected = 1;
+        let _ = looped.commands.try_iter().count();
+        let pressed = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE);
+        assert!(looped.app.on_key(pressed).is_none(), "it asks first");
+        looped.press('y').await;
+        let told: Vec<Cmd> = looped.commands.try_iter().collect();
+        assert!(told.iter().any(|c| matches!(c, Cmd::Stop)), "it stops");
+        let started = told.iter().any(|c| matches!(c, Cmd::Play(_)));
+        assert!(
+            !started,
+            "and nothing starts, the copy before it least of all"
+        );
+        assert!(looped.app.now_playing.track.is_none());
+        assert!(!looped.app.now_playing.playing, "as the media keys hear it");
+        let queued = looped.app.queue.entries();
+        let queued: Vec<&str> = queued.iter().map(|(t, _)| &*t.title).collect();
+        assert_eq!(queued, ["Song 2"]);
+        assert!(!played(&looped), "nor is it in the history");
+        let kept = crate::playback::load_history(&history);
+        let _ = std::fs::remove_file(&history);
+        let kept: Vec<&str> = kept.iter().map(|t| &*t.title).collect();
+        assert_eq!(kept, ["Song 2"], "as saved");
+        let cursors = (
+            looped.app.queue_list.selected,
+            looped.app.history_list.selected,
+        );
+        assert_eq!(cursors, (0, 0), "on what is left");
+    }
+
+    #[tokio::test]
+    async fn a_deleted_file_all_the_repeating_queue_held_stops_the_music() {
+        use crate::playback::Cmd;
+        let shelf = crate::catalogue::Shelf {
+            files: true,
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(vec![music::Track {
+                id: Some("local:/music/1.flac".into()),
+                name: "Song 1".into(),
+                playable: true,
+                ..Default::default()
+            }]),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        looped.press('r').await;
+        assert_eq!(looped.app.queue.repeat, crate::playback::Repeat::All);
+        looped.press_code(KeyCode::Enter).await;
+        let _ = looped.commands.try_iter().count();
+        let pressed = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE);
+        assert!(looped.app.on_key(pressed).is_none(), "it asks first");
+        looped.press('y').await;
+        let told: Vec<Cmd> = looped.commands.try_iter().collect();
+        assert!(told.iter().any(|c| matches!(c, Cmd::Stop)), "it stops");
+        assert!(looped.app.now_playing.track.is_none());
+        assert!(looped.app.queue.entries().is_empty());
     }
 
     #[tokio::test]

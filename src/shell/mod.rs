@@ -206,6 +206,16 @@ pub enum Action {
         title: String,
         path: std::path::PathBuf,
     },
+    /// The file of the track `id` deleted from the disk, after a yes.
+    DeleteFile {
+        id: crate::domain::TrackId,
+        title: String,
+    },
+    /// The disk took the deletion: the track leaves every list held.
+    FileDeleted {
+        id: crate::domain::TrackId,
+        title: String,
+    },
     /// The service took an edit. The playlists are reloaded alongside;
     /// an open playlist that was edited is reloaded, a deleted one closed.
     PlaylistEdited {
@@ -3466,6 +3476,14 @@ impl App {
                 self.say(format!("{title} written to {}", path.display()));
                 None
             }
+            Action::DeleteFile { title, .. } => {
+                self.say(format!("deleting {title}…"));
+                None
+            }
+            Action::FileDeleted { id, title } => {
+                self.on_file_deleted(&id, &title);
+                None
+            }
             // The loop does these: it has the client, the engine and the
             // devices, and owns the channel to the audio thread. Nothing here
             // changes until it answers.
@@ -5896,6 +5914,11 @@ impl App {
                 self.repaint = Repaint::Wipe;
                 Some(Action::ExportPlaylist { uuid, title, path })
             }
+            playlistedit::Outcome::DeleteFile { id, title } => {
+                self.prompt = None;
+                self.repaint = Repaint::Wipe;
+                Some(Action::DeleteFile { id, title })
+            }
         }
     }
 
@@ -6868,6 +6891,7 @@ impl App {
             KeyCode::Char('V') => self.toggle_visibility(),
             KeyCode::Char('M') => self.import_key(),
             KeyCode::Char('X') => self.export_key(),
+            KeyCode::Char('d') => self.delete_file_key(),
             KeyCode::Char('A') => Some(Action::ToggleFavourite),
             // The web client's "See all": the page hands back six items per
             // row, and this opens the rest of them.
@@ -6946,6 +6970,56 @@ impl App {
             self.prompt = Some(playlistedit::Prompt::export(p.uuid, p.title, path));
         }
         None
+    }
+
+    /// `d` asks whether the file of the track under the cursor goes from
+    /// the disk, naming where it is.
+    fn delete_file_key(&mut self) -> Option<Action> {
+        let deletes = self.session.as_ref().is_some_and(|s| s.deletes_files());
+        if !deletes {
+            self.say(crate::catalogue::NO_FILE_DELETION);
+            return None;
+        }
+        let track = self.selected_track()?;
+        let file = crate::catalogue::Session::file_of(&track.id).to_owned();
+        self.prompt = Some(playlistedit::Prompt::DeleteFile {
+            id: track.id,
+            title: track.title,
+            file,
+        });
+        None
+    }
+
+    /// The file of `id` is gone from the disk: its rows go from the list,
+    /// the search results and the artist page on screen, and from the views
+    /// back and forward, which would show it again. The session leaves it
+    /// out of what it reads from now on.
+    fn on_file_deleted(&mut self, id: &crate::domain::TrackId, title: &str) {
+        self.say(format!("{title} deleted from the disk"));
+        let left: Vec<_> = self
+            .tracks
+            .iter()
+            .filter(|t| t.id != *id)
+            .cloned()
+            .collect();
+        if left.len() < self.tracks.len() {
+            retally(&left, self.open.as_mut());
+        }
+        self.take_tracks_read_again(left);
+        without_track(id, &mut self.search, &mut self.artist);
+        let pages = [&mut self.home, &mut self.explore].into_iter();
+        pages
+            .chain(&mut self.opened_page)
+            .for_each(|page| without_card(id, page));
+        for level in self.back.iter_mut().chain(&mut self.forward) {
+            if without(id, &mut level.tracks, &mut level.tracklist) {
+                retally(&level.tracks, level.open.as_mut());
+            }
+            without_track(id, &mut level.search, &mut level.artist);
+            if let Some(page) = &mut level.opened_page {
+                without_card(id, page);
+            }
+        }
     }
 
     /// Whether the service keeps no playlists in files, said when so.
@@ -7072,6 +7146,64 @@ fn track_from_card(card: &carousel::Card) -> Option<crate::domain::Track> {
     match card.target.as_ref()? {
         carousel::Target::Track(track) => Some(*track.clone()),
         _ => None,
+    }
+}
+
+/// `tracks` without `id`, the selection in `list` kept within what is
+/// left; whether it held any.
+fn without(
+    id: &crate::domain::TrackId,
+    tracks: &mut Vec<crate::domain::Track>,
+    list: &mut tracklist::TrackListState,
+) -> bool {
+    let held = tracks.len();
+    tracks.retain(|t| t.id != *id);
+    list.clamp(tracklist::visible(tracks, list).len());
+    tracks.len() < held
+}
+
+/// What an album's or a playlist's banner says of `tracks`: how many,
+/// and how long they last together.
+fn tally(tracks: &[crate::domain::Track]) -> String {
+    let total: std::time::Duration = tracks.iter().map(|t| t.duration).sum();
+    carousel::collection_detail(tracks.len() as u32, Some(total))
+}
+
+/// The banner of `open`, where one heads the list, counting `tracks`.
+fn retally(tracks: &[crate::domain::Track], open: Option<&mut OpenCollection>) {
+    if let Some(open) = open {
+        open.detail = tally(tracks);
+    }
+}
+
+/// The search results and the artist page of a view without `id`.
+/// `page` without the cards of `id`, nor a row they alone filled: the
+/// service sends none empty.
+fn without_card(id: &crate::domain::TrackId, page: &mut home::HomeState) {
+    page.rows.retain_mut(|row| {
+        let gone = |card: &carousel::Card| {
+            matches!(&card.target, Some(carousel::Target::Track(t)) if t.id == *id)
+        };
+        row.cards.retain(|card| !gone(card));
+        let last = row.cards.len().saturating_sub(1);
+        row.state.selected = row.state.selected.min(last);
+        row.state.offset = row.state.offset.min(row.state.selected);
+        !row.cards.is_empty()
+    });
+    page.row = page.row.min(page.rows.len().saturating_sub(1));
+    page.scroll = page.scroll.min(page.row);
+}
+
+fn without_track(
+    id: &crate::domain::TrackId,
+    search: &mut Option<SearchState>,
+    artist: &mut artistview::Open,
+) {
+    if let Some(search) = search {
+        without(id, &mut search.results.tracks, &mut search.tracks);
+    }
+    if let Some(page) = &mut artist.page {
+        without(id, &mut page.top_tracks, &mut artist.tracks);
     }
 }
 

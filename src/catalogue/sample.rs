@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use anyhow::{bail, Result};
 use async_trait::async_trait;
 use music::features::{
-    PlaylistFiles, PlaylistOrder, PlaylistVisibility, Qualities, Radio, ServerShares,
+    FileDeletion, PlaylistFiles, PlaylistOrder, PlaylistVisibility, Qualities, Radio, ServerShares,
 };
 use music::{
     Album, AlbumDetail, Artist, ArtistProfile, Catalog, Features, InputSource, MediaKind, MusicApi,
@@ -73,13 +73,15 @@ pub struct Shelf {
     /// "the artist's tracks" each time those are asked for.
     pub listed: Mutex<Vec<String>>,
     pub heard: Mutex<Vec<String>>,
-    /// Playlists are read from files and written to them, as a folder of
-    /// music's are, written down as "import {path}" and "export {playlist}
-    /// to {path}". A file named "none" names one track the library lacks,
-    /// one named "empty" none at all, one named "all" two it holds, and any
-    /// other two it holds and one it lacks; what it holds is made into a
-    /// playlist named and known by the file's name.
-    pub playlist_files: bool,
+    /// The tracks are files and the playlists are read from files and
+    /// written to them, as a folder of music's are. A deletion is written
+    /// down as "delete {id}", but of a file named "locked", which the disk
+    /// refuses. Playlists are written down as "import {path}" and "export
+    /// {playlist} to {path}". A file named "none" names one track the
+    /// library lacks, one named "empty" none at all, one named "all" two it
+    /// holds, and any other two it holds and one it lacks; what it holds is
+    /// made into a playlist named and known by the file's name.
+    pub files: bool,
 }
 
 /// What `held` holds now.
@@ -127,7 +129,7 @@ impl Sample {
 
     fn on(shelf: Option<Arc<Shelf>>, order: bool, radio: bool, levels: bool) -> ProviderSession {
         let whole = shelf.as_ref().is_some_and(|s| s.all_tracks.is_some());
-        let files = shelf.as_ref().is_some_and(|s| s.playlist_files);
+        let files = shelf.as_ref().is_some_and(|s| s.files);
         let api = Arc::new(Sample {
             shelf,
             links: false,
@@ -137,6 +139,7 @@ impl Sample {
             .with_if::<dyn PlaylistOrder>(order, || api.clone())
             .with_if::<dyn Radio>(radio, || api.clone())
             .with_if::<dyn PlaylistFiles>(files, || api.clone())
+            .with_if::<dyn FileDeletion>(files, || api.clone())
             .with_if::<Qualities>(levels, || Arc::new(Qualities(LEVELS)))
             .with::<dyn PlaylistVisibility>(api.clone());
         ProviderSession {
@@ -239,8 +242,12 @@ impl MusicApi for Sample {
     async fn profile(&self) -> Result<UserProfile> {
         nothing!()
     }
-    async fn artist(&self, _: &str) -> Result<Artist> {
-        nothing!()
+    /// The tracks under `id`, as its top ones.
+    async fn artist(&self, id: &str) -> Result<Artist> {
+        Ok(Artist {
+            top_tracks: self.tracks_under(id)?,
+            ..Default::default()
+        })
     }
     async fn artist_tracks(&self, id: &str) -> Result<Vec<Track>> {
         self.listed("the artist's tracks");
@@ -409,8 +416,21 @@ impl MusicApi for Sample {
     async fn playlist_covers(&self, _: &str, _: usize) -> Result<Vec<String>> {
         nothing!()
     }
+    /// Every track, whatever was asked, where the library is all of them.
     async fn search(&self, _: &str) -> Result<Vec<Track>> {
-        nothing!()
+        let Some(all) = self.shelf.as_ref().and_then(|s| s.all_tracks.clone()) else {
+            nothing!()
+        };
+        Ok(all)
+    }
+    /// Every track as quick picks, where the library is all of them, as a
+    /// folder of music draws them.
+    async fn home(&self) -> Result<music::HomeFeed> {
+        let all = self.shelf.as_ref().and_then(|s| s.all_tracks.clone());
+        Ok(music::HomeFeed {
+            quick_picks: all,
+            ..Default::default()
+        })
     }
 }
 
@@ -418,6 +438,17 @@ impl MusicApi for Sample {
 impl Radio for Sample {
     async fn track_radio(&self, _: &str, _: Option<&str>) -> Result<(Vec<Track>, Option<String>)> {
         nothing!()
+    }
+}
+
+#[async_trait]
+impl FileDeletion for Sample {
+    async fn delete_track_file(&self, id: &str) -> Result<()> {
+        let path = id.trim_start_matches(music::LOCAL_TRACK_PREFIX);
+        if path.ends_with("locked.flac") {
+            bail!("cannot delete {path}: permission denied");
+        }
+        self.note(format!("delete {id}"))
     }
 }
 
