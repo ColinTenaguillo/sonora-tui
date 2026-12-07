@@ -132,26 +132,7 @@ pub fn on_key(prompt: &mut Prompt, key: KeyCode, takers: &[Playlist]) -> Outcome
             typing,
             ..
         } => on_list_key(key, takers, what, selected, naming, filter, typing),
-        Prompt::AddTo {
-            what,
-            naming: naming @ Some(_),
-            ..
-        } => {
-            let name = naming.as_mut().expect("matched Some");
-            match typed(name, key) {
-                Typed::Sent => Outcome::Done(Edit::Create {
-                    name: name.trim().to_owned(),
-                    then_add: Some(what.clone()),
-                }),
-                // Back to the list rather than out: the name was a
-                // second step, so Esc undoes one.
-                Typed::Left => {
-                    *naming = None;
-                    Outcome::Kept
-                }
-                Typed::Kept => Outcome::Kept,
-            }
-        }
+        Prompt::AddTo { what, naming, .. } => naming_key(what, naming, key),
         Prompt::NewPlaylist { name } => field_key(name, key, |name| {
             Outcome::Done(Edit::Create {
                 name: name.to_owned(),
@@ -224,6 +205,27 @@ fn on_list_key(
     Outcome::Kept
 }
 
+/// A key into the name of the playlist the pick list's first row makes
+/// for `what`.
+fn naming_key(what: &Addable, naming: &mut Option<String>, key: KeyCode) -> Outcome {
+    let Some(name) = naming.as_mut() else {
+        return Outcome::Kept;
+    };
+    match typed(name, key) {
+        Typed::Sent => Outcome::Done(Edit::Create {
+            name: name.trim().to_owned(),
+            then_add: Some(what.clone()),
+        }),
+        // Back to the list rather than out: the name was a second step,
+        // so Esc undoes one.
+        Typed::Left => {
+            *naming = None;
+            Outcome::Kept
+        }
+        Typed::Kept => Outcome::Kept,
+    }
+}
+
 /// A key into a prompt that is one field: Enter sends what `sent` makes
 /// of the text, trimmed, and Esc closes it.
 fn field_key(text: &mut String, key: KeyCode, sent: impl FnOnce(&str) -> Outcome) -> Outcome {
@@ -283,7 +285,6 @@ pub fn render(
     takers: &[Playlist],
     artwork: Option<&mut Artwork>,
 ) {
-    let bold = Style::default().add_modifier(Modifier::BOLD);
     if let Prompt::AddTo {
         title,
         selected,
@@ -297,6 +298,23 @@ pub fn render(
             frame, area, palette, title, *selected, filter, *typing, takers, artwork,
         );
     }
+    let lines = question(prompt, palette);
+    let modal = centred(area, WIDTH, lines.len() as u16 + 2);
+    if modal.width < 4 || modal.height < 3 {
+        return;
+    }
+    frame.render_widget(Clear, modal);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .alignment(Alignment::Left)
+            .block(frame_block(palette)),
+        modal,
+    );
+}
+
+/// What a prompt other than the pick list asks, line by line.
+fn question(prompt: &Prompt, palette: &Palette) -> Vec<Line<'static>> {
+    let bold = Style::default().add_modifier(Modifier::BOLD);
     let field = |label: &str, text: &str| {
         Line::from(vec![
             Span::raw(format!("{label}: ")),
@@ -304,7 +322,7 @@ pub fn render(
             Span::styled("_", palette.subtitle()),
         ])
     };
-    let lines: Vec<Line> = match prompt {
+    match prompt {
         Prompt::AddTo {
             title,
             naming: Some(name),
@@ -340,19 +358,8 @@ pub fn render(
             Line::from(""),
             Line::styled("y to delete, anything else to keep it.", palette.subtitle()),
         ],
-        Prompt::AddTo { .. } => unreachable!("drawn above"),
-    };
-    let modal = centred(area, WIDTH, lines.len() as u16 + 2);
-    if modal.width < 4 || modal.height < 3 {
-        return;
+        Prompt::AddTo { .. } => unreachable!("drawn by render_list"),
     }
-    frame.render_widget(Clear, modal);
-    frame.render_widget(
-        Paragraph::new(lines)
-            .alignment(Alignment::Left)
-            .block(frame_block(palette)),
-        modal,
-    );
 }
 
 #[allow(clippy::too_many_arguments)]
