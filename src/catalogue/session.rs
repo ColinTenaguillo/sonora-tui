@@ -1250,6 +1250,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_album_page_has_no_year_where_its_service_gives_none() {
+        let shelf = Arc::new(super::super::Shelf {
+            tracks: [("al-1".to_owned(), vec![a_track("1")])].into(),
+            ..Default::default()
+        });
+        let session = super::Session::sample_with(shelf);
+        let page = session.album_page("al-1", "Kind of Blue").await;
+        assert_eq!(page.expect("its page").year, None, "not 0");
+    }
+
+    #[tokio::test]
     async fn a_link_is_the_one_the_service_builds_else_one_its_server_makes() {
         use crate::domain::Target;
         let link = |session: std::sync::Arc<super::Session>, target: Target| async move {
