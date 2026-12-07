@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use music::features::{
-    CollectionRadio, FileDeletion, PlaylistFiles, PlaylistOrder, PlaylistVisibility, Radio,
-    ServerShares, TagEditing,
+    CollectionRadio, FileDeletion, PlaylistCovers, PlaylistFiles, PlaylistOrder,
+    PlaylistVisibility, Radio, ServerShares, TagEditing,
 };
 use music::{GenreItem, GenreSection, MusicApi, ProviderSession, ReleaseType};
 
@@ -341,6 +341,7 @@ pub const NO_FILE_DELETION: &str = "this service keeps no tracks in files";
 
 /// What a service whose tracks are no files says to an edit of their tags.
 pub const NO_TAG_EDITING: &str = "this service keeps no tags in files";
+pub const NO_PLAYLIST_COVERS: &str = "this service keeps no playlist covers";
 
 /// sonora reports with `anyhow`; the shell matches on `Error`. The one
 /// case it tells apart, a session the service no longer accepts, is what
@@ -900,6 +901,25 @@ impl Session {
     pub async fn export_playlist(&self, uuid: &str, path: &std::path::Path) -> Result<()> {
         self.feature::<dyn PlaylistFiles>(NO_PLAYLIST_FILES)?
             .export_playlist(uuid, path)
+            .await
+            .map_err(error)
+    }
+
+    /// Whether an owned playlist takes a cover of the listener's own.
+    pub fn covers_playlists(&self) -> bool {
+        self.features.has::<dyn PlaylistCovers>()
+    }
+
+    /// `image`, a picture's bytes, made the cover of the playlist `uuid`;
+    /// none takes its cover off. The cover the service says it shows now,
+    /// if it says.
+    pub async fn set_playlist_cover(
+        &self,
+        uuid: &str,
+        image: Option<&[u8]>,
+    ) -> Result<Option<String>> {
+        self.feature::<dyn PlaylistCovers>(NO_PLAYLIST_COVERS)?
+            .edit_playlist_appearance(uuid, None, image)
             .await
             .map_err(error)
     }

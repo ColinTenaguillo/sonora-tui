@@ -313,6 +313,7 @@ Press `?` in the app for the full list.
 | `x` | In a playlist of yours or one shared with you: take the highlighted track out |
 | `M` | Local files: make a new playlist of an M3U file, or of a folder of music and every folder inside it, from a path that starts in the music folder; files the library does not hold are left out and counted |
 | `X` | Local files: write the playlist open or under the cursor to an M3U8 file, by default one of its name in the music folder |
+| `C` | Give the playlist open or under the cursor a cover from a JPEG, PNG or WebP file — yours only, on local files and the services that take one; Enter with no path takes the cover off |
 | `d` | Local files: delete the selected track's file from the disk, after a `y` to the question that names it. It cannot be brought back; the track leaves the lists, the queue and every playlist, and the one playing gives way to the next |
 | `T` | Local files: edit the tags of the selected track's file in a form: title, artists, numbers, album, year, genre and the rest, the artists apart by a semicolon. Enter writes them and the folder is read again, so every list shows the track as it now reads; Esc leaves the file as it was. What is playing goes on |
 | `<` `>` | In a playlist of yours or one shared with you, in its own order: move the highlighted track up / down (Spotify, Subsonic, local files) |

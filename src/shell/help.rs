@@ -171,6 +171,10 @@ const BINDINGS: &[Binding] = &[
         keys: "X",
         what: "write the playlist to an M3U8 file",
     },
+    Binding {
+        keys: "C",
+        what: "give the playlist a cover from a picture, or none",
+    },
     Binding { keys: "", what: "" },
     Binding {
         keys: "",
