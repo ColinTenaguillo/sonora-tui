@@ -627,6 +627,57 @@ fn a_window_resized_under_top_results_keeps_the_selection_drawn_and_brings_back_
 }
 
 #[test]
+fn a_track_picked_down_the_tracks_tab_is_drawn_lit_when_top_results_moves_into_them() {
+    // Top's tracks share their selection with the Tracks tab, whose taller
+    // list can leave it below the few rows Top draws: j into them lit a
+    // track no one could see, and Enter played it.
+    for height in 30..=70 {
+        let mut app = searched();
+        drawn_at(&mut app, height);
+        press(&mut app, KeyCode::Tab);
+        for _ in 0..5 {
+            press(&mut app, KeyCode::Char('j'));
+        }
+        drawn_at(&mut app, height);
+        for _ in 1..searchview::Tab::ALL.len() {
+            press(&mut app, KeyCode::Tab);
+        }
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('j'));
+        let screen = drawn_at(&mut app, height);
+        let lit = lit_track(&screen);
+        assert!(
+            lit.is_some_and(|l| l.contains("Track 5")),
+            "{height} rows:\n{screen}"
+        );
+    }
+}
+
+#[test]
+fn the_tracks_tab_keeps_its_own_room_after_the_selection_was_in_top_results_tracks() {
+    // The list is scrolled to the selection as Top results draws it, in
+    // the few rows Top leaves it; the Tracks tab, sharing the list, was
+    // scrolled the same way and hid its first tracks with room to spare.
+    for height in 30..=70 {
+        let tracks_tab = |through_top: bool| {
+            let mut app = searched();
+            drawn_at(&mut app, height);
+            if through_top {
+                press(&mut app, KeyCode::Char('j'));
+                press(&mut app, KeyCode::Char('j'));
+                drawn_at(&mut app, height);
+            }
+            press(&mut app, KeyCode::Tab);
+            for _ in 0..5 {
+                press(&mut app, KeyCode::Char('j'));
+            }
+            drawn_at(&mut app, height)
+        };
+        assert_eq!(tracks_tab(true), tracks_tab(false), "{height} rows");
+    }
+}
+
+#[test]
 fn moving_into_top_results_tracks_gives_them_the_room_they_have_under_the_albums_alone() {
     // Counted on as soon as a row of them fit, the tracks could be left a
     // single line under the artists and the albums.
