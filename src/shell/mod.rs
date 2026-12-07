@@ -1264,9 +1264,6 @@ impl OpenCollection {
     }
 }
 
-/// A view escape goes back to.
-///
-/// Opening a collection replaces what the main pane holds, and an artist
 /// What a level's track list was.
 #[derive(Debug)]
 enum LevelTracks {
@@ -1289,6 +1286,9 @@ fn copies(list: &[&crate::domain::Track], id: &crate::domain::TrackId) -> usize 
     list.iter().filter(|t| t.id == *id).count()
 }
 
+/// A view escape goes back to.
+///
+/// Opening a collection replaces what the main pane holds, and an artist
 /// page can be opened from inside one — a profile, then an artist, then one
 /// of their albums. Escape used to drop straight back to the sidebar's
 /// section from any depth, because a single `came_from` is all one level
