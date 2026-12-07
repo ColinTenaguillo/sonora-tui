@@ -893,6 +893,23 @@ mod tests {
             title: "Mine".into(),
         });
         assert!(text.contains("Delete \"Mine\"?"), "{text}");
+        let text = draw(&Prompt::NewPlaylist { name: "Mi".into() });
+        assert!(
+            text.contains("New playlist") && text.contains("name: Mi_"),
+            "{text}"
+        );
+        assert!(text.contains("Enter to create, Esc to close."), "{text}");
+        let mut naming = adding();
+        if let Prompt::AddTo { naming: n, .. } = &mut naming {
+            *n = Some("Mi".into());
+        }
+        let text = draw(&naming);
+        assert!(text.contains("A new playlist for \"A Song\""), "{text}");
+        assert!(text.contains("name: Mi_"), "{text}");
+        assert!(
+            text.contains("Enter to create and add, Esc to go back."),
+            "{text}"
+        );
         let text = draw(&Prompt::Rename {
             uuid: "a".into(),
             name: "Mi".into(),
