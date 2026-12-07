@@ -347,8 +347,9 @@ The names are `down`, `up`, `left`, `right`, `sidebar_next`,
 `queue_track_last`, `help` and `quit`. A key is one character, or `space`,
 `tab`, `enter` or `esc`. A rebound action leaves its default key: binding
 `quit` to `x` frees `q`. An unknown action, an unreadable key or a key bound
-twice is reported in the status bar and skipped. Text typed into a box is
-never remapped.
+twice is reported in the status bar and skipped. A key that was another
+action's default is reported too when that action was left where it was: it
+has no key until it is given one. Text typed into a box is never remapped.
 
 ### The queue
 
