@@ -809,7 +809,6 @@ impl App {
             tracklist::Chrome::Bare,
         );
         let tracks_len = searchview::track_rows(&state.results, searchview::Tab::Top).len();
-        let from = state.top_scroll;
         let (artists, albums) = (state.results.artists.len(), state.results.albums.len());
         let row = match present[at] {
             TopSection::Artists => Some((&mut state.top_artists, artists)),
@@ -832,7 +831,7 @@ impl App {
             dir,
         );
         state.top = present[moved];
-        state.top_scroll = searchview::scroll_for(&state.results, from, moved, height);
+        state.top_scroll = searchview::scroll_for(&state.results, moved, height);
     }
 
     /// Move through a page of stacked sections: Top results, or an artist's

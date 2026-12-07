@@ -323,11 +323,27 @@ fn card_section_rows(section: TopSection) -> u16 {
 /// The clear line between one section and the next.
 const SECTION_GAP: u16 = 1;
 
-/// The scroll that shows section `at`, moving the page as little as it can
-/// from `from`. The sections differ in height, so how many a body shows
-/// depends on where it is scrolled to.
-pub fn scroll_for(results: &Results, from: usize, at: usize, body: u16) -> usize {
-    let mut scroll = from.min(at);
+/// The scroll that shows section `at`, as near the top as shows it. The
+/// tracks take the rest of the page, so they are shown once they get the
+/// rows they would under the row of cards right above them, or all they
+/// need: in less, the list is a line or two under sections the page could
+/// scroll off. The sections differ in height, so how many a body shows
+/// depends on where it is scrolled to. Worked out from the selection and
+/// the height alone, so a window made taller brings back what a shorter
+/// one scrolled off.
+pub fn scroll_for(results: &Results, at: usize, body: u16) -> usize {
+    let mut scroll = 0;
+    if TopSection::present(results).get(at) == Some(&TopSection::Tracks) {
+        let rows = |from| {
+            let height = tracks_height(results, from, body);
+            tracklist::visible_rows_of(height, None, tracklist::Chrome::Bare)
+        };
+        let under_cards = at.saturating_sub(1);
+        let wanted = rows(under_cards).min(results.tracks.len());
+        scroll = (0..under_cards)
+            .find(|&from| rows(from) >= wanted)
+            .unwrap_or(under_cards);
+    }
     while at >= scroll + sections_in_view(results, scroll, body).max(1) {
         scroll += 1;
     }
@@ -880,7 +896,22 @@ mod tests {
         }
         // Too short for any of them, the page still stops at the one moved
         // into rather than running past it.
-        assert_eq!(scroll_for(&r, 0, 1, 2), 1);
+        assert_eq!(scroll_for(&r, 1, 2), 1);
+    }
+
+    #[test]
+    fn the_tracks_leave_the_page_at_its_top_from_the_height_where_all_of_them_fit_there() {
+        // The cards above are scrolled off only for rows the list would
+        // lose to them: from the first body that holds every track under
+        // every section, nothing moves.
+        let r = results();
+        let rows = |body| {
+            let height = tracks_height(&r, 0, body);
+            tracklist::visible_rows_of(height, None, tracklist::Chrome::Bare)
+        };
+        let fits = (1..200).find(|&body| rows(body) >= r.tracks.len()).unwrap();
+        assert_eq!(scroll_for(&r, 2, fits), 0);
+        assert_eq!(scroll_for(&r, 2, fits - 1), 1);
     }
 
     /// Top results scrolled to its `scroll`th section.
