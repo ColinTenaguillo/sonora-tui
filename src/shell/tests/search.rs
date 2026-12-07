@@ -677,6 +677,33 @@ fn the_tracks_tab_keeps_its_own_room_after_the_selection_was_in_top_results_trac
     }
 }
 
+/// The search for "daft punk" with nothing but playlists found.
+fn found_only_playlists() -> App {
+    let mut app = signed_in(sidebar::Section::Music);
+    app.update(Action::BeginSearch);
+    for c in "daft punk".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    key(&mut app, KeyCode::Enter);
+    let mut results = some_results();
+    results.tracks.clear();
+    results.albums.clear();
+    results.artists.clear();
+    app.update(Action::SearchLoaded(Box::new(results)));
+    app
+}
+
+#[test]
+fn a_search_that_found_only_playlists_says_nothing_found_on_top_results() {
+    // Top results draws no playlists, and with nothing else found it said
+    // the pane was too short, in a pane of any height, where any other tab
+    // with nothing of its kind says nothing was found.
+    let mut app = found_only_playlists();
+    let screen = drawn_at(&mut app, 50);
+    assert!(!screen.contains("Pane too short"), "{screen}");
+    assert!(screen.contains("Nothing found"), "{screen}");
+}
+
 #[test]
 fn moving_into_top_results_tracks_gives_them_the_room_they_have_under_the_albums_alone() {
     // Counted on as soon as a row of them fit, the tracks could be left a

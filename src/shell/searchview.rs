@@ -456,7 +456,10 @@ fn render_top<F>(
     F: FnMut(&mut Frame, Rect, &str, super::artwork::Shape) -> bool,
 {
     let results = view.results;
-    if results.is_empty() {
+    let present = TopSection::present(results);
+    // Nothing of a kind this tab draws reads as on any other tab, whatever
+    // the others found: Top draws no playlists.
+    if present.is_empty() {
         render_empty(frame, area, palette, results, view.pending);
         return;
     }
@@ -464,7 +467,7 @@ fn render_top<F>(
     let bottom = area.y + area.height;
     let mut y = area.y;
 
-    for section in TopSection::present(results).into_iter().skip(view.scroll) {
+    for section in present.into_iter().skip(view.scroll) {
         if y >= bottom {
             break;
         }
