@@ -13,21 +13,44 @@ use super::*;
 /// again too: part of a long add, or the playlist made for it, may be in
 /// before the service refused the rest. A session the service no longer
 /// takes signs out instead, as a load does.
+/// What a playlist edit did: what the status says, the playlist it was
+/// to, whether that is gone, and how many tracks it gained or lost,
+/// counted in place; none after a batch, whose sizes are read back.
+#[derive(Debug, PartialEq)]
+struct Edited {
+    said: String,
+    uuid: String,
+    deleted: bool,
+    count_delta: i32,
+}
+
+impl Edited {
+    /// `said` of an edit to `uuid` that moved no count.
+    fn of(said: impl Into<String>, uuid: impl Into<String>) -> Self {
+        Self {
+            said: said.into(),
+            uuid: uuid.into(),
+            deleted: false,
+            count_delta: 0,
+        }
+    }
+}
+
 async fn finish_edit(
     client: &std::sync::Arc<crate::catalogue::Session>,
     tx: &tokio::sync::mpsc::UnboundedSender<Action>,
-    done: crate::catalogue::Result<(String, String, bool, i32)>,
+    done: crate::catalogue::Result<Edited>,
 ) {
     match done {
-        Ok((message, uuid, deleted, count_delta)) => {
-            if count_delta == 0 {
+        Ok(edited) => {
+            if edited.count_delta == 0 {
                 read_playlists_again(client, tx).await;
             }
             let _ = tx.send(Action::PlaylistEdited {
-                message,
-                uuid,
-                deleted,
-                count_delta,
+                message: edited.said,
+                uuid: edited.uuid,
+                deleted: edited.deleted,
+                count_delta: edited.count_delta,
             });
         }
         Err(e) => {
@@ -1282,14 +1305,17 @@ async fn add_to(
     uuid: String,
     title: &str,
     what: &playlistedit::Addable,
-) -> crate::catalogue::Result<(String, String, bool, i32)> {
+) -> crate::catalogue::Result<Edited> {
     let ids = ids_of(client, what).await?;
     add_all(client, &uuid, &ids).await?;
     let counted = match what {
         playlistedit::Addable::Track(_) => 1,
         playlistedit::Addable::Tracks(_) => 0,
     };
-    Ok((format!("added to {title}"), uuid, false, counted))
+    Ok(Edited {
+        count_delta: counted,
+        ..Edited::of(format!("added to {title}"), uuid)
+    })
 }
 
 /// A new playlist named `name`, with `then_add` in it. What goes in is
@@ -1299,18 +1325,18 @@ async fn create(
     client: &crate::catalogue::Session,
     name: &str,
     then_add: Option<&playlistedit::Addable>,
-) -> crate::catalogue::Result<(String, String, bool, i32)> {
+) -> crate::catalogue::Result<Edited> {
     let ids = match then_add {
         Some(what) => Some(ids_of(client, what).await?),
         None => None,
     };
     let uuid = client.create_playlist(name).await?;
     let Some(ids) = ids else {
-        return Ok((format!("created {name}"), uuid, false, 0));
+        return Ok(Edited::of(format!("created {name}"), uuid));
     };
     add_all(client, &uuid, &ids)
         .await
-        .map(|()| (format!("added to {name}"), uuid, false, 0))
+        .map(|()| Edited::of(format!("added to {name}"), uuid))
 }
 
 /// A new playlist of the file or folder at `path`, saying how many
@@ -1318,20 +1344,20 @@ async fn create(
 async fn import(
     client: &crate::catalogue::Session,
     path: &std::path::Path,
-) -> crate::catalogue::Result<(String, String, bool, i32)> {
+) -> crate::catalogue::Result<Edited> {
     let (made, left_out) = client.import_playlist(path).await?;
     let held = super::carousel::collection_detail(made.track_count, None);
     let mut said = format!("{} made: {held}", made.title);
     if left_out > 0 {
         said.push_str(&format!(", {left_out} not in the library left out"));
     }
-    Ok((said, made.uuid, false, 0))
+    Ok(Edited::of(said, made.uuid))
 }
 
 async fn apply_edit(
     client: &crate::catalogue::Session,
     edit: playlistedit::Edit,
-) -> crate::catalogue::Result<(String, String, bool, i32)> {
+) -> crate::catalogue::Result<Edited> {
     use playlistedit::Edit;
     match edit {
         Edit::AddTo { uuid, title, what } => add_to(client, uuid, &title, &what).await,
@@ -1340,17 +1366,17 @@ async fn apply_edit(
         Edit::Rename { uuid, name } => client
             .rename_playlist(&uuid, &name)
             .await
-            .map(|()| (format!("renamed to {name}"), uuid, false, 0)),
-        Edit::Delete { uuid } => client
-            .delete_playlist(&uuid)
-            .await
-            .map(|()| ("playlist deleted".to_string(), uuid, true, 0)),
+            .map(|()| Edited::of(format!("renamed to {name}"), uuid)),
+        Edit::Delete { uuid } => client.delete_playlist(&uuid).await.map(|()| Edited {
+            deleted: true,
+            ..Edited::of("playlist deleted", uuid)
+        }),
         Edit::Visibility { uuid, public } => {
             let now = super::carousel::visibility(public);
             client
                 .set_playlist_public(&uuid, public)
                 .await
-                .map(|()| (format!("the playlist is {now} now"), uuid, false, 0))
+                .map(|()| Edited::of(format!("the playlist is {now} now"), uuid))
         }
     }
 }
@@ -1537,7 +1563,10 @@ async fn tell_removal(
 ) {
     match done {
         Ok(()) => {
-            let done = ("taken out of the playlist".to_string(), uuid, false, -1);
+            let done = Edited {
+                count_delta: -1,
+                ..Edited::of("taken out of the playlist", uuid)
+            };
             finish_edit(client, tx, Ok(done)).await;
         }
         Err(crate::catalogue::Error::Unauthorized) => {
@@ -2621,7 +2650,7 @@ mod tests {
             let client = std::sync::Arc::clone(&client);
             async move { super::apply_edit(&client, edit).await }
         };
-        let said = |message: &str, uuid: &str| Some((message.into(), uuid.into(), false, 0));
+        let said = |message: &str, uuid: &str| Some(super::Edited::of(message, uuid));
         assert_eq!(
             made("/music/Road trip.m3u").await.ok(),
             said(
@@ -2696,11 +2725,8 @@ mod tests {
         // in with -- and nothing counted: the sizes are read back, as a
         // service may leave out what it cannot add.
         let done = super::apply_edit(&client, into_mine(album("album"))).await;
-        let added = ("added to Mine".to_string(), "mine".to_string(), false);
-        assert_eq!(
-            done.ok(),
-            Some((added.0.clone(), added.1.clone(), added.2, 0))
-        );
+        let added = super::Edited::of("added to Mine", "mine");
+        assert_eq!(done.ok().as_ref(), Some(&added));
         assert_eq!(edits(), ["add 1 2 to mine"]);
 
         // A long one a hundred at a time, never in one request too big.
@@ -2732,7 +2758,11 @@ mod tests {
         assert!(super::apply_edit(&client, new(road)).await.is_ok());
         let one = Addable::Track(crate::domain::TrackId("9".into()));
         let done = super::apply_edit(&client, into_mine(one)).await;
-        assert_eq!(done.ok(), Some((added.0, added.1, added.2, 1)));
+        let counted = super::Edited {
+            count_delta: 1,
+            ..added
+        };
+        assert_eq!(done.ok(), Some(counted));
         assert_eq!(
             edits()[3..],
             ["create New", "add 3 to New", "add 9 to mine"]
@@ -3269,7 +3299,11 @@ mod tests {
             ),
         ] {
             let done = super::apply_edit(&client, edit).await;
-            assert_eq!(done.ok(), Some((said.to_string(), p(), deleted, 0)));
+            let edited = super::Edited {
+                deleted,
+                ..super::Edited::of(said, p())
+            };
+            assert_eq!(done.ok(), Some(edited));
         }
         let edits = shelf.edits.lock().expect("edits").clone();
         assert_eq!(
