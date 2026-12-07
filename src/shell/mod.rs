@@ -7045,20 +7045,37 @@ impl App {
             retally(&left, self.open.as_mut());
         }
         self.take_tracks_read_again(left);
-        without_track(id, &mut self.search, &mut self.artist);
-        let pages = [&mut self.home, &mut self.explore].into_iter();
-        pages
-            .chain(&mut self.opened_page)
-            .for_each(|page| without_card(id, page));
+        self.each_held(
+            &mut |held| {
+                if without(id, held.tracks, held.cursor) {
+                    retally(held.tracks, held.banner);
+                }
+            },
+            &mut |page| without_card(id, page),
+        );
+    }
+
+    /// Every list of tracks held beside the pane's own, and every page of
+    /// cards, on screen and in the views back and forward.
+    fn each_held(
+        &mut self,
+        lists: &mut dyn FnMut(HeldList<'_>),
+        pages: &mut dyn FnMut(&mut home::HomeState),
+    ) {
+        found(&mut self.search, &mut self.artist, lists);
+        let held = [&mut self.home, &mut self.explore].into_iter();
+        held.chain(&mut self.opened_page).for_each(&mut *pages);
         for level in self.back.iter_mut().chain(&mut self.forward) {
             if let LevelTracks::Collection(tracks) = &mut level.tracks {
-                if without(id, tracks, &mut level.tracklist) {
-                    retally(tracks, level.open.as_mut());
-                }
+                lists(HeldList {
+                    tracks,
+                    cursor: &mut level.tracklist,
+                    banner: level.open.as_mut(),
+                });
             }
-            without_track(id, &mut level.search, &mut level.artist);
+            found(&mut level.search, &mut level.artist, lists);
             if let Some(page) = &mut level.opened_page {
-                without_card(id, page);
+                pages(page);
             }
         }
     }
@@ -7217,7 +7234,6 @@ fn retally(tracks: &[crate::domain::Track], open: Option<&mut OpenCollection>) {
     }
 }
 
-/// The search results and the artist page of a view without `id`.
 /// `page` without the cards of `id`, nor a row they alone filled: the
 /// service sends none empty.
 fn without_card(id: &crate::domain::TrackId, page: &mut home::HomeState) {
@@ -7235,16 +7251,33 @@ fn without_card(id: &crate::domain::TrackId, page: &mut home::HomeState) {
     page.scroll = page.scroll.min(page.row);
 }
 
-fn without_track(
-    id: &crate::domain::TrackId,
+/// A list of tracks held somewhere, with the cursor over it and the
+/// banner counting it where it is a collection's.
+struct HeldList<'a> {
+    tracks: &'a mut Vec<crate::domain::Track>,
+    cursor: &'a mut tracklist::TrackListState,
+    banner: Option<&'a mut OpenCollection>,
+}
+
+/// The tracks a search found and an artist page lists, to `lists`.
+fn found(
     search: &mut Option<SearchState>,
     artist: &mut artistview::Open,
+    lists: &mut dyn FnMut(HeldList<'_>),
 ) {
     if let Some(search) = search {
-        without(id, &mut search.results.tracks, &mut search.tracks);
+        lists(HeldList {
+            tracks: &mut search.results.tracks,
+            cursor: &mut search.tracks,
+            banner: None,
+        });
     }
     if let Some(page) = &mut artist.page {
-        without(id, &mut page.top_tracks, &mut artist.tracks);
+        lists(HeldList {
+            tracks: &mut page.top_tracks,
+            cursor: &mut artist.tracks,
+            banner: None,
+        });
     }
 }
 
