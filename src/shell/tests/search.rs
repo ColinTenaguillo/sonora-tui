@@ -658,6 +658,9 @@ fn the_tracks_tab_keeps_its_own_room_after_the_selection_was_in_top_results_trac
     // The list is scrolled to the selection as Top results draws it, in
     // the few rows Top leaves it; the Tracks tab, sharing the list, was
     // scrolled the same way and hid its first tracks with room to spare.
+    // Two whole screens are compared: a test switching the icon set
+    // between them would tell them apart.
+    let _plain = crate::shell::icons::Fixed::at(false);
     for height in 30..=70 {
         let tracks_tab = |through_top: bool| {
             let mut app = searched();
