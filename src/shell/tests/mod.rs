@@ -7,6 +7,7 @@ mod keys;
 mod misc;
 mod navigation;
 mod playback;
+mod playlistfiles;
 mod search;
 mod session;
 mod share;

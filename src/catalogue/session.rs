@@ -8,7 +8,9 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use music::features::{CollectionRadio, PlaylistOrder, PlaylistVisibility, Radio, ServerShares};
+use music::features::{
+    CollectionRadio, PlaylistFiles, PlaylistOrder, PlaylistVisibility, Radio, ServerShares,
+};
 use music::{GenreItem, GenreSection, MusicApi, ProviderSession, ReleaseType};
 
 use super::Error;
@@ -177,6 +179,12 @@ impl Session {
         }
     }
 
+    /// Whether playlists can be read from M3U files and written to them,
+    /// as a folder of music's can.
+    pub fn keeps_playlist_files(&self) -> bool {
+        self.features.has::<dyn PlaylistFiles>()
+    }
+
     /// Whether a track, or a whole collection, can start a radio.
     pub fn has_radio(&self) -> bool {
         self.features.has::<dyn Radio>()
@@ -283,6 +291,9 @@ where
     }
     tracks
 }
+
+/// What a service whose playlists are not files says when asked for one.
+pub const NO_PLAYLIST_FILES: &str = "this service keeps no playlists in files";
 
 /// sonora reports with `anyhow`; the shell matches on `Error`. The one
 /// case it tells apart, a session the service no longer accepts, is what
@@ -811,6 +822,36 @@ impl Session {
             .map_err(error)
     }
 
+    /// A new playlist of what the M3U file at `path` names, or of the music
+    /// in the folder there and every folder inside it, named after it,
+    /// with how many files were left out as not in the library. None of
+    /// them in it makes no playlist, and fails saying so.
+    pub async fn import_playlist(&self, path: &std::path::Path) -> Result<(Playlist, usize)> {
+        let imported = self
+            .feature::<dyn PlaylistFiles>(NO_PLAYLIST_FILES)?
+            .import_playlist(path)
+            .await
+            .map_err(error)?;
+        let (name, skipped) = (imported.name, imported.skipped);
+        match imported.playlist {
+            Some(made) => Ok((playlist(made), skipped)),
+            None if skipped > 0 => Err(Error::Other(format!(
+                "nothing made of {name}: {skipped} not in the library"
+            ))),
+            None => Err(Error::Other(format!(
+                "nothing made of {name}: no music in it"
+            ))),
+        }
+    }
+
+    /// The playlist `uuid` written to `path` as M3U8.
+    pub async fn export_playlist(&self, uuid: &str, path: &std::path::Path) -> Result<()> {
+        self.feature::<dyn PlaylistFiles>(NO_PLAYLIST_FILES)?
+            .export_playlist(uuid, path)
+            .await
+            .map_err(error)
+    }
+
     /// In one call, which a service with a batch endpoint sends as one
     /// request; sonora sends the rest a track at a time.
     pub async fn add_tracks_to_playlist(&self, uuid: &str, ids: &[TrackId]) -> Result<()> {
@@ -1151,6 +1192,58 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn a_playlist_file_or_folder_becomes_a_new_playlist_and_a_playlist_is_written_to_one() {
+        use std::path::Path;
+        let shelf = std::sync::Arc::new(super::super::Shelf {
+            playlist_files: true,
+            ..Default::default()
+        });
+        let session = super::Session::sample_with(std::sync::Arc::clone(&shelf));
+        assert!(session.keeps_playlist_files());
+        let imported = |path: &'static str| {
+            let session = std::sync::Arc::clone(&session);
+            async move { session.import_playlist(Path::new(path)).await }
+        };
+        let (made, left_out) = imported("/music/Road trip.m3u").await.expect("made");
+        assert_eq!((made.title.as_str(), made.track_count), ("Road trip", 2));
+        assert_eq!(left_out, 1);
+        // Nothing made: the file named only what the library lacks, or
+        // nothing at all.
+        let said = |made: super::Result<_>| made.err().map(|e| e.to_string());
+        assert_eq!(
+            said(imported("/music/none.m3u").await).as_deref(),
+            Some("nothing made of none: 1 not in the library")
+        );
+        assert_eq!(
+            said(imported("/music/empty").await).as_deref(),
+            Some("nothing made of empty: no music in it")
+        );
+        let written = session.export_playlist("mine", Path::new("/music/Mine.m3u8"));
+        assert!(written.await.is_ok());
+        let edits = shelf.edits.lock().expect("edits").clone();
+        assert_eq!(
+            edits,
+            [
+                "import /music/Road trip.m3u",
+                "import /music/none.m3u",
+                "import /music/empty",
+                "export mine to /music/Mine.m3u8"
+            ]
+        );
+        // A service that keeps none on disk says so.
+        let streaming = super::Session::sample();
+        assert!(!streaming.keeps_playlist_files());
+        let refused = streaming
+            .export_playlist("mine", Path::new("/m.m3u8"))
+            .await;
+        let refused = refused.err().map(|e| e.to_string());
+        assert_eq!(
+            refused.as_deref(),
+            Some("this service keeps no playlists in files")
+        );
+    }
+
     #[tokio::test]
     async fn a_link_is_the_one_the_service_builds_else_one_its_server_makes() {
         use crate::domain::Target;

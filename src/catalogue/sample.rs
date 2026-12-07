@@ -8,7 +8,9 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{bail, Result};
 use async_trait::async_trait;
-use music::features::{PlaylistOrder, PlaylistVisibility, Qualities, Radio, ServerShares};
+use music::features::{
+    PlaylistFiles, PlaylistOrder, PlaylistVisibility, Qualities, Radio, ServerShares,
+};
 use music::{
     Album, AlbumDetail, Artist, ArtistProfile, Catalog, Features, InputSource, MediaKind, MusicApi,
     MusicProvider, PlaybackConfig, PlaybackEvent, PlaybackEvents, PlaybackFactory, Player,
@@ -71,6 +73,13 @@ pub struct Shelf {
     /// "the artist's tracks" each time those are asked for.
     pub listed: Mutex<Vec<String>>,
     pub heard: Mutex<Vec<String>>,
+    /// Playlists are read from files and written to them, as a folder of
+    /// music's are, written down as "import {path}" and "export {playlist}
+    /// to {path}". A file named "none" names one track the library lacks,
+    /// one named "empty" none at all, one named "all" two it holds, and any
+    /// other two it holds and one it lacks; what it holds is made into a
+    /// playlist named and known by the file's name.
+    pub playlist_files: bool,
 }
 
 /// What `held` holds now.
@@ -118,6 +127,7 @@ impl Sample {
 
     fn on(shelf: Option<Arc<Shelf>>, order: bool, radio: bool, levels: bool) -> ProviderSession {
         let whole = shelf.as_ref().is_some_and(|s| s.all_tracks.is_some());
+        let files = shelf.as_ref().is_some_and(|s| s.playlist_files);
         let api = Arc::new(Sample {
             shelf,
             links: false,
@@ -126,6 +136,7 @@ impl Sample {
         let features = Features::default()
             .with_if::<dyn PlaylistOrder>(order, || api.clone())
             .with_if::<dyn Radio>(radio, || api.clone())
+            .with_if::<dyn PlaylistFiles>(files, || api.clone())
             .with_if::<Qualities>(levels, || Arc::new(Qualities(LEVELS)))
             .with::<dyn PlaylistVisibility>(api.clone());
         ProviderSession {
@@ -407,6 +418,36 @@ impl MusicApi for Sample {
 impl Radio for Sample {
     async fn track_radio(&self, _: &str, _: Option<&str>) -> Result<(Vec<Track>, Option<String>)> {
         nothing!()
+    }
+}
+
+#[async_trait]
+impl PlaylistFiles for Sample {
+    async fn import_playlist(&self, path: &std::path::Path) -> Result<music::ImportedPlaylist> {
+        self.note(format!("import {}", path.display()))?;
+        let stem = path.file_stem().unwrap_or_default();
+        let name = stem.to_string_lossy().into_owned();
+        let (found, skipped) = match name.as_str() {
+            "none" => (0, 1),
+            "empty" => (0, 0),
+            "all" => (2, 0),
+            _ => (2, 1),
+        };
+        let playlist = (found > 0).then(|| Playlist {
+            id: music::ItemId::read(&name),
+            name: name.clone(),
+            owned: true,
+            track_count: found,
+            ..Default::default()
+        });
+        Ok(music::ImportedPlaylist {
+            playlist,
+            name,
+            skipped,
+        })
+    }
+    async fn export_playlist(&self, id: &str, path: &std::path::Path) -> Result<()> {
+        self.note(format!("export {id} to {}", path.display()))
     }
 }
 

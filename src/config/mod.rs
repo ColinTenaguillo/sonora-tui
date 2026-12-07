@@ -337,24 +337,28 @@ pub struct LocalConfig {
 impl LocalConfig {
     /// The folders as paths, `~` expanded. Blank entries are skipped.
     pub fn folders(&self) -> Vec<PathBuf> {
-        let home = std::env::home_dir();
         self.folders
             .iter()
             .map(|f| f.trim())
             .filter(|f| !f.is_empty())
-            // `~\` too: it is how a Windows user writes the same thing.
-            .map(|f| {
-                match (
-                    f.strip_prefix('~')
-                        .and_then(|r| r.strip_prefix(['/', '\\'])),
-                    &home,
-                ) {
-                    (Some(rest), Some(home)) => home.join(rest),
-                    _ if f == "~" => home.clone().unwrap_or_else(|| PathBuf::from(f)),
-                    _ => PathBuf::from(f),
-                }
-            })
+            .map(home_path)
             .collect()
+    }
+}
+
+/// A path as typed, `~` standing for the home folder: `~\` too, as a
+/// Windows user writes the same thing.
+pub fn home_path(typed: &str) -> PathBuf {
+    let home = std::env::home_dir();
+    match (
+        typed
+            .strip_prefix('~')
+            .and_then(|r| r.strip_prefix(['/', '\\'])),
+        &home,
+    ) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ if typed == "~" => home.unwrap_or_else(|| PathBuf::from(typed)),
+        _ => PathBuf::from(typed),
     }
 }
 

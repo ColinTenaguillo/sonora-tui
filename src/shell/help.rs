@@ -163,6 +163,14 @@ const BINDINGS: &[Binding] = &[
         keys: "V",
         what: "make it private, or public again",
     },
+    Binding {
+        keys: "M",
+        what: "a new playlist from an M3U file or a folder of music",
+    },
+    Binding {
+        keys: "X",
+        what: "write the playlist to an M3U8 file",
+    },
     Binding { keys: "", what: "" },
     Binding {
         keys: "",

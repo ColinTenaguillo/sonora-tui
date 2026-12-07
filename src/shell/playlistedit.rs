@@ -63,9 +63,31 @@ pub enum Prompt {
         uuid: String,
         title: String,
     },
+    /// The M3U file or the folder of music a new playlist is made of.
+    Import {
+        path: String,
+    },
+    /// Where the playlist `uuid` is written as M3U8; `replacing` once a
+    /// file there already waits on a yes.
+    Export {
+        uuid: String,
+        title: String,
+        path: String,
+        replacing: bool,
+    },
 }
 
 impl Prompt {
+    /// Where `X` asks to write the playlist `uuid`, starting from `path`.
+    pub fn export(uuid: String, title: String, path: String) -> Self {
+        Prompt::Export {
+            uuid,
+            title,
+            path,
+            replacing: false,
+        }
+    }
+
     /// The pick list for `what`, as `P` opens it.
     pub fn add_to(what: Addable, title: String) -> Self {
         Prompt::AddTo {
@@ -102,6 +124,9 @@ pub enum Edit {
         uuid: String,
         public: bool,
     },
+    Import {
+        path: std::path::PathBuf,
+    },
 }
 
 /// What a key did to the prompt.
@@ -110,6 +135,13 @@ pub enum Outcome {
     Kept,
     Closed,
     Done(Edit),
+    /// The playlist written to a file: an edit of nothing the service
+    /// keeps.
+    Export {
+        uuid: String,
+        title: String,
+        path: std::path::PathBuf,
+    },
 }
 
 /// The playlists the list shows for `filter`: all of them for none.
@@ -145,6 +177,17 @@ pub fn on_key(prompt: &mut Prompt, key: KeyCode, takers: &[Playlist]) -> Outcome
                 name: name.to_owned(),
             })
         }),
+        Prompt::Import { path } => field_key(path, key, |path| {
+            Outcome::Done(Edit::Import {
+                path: crate::config::home_path(path),
+            })
+        }),
+        Prompt::Export {
+            uuid,
+            title,
+            path,
+            replacing,
+        } => export_key(uuid, title, path, replacing, key),
         // Anything but a plain yes is a no: a deletion is the one edit
         // the service cannot take back.
         Prompt::Delete { uuid, .. } => match key {
@@ -226,6 +269,47 @@ fn naming_key(what: &Addable, naming: &mut Option<String>, key: KeyCode) -> Outc
     }
 }
 
+/// A key into where a playlist is written. A file already there is written
+/// over only after a y: it may be the one the playlist was made from,
+/// which named tracks the library lacks. Any other key goes back to the
+/// path, to change it.
+fn export_key(
+    uuid: &str,
+    title: &str,
+    path: &mut String,
+    replacing: &mut bool,
+    key: KeyCode,
+) -> Outcome {
+    let to = |path: &str| Outcome::Export {
+        uuid: uuid.to_owned(),
+        title: title.to_owned(),
+        path: crate::config::home_path(path),
+    };
+    if std::mem::take(replacing) {
+        return match key {
+            KeyCode::Char('y') => to(path.trim()),
+            _ => Outcome::Kept,
+        };
+    }
+    field_key(path, key, |path| {
+        *replacing = crate::config::home_path(path).is_file();
+        match *replacing {
+            true => Outcome::Kept,
+            false => to(path),
+        }
+    })
+}
+
+/// `title` as the name of a file: no separator to make folders of it,
+/// nor a character Windows refuses in one.
+pub fn file_name(title: &str) -> String {
+    let refused = |c: char| r#"/\:*?"<>|"#.contains(c) || c.is_control();
+    title
+        .chars()
+        .map(|c| if refused(c) { '_' } else { c })
+        .collect()
+}
+
 /// A key into a prompt that is one field: Enter sends what `sent` makes
 /// of the text, trimmed, and Esc closes it.
 fn field_key(text: &mut String, key: KeyCode, sent: impl FnOnce(&str) -> Outcome) -> Outcome {
@@ -258,6 +342,23 @@ fn typed(text: &mut String, key: KeyCode) -> Typed {
         KeyCode::Esc => Typed::Left,
         _ => Typed::Kept,
     }
+}
+
+/// What a field has room for beside its label: the box, less its borders,
+/// its padding, the ": " and the cursor.
+const FIELD: usize = WIDTH as usize - 2 - 2 - 2 - 1;
+
+/// `text` in `room` columns: its end, where the typing is, when it is
+/// longer.
+fn typing_end(text: &str, room: usize) -> String {
+    let count = text.chars().count();
+    if count <= room {
+        return text.to_owned();
+    }
+    let kept = room.saturating_sub(1);
+    std::iter::once('…')
+        .chain(text.chars().skip(count - kept))
+        .collect()
 }
 
 /// The pick list's shape: each row is two lines, a cover beside them.
@@ -318,7 +419,7 @@ fn question(prompt: &Prompt, palette: &Palette) -> Vec<Line<'static>> {
     let field = |label: &str, text: &str| {
         Line::from(vec![
             Span::raw(format!("{label}: ")),
-            Span::styled(text.to_owned(), bold),
+            Span::styled(typing_end(text, FIELD - label.len()), bold),
             Span::styled("_", palette.subtitle()),
         ])
     };
@@ -357,6 +458,35 @@ fn question(prompt: &Prompt, palette: &Palette) -> Vec<Line<'static>> {
             Line::from("The service cannot take this back."),
             Line::from(""),
             Line::styled("y to delete, anything else to keep it.", palette.subtitle()),
+        ],
+        Prompt::Import { path } => vec![
+            Line::from("A new playlist from a file"),
+            Line::from(""),
+            field("file or folder", path),
+            Line::from(""),
+            Line::styled(
+                "An M3U file, or a folder of music and those inside it.",
+                palette.subtitle(),
+            ),
+            Line::styled("Enter to read it, Esc to close.", palette.subtitle()),
+        ],
+        Prompt::Export {
+            title,
+            path,
+            replacing,
+            ..
+        } => vec![
+            Line::from(format!("Write \"{title}\" to a file")),
+            Line::from(""),
+            field("file", path),
+            Line::from(""),
+            Line::styled(
+                match replacing {
+                    true => "A file is there already: y to write over it, any other key to change the path.",
+                    false => "Enter to write it as M3U8, Esc to close.",
+                },
+                palette.subtitle(),
+            ),
         ],
         Prompt::AddTo { .. } => unreachable!("drawn by render_list"),
     }
@@ -679,6 +809,67 @@ mod tests {
     }
 
     #[test]
+    fn a_path_is_sent_with_the_home_folder_spelt_out_and_a_blank_one_is_not() {
+        let home = std::env::home_dir().expect("a home");
+        // Spaces around it are not part of it: the ~ is still the home.
+        let mut p = Prompt::Import {
+            path: " ~/Music/".into(),
+        };
+        for c in "mix.m3u ".chars() {
+            on_key(&mut p, KeyCode::Char(c), &[]);
+        }
+        let wanted = home.join("Music/mix.m3u");
+        assert!(matches!(
+            on_key(&mut p, KeyCode::Enter, &[]),
+            Outcome::Done(Edit::Import { path }) if path == wanted
+        ));
+        let mut p = Prompt::export("a".into(), "Mine".into(), "/nowhere/Mine.m3u8".into());
+        on_key(&mut p, KeyCode::Backspace, &[]);
+        let wanted = std::path::PathBuf::from("/nowhere/Mine.m3u");
+        assert!(matches!(
+            on_key(&mut p, KeyCode::Enter, &[]),
+            Outcome::Export { uuid, title, path } if uuid == "a" && title == "Mine" && path == wanted
+        ));
+        let mut p = Prompt::Import { path: " ".into() };
+        assert!(matches!(on_key(&mut p, KeyCode::Enter, &[]), Outcome::Kept));
+        assert!(matches!(on_key(&mut p, KeyCode::Esc, &[]), Outcome::Closed));
+    }
+
+    #[test]
+    fn a_file_already_there_is_written_over_only_after_a_y() {
+        // It may be the very file the playlist was made from, which named
+        // tracks the library lacks, and writing it would lose them.
+        let there = std::env::temp_dir().join(format!("sonora-there-{}.m3u8", std::process::id()));
+        std::fs::write(&there, "#EXTM3U\n").expect("a file");
+        let typed = there.to_string_lossy().into_owned();
+        let mut p = Prompt::export("a".into(), "Mine".into(), typed);
+        let draw = |p: &Prompt| {
+            let buf =
+                crate::shell::geometry::draw(90, 30, |f, a, pal| render(f, a, pal, p, &[], None));
+            crate::shell::geometry::text(&buf)
+        };
+        assert!(matches!(on_key(&mut p, KeyCode::Enter, &[]), Outcome::Kept));
+        assert!(draw(&p).contains("A file is there already"), "{}", draw(&p));
+        // Anything but y goes back to the path, which is kept to change.
+        assert!(matches!(on_key(&mut p, KeyCode::Esc, &[]), Outcome::Kept));
+        assert!(!draw(&p).contains("already"));
+        on_key(&mut p, KeyCode::Enter, &[]);
+        let sent = on_key(&mut p, KeyCode::Char('y'), &[]);
+        std::fs::remove_file(&there).expect("removed");
+        assert!(
+            matches!(&sent, Outcome::Export { path, .. } if *path == there),
+            "{sent:?}"
+        );
+    }
+
+    #[test]
+    fn a_title_is_a_file_name_with_no_folder_in_it_and_nothing_a_system_refuses() {
+        assert_eq!(file_name("AC/DC: Live?"), "AC_DC_ Live_");
+        assert_eq!(file_name(r#"a\b*c"d<e>f|g"#), "a_b_c_d_e_f_g");
+        assert_eq!(file_name("Road trip"), "Road trip");
+    }
+
+    #[test]
     fn the_prompts_draw_what_they_ask() {
         let lists = owned();
         let draw = |p: &Prompt| {
@@ -707,5 +898,34 @@ mod tests {
             name: "Mi".into(),
         });
         assert!(text.contains("name: Mi"), "{text}");
+        let text = draw(&Prompt::Import {
+            path: "~/Music/".into(),
+        });
+        assert!(text.contains("file or folder: ~/Music/"), "{text}");
+        let text = draw(&Prompt::export(
+            "a".into(),
+            "Mine".into(),
+            "~/Music/Mine.m3u8".into(),
+        ));
+        assert!(text.contains("Write \"Mine\" to a file"), "{text}");
+        assert!(text.contains("file: ~/Music/Mine.m3u8"), "{text}");
+        // The box holds 41 columns of a path beside its label: all of one
+        // that long, and of a longer one its end, where the typing is, the
+        // last 40 after a "…".
+        let full = format!("/{}a.m3u", "folder/".repeat(5));
+        assert_eq!(full.chars().count(), 41);
+        let text = draw(&Prompt::Import { path: full.clone() });
+        assert!(
+            text.contains(&format!("file or folder: {full}_ │")),
+            "{text}"
+        );
+        let deep = format!("/{}end.m3u8", "folder/".repeat(12));
+        let text = draw(&Prompt::Import { path: deep });
+        let end = "der/folder/folder/folder/folder/end.m3u8";
+        assert_eq!(end.len(), 40);
+        assert!(
+            text.contains(&format!("file or folder: …{end}_ │")),
+            "{text}"
+        );
     }
 }
