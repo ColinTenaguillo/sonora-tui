@@ -1267,6 +1267,28 @@ impl OpenCollection {
 /// A view escape goes back to.
 ///
 /// Opening a collection replaces what the main pane holds, and an artist
+/// What a level's track list was.
+#[derive(Debug)]
+enum LevelTracks {
+    /// An opened collection's, which go with it.
+    Collection(Vec<crate::domain::Track>),
+    /// The section's own, which stay in the pane and may be read again
+    /// while it is away: the track that was lit, to be found again in them.
+    Section(Option<Lit>),
+}
+
+/// The track under the cursor, and how many copies of it the list showed:
+/// one with fewer copies may have lost the very one that was lit.
+#[derive(Debug)]
+struct Lit {
+    id: crate::domain::TrackId,
+    copies: usize,
+}
+
+fn copies(list: &[&crate::domain::Track], id: &crate::domain::TrackId) -> usize {
+    list.iter().filter(|t| t.id == *id).count()
+}
+
 /// page can be opened from inside one — a profile, then an artist, then one
 /// of their albums. Escape used to drop straight back to the sidebar's
 /// section from any depth, because a single `came_from` is all one level
@@ -1283,7 +1305,7 @@ pub struct Level {
     search: Option<SearchState>,
     open: Option<OpenCollection>,
     artist: artistview::Open,
-    tracks: Vec<crate::domain::Track>,
+    tracks: LevelTracks,
     tracklist: tracklist::TrackListState,
     open_cards: Vec<carousel::Card>,
     open_grid: grid::GridState,
@@ -2923,6 +2945,15 @@ impl App {
         // the struct is built, so asking afterwards always says "nothing
         // was open".
         let over_a_section = self.open.is_some() || self.artist.page.is_some();
+        // An opened collection's tracks go with it, but the Tracks
+        // section's own favourites do not: they are the section's
+        // contents, fetched once at startup and read again in place, and
+        // taking them left the view empty with nothing to fetch them again
+        // -- the same reason Explore's own rows stay behind.
+        let tracks = match over_a_section {
+            true => LevelTracks::Collection(std::mem::take(&mut self.tracks)),
+            false => LevelTracks::Section(self.lit()),
+        };
         Level {
             section: self.sidebar.section(),
             list: self.list.take(),
@@ -2934,16 +2965,7 @@ impl App {
             search: self.search.take(),
             open: self.open.take(),
             artist: std::mem::take(&mut self.artist),
-            // An opened collection's tracks go with it, but the Tracks
-            // section's own favourites do not: they are the section's
-            // contents, fetched once at startup, and taking them left the
-            // view empty with nothing to fetch them again -- the same
-            // reason Explore's own rows stay behind.
-            tracks: if over_a_section {
-                std::mem::take(&mut self.tracks)
-            } else {
-                Vec::new()
-            },
+            tracks,
             tracklist: std::mem::take(&mut self.tracklist),
             open_cards: std::mem::take(&mut self.open_cards),
             open_grid: std::mem::take(&mut self.open_grid),
@@ -2960,7 +2982,6 @@ impl App {
         self.search = level.search;
         self.open = level.open;
         self.artist = level.artist;
-        self.tracks = level.tracks;
         self.tracklist = level.tracklist;
         self.open_cards = level.open_cards;
         self.open_grid = level.open_grid;
@@ -2980,6 +3001,13 @@ impl App {
             self.repaint = Repaint::Wipe;
         }
         self.opened_page = level.opened_page;
+        match level.tracks {
+            LevelTracks::Collection(tracks) => self.tracks = tracks,
+            // Emptied by a collection opened over it, the section is read
+            // again, and the cursor keeps its row until it is.
+            LevelTracks::Section(_) if self.tracks.is_empty() => {}
+            LevelTracks::Section(lit) => self.find_again(lit),
+        }
     }
 
     /// Step back one view, returning whether there was one to step to.
@@ -4376,8 +4404,7 @@ impl App {
             self.favourites.tracks.read(favourites, asked);
         }
         if self.open.is_none() {
-            self.tracks = tracks;
-            self.tracklist.selected = 0;
+            self.take_tracks_read_again(tracks);
         }
         None
     }
@@ -4437,24 +4464,36 @@ impl App {
     /// was taken out, and the selection keeps its row, which the next track
     /// has moved up into -- the one before it when that was the last.
     fn take_tracks_read_again(&mut self, tracks: Vec<crate::domain::Track>) {
-        let copies = |list: &[&crate::domain::Track], id: &crate::domain::TrackId| {
-            list.iter().filter(|t| t.id == *id).count()
-        };
-        let before = tracklist::visible(&self.tracks, &self.tracklist);
-        let at = self.tracklist.selected;
-        let was = before.get(at).map(|t| t.id.clone());
-        let had = was.as_ref().map_or(0, |id| copies(&before, id));
+        let lit = self.lit();
         self.tracks = tracks;
+        self.find_again(lit);
+    }
+
+    /// The track under the cursor of the list in the pane.
+    fn lit(&self) -> Option<Lit> {
+        let shown = tracklist::visible(&self.tracks, &self.tracklist);
+        let id = shown.get(self.tracklist.selected)?.id.clone();
+        let copies = copies(&shown, &id);
+        Some(Lit { id, copies })
+    }
+
+    /// The cursor back on `lit` in the tracks as they are now, the copy
+    /// nearest the row it was on; on the same row, kept within the list,
+    /// where it is gone or has lost a copy.
+    fn find_again(&mut self, lit: Option<Lit>) {
+        let at = self.tracklist.selected;
         let shown = tracklist::visible(&self.tracks, &self.tracklist);
         let len = shown.len();
-        let follow = was.filter(|id| copies(&shown, id) >= had).and_then(|id| {
-            shown
-                .iter()
-                .enumerate()
-                .filter(|(_, t)| t.id == id)
-                .min_by_key(|(row, _)| row.abs_diff(at))
-                .map(|(row, _)| row)
-        });
+        let follow = lit
+            .filter(|l| copies(&shown, &l.id) >= l.copies)
+            .and_then(|l| {
+                shown
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| t.id == l.id)
+                    .min_by_key(|(row, _)| row.abs_diff(at))
+                    .map(|(row, _)| row)
+            });
         match follow {
             Some(row) => self.tracklist.selected = row,
             None => self.tracklist.clamp(len),
@@ -7012,8 +7051,10 @@ impl App {
             .chain(&mut self.opened_page)
             .for_each(|page| without_card(id, page));
         for level in self.back.iter_mut().chain(&mut self.forward) {
-            if without(id, &mut level.tracks, &mut level.tracklist) {
-                retally(&level.tracks, level.open.as_mut());
+            if let LevelTracks::Collection(tracks) = &mut level.tracks {
+                if without(id, tracks, &mut level.tracklist) {
+                    retally(tracks, level.open.as_mut());
+                }
             }
             without_track(id, &mut level.search, &mut level.artist);
             if let Some(page) = &mut level.opened_page {

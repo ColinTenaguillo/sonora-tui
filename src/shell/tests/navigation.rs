@@ -1220,3 +1220,103 @@ fn what_opens_over_the_panes_is_drawn_on_top_of_them() {
         "the sign-in"
     );
 }
+
+/// The track lit in the Tracks section as drawn, if one is.
+fn lit_song(app: &mut App) -> Option<String> {
+    let screen = drawn(app);
+    let line = screen
+        .lines()
+        .find(|l| l.contains('\u{2590}') && l.contains("Song "))?;
+    let at = line.find("Song ")?;
+    Some(
+        line[at..]
+            .split_whitespace()
+            .take(2)
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
+#[test]
+fn the_tracks_section_comes_back_from_the_queue_and_the_history_on_the_track_it_was_on() {
+    let song = |n: u64| crate::domain::Track {
+        id: crate::domain::TrackId::from(n),
+        album_id: Some("al-1".into()),
+        album: "Album".into(),
+        ..crate::domain::Track::sample(&format!("Song {n}"), "Band", Duration::from_secs(60))
+    };
+    let read = |app: &mut App, songs: &[u64], asked| {
+        app.update(Action::TracksLoaded {
+            tracks: songs.iter().copied().map(song).collect(),
+            favourites: None,
+            asked,
+        })
+    };
+    let mut app = signed_in(sidebar::Section::Tracks);
+    read(&mut app, &[1, 2, 3, 4], 1);
+    for _ in 0..2 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    assert_eq!(lit_song(&mut app).as_deref(), Some("Song 3"));
+    // Nothing is read again: the section's tracks stayed in the pane.
+    for list in ['Q', 'H'] {
+        key(&mut app, KeyCode::Char(list));
+        let back = key(&mut app, KeyCode::Esc).expect("escape steps back");
+        let asked = app.update(back);
+        assert!(asked.is_none(), "{list}: nothing to read again: {asked:?}");
+        assert_eq!(lit_song(&mut app).as_deref(), Some("Song 3"), "{list}");
+    }
+    // An album opened over it takes the pane: the section is read again on
+    // the way back, and the cursor is on its track once it is.
+    press(&mut app, KeyCode::Char('c'));
+    assert!(app.open.is_some(), "the album is open");
+    let back = key(&mut app, KeyCode::Esc).expect("escape steps back");
+    let asked = app.update(back);
+    assert!(matches!(asked, Some(Action::LoadFavourites)), "{asked:?}");
+    read(&mut app, &[1, 2, 3, 4], 2);
+    assert_eq!(
+        lit_song(&mut app).as_deref(),
+        Some("Song 3"),
+        "after the album"
+    );
+    // Read again with a track come in above it, the cursor stays on it,
+    // here and in the section seen from the queue.
+    read(&mut app, &[5, 1, 2, 3, 4], 2);
+    assert_eq!(lit_song(&mut app).as_deref(), Some("Song 3"));
+    key(&mut app, KeyCode::Char('Q'));
+    read(&mut app, &[6, 5, 1, 2, 3, 4], 3);
+    let back = key(&mut app, KeyCode::Esc).expect("escape steps back");
+    app.update(back);
+    assert_eq!(lit_song(&mut app).as_deref(), Some("Song 3"), "found again");
+    // Its file deleted from the history, the cursor is on what took its
+    // place.
+    key(&mut app, KeyCode::Char('H'));
+    app.update(Action::FileDeleted {
+        id: crate::domain::TrackId::from(3),
+        title: "Song 3".into(),
+    });
+    let back = key(&mut app, KeyCode::Esc).expect("escape steps back");
+    app.update(back);
+    assert_eq!(
+        lit_song(&mut app).as_deref(),
+        Some("Song 4"),
+        "the next one"
+    );
+    // And the last row gone, the cursor is on the row left last.
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    assert_eq!(
+        lit_song(&mut app).as_deref(),
+        Some("Song 4"),
+        "already last"
+    );
+    key(&mut app, KeyCode::Char('Q'));
+    app.update(Action::FileDeleted {
+        id: crate::domain::TrackId::from(4),
+        title: "Song 4".into(),
+    });
+    let back = key(&mut app, KeyCode::Esc).expect("escape steps back");
+    app.update(back);
+    assert_eq!(lit_song(&mut app).as_deref(), Some("Song 2"));
+}
