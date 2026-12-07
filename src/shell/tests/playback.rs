@@ -2912,6 +2912,36 @@ fn at_the_end_of_the_queue_the_last_track_waits_and_play_starts_it_again() {
     }
 }
 
+#[test]
+fn a_radio_landing_once_the_music_started_again_waits_behind_the_track_playing() {
+    // The queue ran out, then a track started again before the radio for
+    // its end landed: the radio goes behind it, not over it.
+    let mut tracks = some_tracks(&["One", "Generated"]);
+    tracks[1].ai = true;
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.config.playback.ai = false;
+    app.queue = crate::playback::Queue::new(tracks.clone(), 0);
+    app.now_playing.track = app.queue.current().cloned();
+    app.now_playing.playing = true;
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+        bit_depth: None,
+        sample_rate: 44_100,
+        delivered: crate::domain::Quality::Lossless,
+    }));
+    let mut radio = some_tracks(&["Radio"]);
+    radio[0].id = crate::domain::TrackId::from(9);
+    let next = app.update(Action::QueueRadio {
+        seed: tracks[1].id.clone(),
+        tracks: radio,
+    });
+    assert!(next.is_none(), "{next:?}");
+    assert!(
+        app.queue.contains(crate::domain::TrackId::from(9)),
+        "queued"
+    );
+}
+
 /// The settings page with `row` selected.
 fn on_setting(row: settings::Setting) -> App {
     let mut app = signed_in(sidebar::Section::Settings);
