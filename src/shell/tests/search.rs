@@ -562,17 +562,25 @@ fn moving_into_top_results_scrolls_each_section_into_a_short_window() {
     assert!(lit.is_some_and(|l| l.contains("Track 0")), "{screen}");
 }
 
-#[test]
-fn a_window_made_shorter_scrolls_top_results_to_the_selection_again() {
-    // The page was scrolled only on a key: shrunk under a selection in the
-    // tracks, it went on showing the artists and albums, and Enter played
-    // a track off screen.
-    let draw_at = |app: &mut App, height| {
-        let backend = ratatui::backend::TestBackend::new(100, height);
-        let mut terminal = ratatui::Terminal::new(backend).unwrap();
-        terminal.draw(|f| draw(f, app)).unwrap();
-        geometry::text(terminal.backend().buffer())
-    };
+/// The search page drawn in a window `height` rows high.
+fn drawn_at(app: &mut App, height: u16) -> String {
+    let backend = ratatui::backend::TestBackend::new(100, height);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    terminal.draw(|f| draw(f, app)).unwrap();
+    geometry::text(terminal.backend().buffer())
+}
+
+/// Whether a section's heading is drawn: the first word on its line of the
+/// main pane, which the tab of the same name never is.
+fn heading_drawn(screen: &str, name: &str) -> bool {
+    screen.lines().any(|line| {
+        let pane = line.split_once('\u{2502}').map_or(line, |(_, pane)| pane);
+        pane.split_whitespace().next() == Some(name)
+    })
+}
+
+/// The search for "daft punk" with an artist, an album and tracks found.
+fn searched() -> App {
     let mut app = signed_in(sidebar::Section::Music);
     app.update(Action::BeginSearch);
     for c in "daft punk".chars() {
@@ -580,16 +588,90 @@ fn a_window_made_shorter_scrolls_top_results_to_the_selection_again() {
     }
     key(&mut app, KeyCode::Enter);
     app.update(Action::SearchLoaded(Box::new(some_results())));
-    draw_at(&mut app, 70);
-    press(&mut app, KeyCode::Char('j'));
-    press(&mut app, KeyCode::Char('j'));
-    let tall = draw_at(&mut app, 70);
-    assert!(tall.contains("Artists"), "all three fit:\n{tall}");
-    let short = draw_at(&mut app, 30);
-    let lit = short
+    app
+}
+
+/// The track lit on the screen, if one is.
+fn lit_track(screen: &str) -> Option<&str> {
+    screen
         .lines()
-        .find(|l| l.contains('\u{2590}') && l.contains("Track "));
-    assert!(lit.is_some_and(|l| l.contains("Track 0")), "{short}");
+        .find(|l| l.contains('\u{2590}') && l.contains("Track "))
+}
+
+#[test]
+fn a_window_resized_under_top_results_keeps_the_selection_drawn_and_brings_back_what_fits() {
+    // The page was scrolled only on a key: shrunk under a selection in the
+    // tracks, it went on showing the artists and albums, and Enter played
+    // a track off screen. Then it only ever scrolled down: made taller
+    // again, it left the artists off the top over empty rows.
+    let mut app = searched();
+    drawn_at(&mut app, 70);
+    press(&mut app, KeyCode::Char('j'));
+    let tall = drawn_at(&mut app, 70);
+    assert!(heading_drawn(&tall, "Artists"), "all of it fits:\n{tall}");
+    let short = drawn_at(&mut app, 30);
+    assert!(!heading_drawn(&short, "Artists"), "{short}");
+    assert!(short.contains("Album 0"), "the albums whole:\n{short}");
+    let tall = drawn_at(&mut app, 70);
+    assert!(
+        heading_drawn(&tall, "Artists"),
+        "back with the room:\n{tall}"
+    );
+    press(&mut app, KeyCode::Char('j'));
+    drawn_at(&mut app, 70);
+    let short = drawn_at(&mut app, 30);
+    assert!(
+        lit_track(&short).is_some_and(|l| l.contains("Track 0")),
+        "{short}"
+    );
+}
+
+#[test]
+fn moving_into_top_results_tracks_gives_them_the_room_they_have_under_the_albums_alone() {
+    // Counted on as soon as a row of them fit, the tracks could be left a
+    // single line under the artists and the albums.
+    let tracks = |screen: &str| screen.lines().filter(|l| l.contains("Track ")).count();
+    let mut kept = Vec::new();
+    for height in 30..=70 {
+        // The page with the selection in the tracks.
+        let page = |artists: bool| {
+            let mut app = signed_in(sidebar::Section::Music);
+            app.update(Action::BeginSearch);
+            for c in "daft punk".chars() {
+                key(&mut app, KeyCode::Char(c));
+            }
+            key(&mut app, KeyCode::Enter);
+            let mut results = some_results();
+            if !artists {
+                results.artists.clear();
+            }
+            app.update(Action::SearchLoaded(Box::new(results)));
+            drawn_at(&mut app, height);
+            for _ in 0..1 + usize::from(artists) {
+                press(&mut app, KeyCode::Char('j'));
+            }
+            let screen = drawn_at(&mut app, height);
+            assert!(
+                lit_track(&screen).is_some_and(|l| l.contains("Track 0")),
+                "{height} rows:\n{screen}"
+            );
+            screen
+        };
+        let screen = page(true);
+        assert_eq!(
+            tracks(&screen),
+            tracks(&page(false)),
+            "{height} rows:\n{screen}"
+        );
+        // The artists stay in view where the tracks lose nothing to them.
+        let artists = heading_drawn(&screen, "Artists");
+        assert!(!artists || tracks(&screen) == 6, "{height} rows:\n{screen}");
+        kept.push(artists);
+    }
+    assert!(
+        kept.is_sorted() && kept[kept.len() - 1],
+        "kept from some height on: {kept:?}"
+    );
 }
 
 #[test]

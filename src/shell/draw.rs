@@ -161,8 +161,7 @@ fn draw_search(frame: &mut ratatui::Frame, app: &mut App, area: ratatui::layout:
     let present = searchview::TopSection::present(&search.results);
     if let Some(at) = present.iter().position(|s| *s == search.top) {
         let body = area.height.saturating_sub(searchview::HEADER_ROWS);
-        let from = search.top_scroll;
-        search.top_scroll = searchview::scroll_for(&search.results, from, at, body);
+        search.top_scroll = searchview::scroll_for(&search.results, at, body);
     }
     let search = &*search;
     let liked = liked(&app.favourites);
