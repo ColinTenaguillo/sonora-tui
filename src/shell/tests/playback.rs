@@ -3336,3 +3336,120 @@ fn outputs_for(shared: &str, direct: &str) -> Vec<settings::Output> {
         },
     ]
 }
+
+/// A 200 s track playing with skipping on, on a service that marks
+/// sections in its tracks or not.
+fn skipping(marks: bool) -> App {
+    let segments = match marks {
+        true => [("1".to_owned(), Vec::new())].into(),
+        false => Default::default(),
+    };
+    let shelf = crate::catalogue::Shelf {
+        segments,
+        ..Default::default()
+    };
+    let session = crate::catalogue::Session::sample_with(std::sync::Arc::new(shelf));
+    let mut app = App {
+        session: Some(session),
+        ..App::default()
+    };
+    app.config.playback.sponsorblock = true;
+    play(&mut app, 1);
+    app
+}
+
+fn play(app: &mut App, id: u64) {
+    let length = std::time::Duration::from_secs(200);
+    let mut track = crate::domain::Track::sample("Song", "Someone", length);
+    track.id = crate::domain::TrackId::from(id);
+    app.now_playing.track = Some(track);
+    app.now_playing.playing = true;
+}
+
+fn at(secs: u64) -> Action {
+    let at = std::time::Duration::from_secs(secs);
+    Action::Playback(crate::playback::PlaybackEvent::Position(at))
+}
+
+/// The opening ten seconds, marked, of track `id`.
+fn opening(id: u64) -> Action {
+    marked(id, 0, 10)
+}
+
+/// A section from `start` to `end`, marked in track `id`.
+fn marked(id: u64, start: u64, end: u64) -> Action {
+    let s = std::time::Duration::from_secs;
+    Action::SkipsLoaded {
+        id: crate::domain::TrackId::from(id),
+        segments: vec![music::SkipSegment {
+            start: s(start),
+            end: s(end),
+            recording: s(200),
+        }],
+    }
+}
+
+#[test]
+fn sections_answered_for_a_track_no_longer_playing_or_while_paused_jump_nowhere() {
+    let mut app = skipping(true);
+    let asked = |action: Option<Action>, id: u64| {
+        let of = crate::domain::TrackId::from(id);
+        matches!(action, Some(Action::LoadSkips(asked)) if asked == of)
+    };
+    assert!(asked(app.update(at(1)), 1));
+    play(&mut app, 2);
+    assert!(app.update(opening(1)).is_none(), "the first track's");
+    assert!(
+        asked(app.update(at(1)), 2),
+        "the next one's, asked once it plays"
+    );
+    assert!(app.update(opening(1)).is_none(), "the first track's, later");
+    assert!(
+        app.update(at(2)).is_none(),
+        "nothing marked in the next yet"
+    );
+    app.now_playing.playing = false;
+    assert!(app.update(opening(2)).is_none(), "paused");
+    app.now_playing.playing = true;
+    let jump = app.update(at(3));
+    assert!(
+        matches!(jump, Some(Action::SkipTo(to)) if to.as_secs() == 10),
+        "{jump:?}"
+    );
+}
+
+#[test]
+fn a_service_that_marks_no_sections_is_never_asked_for_them() {
+    let mut app = skipping(false);
+    assert!(app.update(at(1)).is_none());
+    assert!(app.skips.is_none());
+}
+
+#[test]
+fn a_track_still_starting_jumps_nowhere_from_the_position_of_the_one_before() {
+    let mut app = skipping(true);
+    app.update(at(65));
+    play(&mut app, 2);
+    app.starting = true;
+    let asked = app.update(at(65));
+    assert!(matches!(asked, Some(Action::LoadSkips(_))), "{asked:?}");
+    assert!(
+        app.update(marked(2, 60, 80)).is_none(),
+        "answered as it starts"
+    );
+    assert!(
+        app.update(at(66)).is_none(),
+        "the last one's position still"
+    );
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+        bit_depth: None,
+        sample_rate: 44_100,
+        delivered: crate::domain::Quality::Lossless,
+    }));
+    assert!(app.update(at(0)).is_none());
+    let jump = app.update(at(61));
+    assert!(
+        matches!(jump, Some(Action::SkipTo(to)) if to.as_secs() == 80),
+        "{jump:?}"
+    );
+}

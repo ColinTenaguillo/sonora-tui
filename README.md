@@ -393,7 +393,15 @@ the Discord presence, the library of local files.
 [playback]
 explicit = true   # false: tracks marked explicit do not play
 ai = true         # false: tracks marked AI-generated do not play
+sponsorblock = false  # true: on YouTube Music, jump over what SponsorBlock marks
 ```
+
+With `sponsorblock` on, a YouTube Music video jumps over the sections
+[SponsorBlock](https://sponsor.ajay.app)'s listeners marked as a sponsor,
+self-promotion or talk between the music, and the status line says where it
+landed. Each video played is looked up there, by the first four digits of
+its id's hash; off, nothing is sent. A section marked on a cut of another
+length is left alone.
 
 ## Sound
 

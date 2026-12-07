@@ -10,13 +10,13 @@ use anyhow::{bail, Result};
 use async_trait::async_trait;
 use music::features::{
     FileDeletion, PlaylistCovers, PlaylistFiles, PlaylistOrder, PlaylistVisibility, Qualities,
-    Radio, ServerShares, TagEditing,
+    Radio, ServerShares, SkipSegments, TagEditing,
 };
 use music::{
     Album, AlbumDetail, Artist, ArtistProfile, Catalog, Features, InputSource, MediaKind, MusicApi,
     MusicProvider, PlaybackConfig, PlaybackEvent, PlaybackEvents, PlaybackFactory, Player,
     Playlist, PlaylistDetail, PromptSink, ProviderSession, Report, SavedArtist, Shape, SignIn,
-    Track, TrackId, TrackTags, UserProfile,
+    SkipSegment, Track, TrackId, TrackTags, UserProfile,
 };
 
 #[derive(Default)]
@@ -93,6 +93,11 @@ pub struct Shelf {
     /// A cover given is taken without the service saying which it shows
     /// now, as one whose write answers nothing may.
     pub covers_unsaid: bool,
+    /// The sections marked as no music in each track, by its id: a shelf
+    /// with any makes the service one that marks them, as YouTube Music's
+    /// does. Each lookup is written down in `listed` as "sections of
+    /// {track}".
+    pub segments: HashMap<String, Vec<SkipSegment>>,
 }
 
 /// What `held` holds now.
@@ -149,6 +154,7 @@ impl Sample {
     fn on(shelf: Option<Arc<Shelf>>, order: bool, radio: bool, levels: bool) -> ProviderSession {
         let whole = shelf.as_ref().is_some_and(|s| s.all_tracks.is_some());
         let files = shelf.as_ref().is_some_and(|s| s.files);
+        let marks = shelf.as_ref().is_some_and(|s| !s.segments.is_empty());
         let api = Arc::new(Sample {
             shelf,
             links: false,
@@ -161,6 +167,7 @@ impl Sample {
             .with_if::<dyn FileDeletion>(files, || api.clone())
             .with_if::<dyn TagEditing>(files, || api.clone())
             .with_if::<dyn PlaylistCovers>(files, || api.clone())
+            .with_if::<dyn SkipSegments>(marks, || api.clone())
             .with_if::<Qualities>(levels, || Arc::new(Qualities(LEVELS)))
             .with::<dyn PlaylistVisibility>(api.clone());
         ProviderSession {
@@ -516,6 +523,15 @@ impl PlaylistCovers for Sample {
         }
         let unsaid = self.shelf.as_ref().is_some_and(|s| s.covers_unsaid);
         Ok(cover.filter(|_| !unsaid))
+    }
+}
+
+#[async_trait]
+impl SkipSegments for Sample {
+    async fn skip_segments(&self, id: &str) -> Result<Vec<SkipSegment>> {
+        self.write_down(|shelf| &shelf.listed, format!("sections of {id}"))?;
+        let marked = self.shelf.as_ref().and_then(|s| s.segments.get(id));
+        Ok(marked.cloned().unwrap_or_default())
     }
 }
 

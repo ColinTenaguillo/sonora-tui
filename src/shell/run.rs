@@ -889,6 +889,8 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
             let _ = cmd_tx.send(crate::playback::Cmd::Unline);
         }
         Action::LoadLyrics(id) => load_lyrics(app, id, action_tx),
+        Action::LoadSkips(id) => load_skips(app, id, action_tx),
+        Action::SkipTo(to) => seek_to(app, *to, cmd_tx),
         Action::RestartEngine => restart_engine(app, cmd_tx),
         Action::Retune(which) => retune(app, *which, cmd_tx),
         Action::ReloadTrack => reload_track(app, cmd_tx),
@@ -1902,6 +1904,27 @@ fn load_lyrics(
     }
 }
 
+fn load_skips(
+    app: &App,
+    id: &crate::domain::TrackId,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    let Some(session) = app.session.clone() else {
+        return;
+    };
+    let (id, tx) = (id.clone(), action_tx.clone());
+    tokio::spawn(async move {
+        match session.skip_segments(&id).await {
+            Ok(segments) => {
+                let _ = tx.send(Action::SkipsLoaded { id, segments });
+            }
+            // Played through, as a video nobody marked is, until it is
+            // played again after another or skipping is turned off and on.
+            Err(e) => tracing::warn!("sponsorblock: {e}"),
+        }
+    });
+}
+
 /// The outputs the system offers, read off the loop: listing opens
 /// devices on some systems.
 fn list_outputs(action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
@@ -2003,10 +2026,14 @@ fn retune(
 
 fn seek(app: &mut App, forward: bool, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>) {
     if let Some(to) = app.seek_target(forward) {
-        let _ = cmd_tx.send(crate::playback::Cmd::Seek(to));
-        // Discord's clock starts again from where this lands.
-        app.presence_shown = None;
+        seek_to(app, to, cmd_tx);
     }
+}
+
+fn seek_to(app: &mut App, to: Duration, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>) {
+    let _ = cmd_tx.send(crate::playback::Cmd::Seek(to));
+    // Discord's clock starts again from where this lands.
+    app.presence_shown = None;
 }
 
 async fn shut_down(app: &mut App) {
@@ -4239,6 +4266,127 @@ mod tests {
                 "TracksLoaded"
             ]
         );
+    }
+
+    /// Where the engine was told to seek since last asked.
+    fn seeks(looped: &Looped) -> Vec<Duration> {
+        let told = looped.commands.try_iter();
+        told.filter_map(|cmd| match cmd {
+            crate::playback::Cmd::Seek(to) => Some(to),
+            _ => None,
+        })
+        .collect()
+    }
+
+    /// A video of 200 s on a service that marks sections in it, playing.
+    async fn marked_video(sponsorblock: bool) -> Looped {
+        let section = |start, end, recording| music::SkipSegment {
+            start: Duration::from_secs(start),
+            end: Duration::from_secs(end),
+            recording: Duration::from_secs(recording),
+        };
+        let video = music::Track {
+            id: Some("v1".into()),
+            name: "Video".into(),
+            duration: Duration::from_secs(200),
+            playable: true,
+            ..Default::default()
+        };
+        let marked = [
+            section(0, 10, 200),
+            section(70, 80, 200),
+            section(60, 70, 200),
+            section(120, 130, 150),
+        ];
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(vec![video]),
+            segments: [("v1".to_owned(), marked.into())].into(),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        looped.app.config.playback.sponsorblock = sponsorblock;
+        looped.press_code(KeyCode::Enter).await;
+        let started = crate::playback::PlaybackEvent::Started {
+            bit_depth: None,
+            sample_rate: 44_100,
+            delivered: crate::domain::Quality::Lossless,
+        };
+        looped.carry_out(Action::Playback(started)).await;
+        let _ = seeks(&looped);
+        looped
+    }
+
+    async fn at(looped: &mut Looped, secs: u64) {
+        let at = crate::playback::PlaybackEvent::Position(Duration::from_secs(secs));
+        looped.carry_out(Action::Playback(at)).await;
+    }
+
+    fn lookups(looped: &Looped) -> usize {
+        let listed = looped.shelf.listed.lock().expect("listed");
+        listed.iter().filter(|l| *l == "sections of v1").count()
+    }
+
+    #[tokio::test]
+    async fn a_section_marked_in_the_video_playing_is_jumped_over_once_and_again_when_sought_back_into(
+    ) {
+        let mut looped = marked_video(true).await;
+        at(&mut looped, 0).await;
+        assert_eq!(lookups(&looped), 1, "asked as it plays");
+        assert_eq!(
+            seeks(&looped),
+            [Duration::from_secs(10)],
+            "past the opening"
+        );
+        assert_eq!(looped.app.now_playing.position, Duration::from_secs(10));
+        // Sent as the loop sends it, once the actions have settled, by a
+        // task of its own.
+        let app = &mut looped.app;
+        let _ = crate::scrobble::drain(&app.scrobblers, &mut app.scrobble_outbox);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let heard = looped.shelf.heard.lock().expect("heard").clone();
+        assert!(heard.contains(&"v1 Playing at 10s".to_owned()), "{heard:?}");
+        assert_eq!(
+            looped.app.status.as_deref(),
+            Some("skipped to 0:10, past a section marked on SponsorBlock")
+        );
+        at(&mut looped, 1).await;
+        assert!(seeks(&looped).is_empty(), "the seek is still landing");
+        at(&mut looped, 10).await;
+        at(&mut looped, 61).await;
+        assert_eq!(seeks(&looped), [Duration::from_secs(80)], "both, at once");
+        at(&mut looped, 80).await;
+        at(&mut looped, 125).await;
+        assert!(seeks(&looped).is_empty(), "marked on another cut");
+        at(&mut looped, 75).await;
+        assert_eq!(
+            seeks(&looped),
+            [Duration::from_secs(80)],
+            "sought back into"
+        );
+        at(&mut looped, 80).await;
+        assert_eq!(lookups(&looped), 1, "asked once");
+        looped.app.config.playback.sponsorblock = false;
+        at(&mut looped, 75).await;
+        assert!(seeks(&looped).is_empty(), "turned off");
+        // Turned on again, the video is asked about afresh.
+        looped.app.config.playback.sponsorblock = true;
+        at(&mut looped, 76).await;
+        assert_eq!(lookups(&looped), 2);
+        assert_eq!(seeks(&looped), [Duration::from_secs(80)]);
+    }
+
+    #[tokio::test]
+    async fn nothing_is_looked_up_until_skipping_is_turned_on_and_then_the_video_playing_is() {
+        let mut looped = marked_video(false).await;
+        at(&mut looped, 0).await;
+        at(&mut looped, 61).await;
+        assert_eq!(lookups(&looped), 0, "nothing left the app");
+        assert!(seeks(&looped).is_empty());
+        looped.app.config.playback.sponsorblock = true;
+        at(&mut looped, 62).await;
+        assert_eq!(lookups(&looped), 1);
+        assert_eq!(seeks(&looped), [Duration::from_secs(80)]);
     }
 
     #[tokio::test]

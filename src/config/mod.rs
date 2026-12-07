@@ -459,6 +459,10 @@ pub struct PlaybackConfig {
     /// Whether tracks marked AI-generated can be played. On, as TIDAL has
     /// it -- turning it off is a choice, not a default.
     pub ai: bool,
+    /// Whether the sections SponsorBlock's listeners marked as sponsors,
+    /// self-promotion or talk are jumped over, on YouTube Music. Off, as
+    /// Sonora has it: each video played is looked up on sponsor.ajay.app.
+    pub sponsorblock: bool,
 }
 
 impl Default for PlaybackConfig {
@@ -467,6 +471,7 @@ impl Default for PlaybackConfig {
             autoplay: true,
             explicit: true,
             ai: true,
+            sponsorblock: false,
         }
     }
 }
