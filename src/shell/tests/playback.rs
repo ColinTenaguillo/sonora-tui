@@ -2574,6 +2574,59 @@ fn a_track_whose_length_comes_after_its_start_counts_when_played_through() {
 }
 
 #[test]
+fn a_track_of_no_known_length_that_runs_out_played_out_where_it_got() {
+    use crate::scrobble::Heard;
+    let secs = std::time::Duration::from_secs;
+    let mut app = signed_in(sidebar::Section::Tracks);
+    // Neither the service nor its stream said how long it was: running
+    // out is the only word that it got to its end, with something after
+    // it in the queue or nothing.
+    let track = |title: &str| {
+        let mut track = crate::domain::Track::sample(title, "Someone", secs(0));
+        track.id = crate::domain::TrackId::from(title);
+        track
+    };
+    let started = || {
+        Action::Playback(crate::playback::PlaybackEvent::Started {
+            bit_depth: None,
+            sample_rate: 44_100,
+            delivered: crate::domain::Quality::Lossless,
+        })
+    };
+    // How it was left, and where the service was told it stopped.
+    let left = |app: &App| {
+        let heard = heard(app);
+        let cause = heard.iter().find_map(|heard| match heard {
+            Heard::Streamed(s) => Some(s.stopped),
+            _ => None,
+        });
+        let stop = heard.iter().find_map(|heard| match heard {
+            Heard::Report(_, music::Report::Stopped, at) => Some(*at),
+            _ => None,
+        });
+        (cause, stop)
+    };
+    for queued in [vec![track("Pick"), track("Next")], vec![track("Pick")]] {
+        app.queue.start_context(queued, 0, None, None);
+        app.now_playing.track = Some(track("Pick"));
+        app.update(started());
+        hear(&mut app, 0, 150);
+        app.scrobble_outbox.heard.clear();
+        app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+        let ran_out = (Some(music::Cause::Finished), Some(secs(150)));
+        assert_eq!(left(&app), ran_out);
+    }
+    // Left for another before it ran out, it was skipped.
+    app.now_playing.track = Some(track("Pick"));
+    app.update(started());
+    hear(&mut app, 0, 150);
+    app.scrobble_outbox.heard.clear();
+    app.now_playing.track = Some(track("Other"));
+    app.update(started());
+    assert_eq!(left(&app), (Some(music::Cause::Skipped), Some(secs(150))));
+}
+
+#[test]
 fn an_engine_started_again_under_a_track_keeps_its_listen_and_a_replay_counts_again() {
     use crate::scrobble::Heard;
     use music::Report::{Paused, Playing, Stopped};
