@@ -1,0 +1,251 @@
+use super::deletion::{file, on_files};
+use super::*;
+
+fn beta() -> crate::domain::TrackId {
+    crate::domain::TrackId("local:/music/b.flac".into())
+}
+
+/// What Beta's file says, as the form opens on it.
+fn read(app: &mut App) {
+    app.update(Action::TagsRead {
+        id: beta(),
+        title: "Beta".into(),
+        tags: Box::new(music::TrackTags {
+            title: "Beta".into(),
+            artists: vec!["Band".into()],
+            ..Default::default()
+        }),
+    });
+}
+
+#[test]
+fn t_reads_the_tags_of_the_track_under_the_cursor_into_a_form_that_takes_every_key() {
+    let mut app = on_files(1);
+    let sent = key(&mut app, KeyCode::Char('T'));
+    assert!(
+        matches!(&sent, Some(Action::ReadTags { id, title }) if *id == beta() && title == "Beta"),
+        "{sent:?}"
+    );
+    app.update(sent.expect("sent"));
+    assert_eq!(app.status.as_deref(), Some("reading the tags of Beta…"));
+    read(&mut app);
+    let screen = drawn(&mut app);
+    for line in [
+        "╭ Tags ",
+        "/music/b.flac",
+        "› Title          Beta_",
+        "  Artists        Band",
+        "Enter to write the file, Esc to leave it as it was.",
+    ] {
+        assert!(screen.contains(line), "{line}:\n{screen}");
+    }
+    // What is typed is text, q and the keymap's letters with it.
+    for c in " qd".chars() {
+        assert!(key(&mut app, KeyCode::Char(c)).is_none());
+    }
+    assert!(!app.should_quit);
+    assert!(app.prompt.is_none());
+    let sent = key(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(&sent, Some(Action::WriteTags { id, title, tags })
+            if *id == beta() && title == "Beta" && tags.title == "Beta qd"),
+        "{sent:?}"
+    );
+    assert!(app.tag_form.is_none());
+    assert_eq!(app.take_repaint(), Repaint::Wipe, "the form wiped off");
+    app.update(sent.expect("sent"));
+    assert_eq!(app.status.as_deref(), Some("writing the tags of Beta…"));
+    // Esc leaves the file as it was.
+    read(&mut app);
+    key(&mut app, KeyCode::Char('x'));
+    assert!(key(&mut app, KeyCode::Esc).is_none());
+    assert!(app.tag_form.is_none());
+    assert_eq!(app.take_repaint(), Repaint::Wipe);
+    assert!(!drawn(&mut app).contains("╭ Tags "));
+}
+
+#[test]
+fn t_on_a_service_whose_tracks_are_no_files_says_so_and_reads_nothing() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.tracks = vec![file("a", "Alpha")];
+    assert!(key(&mut app, KeyCode::Char('T')).is_none());
+    assert_eq!(
+        app.status.as_deref(),
+        Some(crate::catalogue::NO_TAG_EDITING)
+    );
+    // Nor with nothing under the cursor.
+    let mut app = on_files(0);
+    app.tracks.clear();
+    assert!(key(&mut app, KeyCode::Char('T')).is_none());
+    assert!(app.status.is_none());
+}
+
+/// The session of `app` with its folders read again, as a write ends.
+async fn read_again(app: &App) -> std::sync::Arc<crate::catalogue::Session> {
+    let session = app.session.as_ref().expect("a session");
+    std::sync::Arc::new(session.rescanned(Vec::new()).await.expect("read again"))
+}
+
+/// Beta as its file reads once its tags are written.
+fn beta_live() -> crate::domain::Track {
+    crate::domain::Track {
+        id: beta(),
+        cover: Some("/music/cover.jpg".into()),
+        ..crate::domain::Track::sample(
+            "Beta (live)",
+            "Other band",
+            std::time::Duration::from_secs(60),
+        )
+    }
+}
+
+#[tokio::test]
+async fn written_tags_put_the_track_as_read_again_in_every_list_and_card_held_and_the_new_session_in(
+) {
+    let mut app = on_files(1);
+    let both = || vec![file("a", "Alpha"), file("b", "Beta")];
+    // An artist page gone back from.
+    app.artist.page = Some(crate::library::ArtistPage {
+        top_tracks: both(),
+        ..Default::default()
+    });
+    app.push_level();
+    app.artist = artistview::Open::default();
+    app.tracks = both();
+    app.tracks[1].added = Some("2020-01-01".into());
+    app.search = Some(SearchState {
+        results: crate::search::Results {
+            tracks: both(),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    app.home.rows = vec![home::Row {
+        heading: "Quick picks".into(),
+        kind: crate::browse::RowKind::Carousel,
+        state: carousel::CarouselState::default(),
+        cards: (both().into_iter())
+            .map(|track| carousel::Card {
+                title: track.title.clone(),
+                subtitle: track.artist.clone(),
+                target: Some(carousel::Target::Track(Box::new(track))),
+                ..Default::default()
+            })
+            .collect(),
+    }];
+    app.now_playing.track = Some(file("b", "Beta"));
+    let session = read_again(&app).await;
+    let next = app.update(Action::TagsWritten {
+        session: std::sync::Arc::clone(&session),
+        track: Box::new(beta_live()),
+    });
+    assert!(matches!(next, Some(Action::LoadFavourites)), "{next:?}");
+    let in_place = app.session.as_ref().expect("a session");
+    assert!(std::sync::Arc::ptr_eq(in_place, &session));
+    assert_eq!(app.status.as_deref(), Some("tags of Beta (live) written"));
+    let named = |tracks: &[crate::domain::Track]| -> Vec<(String, String)> {
+        let each = tracks.iter().map(|t| (t.title.clone(), t.artist.clone()));
+        each.collect()
+    };
+    let renamed = vec![
+        ("Alpha".to_owned(), "Band".to_owned()),
+        ("Beta (live)".to_owned(), "Other band".to_owned()),
+    ];
+    assert_eq!(named(&app.tracks), renamed);
+    assert_eq!(
+        app.tracks[1].added.as_deref(),
+        Some("2020-01-01"),
+        "when it came into the list stays"
+    );
+    let search = app.search.as_ref().expect("the search");
+    assert_eq!(named(&search.results.tracks), renamed);
+    let playing = app.now_playing.track.as_ref().map(|t| &*t.title);
+    assert_eq!(playing, Some("Beta (live)"));
+    let card = &app.home.rows[0].cards[1];
+    let target = match &card.target {
+        Some(carousel::Target::Track(t)) => &*t.title,
+        _ => "",
+    };
+    assert_eq!(
+        (
+            &*card.title,
+            &*card.subtitle,
+            card.cover_url.as_deref(),
+            target
+        ),
+        (
+            "Beta (live)",
+            "Other band",
+            Some("/music/cover.jpg"),
+            "Beta (live)"
+        )
+    );
+    assert_eq!(app.home.rows[0].cards[0].title, "Alpha");
+    app.update(Action::GoBack);
+    let page = app.artist.page.as_ref().expect("the artist page");
+    assert_eq!(named(&page.top_tracks), renamed);
+}
+
+#[tokio::test]
+async fn in_a_list_in_the_order_of_its_titles_the_cursor_goes_with_the_track_its_tags_move() {
+    let mut app = on_files(1);
+    app.tracklist.sort = Some(crate::shell::tracklist::Column::Title);
+    // The search results too, Beta first and lit.
+    app.search = Some(SearchState {
+        results: crate::search::Results {
+            tracks: vec![file("b", "Beta"), file("c", "Gamma")],
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    if let Some(search) = app.search.as_mut() {
+        search.tracks.sort = Some(crate::shell::tracklist::Column::Title);
+    }
+    let session = read_again(&app).await;
+    let fresh = crate::domain::Track {
+        title: "Zulu".into(),
+        ..file("b", "Beta")
+    };
+    app.update(Action::TagsWritten {
+        session,
+        track: Box::new(fresh),
+    });
+    let lit = |tracks: &[crate::domain::Track], list: &tracklist::TrackListState| {
+        let shown = tracklist::visible(tracks, list);
+        shown.get(list.selected).map(|t| t.title.clone())
+    };
+    assert_eq!(lit(&app.tracks, &app.tracklist).as_deref(), Some("Zulu"));
+    let search = app.search.as_ref().expect("the search");
+    let found = lit(&search.results.tracks, &search.tracks);
+    assert_eq!(found.as_deref(), Some("Zulu"));
+}
+
+#[test]
+fn a_write_that_ends_after_the_service_was_left_changes_nothing() {
+    let mut app = on_files(1);
+    let before = app.session.clone().expect("a session");
+    // Another service's session: another folder signed in to since.
+    let other = crate::catalogue::Session::sample_with(Default::default());
+    let next = app.update(Action::TagsWritten {
+        session: other,
+        track: Box::new(beta_live()),
+    });
+    assert!(next.is_none(), "{next:?}");
+    let now = app.session.as_ref().expect("a session");
+    assert!(std::sync::Arc::ptr_eq(now, &before));
+    assert_eq!(app.tracks[1].title, "Beta");
+    assert!(app.status.is_none());
+}
+
+#[test]
+fn tags_that_arrive_over_a_question_come_up_over_it_and_take_the_keys() {
+    let mut app = on_files(1);
+    key(&mut app, KeyCode::Char('d'));
+    read(&mut app);
+    assert!(key(&mut app, KeyCode::Char('y')).is_none(), "no deletion");
+    let screen = drawn(&mut app);
+    assert!(screen.contains("› Title          Betay_"), "{screen}");
+    key(&mut app, KeyCode::Esc);
+    // The question is back, as it was.
+    assert!(drawn(&mut app).contains("Delete \"Beta\" from the disk?"));
+}

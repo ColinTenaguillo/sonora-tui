@@ -197,6 +197,10 @@ const BINDINGS: &[Binding] = &[
         what: "delete the track's file from the disk, after a y",
     },
     Binding {
+        keys: "T",
+        what: "edit the tags of the track's file",
+    },
+    Binding {
         keys: "n p",
         what: "next or previous in the queue",
     },

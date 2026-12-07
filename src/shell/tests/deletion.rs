@@ -1,6 +1,6 @@
 use super::*;
 
-fn file(id: &str, title: &str) -> crate::domain::Track {
+pub(super) fn file(id: &str, title: &str) -> crate::domain::Track {
     crate::domain::Track {
         id: crate::domain::TrackId(format!("local:/music/{id}.flac")),
         ..crate::domain::Track::sample(title, "Band", std::time::Duration::from_secs(60))
@@ -9,7 +9,7 @@ fn file(id: &str, title: &str) -> crate::domain::Track {
 
 /// Signed in to a folder of music, with Alpha, Beta and Gamma in the
 /// Tracks section and the cursor on `at`.
-fn on_files(at: usize) -> App {
+pub(super) fn on_files(at: usize) -> App {
     let mut app = signed_in(sidebar::Section::Tracks);
     let shelf = crate::catalogue::Shelf {
         files: true,

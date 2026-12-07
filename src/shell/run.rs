@@ -846,6 +846,9 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         Action::ExportPlaylist { uuid, title, path } => export(app, uuid, title, path, action_tx),
         Action::DeleteFile { id, title } => delete_file(app, id, title, action_tx),
         Action::FileDeleted { id, .. } => forget_track(app, id, cmd_tx),
+        Action::ReadTags { id, title } => read_tags(app, id, title, action_tx),
+        Action::WriteTags { id, title, tags } => write_tags(app, id, title, tags, action_tx),
+        Action::TagsWritten { session, track } => retag_queue(app, session, track),
         Action::DownloadCdm => download_cdm(app, action_tx),
         Action::Preload(id) => {
             let _ = cmd_tx.send(crate::playback::Cmd::Preload(id.clone()));
@@ -1394,6 +1397,78 @@ fn delete_file(
                 read_playlists_again(&client, &tx).await;
             }
         });
+    }
+}
+
+/// What the file of `id` says, read off the loop, for the form `T` opens.
+fn read_tags(
+    app: &App,
+    id: &crate::domain::TrackId,
+    title: &str,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    if let Some(session) = &app.session {
+        let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
+        let (id, title) = (id.clone(), title.to_owned());
+        tokio::spawn(async move {
+            let _ = tx.send(match client.track_tags(&id).await {
+                Ok(tags) => Action::TagsRead {
+                    id,
+                    title,
+                    tags: Box::new(tags),
+                },
+                Err(e) => Action::Error(e.to_string()),
+            });
+        });
+    }
+}
+
+/// `tags` written into the file of `id` off the loop, then the folders
+/// read again, as the session lists a folder as it was first read.
+fn write_tags(
+    app: &App,
+    id: &crate::domain::TrackId,
+    title: &str,
+    tags: &music::TrackTags,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    let Some(session) = &app.session else {
+        return;
+    };
+    let folders = app.config.local.folders();
+    let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
+    let (id, title, tags) = (id.clone(), title.to_owned(), tags.clone());
+    tokio::spawn(async move {
+        if let Err(e) = client.set_track_tags(&id, tags).await {
+            let _ = tx.send(Action::Error(e.to_string()));
+            return;
+        }
+        let fresh = async {
+            let session = client.rescanned(folders).await?;
+            let track = session.track(&id).await?;
+            Ok::<_, crate::catalogue::Error>((session, track))
+        };
+        let _ = tx.send(match fresh.await {
+            Ok((session, track)) => Action::TagsWritten {
+                session: std::sync::Arc::new(session),
+                track: Box::new(track),
+            },
+            Err(e) => Action::Error(format!(
+                "the tags of {title} are written, but the folder was not read again: {e}"
+            )),
+        });
+    });
+}
+
+/// The track as its file now reads in the queue and the history, which is
+/// saved again.
+fn retag_queue(app: &mut App, session: &crate::catalogue::Session, fresh: &crate::domain::Track) {
+    if !app.on_the_service_of(session) {
+        return;
+    }
+    app.queue.retag(fresh);
+    if let Some(path) = &app.history_file {
+        crate::playback::save_history(path, app.queue.history());
     }
 }
 
@@ -4011,6 +4086,103 @@ mod tests {
             looped.app.history_list.selected,
         );
         assert_eq!(cursors, (0, 0), "on what is left");
+    }
+
+    #[tokio::test]
+    async fn tags_written_to_the_track_playing_rename_it_everywhere_and_the_music_goes_on() {
+        use crate::playback::Cmd;
+        let song = |n: &str| music::Track {
+            id: Some(format!("local:/music/{n}.flac").as_str().into()),
+            name: format!("Song {n}"),
+            artists: "Band".into(),
+            playable: true,
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            files: true,
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(["1", "2"].map(song).into()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        let history = std::env::temp_dir().join(format!("tagged-{}.json", std::process::id()));
+        looped.app.history_file = Some(history.clone());
+        looped.press_code(KeyCode::Enter).await;
+        let before = looped.app.session.clone().expect("a session");
+        let listed = |looped: &Looped| looped.shelf.listed.lock().expect("listed").len();
+        let read = listed(&looped);
+        let _ = looped.commands.try_iter().count();
+        looped.press('T').await;
+        for c in " (live)".chars() {
+            let typed = KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+            assert!(looped.app.on_key(typed).is_none(), "into the form");
+        }
+        looped.press_code(KeyCode::Enter).await;
+        assert_eq!(looped.edits(), ["tags local:/music/1.flac: Song 1 (live)"]);
+        let after = looped.app.session.as_ref().expect("a session");
+        assert!(
+            !std::sync::Arc::ptr_eq(&before, after),
+            "the folder read again"
+        );
+        let told: Vec<Cmd> = looped.commands.try_iter().collect();
+        let stopped = |c: &Cmd| matches!(c, Cmd::Attach { .. } | Cmd::Stop | Cmd::Play(_));
+        assert!(!told.iter().any(stopped), "the music goes on");
+        let titles = |tracks: Vec<&crate::domain::Track>| -> Vec<String> {
+            tracks.into_iter().map(|t| t.title.clone()).collect()
+        };
+        let playing = looped.app.now_playing.track.as_ref().map(|t| &*t.title);
+        assert_eq!(playing, Some("Song 1 (live)"));
+        let queued = looped.app.queue.entries();
+        let queued = titles(queued.into_iter().map(|(t, _)| t).collect());
+        assert_eq!(queued, ["Song 1 (live)", "Song 2"]);
+        let played = titles(looped.app.queue.history().collect());
+        assert_eq!(played, ["Song 1 (live)"]);
+        let kept = crate::playback::load_history(&history);
+        let _ = std::fs::remove_file(&history);
+        assert_eq!(titles(kept.iter().collect()), ["Song 1 (live)"], "as saved");
+        assert_eq!(
+            titles(looped.app.tracks.iter().collect()),
+            ["Song 1 (live)", "Song 2"]
+        );
+        assert!(listed(&looped) > read, "the Tracks section read again");
+        assert_eq!(
+            looped.app.status.as_deref(),
+            Some("tags of Song 1 (live) written")
+        );
+    }
+
+    #[tokio::test]
+    async fn tags_written_after_the_service_was_left_leave_the_queue_and_the_history_alone() {
+        let shelf = crate::catalogue::Shelf {
+            files: true,
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(vec![music::Track {
+                id: Some("local:/music/1.flac".into()),
+                name: "Song 1".into(),
+                playable: true,
+                ..Default::default()
+            }]),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        looped.press_code(KeyCode::Enter).await;
+        let renamed = crate::domain::Track {
+            title: "Song 1 (live)".into(),
+            ..looped.app.queue.current().cloned().expect("playing")
+        };
+        // Another service's session: another folder signed in to since.
+        let other = crate::catalogue::Session::sample_with(Default::default());
+        looped
+            .carry_out(Action::TagsWritten {
+                session: other,
+                track: Box::new(renamed),
+            })
+            .await;
+        let queued = looped.app.queue.entries();
+        let queued: Vec<&str> = queued.iter().map(|(t, _)| &*t.title).collect();
+        assert_eq!(queued, ["Song 1"]);
+        let played: Vec<&str> = looped.app.queue.history().map(|t| &*t.title).collect();
+        assert_eq!(played, ["Song 1"]);
     }
 
     #[tokio::test]
