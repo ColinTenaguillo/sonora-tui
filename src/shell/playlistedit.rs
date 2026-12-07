@@ -152,22 +152,18 @@ pub fn on_key(prompt: &mut Prompt, key: KeyCode, takers: &[Playlist]) -> Outcome
                 Typed::Kept => Outcome::Kept,
             }
         }
-        Prompt::NewPlaylist { name } => match typed(name, key) {
-            Typed::Sent => Outcome::Done(Edit::Create {
-                name: name.trim().to_owned(),
+        Prompt::NewPlaylist { name } => field_key(name, key, |name| {
+            Outcome::Done(Edit::Create {
+                name: name.to_owned(),
                 then_add: None,
-            }),
-            Typed::Left => Outcome::Closed,
-            Typed::Kept => Outcome::Kept,
-        },
-        Prompt::Rename { uuid, name } => match typed(name, key) {
-            Typed::Sent => Outcome::Done(Edit::Rename {
+            })
+        }),
+        Prompt::Rename { uuid, name } => field_key(name, key, |name| {
+            Outcome::Done(Edit::Rename {
                 uuid: uuid.clone(),
-                name: name.trim().to_owned(),
-            }),
-            Typed::Left => Outcome::Closed,
-            Typed::Kept => Outcome::Kept,
-        },
+                name: name.to_owned(),
+            })
+        }),
         // Anything but a plain yes is a no: a deletion is the one edit
         // the service cannot take back.
         Prompt::Delete { uuid, .. } => match key {
@@ -226,6 +222,16 @@ fn on_list_key(
         _ => {}
     }
     Outcome::Kept
+}
+
+/// A key into a prompt that is one field: Enter sends what `sent` makes
+/// of the text, trimmed, and Esc closes it.
+fn field_key(text: &mut String, key: KeyCode, sent: impl FnOnce(&str) -> Outcome) -> Outcome {
+    match typed(text, key) {
+        Typed::Sent => sent(text.trim()),
+        Typed::Left => Outcome::Closed,
+        Typed::Kept => Outcome::Kept,
+    }
 }
 
 enum Typed {
@@ -636,6 +642,11 @@ mod tests {
     fn a_blank_name_is_not_sent_and_a_deletion_needs_a_plain_y() {
         let mut p = Prompt::NewPlaylist { name: "  ".into() };
         assert!(matches!(on_key(&mut p, KeyCode::Enter, &[]), Outcome::Kept));
+        on_key(&mut p, KeyCode::Char('R'), &[]);
+        assert!(matches!(
+            on_key(&mut p, KeyCode::Enter, &[]),
+            Outcome::Done(Edit::Create { name, then_add: None }) if name == "R"
+        ));
         let mut p = Prompt::Rename {
             uuid: "a".into(),
             name: "Mine".into(),
