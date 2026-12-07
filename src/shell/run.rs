@@ -1058,6 +1058,18 @@ fn remove_queued(app: &mut App, at: usize, cmd_tx: &std::sync::mpsc::Sender<crat
     }
 }
 
+/// The track after a paused one whose file went, waiting in the bar with
+/// nothing loaded, as the end-of-track sleep timer leaves the next: the
+/// pause holds, and play loads it.
+fn hold_next(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>) {
+    stop_playing(app, cmd_tx);
+    app.now_playing.track = app.queue.current().cloned();
+    app.now_playing.place(std::time::Duration::ZERO);
+    app.now_playing.quality = None;
+    app.now_playing.tier = Default::default();
+    app.unloaded = true;
+}
+
 /// The music stops now, not at whatever plays next: the service the track
 /// came from hears so at once.
 fn stop_playing(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>) {
@@ -1096,7 +1108,10 @@ fn forget_track(
         crate::playback::save_history(path, app.queue.history());
     }
     match (playing, follows) {
-        (true, true) => start_track(app, app.queue.current().cloned(), cmd_tx),
+        (true, true) if app.now_playing.playing => {
+            start_track(app, app.queue.current().cloned(), cmd_tx);
+        }
+        (true, true) => hold_next(app, cmd_tx),
         (true, false) => stop_playing(app, cmd_tx),
         (false, _) => {}
     }
@@ -4030,6 +4045,73 @@ mod tests {
             titles(looped.app.tracks.iter().collect()),
             ["Song 2", "Song 3"]
         );
+    }
+
+    #[tokio::test]
+    async fn a_file_deleted_as_it_is_paused_leaves_the_next_track_waiting_paused() {
+        use crate::playback::Cmd;
+        let song = |n: &str| music::Track {
+            id: Some(format!("local:/music/{n}.flac").as_str().into()),
+            name: format!("Song {n}"),
+            playable: true,
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            files: true,
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(["1", "2"].map(song).into()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        looped.press_code(KeyCode::Enter).await;
+        looped.all_fetched().await;
+        looped.press(' ').await;
+        assert!(!looped.app.now_playing.playing, "paused");
+        assert!(looped.app.lined_up.is_some(), "Song 2 lined up behind it");
+        // Paused five seconds in, the stream's quality told.
+        looped
+            .app
+            .now_playing
+            .place(std::time::Duration::from_secs(5));
+        looped.app.now_playing.quality = Some("24-bit 96kHz".into());
+        looped.app.now_playing.tier = crate::shell::nowplaying::Tier::Max;
+        let bar = looped.bar();
+        assert!(
+            bar.contains("0:05") && bar.contains("24-bit 96kHz"),
+            "{bar}"
+        );
+        let _ = looped.commands.try_iter().count();
+        let pressed = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE);
+        assert!(looped.app.on_key(pressed).is_none(), "it asks first");
+        looped.press('y').await;
+        let told: Vec<Cmd> = looped.commands.try_iter().collect();
+        let started = |c: &Cmd| matches!(c, Cmd::Play(_) | Cmd::PlayAt(..) | Cmd::Resume);
+        assert!(!told.iter().any(started), "nothing starts");
+        assert!(
+            told.iter().any(|c| matches!(c, Cmd::Stop)),
+            "its file stops"
+        );
+        let waiting = looped.app.now_playing.track.as_ref().map(|t| &*t.title);
+        assert_eq!(waiting, Some("Song 2"), "the next one waits");
+        assert!(!looped.app.now_playing.playing);
+        assert!(looped.app.unloaded, "with nothing loaded");
+        let bar = &looped.app.now_playing;
+        assert_eq!(bar.position, std::time::Duration::ZERO, "from its top");
+        assert_eq!(
+            (bar.quality.as_deref(), bar.tier),
+            (None, Default::default())
+        );
+        assert!(looped.app.lined_up.is_none(), "nothing behind it");
+        let bar = looped.bar();
+        assert!(bar.contains("Song 2") && !bar.contains("Song 1"), "{bar}");
+        assert!(!bar.contains("0:05") && !bar.contains("24-bit"), "{bar}");
+        // Play loads it.
+        looped.press(' ').await;
+        let told: Vec<Cmd> = looped.commands.try_iter().collect();
+        let two = crate::domain::TrackId("local:/music/2.flac".into());
+        let played = |c: &Cmd| matches!(c, Cmd::Play(id) if *id == two);
+        assert!(told.iter().any(played), "Song 2 starts");
+        assert!(looped.app.now_playing.playing);
     }
 
     #[tokio::test]
