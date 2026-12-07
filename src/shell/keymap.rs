@@ -69,9 +69,12 @@ impl Keymap {
         // now that other action's key.
         rebound_away.retain(|k| !to_default.contains_key(k));
         // Which leaves that other action without one, unless it was moved
-        // too: said, as a key bound twice is.
+        // too: said, as a key bound twice is. Only of an entry taken: one
+        // skipped above took no key, and was said already.
         problems.extend(binds.iter().filter_map(|(action, key)| {
             let pressed = parse_key(key)?;
+            let default = default_key(action)?;
+            (to_default.get(&pressed) == Some(&default)).then_some(())?;
             let other = action_of(pressed).filter(|other| other != action)?;
             let left = !binds.contains_key(other);
             left.then(|| format!("{key:?} was {other}'s key: {other} has none now"))
@@ -218,6 +221,16 @@ mod tests {
         assert!(problems.is_empty(), "{problems:?}");
         let (_, problems) = map(&[("quit", "x"), ("play_pause", "p"), ("queue_previous", "P")]);
         assert!(problems.is_empty(), "{problems:?}");
+        // An entry skipped takes no key from anyone: p still goes back.
+        let (_, problems) = map(&[("qit", "p")]);
+        assert_eq!(problems, ["unknown action \"qit\""]);
+        // Two on one key take it from share once.
+        let (_, problems) = map(&[("queue_next", "y"), ("repeat", "y")]);
+        let taken = problems
+            .iter()
+            .filter(|p| p.contains("share has none"))
+            .count();
+        assert_eq!((problems.len(), taken), (2, 1), "{problems:?}");
     }
 
     #[test]
