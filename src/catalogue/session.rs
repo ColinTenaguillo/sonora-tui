@@ -797,6 +797,11 @@ impl Session {
     pub async fn share_link(&self, target: &Target) -> Result<String> {
         use music::MediaKind;
         let (kind, id) = match target {
+            // A local file in a Spotify playlist has no id, and a link to
+            // it would end in nothing.
+            Target::Track(track) if track.id.0.is_empty() => {
+                return Err(Error::Other("no link to share for that".to_owned()));
+            }
             Target::Track(track) => (MediaKind::Track, track.id.0.as_str()),
             Target::Album(id) => (MediaKind::Album, id.as_str()),
             Target::Artist(id) => (MediaKind::Artist, id.as_str()),
@@ -1270,6 +1275,15 @@ mod tests {
             made.as_deref(),
             Some("https://server.test/share/playlist/p")
         );
+        // A track with no id, as a local file in a Spotify playlist: no
+        // link, where the service would build one ending in nothing.
+        let mut file = crate::domain::Track::sample("File", "Artist", std::time::Duration::ZERO);
+        file.id = crate::domain::TrackId(String::new());
+        let none = link(
+            super::Session::sample_sharing(true, true),
+            Target::Track(Box::new(file)),
+        );
+        assert_eq!(none.await, None);
         // Neither, and a page of rows, which no service names: no link.
         assert_eq!(
             link(super::Session::sample_sharing(false, false), album()).await,
