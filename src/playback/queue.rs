@@ -435,6 +435,12 @@ impl Queue {
         self.history.truncate(HISTORY);
     }
 
+    /// Every play of `id` forgotten: a track whose file is gone has nothing
+    /// to come back to.
+    pub fn forget(&mut self, id: &TrackId) {
+        self.history.retain(|t| t.id != *id);
+    }
+
     /// Take up what a previous run played, newest first, behind anything
     /// this one already has. Capped as the live history is.
     pub fn restore_history(&mut self, played: impl IntoIterator<Item = Track>) {

@@ -2,6 +2,7 @@ use super::*;
 
 mod artist;
 mod collections;
+mod deletion;
 mod draw;
 mod keys;
 mod misc;

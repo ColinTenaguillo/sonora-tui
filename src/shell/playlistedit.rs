@@ -75,6 +75,13 @@ pub enum Prompt {
         path: String,
         replacing: bool,
     },
+    /// Whether the file of the track `id` goes from the disk, `file`
+    /// being where it is.
+    DeleteFile {
+        id: crate::domain::TrackId,
+        title: String,
+        file: String,
+    },
 }
 
 impl Prompt {
@@ -142,6 +149,12 @@ pub enum Outcome {
         title: String,
         path: std::path::PathBuf,
     },
+    /// The file of a track deleted: no playlist edit, though it leaves
+    /// every playlist.
+    DeleteFile {
+        id: crate::domain::TrackId,
+        title: String,
+    },
 }
 
 /// The playlists the list shows for `filter`: all of them for none.
@@ -188,12 +201,22 @@ pub fn on_key(prompt: &mut Prompt, key: KeyCode, takers: &[Playlist]) -> Outcome
             path,
             replacing,
         } => export_key(uuid, title, path, replacing, key),
-        // Anything but a plain yes is a no: a deletion is the one edit
-        // the service cannot take back.
-        Prompt::Delete { uuid, .. } => match key {
-            KeyCode::Char('y') => Outcome::Done(Edit::Delete { uuid: uuid.clone() }),
-            _ => Outcome::Closed,
-        },
+        Prompt::Delete { uuid, .. } => {
+            yes(key, || Outcome::Done(Edit::Delete { uuid: uuid.clone() }))
+        }
+        Prompt::DeleteFile { id, title, .. } => yes(key, || Outcome::DeleteFile {
+            id: id.clone(),
+            title: title.clone(),
+        }),
+    }
+}
+
+/// What a y to a deletion gives. Anything but a plain yes is a no: a
+/// deletion is the one thing nothing takes back.
+fn yes(key: KeyCode, then: impl FnOnce() -> Outcome) -> Outcome {
+    match key {
+        KeyCode::Char('y') => then(),
+        _ => Outcome::Closed,
     }
 }
 
@@ -368,13 +391,13 @@ const WIDTH: u16 = 62;
 /// Title, blank, the search box, blank.
 const HEAD: u16 = 1 + 1 + 3 + 1;
 
-fn frame_block(palette: &Palette) -> Block<'static> {
+fn frame_block(palette: &Palette, title: &'static str) -> Block<'static> {
     Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(palette.rule())
         .padding(ratatui::widgets::Padding::horizontal(1))
-        .title(" Playlist ")
+        .title(title)
         .title_style(palette.page_heading())
 }
 
@@ -408,9 +431,17 @@ pub fn render(
     frame.render_widget(
         Paragraph::new(lines)
             .alignment(Alignment::Left)
-            .block(frame_block(palette)),
+            .block(frame_block(palette, heading(prompt))),
         modal,
     );
+}
+
+/// What heads a prompt's frame: what it is about.
+fn heading(prompt: &Prompt) -> &'static str {
+    match prompt {
+        Prompt::DeleteFile { .. } => " File ",
+        _ => " Playlist ",
+    }
 }
 
 /// What a prompt other than the pick list asks, line by line.
@@ -458,6 +489,14 @@ fn question(prompt: &Prompt, palette: &Palette) -> Vec<Line<'static>> {
             Line::from("The service cannot take this back."),
             Line::from(""),
             Line::styled("y to delete, anything else to keep it.", palette.subtitle()),
+        ],
+        Prompt::DeleteFile { title, file, .. } => vec![
+            Line::from(format!("Delete \"{title}\" from the disk?")),
+            Line::from(""),
+            Line::styled(typing_end(file, FIELD), bold),
+            Line::from(""),
+            Line::from("It cannot be brought back, and leaves every playlist."),
+            Line::styled("y to delete it, anything else to keep it.", palette.subtitle()),
         ],
         Prompt::Import { path } => vec![
             Line::from("A new playlist from a file"),
@@ -513,7 +552,7 @@ fn render_list(
         return;
     }
     frame.render_widget(Clear, modal);
-    let block = frame_block(palette);
+    let block = frame_block(palette, " Playlist ");
     let inner = block.inner(modal);
     frame.render_widget(block, modal);
 
