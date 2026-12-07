@@ -162,6 +162,16 @@ fn draw_search(frame: &mut ratatui::Frame, app: &mut App, area: ratatui::layout:
     if let Some(at) = present.iter().position(|s| *s == search.top) {
         let body = area.height.saturating_sub(searchview::HEADER_ROWS);
         search.top_scroll = searchview::scroll_for(&search.results, at, body);
+        // The tracks share their selection with the Tracks tab, whose
+        // taller list can leave it below the few rows drawn here; that tab
+        // keeps the scroll its own room gives.
+        let on_top = searchview::Tab::from_index(search.tab) == searchview::Tab::Top;
+        if on_top && search.top == searchview::TopSection::Tracks {
+            let height = searchview::tracks_height(&search.results, search.top_scroll, body);
+            let rows = tracklist::visible_rows_of(height, None, tracklist::Chrome::Bare);
+            let tracks = &mut search.tracks;
+            cursor::scroll_into_view(&mut tracks.offset, tracks.selected, rows);
+        }
     }
     let search = &*search;
     let liked = liked(&app.favourites);
