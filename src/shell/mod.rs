@@ -54,6 +54,7 @@ pub mod searchview;
 pub mod settings;
 pub mod sidebar;
 pub mod signin_window;
+pub mod skips;
 pub mod tagform;
 pub mod theme;
 pub mod tracklist;
@@ -480,6 +481,15 @@ pub enum Action {
         id: crate::domain::TrackId,
         found: lyricsview::Found,
     },
+    /// Ask the service which sections of this track it marked as no music.
+    LoadSkips(crate::domain::TrackId),
+    /// What it said.
+    SkipsLoaded {
+        id: crate::domain::TrackId,
+        segments: Vec<music::SkipSegment>,
+    },
+    /// Jump to here in the track playing, past what was marked.
+    SkipTo(std::time::Duration),
     /// The scrobbling services the config names, linked at start-up.
     /// The accounts linked, and what was refused, in words.
     ScrobblersLinked(Vec<crate::scrobble::Linked>, Vec<String>),
@@ -1504,6 +1514,8 @@ pub struct App {
     /// the end of the queue leaves the last, or the end-of-track sleep timer
     /// the next: play loads it, and there is nothing to pause or seek in.
     pub unloaded: bool,
+    /// The sections marked in the track playing, once it was asked about.
+    pub skips: Option<skips::Skips>,
     /// The track in the bar was chosen and has not said it started: the
     /// position is still the one of the track before it.
     pub starting: bool,
@@ -2129,6 +2141,8 @@ impl App {
             | settings::Setting::Autoplay
             | settings::Setting::Explicit
             | settings::Setting::Ai
+            // Read at each position the engine reports.
+            | settings::Setting::SponsorBlock
             // Read by the loop after each action: turned on while a track
             // plays, that track is announced at once, which shows it works.
             | settings::Setting::Notifications
@@ -3535,6 +3549,7 @@ impl App {
             | Action::SeekBack
             | Action::Playback(..)
             | Action::PlaybackFailed { .. }) => self.on_transport_action(a),
+            a @ (Action::SkipsLoaded { .. } | Action::SkipTo(_)) => self.on_skip_action(a),
             a @ (Action::ToggleShuffle
             | Action::CycleRepeat
             | Action::AutoplayFailed(..)
@@ -3611,6 +3626,7 @@ impl App {
             | Action::Retune(_)
             | Action::ReloadTrack
             | Action::LoadLyrics(_)
+            | Action::LoadSkips(_)
             | Action::PlayQueued
             | Action::Autoplay { .. }
             | Action::ToggleFavourite
@@ -5250,13 +5266,78 @@ impl App {
         self.now_playing.report(p);
         self.tell_progress();
         self.hear_played();
-        // Filled while the track is still playing rather
-        // than at the silence after the last one: the web
-        // client's "up next" is never empty, and fetching
-        // at the end means the user waits for the request
-        // with nothing in their ears. The reply appends, so
-        // this does not interrupt anything.
-        self.autoplay_seed()
+        self.skips_wanted()
+            .or_else(|| self.skip_due(p))
+            // Filled while the track is still playing rather than at the
+            // silence after the last one: the web client's "up next" is
+            // never empty, and fetching at the end means the user waits
+            // for the request with nothing in their ears. The reply
+            // appends, so this does not interrupt anything. A lookup or a
+            // jump going out first puts it off to the next position.
+            .or_else(|| self.autoplay_seed())
+    }
+
+    /// The sections marked in the track playing, asked for once as it
+    /// plays, with skipping on and a service that marks them: nothing
+    /// leaves the app otherwise.
+    fn skips_wanted(&mut self) -> Option<Action> {
+        let marks = self.session.as_ref().is_some_and(|s| s.marks_skips());
+        if !(marks && self.config.playback.sponsorblock) {
+            // Turned on again, the track is asked about afresh, as one
+            // whose lookup failed may be.
+            self.skips = None;
+            return None;
+        }
+        let id = &self.now_playing.track.as_ref()?.id;
+        if self.skips.as_ref().is_some_and(|s| s.of(id)) {
+            return None;
+        }
+        self.skips = Some(skips::Skips::asking(id.clone()));
+        Some(Action::LoadSkips(id.clone()))
+    }
+
+    /// A jump past the section marked at `at` in the track playing, while
+    /// it plays with skipping on. None while it starts: the positions are
+    /// still those of the track before it.
+    fn skip_due(&mut self, at: std::time::Duration) -> Option<Action> {
+        let on = self.config.playback.sponsorblock && self.now_playing.playing;
+        if !on || self.starting {
+            return None;
+        }
+        let track = self.now_playing.track.as_ref()?;
+        let skips = self.skips.as_mut().filter(|s| s.of(&track.id))?;
+        skips.due(at, track.duration).map(Action::SkipTo)
+    }
+
+    /// The sections marked in the track playing, and the jumps past them.
+    fn on_skip_action(&mut self, action: Action) -> Option<Action> {
+        match action {
+            Action::SkipsLoaded { id, segments } => self.on_skips_loaded(id, segments),
+            Action::SkipTo(to) => self.skip_to(to),
+            other => unreachable!("{other:?} is routed elsewhere by update"),
+        }
+    }
+
+    /// The sections marked in `id`, kept while it is the track playing,
+    /// and jumped over at once if one is under way.
+    fn on_skips_loaded(
+        &mut self,
+        id: crate::domain::TrackId,
+        segments: Vec<music::SkipSegment>,
+    ) -> Option<Action> {
+        self.skips.as_mut().filter(|s| s.of(&id))?.found(segments);
+        self.skip_due(self.now_playing.position)
+    }
+
+    /// The bar moves at once, as for a seek; the loop tells the engine.
+    fn skip_to(&mut self, to: std::time::Duration) -> Option<Action> {
+        self.now_playing.seek_to(to);
+        self.tell_moved();
+        let to = nowplaying::format_time(to);
+        self.say(format!(
+            "skipped to {to}, past a section marked on SponsorBlock"
+        ));
+        None
     }
 
     fn on_length(

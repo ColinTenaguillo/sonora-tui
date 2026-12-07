@@ -26,6 +26,8 @@ pub enum Setting {
     Autoplay,
     Explicit,
     Ai,
+    /// Whether the sections marked on SponsorBlock are jumped over.
+    SponsorBlock,
     /// Whether the desktop is told when the track changes.
     Notifications,
     NerdFont,
@@ -68,7 +70,7 @@ pub enum Kind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 32] = [
+    pub const ALL: [Setting; 33] = [
         Setting::Service,
         Setting::Quality,
         Setting::Volume,
@@ -80,6 +82,7 @@ impl Setting {
         Setting::Autoplay,
         Setting::Explicit,
         Setting::Ai,
+        Setting::SponsorBlock,
         Setting::Notifications,
         Setting::NerdFont,
         Setting::Theme,
@@ -117,6 +120,7 @@ impl Setting {
             | Setting::Autoplay
             | Setting::Explicit
             | Setting::Ai
+            | Setting::SponsorBlock
             | Setting::Notifications
             | Setting::NerdFont
             | Setting::Librefm => Kind::Toggle,
@@ -152,6 +156,7 @@ impl Setting {
             | Setting::Autoplay
             | Setting::Explicit
             | Setting::Ai
+            | Setting::SponsorBlock
             | Setting::Notifications => "Playback",
             Setting::NerdFont | Setting::Theme => "Appearance",
             Setting::LastfmKey
@@ -204,6 +209,7 @@ impl Setting {
             Setting::Autoplay => "Autoplay",
             Setting::Explicit => "Allow explicit content",
             Setting::Ai => "Allow AI-generated content",
+            Setting::SponsorBlock => "Skip SponsorBlock sections",
             Setting::Notifications => "Notify on track change",
             Setting::NerdFont => "Nerd font icons",
             Setting::Theme => "Theme",
@@ -242,6 +248,7 @@ impl Setting {
             Setting::Autoplay => "Keep playing something similar when the queue runs out.",
             Setting::Explicit => "Off, tracks marked E will not play.",
             Setting::Ai => "Off, tracks marked AI will not play.",
+            Setting::SponsorBlock => "On YouTube Music, jump over the sponsors, self-promotion and talk listeners marked. Each video is looked up on sponsor.ajay.app.",
             Setting::Notifications => "A desktop notification, with the cover, when a track starts.",
             Setting::NerdFont => "Needs a nerd font. Empty boxes mean you have none: turn it off.",
             Setting::Theme => "h or l to pick one; the colours change at once.",
@@ -543,6 +550,7 @@ pub fn cycle(config: &mut crate::config::Config, setting: Setting, forward: bool
         Setting::Autoplay => config.playback.autoplay = !config.playback.autoplay,
         Setting::Explicit => config.playback.explicit = !config.playback.explicit,
         Setting::Ai => config.playback.ai = !config.playback.ai,
+        Setting::SponsorBlock => config.playback.sponsorblock = !config.playback.sponsorblock,
         Setting::Notifications => config.ui.notifications = !config.ui.notifications,
         Setting::NerdFont => {
             config.ui.nerd_font = !config.ui.nerd_font;
@@ -806,6 +814,7 @@ fn value_of(
         Setting::Autoplay => on_off(config.playback.autoplay),
         Setting::Explicit => on_off(config.playback.explicit),
         Setting::Ai => on_off(config.playback.ai),
+        Setting::SponsorBlock => on_off(config.playback.sponsorblock),
         Setting::Notifications => on_off(config.ui.notifications),
         // Drawn with the icons themselves: a terminal cannot be asked what
         // font it has, so the row shows the glyphs and lets the user see.
@@ -1353,6 +1362,22 @@ mod tests {
             cycle(&mut config, setting, false);
             assert_eq!(read(&config), before, "{setting:?} did not flip back");
         }
+    }
+
+    #[test]
+    fn skipping_sponsorblock_sections_is_a_playback_toggle_left_off_until_turned_on() {
+        let mut config = crate::config::Config::default();
+        assert!(
+            !config.playback.sponsorblock,
+            "nothing is looked up unasked"
+        );
+        assert_eq!(Setting::SponsorBlock.kind(), Kind::Toggle);
+        assert_eq!(Setting::SponsorBlock.group(), "Playback");
+        assert_eq!(value_of(&config, Setting::SponsorBlock, &[]), "Off");
+        cycle(&mut config, Setting::SponsorBlock, true);
+        assert_eq!(value_of(&config, Setting::SponsorBlock, &[]), "On");
+        cycle(&mut config, Setting::SponsorBlock, false);
+        assert!(!config.playback.sponsorblock);
     }
 
     #[test]

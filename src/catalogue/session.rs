@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use music::features::{
     CollectionRadio, FileDeletion, PlaylistCovers, PlaylistFiles, PlaylistOrder,
-    PlaylistVisibility, Radio, ServerShares, TagEditing,
+    PlaylistVisibility, Radio, ServerShares, SkipSegments, TagEditing,
 };
 use music::{GenreItem, GenreSection, MusicApi, ProviderSession, ReleaseType};
 
@@ -920,6 +920,20 @@ impl Session {
     ) -> Result<Option<String>> {
         self.feature::<dyn PlaylistCovers>(NO_PLAYLIST_COVERS)?
             .edit_playlist_appearance(uuid, None, image)
+            .await
+            .map_err(error)
+    }
+
+    /// Whether the service marks sections of its tracks as no music.
+    pub fn marks_skips(&self) -> bool {
+        self.features.has::<dyn SkipSegments>()
+    }
+
+    /// The sections of the track `id` its service marked as no music,
+    /// sorted by start: none where nobody marked any.
+    pub async fn skip_segments(&self, id: &TrackId) -> Result<Vec<music::SkipSegment>> {
+        self.feature::<dyn SkipSegments>("this service marks no sections to skip")?
+            .skip_segments(&id.0)
             .await
             .map_err(error)
     }
