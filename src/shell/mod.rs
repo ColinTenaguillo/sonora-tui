@@ -5781,20 +5781,21 @@ impl App {
         // reason as the filter box below: while text is being typed, "q" is
         // a letter, not a command.
         if self.search.as_ref().is_some_and(|s| s.typing) {
-            return self.on_search_box_key(code);
+            return self.on_search_box_key(key.code);
         }
         // While the filter box has the keyboard, printable keys are text.
         // Without this "q" would quit rather than filter.
         if self.filtering {
-            return self.on_filter_key(code);
+            return self.on_filter_key(key.code);
         }
         if let Some(taken) = self.on_list_key(code) {
             return taken;
         }
         // A question about the Widevine module takes every key: y or n
         // answer it, j and k scroll the terms, nothing else gets through.
+        // The letters it shows, whatever the keymap moved.
         if self.cdm.asking() {
-            return self.on_cdm_key(code);
+            return self.on_cdm_key(key.code);
         }
         if let Some(taken) = self.on_lyrics_key(code) {
             return taken;
@@ -5803,7 +5804,7 @@ impl App {
             return self.on_help_key(code);
         }
         if self.session.is_none() {
-            if let Some(taken) = self.on_login_key(code) {
+            if let Some(taken) = self.on_login_key(key.code, code) {
                 return taken;
             }
         }
@@ -6182,11 +6183,13 @@ impl App {
 
     /// The login screen's own prompts take every key: what is typed
     /// into them is a password or a cookie, `q` included.
-    fn on_login_key(&mut self, code: KeyCode) -> Option<Option<Action>> {
+    /// What is typed into a field is the key pressed, `typed`; the rest
+    /// takes the key the keymap made of it, `code`.
+    fn on_login_key(&mut self, typed_key: KeyCode, code: KeyCode) -> Option<Option<Action>> {
         let taken = match &mut self.login {
-            login::LoginState::Password { typed, .. } => Self::password_key(typed, code),
-            login::LoginState::Text { field, typed } => Self::text_key(*field, typed, code),
-            login::LoginState::Secret { typed } => Self::secret_key(typed, code),
+            login::LoginState::Password { typed, .. } => Self::password_key(typed, typed_key),
+            login::LoginState::Text { field, typed } => Self::text_key(*field, typed, typed_key),
+            login::LoginState::Secret { typed } => Self::secret_key(typed, typed_key),
             login::LoginState::Accounts { choices, selected } => {
                 Self::accounts_key(&choices.accounts, selected, code)
             }
