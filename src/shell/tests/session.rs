@@ -1211,3 +1211,24 @@ fn a_scrobbler_switched_back_on_is_sent_at_once_what_it_was_owed() {
     send(&mut app);
     assert_eq!(*taker.filed.lock().expect("filed"), ["Owed"]);
 }
+
+#[test]
+fn y_and_n_answer_the_widevine_question_whatever_the_keymap_moved() {
+    // The question shows its own letters; with quit bound to y, a y came
+    // to it as q and answered nothing.
+    let binds = [("quit".to_string(), "y".to_string())]
+        .into_iter()
+        .collect();
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.keymap = crate::shell::keymap::Keymap::from_config(&binds).0;
+    app.provider = Some(std::sync::Arc::new(apple::AppleProvider::new()));
+    app.update(Action::SessionReady);
+    app.update(Action::CdmFound(None));
+    assert!(app.cdm.asking());
+    const YES: char = 'y';
+    let answered = key(&mut app, KeyCode::Char(YES));
+    assert!(
+        matches!(answered, Some(Action::AnswerCdm(true))),
+        "{answered:?}"
+    );
+}

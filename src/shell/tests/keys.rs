@@ -861,3 +861,59 @@ fn p_on_an_album_or_a_playlist_adds_all_its_tracks_to_the_playlist_picked() {
         other => panic!("expected Road into a new playlist, got {other:?}"),
     }
 }
+
+#[test]
+fn rebound_keys_are_letters_in_the_search_filter_and_sign_in_boxes() {
+    // Rebinding translated every key before the boxes read it: with quit
+    // on x, a typed x came out as q, and q, moved off, could not be typed
+    // at all.
+    let binds = [("quit".to_string(), "x".to_string())]
+        .into_iter()
+        .collect();
+    let keymap = crate::shell::keymap::Keymap::from_config(&binds).0;
+    let typed = |app: &mut App| {
+        for c in "xq".chars() {
+            key(app, KeyCode::Char(c));
+        }
+    };
+
+    let mut app = signed_in(sidebar::Section::Music);
+    app.keymap = keymap.clone();
+    app.update(Action::BeginSearch);
+    typed(&mut app);
+    assert_eq!(app.search.as_ref().map(|s| s.query.as_str()), Some("xq"));
+
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.keymap = keymap.clone();
+    key(&mut app, KeyCode::Char('/'));
+    typed(&mut app);
+    assert_eq!(app.filter_text(), "xq");
+
+    let mut app = App {
+        keymap,
+        ..App::default()
+    };
+    app.config.provider.kind = crate::config::ProviderKind::Local;
+    app.update(Action::BeginLogin);
+    for _ in 0.."~/Music".len() {
+        key(&mut app, KeyCode::Backspace);
+    }
+    typed(&mut app);
+    assert!(
+        matches!(&app.login, login::LoginState::Text { typed, .. } if typed == "xq"),
+        "{:?}",
+        app.login
+    );
+    // And what is typed and hidden: a password, a pasted secret.
+    let blank = || login::Secret(String::new());
+    app.login = login::LoginState::Password {
+        server: "https://music.test".into(),
+        username: "me".into(),
+        typed: blank(),
+    };
+    typed(&mut app);
+    assert!(matches!(&app.login, login::LoginState::Password { typed, .. } if typed.0 == "xq"));
+    app.login = login::LoginState::Secret { typed: blank() };
+    typed(&mut app);
+    assert!(matches!(&app.login, login::LoginState::Secret { typed } if typed.0 == "xq"));
+}
