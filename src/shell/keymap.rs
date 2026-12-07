@@ -68,6 +68,14 @@ impl Keymap {
         // A default that something else was bound to is not vacant: it is
         // now that other action's key.
         rebound_away.retain(|k| !to_default.contains_key(k));
+        // Which leaves that other action without one, unless it was moved
+        // too: said, as a key bound twice is.
+        problems.extend(binds.iter().filter_map(|(action, key)| {
+            let pressed = parse_key(key)?;
+            let other = action_of(pressed).filter(|other| other != action)?;
+            let left = !binds.contains_key(other);
+            left.then(|| format!("{key:?} was {other}'s key: {other} has none now"))
+        }));
         (
             Self {
                 to_default,
@@ -196,6 +204,20 @@ mod tests {
             .map(|(a, k)| ((*a).to_string(), (*k).to_string()))
             .collect();
         Keymap::from_config(&binds)
+    }
+
+    #[test]
+    fn a_key_taken_from_an_action_left_where_it_was_says_it_has_none_now() {
+        // y was free until it shared: a config that had put another action
+        // there took it from share without a word.
+        let (_, problems) = map(&[("queue_next", "y")]);
+        assert_eq!(problems, ["\"y\" was share's key: share has none now"]);
+        // Moved along with it, or bound to a key no action had, nothing is
+        // lost: the README's own example.
+        let (_, problems) = map(&[("queue_next", "y"), ("share", "Y")]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let (_, problems) = map(&[("quit", "x"), ("play_pause", "p"), ("queue_previous", "P")]);
+        assert!(problems.is_empty(), "{problems:?}");
     }
 
     #[test]
