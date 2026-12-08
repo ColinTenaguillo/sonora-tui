@@ -9,15 +9,15 @@ use std::time::{Duration, SystemTime};
 use anyhow::{bail, Result};
 use async_trait::async_trait;
 use music::features::{
-    FileDeletion, PlaylistCovers, PlaylistFiles, PlaylistOrder, PlaylistVisibility, Qualities,
-    Radio, RadioStations, ServerShares, SkipSegments, SmartPlaylists, TagEditing,
+    FileDeletion, NewReleases, PlaylistCovers, PlaylistFiles, PlaylistOrder, PlaylistVisibility,
+    Qualities, Radio, RadioStations, ServerShares, SkipSegments, SmartPlaylists, TagEditing,
 };
 use music::{
-    Album, AlbumDetail, Artist, ArtistProfile, Catalog, Features, InputSource, MediaKind, MusicApi,
-    MusicProvider, PlaybackConfig, PlaybackEvent, PlaybackEvents, PlaybackFactory, Player,
-    Playlist, PlaylistDetail, PromptSink, ProviderSession, RadioStation, Report, RuleVocabulary,
-    SavedArtist, Shape, SignIn, SkipSegment, SmartPlaylist, SmartPlaylistUpdate, SmartRules,
-    StationDraft, Track, TrackId, TrackTags, UserProfile,
+    Album, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, Catalog, Features, InputSource,
+    MediaKind, MusicApi, MusicProvider, PlaybackConfig, PlaybackEvent, PlaybackEvents,
+    PlaybackFactory, Player, Playlist, PlaylistDetail, PromptSink, ProviderSession, RadioStation,
+    Report, RuleVocabulary, SavedArtist, Shape, SignIn, SkipSegment, SmartPlaylist,
+    SmartPlaylistUpdate, SmartRules, StationDraft, Track, TrackId, TrackTags, UserProfile,
 };
 
 #[derive(Default)]
@@ -115,6 +115,18 @@ pub struct Shelf {
     /// as on Navidrome; without, only one filled from rules has them, as
     /// on Plex.
     pub converts: bool,
+    /// What each artist followed brought out, by the artist's id: a shelf
+    /// with some, even none, makes the service one that lists new
+    /// releases, as Spotify does. As Spotify, an answer holds the records
+    /// from the day asked for on and says there are older ones when it
+    /// left some out. The answers stop at the first artist left out, and
+    /// one whose answer is "down" fails every artist asked for with it. A
+    /// failing answer comes with its reason as the cause of "cannot read
+    /// the artist's releases", as a service's own errors do; "refused" is a
+    /// sign-in the service no longer takes.
+    /// Each call is written down in `listed` as "releases of {ids} since
+    /// {day}", and " with appearances" after where those are asked for.
+    pub releases: Option<HashMap<String, super::session::Answer>>,
 }
 
 /// What `held` holds now.
@@ -174,6 +186,7 @@ impl Sample {
         let marks = shelf.as_ref().is_some_and(|s| !s.segments.is_empty());
         let stations = shelf.as_ref().is_some_and(|s| s.stations.is_some());
         let smart = shelf.as_ref().is_some_and(|s| s.rules.is_some());
+        let releases = shelf.as_ref().is_some_and(|s| s.releases.is_some());
         let api = Arc::new(Sample {
             shelf,
             links: false,
@@ -189,6 +202,7 @@ impl Sample {
             .with_if::<dyn SkipSegments>(marks, || api.clone())
             .with_if::<dyn RadioStations>(stations, || api.clone())
             .with_if::<dyn SmartPlaylists>(smart, || api.clone())
+            .with_if::<dyn NewReleases>(releases, || api.clone())
             .with_if::<Qualities>(levels, || Arc::new(Qualities(LEVELS)))
             .with::<dyn PlaylistVisibility>(api.clone());
         ProviderSession {
@@ -577,6 +591,55 @@ impl PlaylistCovers for Sample {
         }
         let unsaid = self.shelf.as_ref().is_some_and(|s| s.covers_unsaid);
         Ok(cover.filter(|_| !unsaid))
+    }
+}
+
+#[async_trait]
+impl NewReleases for Sample {
+    async fn releases_since(
+        &self,
+        artist_ids: &[String],
+        since: jiff::civil::Date,
+        appearances: bool,
+    ) -> Result<Vec<Result<(ArtistCatalogue, bool)>>> {
+        let ids = artist_ids.join(",");
+        let with = if appearances { " with appearances" } else { "" };
+        self.write_down(
+            |s| &s.listed,
+            format!("releases of {ids} since {since}{with}"),
+        )?;
+        let kept = self.shelf.as_ref().and_then(|s| s.releases.as_ref());
+        let answers: Vec<_> = artist_ids
+            .iter()
+            .map_while(|id| kept.and_then(|k| k.get(id)))
+            .collect();
+        if answers
+            .iter()
+            .any(|a| a.as_ref().is_err_and(|e| e == "down"))
+        {
+            // With a cause under it, as a service's own errors come.
+            let reset = anyhow::anyhow!("connection reset");
+            return Err(reset.context("the service is down"));
+        }
+        let before = |album: &music::Album| {
+            let day = album.release_date.and_then(|d| d.full_day());
+            day.is_some_and(|day| day < since)
+        };
+        let from_since = |(mut catalogue, older): (ArtistCatalogue, bool)| {
+            let left_out = catalogue.albums.iter().any(before);
+            catalogue.albums.retain(|a| !before(a));
+            (catalogue, older || left_out)
+        };
+        Ok(answers
+            .into_iter()
+            .map(|a| {
+                let why = |e: String| match e.as_str() {
+                    "refused" => music::SignInFailure(music::SignInProblem::Credentials).into(),
+                    _ => anyhow::Error::msg(e).context("cannot read the artist's releases"),
+                };
+                a.clone().map(from_since).map_err(why)
+            })
+            .collect())
     }
 }
 

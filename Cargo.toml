@@ -47,6 +47,9 @@ directories = "6.0.0"
 # names a Discord application.
 discord-rich-presence = "1.1"
 futures = "0.3"
+# The day sonora's new releases are read from is one of its dates. The same
+# features sonora asks for, so the build compiles it once.
+jiff = { version = "1.1", default-features = false, features = ["std", "tz-system"] }
 image = "0.25"
 # Plex's sign-in page, in the browser: the other services open theirs
 # themselves, and Plex leaves it to the app. sonora's crates already pull
