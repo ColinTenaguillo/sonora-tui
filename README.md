@@ -62,6 +62,8 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
   Spotify gives them
 - Internet radio stations kept on a Subsonic server, played whatever the
   service
+- New releases: what the artists you follow on Spotify or Apple Music
+  brought out lately, newest first
 - Smart playlists, which a Navidrome or Plex server fills from rules on
   the tracks' fields, made and changed from the keyboard
 - Synced lyrics, following the track
@@ -144,9 +146,9 @@ The service comes from the config, and TIDAL is the default:
 kind = "tidal"   # spotify, apple, deezer, youtube, subsonic, jellyfin, plex, local
 ```
 
-Settings (`7`, or `8` where Radio is listed) has the same choice as its first row: pick a service with
-`h`/`l`, press Enter, and the app leaves the one it is on and signs in to the
-other. On the sign-in screen itself, `Tab` steps to the next service. Each
+Settings (`7`, or `8` where Radio or New releases is listed, `9` where both
+are) has the same choice as its first row: pick a service with `h`/`l`, press
+Enter, and the app leaves the one it is on and signs in to the other. On the sign-in screen itself, `Tab` steps to the next service. Each
 service keeps its own session, so coming back asks nothing.
 
 Each signs in from the same screen, its own way:
@@ -180,6 +182,16 @@ is encoded. The audio quality in Settings is asked of every service that
 has levels to choose from, from the track playing, which is fetched again
 where it was; a server or the local files, which have none, play on. Normalisation and gapless are heard as it plays, on any
 service but Spotify through Soloist, which starts its player again.
+
+On Spotify and Apple Music, a nav entry New releases sits just above
+Settings: what the artists you follow brought out in the last six
+months, newest first, each card with the day it came out and, unless it
+is an album, whether it is a single, an EP or a compilation. A record
+announced for a later day waits for it. Enter opens the album, and `j`
+past the last row reaches six months further back while some artist has
+older ones, asking the service again only about those, and about any it
+could not answer for, which the status line names with the others'
+releases still listed.
 
 ### Subsonic
 
@@ -298,7 +310,7 @@ Press `?` in the app for the full list.
 | `Ctrl-d` / `Ctrl-u` | Half a screen down / up |
 | `h` / `l`, `←` / `→` | Left / right along a row |
 | `J` / `K` | Move through the sidebar |
-| `1` – `8` | Straight to a nav entry, by the number beside it — `1` is Music, the last is Settings |
+| `1` – `9` | Straight to a nav entry, by the number beside it — `1` is Music, the last is Settings |
 | `Enter` | Open a playlist, album or artist, or play a track |
 | `Esc`, `[` | Back one view, or out of the filter or the bio; on the sign-in screen, out of the sign-in under way |
 | `]` | Forward again, through views and sections |

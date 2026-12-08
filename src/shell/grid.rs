@@ -107,6 +107,13 @@ impl GridState {
         super::cursor::scroll_into_view(&mut self.offset, self.selected / cols, rows);
     }
 
+    /// Whether the selection is on the last row of `len` cards laid out
+    /// `cols` to a row; with none, it is.
+    pub fn on_last_row(&self, len: usize, cols: usize) -> bool {
+        let cols = cols.max(1);
+        self.selected / cols >= len.saturating_sub(1) / cols
+    }
+
     pub fn clamp(&mut self, len: usize) {
         super::cursor::clamp(&mut self.selected, &mut self.offset, len);
     }
@@ -303,6 +310,24 @@ fn card_area(at: usize, cols: usize, lines: u16, body: Rect) -> Option<Rect> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_last_row_is_the_one_the_last_card_is_on() {
+        let at = |selected| GridState {
+            selected,
+            ..GridState::default()
+        };
+        // Six cards three to a row: the second row is the last.
+        assert!(!at(2).on_last_row(6, 3));
+        assert!(at(3).on_last_row(6, 3));
+        assert!(at(5).on_last_row(6, 3));
+        // Seven: the seventh alone on the third.
+        assert!(!at(5).on_last_row(7, 3));
+        assert!(at(6).on_last_row(7, 3));
+        // None, or a grid not drawn yet, its columns unknown.
+        assert!(at(0).on_last_row(0, 3));
+        assert!(!at(0).on_last_row(2, 0));
+        assert!(at(1).on_last_row(2, 0));
+    }
 
     #[test]
     fn any_line_of_a_row_at_the_fold_is_drawn() {

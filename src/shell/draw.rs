@@ -277,7 +277,8 @@ fn draw_section(
         section @ (sidebar::Section::Playlists
         | sidebar::Section::Albums
         | sidebar::Section::Profiles
-        | sidebar::Section::Radio) => draw_grid(frame, app, section, area),
+        | sidebar::Section::Radio
+        | sidebar::Section::Releases) => draw_grid(frame, app, section, area),
         _ => draw_tracks(frame, app, area),
     }
 }
@@ -398,6 +399,7 @@ fn section_heading(section: sidebar::Section) -> (&'static str, &'static str) {
         sidebar::Section::Playlists => ("Playlists", "Filter playlists"),
         sidebar::Section::Albums => ("Albums", "Filter albums"),
         sidebar::Section::Radio => ("Radio", "Filter stations"),
+        sidebar::Section::Releases => ("New releases", "Filter releases"),
         _ => ("Profiles", "Filter profiles"),
     }
 }

@@ -866,6 +866,9 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         }
         Action::LoadExplore => load_explore(app, action_tx),
         Action::LoadStations => load_stations(app, action_tx),
+        Action::LoadReleases { months, of, asked } => {
+            load_releases(app, (*months, of.clone(), *asked), action_tx);
+        }
         Action::EditStation(edit) => edit_station(app, edit.clone(), action_tx),
         Action::TogglePause => toggle_pause(app, cmd_tx),
         Action::SetVolume(v) => {
@@ -1857,6 +1860,49 @@ fn load_stations(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Actio
                 Err(e) => Action::Error(e.to_string()),
             });
         });
+    }
+}
+
+/// A reading of the new releases: how many months back, of which
+/// artists (every one followed when none), and its number.
+type ReleasesAsked = (i64, Option<Vec<crate::library::Artist>>, u64);
+
+/// What the artists followed brought out in the last `months`, counted
+/// back from today where the listener is.
+fn load_releases(
+    app: &App,
+    (months, of, asked): ReleasesAsked,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    if let Some(session) = &app.session {
+        let (client, t) = (std::sync::Arc::clone(session), action_tx.clone());
+        let today = jiff::ZonedDateTime::now().date();
+        let since = crate::library::months_before(today, months);
+        tokio::spawn(async move {
+            let read = client.new_releases(since, of.clone()).await;
+            let _ = t.send(releases_read(&client, (months, of, asked), today, read));
+        });
+    }
+}
+
+/// The answer to a reading of the new releases. A failure answers too, as
+/// the reading under way is over; a sign-in refused signs out, as any
+/// request's does.
+fn releases_read(
+    client: &std::sync::Arc<crate::catalogue::Session>,
+    (months, _, asked): ReleasesAsked,
+    today: jiff::civil::Date,
+    read: crate::catalogue::Result<Vec<crate::library::Heard>>,
+) -> Action {
+    match read {
+        Err(crate::catalogue::Error::Unauthorized) => Action::SessionExpired,
+        read => Action::ReleasesLoaded {
+            from: std::sync::Arc::clone(client),
+            asked,
+            months,
+            today,
+            read: read.map_err(|e| e.to_string()),
+        },
     }
 }
 
@@ -3648,6 +3694,509 @@ mod tests {
             .map(entry)
             .filter(|l| l.ends_with(|c: char| c.is_ascii_digit()));
         entries.collect::<Vec<_>>().join(" · ")
+    }
+
+    /// A service that lists what the artists followed brought out: Nina's
+    /// single ten days ago and album forty days ago, and a record from ten
+    /// months back.
+    fn releases(followed: bool) -> crate::catalogue::Shelf {
+        let today = jiff::ZonedDateTime::now().date();
+        let record = |id: &str, name: &str, days: i64, kind| music::Album {
+            id: music::ItemId::provider(id),
+            name: name.into(),
+            artists: "Nina".into(),
+            release_type: kind,
+            release_date: music::ReleaseDate::parse(
+                &today
+                    .checked_sub(jiff::Span::new().days(days))
+                    .expect("a day")
+                    .to_string(),
+            ),
+            ..Default::default()
+        };
+        let albums = vec![
+            record("fresh", "Fresh single", 10, music::ReleaseType::Single),
+            record("spring", "Spring", 40, music::ReleaseType::Album),
+            record("old", "Old one", 300, music::ReleaseType::Album),
+        ];
+        let catalogue = music::ArtistCatalogue {
+            albums,
+            ..Default::default()
+        };
+        let nina = music::SavedArtist {
+            id: music::ItemId::provider("nina"),
+            name: "Nina".into(),
+            ..Default::default()
+        };
+        crate::catalogue::Shelf {
+            saved_artists: followed
+                .then_some(nina)
+                .into_iter()
+                .collect::<Vec<_>>()
+                .into(),
+            releases: Some([("nina".to_string(), Ok((catalogue, false)))].into()),
+            saved_tracks: Some(Vec::new()),
+            saved_albums: Some(Vec::new().into()),
+            ..Default::default()
+        }
+    }
+
+    /// The day `months` back from today, as the cards and the status line
+    /// write it.
+    fn months_back(months: i64) -> String {
+        let today = jiff::ZonedDateTime::now().date();
+        let day = today
+            .checked_sub(jiff::Span::new().months(months))
+            .expect("a day");
+        day.strftime("%-d %b %Y").to_string()
+    }
+
+    #[tokio::test]
+    async fn new_releases_lists_what_the_artists_followed_brought_out_and_j_at_the_end_reads_back()
+    {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(releases(true), Section::Music).await;
+        let session = looped.app.session.clone().expect("signed in");
+        looped.app.update(Action::SessionOpened(session));
+        let nav = nav(&mut looped);
+        assert!(
+            nav.ends_with("☺ Profiles 6 · ✦ New releases 7 · ⚙ Settings 8"),
+            "{nav}"
+        );
+
+        looped.press('7').await;
+        assert_eq!(looped.app.sidebar.section(), Section::Releases);
+        let since = |months| {
+            let today = jiff::ZonedDateTime::now().date();
+            today
+                .checked_sub(jiff::Span::new().months(months))
+                .expect("a day")
+        };
+        let read = |looped: &Looped| {
+            let listed = looped.shelf.listed.lock().expect("listed").clone();
+            let releases = listed.into_iter().filter(|l| l.starts_with("releases"));
+            releases.collect::<Vec<_>>()
+        };
+        assert_eq!(
+            read(&looped),
+            [format!("releases of nina since {}", since(6))]
+        );
+        let drawn = self::screen(&mut looped);
+        let day = |days: i64| {
+            let today = jiff::ZonedDateTime::now().date();
+            let day = today
+                .checked_sub(jiff::Span::new().days(days))
+                .expect("a day");
+            day.strftime("%-d %b %Y").to_string()
+        };
+        for shown in [
+            "New releases".to_string(),
+            "Fresh single".into(),
+            "Nina · Single".into(),
+            day(10),
+            "Spring".into(),
+            day(40),
+        ] {
+            assert!(drawn.contains(&shown), "{shown}:\n{drawn}");
+        }
+        assert!(!drawn.contains("Old one"), "{drawn}");
+        // An album says nothing of its sort.
+        assert!(!drawn.contains("· Album"), "{drawn}");
+        // Newest first.
+        assert!(drawn.find("Fresh single") < drawn.find("Spring"), "{drawn}");
+        let said = format!(
+            "2 releases since {}: j past the last reads further back",
+            months_back(6)
+        );
+        assert_eq!(looped.app.status.as_deref(), Some(said.as_str()));
+        // The entry and the heading, which the status line covered.
+        looped.app.status = None;
+        let drawn = self::screen(&mut looped);
+        assert!(drawn.matches("New releases").count() >= 2, "{drawn}");
+
+        // A card to a row: down to the last row reads nothing yet.
+        let app = &mut looped.app;
+        crate::shell::geometry::draw(50, 30, |f, _, _| crate::shell::draw(f, app));
+        assert_eq!(looped.app.grid_geometry().0, 1);
+        let down = || KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE);
+        let moved = looped.app.on_key(down()).and_then(|a| looped.app.update(a));
+        assert!(moved.is_none(), "{moved:?}");
+        assert_eq!(looped.app.release_grid.selected, 1);
+        // Down past the last row, six months further back; again before
+        // the answer, nothing more.
+        let asked = looped.app.on_key(down()).and_then(|a| looped.app.update(a));
+        // Asked of Nina alone, the one the service has older ones of.
+        assert!(
+            matches!(&asked, Some(Action::LoadReleases { months: 12, of: Some(of), .. })
+                if of.len() == 1 && of[0].id == "nina"),
+            "{asked:?}"
+        );
+        let twice = looped.app.on_key(down()).and_then(|a| looped.app.update(a));
+        assert!(twice.is_none(), "{twice:?}");
+        looped.carry_out(asked.expect("asked")).await;
+        let back = format!("releases of nina since {}", since(12));
+        assert_eq!(read(&looped).last(), Some(&back));
+        let drawn = self::screen(&mut looped);
+        assert!(drawn.contains("Old one"), "{drawn}");
+        let said = format!("3 releases since {}", months_back(12));
+        assert_eq!(looped.app.status.as_deref(), Some(said.as_str()));
+        // Nothing older now: down again reads nothing.
+        for _ in 0..3 {
+            looped.press('j').await;
+        }
+        assert_eq!(read(&looped).len(), 2);
+
+        // Enter opens the album lit.
+        looped.press('l').await;
+        looped.press('l').await;
+        let lit = looped.app.selected_collection();
+        assert!(
+            matches!(&lit, Some(crate::shell::Collection::Album(id)) if id == "old"),
+            "{lit:?}"
+        );
+
+        // Read once, not at each visit.
+        looped.press('6').await;
+        looped.press('7').await;
+        assert_eq!(read(&looped).len(), 2);
+        // An artist followed or let go: read again as New releases is
+        // gone to.
+        looped.press('6').await;
+        looped.app.update(Action::FollowChanged {
+            what: crate::catalogue::Favourable::Artist("ada".into()),
+            name: "Ada".into(),
+            following: true,
+        });
+        looped.press('7').await;
+        assert_eq!(read(&looped).len(), 3);
+        // An answer for a session since left is another account's.
+        let left = looped.app.session.clone().expect("signed in");
+        let shelf = std::sync::Arc::clone(&looped.shelf);
+        let again = crate::catalogue::Session::sample_with(shelf);
+        assert!(looped.app.releases.read());
+        looped.app.release_grid.selected = 2;
+        looped.app.release_grid.filter = "nina".into();
+        looped.app.update(Action::SessionOpened(again));
+        let grid = &looped.app.release_grid;
+        assert_eq!((grid.selected, grid.filter.as_str()), (0, ""));
+        assert!(
+            !looped.app.releases.read(),
+            "another account's to read first"
+        );
+        assert!(looped.app.releases.listed.is_empty());
+        // Opened over New releases, the session reads them.
+        let ready = looped.app.update(Action::SessionReady);
+        assert!(
+            matches!(
+                ready,
+                Some(Action::LoadReleases {
+                    months: 6,
+                    of: None,
+                    ..
+                })
+            ),
+            "{ready:?}"
+        );
+        looped.app.update(Action::ReleasesLoaded {
+            from: left,
+            asked: looped.app.releases_asked,
+            months: 6,
+            today: jiff::ZonedDateTime::now().date(),
+            read: Ok(Vec::new()),
+        });
+        assert!(!looped.app.releases.read());
+    }
+
+    #[test]
+    fn the_status_line_says_how_many_releases_since_when_and_what_could_not_be_read() {
+        let today = jiff::civil::date(2026, 12, 8);
+        let release = |n: usize| crate::library::Release {
+            album: crate::library::Album {
+                id: format!("r{n}"),
+                title: "A".into(),
+                artist: "Nina".into(),
+                year: None,
+                cover: None,
+                track_count: 1,
+                duration: None,
+            },
+            day: today,
+            kind: "Album",
+        };
+        // The first artist brought out `listed` and has older ones or not;
+        // the last `failed` could not be read.
+        let said = |listed: usize, artists: usize, failed: usize, older: bool| {
+            let heard = (0..artists).map(|n| crate::library::Heard {
+                artist: crate::library::Artist {
+                    id: format!("a{n}"),
+                    name: format!("Artist {n}"),
+                    picture: None,
+                },
+                releases: (0..if n == 0 { listed } else { 0 }).map(release).collect(),
+                older: older && n == 0,
+                trouble: (n >= artists - failed).then(|| "rate limited".into()),
+            });
+            let mut read = crate::library::Releases::default();
+            read.take(heard.collect(), 6, today);
+            crate::shell::releases_said(&read)
+        };
+        assert_eq!(
+            said(0, 2, 0, false),
+            "nothing from the artists you follow since 8 Jun 2026"
+        );
+        assert_eq!(said(1, 2, 0, false), "1 release since 8 Jun 2026");
+        assert_eq!(
+            said(2, 3, 1, true),
+            "2 releases since 8 Jun 2026: j past the last reads further back; \
+             1 of 3 artists could not be read: rate limited"
+        );
+        assert_eq!(
+            said(0, 2, 2, false),
+            "the new releases could not be read: rate limited"
+        );
+        assert_eq!(
+            said(0, 0, 0, false),
+            "follow artists to see their new releases here"
+        );
+    }
+
+    #[tokio::test]
+    async fn new_releases_say_when_no_artist_is_followed_and_are_not_listed_where_the_service_has_none(
+    ) {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(releases(false), Section::Releases).await;
+        let asked = looped.app.read_releases(6, None).expect("asked");
+        looped.carry_out(asked).await;
+        assert_eq!(
+            looped.app.status.as_deref(),
+            Some("follow artists to see their new releases here")
+        );
+
+        let mut looped = Looped::signed_in(releases(true), Section::Music).await;
+        let session = looped.app.session.clone().expect("in");
+        looped
+            .app
+            .update(Action::SessionOpened(std::sync::Arc::clone(&session)));
+        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        let go = |looped: &mut Looped, c| {
+            let action = looped.app.on_key(key(c));
+            action.and_then(|a| looped.app.update(a))
+        };
+        let today = jiff::ZonedDateTime::now().date();
+        let answer = |asked, read| Action::ReleasesLoaded {
+            from: std::sync::Arc::clone(&session),
+            asked,
+            months: 6,
+            today,
+            read,
+        };
+        // Gone to twice before the answer: read once.
+        let asked = go(&mut looped, '7');
+        assert!(
+            matches!(
+                asked,
+                Some(Action::LoadReleases {
+                    months: 6,
+                    of: None,
+                    asked: 1
+                })
+            ),
+            "{asked:?}"
+        );
+        go(&mut looped, '6');
+        assert!(go(&mut looped, '7').is_none());
+        // A reading that fails is read again as New releases is gone to.
+        looped.app.update(answer(1, Err("offline".into())));
+        assert_eq!(looped.app.status.as_deref(), Some("offline"));
+        go(&mut looped, '6');
+        let again = go(&mut looped, '7');
+        assert!(
+            matches!(again, Some(Action::LoadReleases { asked: 2, .. })),
+            "{again:?}"
+        );
+        // An artist followed while it is under way: its answer, without
+        // them, is not taken, and New releases reads again.
+        looped.app.update(Action::FollowChanged {
+            what: crate::catalogue::Favourable::Artist("ada".into()),
+            name: "Ada".into(),
+            following: true,
+        });
+        looped.app.update(answer(2, Ok(Vec::new())));
+        assert!(!looped.app.releases.read());
+        go(&mut looped, '6');
+        let again = go(&mut looped, '7');
+        assert!(
+            matches!(again, Some(Action::LoadReleases { asked: 3, .. })),
+            "{again:?}"
+        );
+        // Late again, it is not the one awaited now either.
+        looped.app.update(answer(2, Ok(Vec::new())));
+        assert!(!looped.app.releases.read());
+        assert!(looped.app.releases_waiting);
+
+        // A service that answers with records older than it was asked
+        // for, and one announced for next month: down past the last row
+        // lists the older ones from what was read, asking nothing; the one
+        // to come is not listed.
+        let day = |days: i64| today.saturating_add(jiff::Span::new().days(days));
+        let record = |id: &str, on| crate::library::Release {
+            album: crate::library::Album {
+                id: id.into(),
+                title: id.into(),
+                artist: "Nina".into(),
+                year: None,
+                cover: None,
+                track_count: 1,
+                duration: None,
+            },
+            day: on,
+            kind: "Album",
+        };
+        let nina = crate::library::Heard {
+            artist: crate::library::Artist {
+                id: "nina".into(),
+                name: "Nina".into(),
+                picture: None,
+            },
+            releases: vec![record("Soon", day(30)), record("Older", day(-400))],
+            older: false,
+            trouble: None,
+        };
+        looped.app.update(answer(3, Ok(vec![nina])));
+        let said = format!(
+            "nothing from the artists you follow since {}: j past the last reads further back",
+            months_back(6)
+        );
+        assert_eq!(looped.app.status.as_deref(), Some(said.as_str()));
+        assert!(go(&mut looped, 'j').is_none());
+        assert!(go(&mut looped, 'j').is_none());
+        let said = format!("1 release since {}", months_back(18));
+        assert_eq!(looped.app.status.as_deref(), Some(said.as_str()));
+        let drawn = self::screen(&mut looped);
+        assert!(drawn.contains("Older"), "{drawn}");
+        assert!(!drawn.contains("Soon"), "{drawn}");
+        assert_eq!(looped.app.releases_asked, 3, "nothing asked");
+
+        // A reading further back that fails is asked again from the last
+        // row.
+        let mut looped = Looped::signed_in(releases(true), Section::Releases).await;
+        let asked = looped.app.read_releases(6, None).expect("asked");
+        looped.carry_out(asked).await;
+        // Drawn, so both cards are on the one row.
+        self::screen(&mut looped);
+        let further = go(&mut looped, 'j');
+        let Some(Action::LoadReleases { asked, .. }) = further else {
+            panic!("{further:?}");
+        };
+        let session = looped.app.session.clone().expect("in");
+        looped.app.update(Action::ReleasesLoaded {
+            from: session,
+            asked,
+            months: 12,
+            today,
+            read: Err("offline".into()),
+        });
+        let again = go(&mut looped, 'j');
+        assert!(
+            matches!(again, Some(Action::LoadReleases { months: 12, .. })),
+            "{again:?}"
+        );
+
+        // A reading in which every artist failed is read again whole as
+        // the entry is gone to, and the artists failing are then that
+        // reading's alone.
+        let mut looped = Looped::signed_in(releases(true), Section::Music).await;
+        let session = looped.app.session.clone().expect("in");
+        looped
+            .app
+            .update(Action::SessionOpened(std::sync::Arc::clone(&session)));
+        let answer = |asked, read| Action::ReleasesLoaded {
+            from: std::sync::Arc::clone(&session),
+            asked,
+            months: 6,
+            today,
+            read,
+        };
+        let heard = |id: &str, releases, trouble: Option<&str>| crate::library::Heard {
+            artist: crate::library::Artist {
+                id: id.into(),
+                name: id.into(),
+                picture: None,
+            },
+            releases,
+            older: false,
+            trouble: trouble.map(Into::into),
+        };
+        assert!(go(&mut looped, '7').is_some());
+        let failing = vec![
+            heard("tom", vec![], Some("down")),
+            heard("lea", vec![], Some("down")),
+        ];
+        looped.app.update(answer(1, Ok(failing)));
+        assert_eq!(
+            looped.app.status.as_deref(),
+            Some("the new releases could not be read: down")
+        );
+        go(&mut looped, '6');
+        let again = go(&mut looped, '7');
+        assert!(
+            matches!(
+                again,
+                Some(Action::LoadReleases {
+                    asked: 2,
+                    of: None,
+                    ..
+                })
+            ),
+            "{again:?}"
+        );
+        let fresh = vec![heard("nina", vec![record("Fresh", day(-10))], None)];
+        looped.app.update(answer(2, Ok(fresh)));
+        let said = format!("1 release since {}", months_back(6));
+        assert_eq!(looped.app.status.as_deref(), Some(said.as_str()));
+
+        // Another account signed in to while a reading is under way: its
+        // own are read as the entry is gone to.
+        go(&mut looped, '6');
+        let shelf = std::sync::Arc::clone(&looped.shelf);
+        let other = || crate::catalogue::Session::sample_with(std::sync::Arc::clone(&shelf));
+        looped.app.update(Action::SessionOpened(other()));
+        assert!(go(&mut looped, '7').is_some());
+        go(&mut looped, '6');
+        looped.app.update(Action::SessionOpened(other()));
+        let again = go(&mut looped, '7');
+        assert!(
+            matches!(again, Some(Action::LoadReleases { of: None, .. })),
+            "{again:?}"
+        );
+
+        let none = crate::catalogue::Shelf {
+            releases: None,
+            ..releases(true)
+        };
+        let mut looped = Looped::signed_in(none, Section::Music).await;
+        let session = looped.app.session.clone().expect("signed in");
+        looped.app.update(Action::SessionOpened(session));
+        assert!(!nav(&mut looped).contains("New releases"));
+    }
+
+    #[tokio::test]
+    async fn with_both_radio_and_new_releases_listed_9_goes_to_settings() {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let shelf = crate::catalogue::Shelf {
+            releases: releases(true).releases,
+            ..stations(true)
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Music).await;
+        let session = looped.app.session.clone().expect("signed in");
+        looped.app.update(Action::SessionOpened(session));
+        let nav = nav(&mut looped);
+        assert!(
+            nav.ends_with("≈ Radio 7 · ✦ New releases 8 · ⚙ Settings 9"),
+            "{nav}"
+        );
+        looped.press('9').await;
+        assert_eq!(looped.app.sidebar.section(), Section::Settings);
     }
 
     #[tokio::test]
@@ -5474,6 +6023,29 @@ mod tests {
         assert!(told.iter().any(|c| matches!(c, Cmd::Stop)), "it stops");
         assert!(looped.app.now_playing.track.is_none());
         assert!(looped.app.queue.entries().is_empty());
+    }
+
+    #[test]
+    fn a_reading_of_new_releases_answers_with_what_it_heard_or_why_not_and_a_refusal_signs_out() {
+        let client = std::sync::Arc::new(crate::catalogue::Session::sample());
+        let today = jiff::civil::date(2026, 12, 8);
+        let answer = |read| super::releases_read(&client, (6, None, 4), today, read);
+        assert!(matches!(
+            answer(Ok(Vec::new())),
+            Action::ReleasesLoaded {
+                asked: 4,
+                months: 6,
+                read: Ok(_),
+                ..
+            }
+        ));
+        let down = Err(crate::catalogue::Error::Other("down".into()));
+        assert!(matches!(
+            answer(down),
+            Action::ReleasesLoaded { read: Err(why), .. } if why == "down"
+        ));
+        let expired = Err(crate::catalogue::Error::Unauthorized);
+        assert!(matches!(answer(expired), Action::SessionExpired));
     }
 
     #[tokio::test]

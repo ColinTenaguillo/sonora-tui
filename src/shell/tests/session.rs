@@ -926,6 +926,28 @@ fn a_link_prompt_waits_on_the_browser_and_a_guest_key_needs_a_guest_service() {
 }
 
 #[test]
+fn a_protected_service_opened_over_new_releases_reads_them_once_the_module_is_looked_for() {
+    let mut app = signed_in(sidebar::Section::Releases);
+    app.provider = Some(std::sync::Arc::new(apple::AppleProvider::new()));
+    assert!(matches!(
+        app.update(Action::SessionReady),
+        Some(Action::LookForCdm)
+    ));
+    let read = app.update(Action::CdmFound(None));
+    assert!(
+        matches!(read, Some(Action::LoadReleases { of: None, .. })),
+        "{read:?}"
+    );
+    // Being read already when it is found, by going to the entry: not
+    // read again.
+    let mut app = signed_in(sidebar::Section::Releases);
+    app.provider = Some(std::sync::Arc::new(apple::AppleProvider::new()));
+    app.update(Action::SessionReady);
+    assert!(app.read_releases(6, None).is_some());
+    assert!(app.update(Action::CdmFound(None)).is_none());
+}
+
+#[test]
 fn a_protected_service_asks_for_the_module_and_the_keys_answer_it() {
     // Apple Music's streams need Widevine; TIDAL's do not, so TIDAL
     // never has the machine searched.

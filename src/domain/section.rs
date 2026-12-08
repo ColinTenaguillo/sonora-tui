@@ -13,11 +13,14 @@ pub enum Section {
     /// The internet radio stations the account's server keeps, listed only
     /// on a service that keeps them.
     Radio,
+    /// What the artists followed brought out lately, listed only on a
+    /// service that lists them.
+    Releases,
     Settings,
 }
 
 impl Section {
-    pub const ALL: [Section; 8] = [
+    pub const ALL: [Section; 9] = [
         Section::Music,
         Section::Explore,
         Section::Playlists,
@@ -25,6 +28,7 @@ impl Section {
         Section::Tracks,
         Section::Profiles,
         Section::Radio,
+        Section::Releases,
         Section::Settings,
     ];
 }

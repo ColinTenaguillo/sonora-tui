@@ -41,7 +41,7 @@ const BINDINGS: &[Binding] = &[
         what: "move through the sidebar",
     },
     Binding {
-        keys: "1 - 8",
+        keys: "1 - 9",
         what: "straight to the nav entry of that number, 1 is Music",
     },
     Binding {

@@ -122,6 +122,21 @@ pub fn album_card(a: &crate::library::Album) -> Card {
     }
 }
 
+/// The card for a new release: the album's, with the day it came out
+/// where the year goes, and what sort of record it is beside the artist
+/// unless it is an album. The two on one line would not fit a card.
+pub fn release_card(r: &crate::library::Release) -> Card {
+    let subtitle = match r.kind {
+        "Album" => r.album.artist.clone(),
+        kind => format!("{} · {kind}", r.album.artist),
+    };
+    Card {
+        subtitle,
+        detail: r.day.strftime("%-d %b %Y").to_string(),
+        ..album_card(&r.album)
+    }
+}
+
 /// The card for an artist: a round avatar with no subtitle.
 pub fn artist_card(a: &crate::library::Artist) -> Card {
     Card {
