@@ -1,5 +1,6 @@
-//! The tags of a track's file, field by field: what `T` opens over a
-//! folder of music.
+//! A form over the screen, a line of text for each field of what it
+//! edits: the tags of a track's file, which `T` opens over a folder of
+//! music.
 
 use crossterm::event::KeyCode;
 use ratatui::layout::{Alignment, Rect};
@@ -12,17 +13,36 @@ use music::TrackTags;
 
 use super::theme::Palette;
 
-/// One line of the form: its label, and how its value is read from the
-/// tags and written back into them.
-struct Field {
+/// One line of a form: its label, and how its value is read from what
+/// the form edits and written back into it.
+#[derive(Debug)]
+pub struct Field<T> {
     label: &'static str,
-    read: fn(&TrackTags) -> String,
-    write: fn(&mut TrackTags, String),
+    read: fn(&T) -> String,
+    write: fn(&mut T, String),
 }
+
+/// What a form edits: the name on its frame, a line for each field, and
+/// the two lines of help under them.
+#[derive(Debug)]
+pub struct Kind<T: 'static> {
+    name: &'static str,
+    fields: &'static [Field<T>],
+    help: [&'static str; 2],
+}
+
+pub const TAGS: Kind<TrackTags> = Kind {
+    name: " Tags ",
+    fields: &TAG_FIELDS,
+    help: [
+        "Artists apart by a semicolon. Up and down to move,",
+        "Enter to write the file, Esc to leave it as it was.",
+    ],
+};
 
 /// What Sonora's own editor offers, in its order. The lyrics are left as
 /// they are: they are many lines, which a line of a form is not.
-const FIELDS: [Field; 14] = [
+const TAG_FIELDS: [Field<TrackTags>; 14] = [
     Field {
         label: "Title",
         read: |t| t.title.clone(),
@@ -107,40 +127,57 @@ fn split(line: &str) -> Vec<String> {
 }
 
 #[derive(Debug)]
-pub struct TagForm {
-    pub id: crate::domain::TrackId,
-    /// The track as listed, which the status names.
-    pub title: String,
-    /// Where the file is, which heads the form.
-    file: String,
+pub struct Form<T: 'static, A> {
+    /// What the form is of, which the shell acts on once it is written.
+    pub about: A,
+    /// What heads it, such as where the file is.
+    heading: String,
+    kind: &'static Kind<T>,
     /// As read: what the form leaves alone goes back as it was.
-    tags: TrackTags,
+    read: T,
     values: Vec<String>,
     at: usize,
 }
 
-pub enum Outcome {
+/// The track whose file a form of tags is of.
+#[derive(Debug)]
+pub struct Tagged {
+    pub id: crate::domain::TrackId,
+    /// The track as listed, which the status names.
+    pub title: String,
+}
+
+pub type TagForm = Form<TrackTags, Tagged>;
+
+pub enum Outcome<T> {
     Kept,
     Closed,
-    /// The tags to write, which differ from those read.
-    Write(Box<TrackTags>),
+    /// What to write, which differs from what was read.
+    Write(Box<T>),
 }
 
 impl TagForm {
-    pub fn new(id: crate::domain::TrackId, title: String, file: String, tags: TrackTags) -> Self {
-        let values = FIELDS.iter().map(|f| (f.read)(&tags)).collect();
+    /// The tags of the file at `file`, of the track `id` listed as `title`.
+    pub fn tags(id: crate::domain::TrackId, title: String, file: String, tags: TrackTags) -> Self {
+        Self::new(Tagged { id, title }, file, &TAGS, tags)
+    }
+}
+
+impl<T: Clone + PartialEq, A> Form<T, A> {
+    pub fn new(about: A, heading: String, kind: &'static Kind<T>, read: T) -> Self {
+        let values = kind.fields.iter().map(|f| (f.read)(&read)).collect();
         Self {
-            id,
-            title,
-            file,
-            tags,
+            about,
+            heading,
+            kind,
+            read,
             values,
             at: 0,
         }
     }
 
-    pub fn on_key(&mut self, key: KeyCode) -> Outcome {
-        let last = FIELDS.len() - 1;
+    pub fn on_key(&mut self, key: KeyCode) -> Outcome<T> {
+        let last = self.kind.fields.len() - 1;
         match key {
             KeyCode::Esc => return Outcome::Closed,
             KeyCode::Enter => return self.written(),
@@ -155,20 +192,20 @@ impl TagForm {
         Outcome::Kept
     }
 
-    /// The tags as read, each line whose text changed written back
-    /// without the spaces at its ends. A line left alone keeps its tag as
-    /// it was, even one the line cannot show exactly: spaces at its ends, a
+    /// What was read, each line whose text changed written back without
+    /// the spaces at its ends. A line left alone keeps its value as it
+    /// was, even one the line cannot show exactly: spaces at its ends, a
     /// name with a semicolon in it. Nothing to write where nothing changed.
-    fn written(&self) -> Outcome {
-        let mut tags = self.tags.clone();
-        for (field, value) in FIELDS.iter().zip(&self.values) {
-            if *value != (field.read)(&self.tags) {
-                (field.write)(&mut tags, value.trim().to_owned());
+    fn written(&self) -> Outcome<T> {
+        let mut written = self.read.clone();
+        for (field, value) in self.kind.fields.iter().zip(&self.values) {
+            if *value != (field.read)(&self.read) {
+                (field.write)(&mut written, value.trim().to_owned());
             }
         }
-        match tags == self.tags {
+        match written == self.read {
             true => Outcome::Closed,
-            false => Outcome::Write(Box::new(tags)),
+            false => Outcome::Write(Box::new(written)),
         }
     }
 }
@@ -179,24 +216,25 @@ const LABEL: usize = 15;
 /// What a value has room for: the box, less its borders, its padding, the
 /// marker, the label and the cursor.
 const VALUE: usize = WIDTH as usize - 2 - 2 - 2 - LABEL - 1;
-/// The rows around the fields: the borders, the file and a blank line, and
-/// a blank line and the two of help.
+/// The rows around the fields: the borders, the heading and a blank line,
+/// and a blank line and the two of help.
 const AROUND: usize = 2 + 2 + 3;
 
-pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, form: &TagForm) {
+pub fn render<T, A>(frame: &mut Frame, area: Rect, palette: &Palette, form: &Form<T, A>) {
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let mut lines = vec![
         Line::styled(
-            super::playlistedit::typing_end(&form.file, VALUE + LABEL),
+            super::playlistedit::typing_end(&form.heading, VALUE + LABEL),
             bold,
         ),
         Line::from(""),
     ];
+    let fields = form.kind.fields;
     // On a terminal too short for every field, those that fit down to the
     // lit one, so what is typed is seen.
     let room = usize::from(area.height).saturating_sub(AROUND);
-    let room = room.clamp(1, FIELDS.len());
-    let fields = FIELDS.iter().zip(&form.values).enumerate();
+    let room = room.clamp(1, fields.len());
+    let fields = fields.iter().zip(&form.values).enumerate();
     for (at, (field, value)) in fields.skip(form.at.saturating_sub(room - 1)).take(room) {
         let here = at == form.at;
         let mut spans = vec![
@@ -209,23 +247,18 @@ pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, form: &TagForm) 
         }
         lines.push(Line::from(spans));
     }
+    let [first, second] = form.kind.help;
     lines.extend([
         Line::from(""),
-        Line::styled(
-            "Artists apart by a semicolon. Up and down to move,",
-            palette.subtitle(),
-        ),
-        Line::styled(
-            "Enter to write the file, Esc to leave it as it was.",
-            palette.subtitle(),
-        ),
+        Line::styled(first, palette.subtitle()),
+        Line::styled(second, palette.subtitle()),
     ]);
     let modal = super::layout::centred(area, WIDTH, lines.len() as u16 + 2);
     frame.render_widget(Clear, modal);
     frame.render_widget(
         Paragraph::new(lines)
             .alignment(Alignment::Left)
-            .block(super::playlistedit::frame_block(palette, " Tags ")),
+            .block(super::playlistedit::frame_block(palette, form.kind.name)),
         modal,
     );
 }
@@ -247,10 +280,10 @@ mod tests {
 
     fn form() -> TagForm {
         let id = crate::domain::TrackId("local:/music/c.flac".into());
-        TagForm::new(id, "Charlie".into(), "/music/c.flac".into(), read())
+        TagForm::tags(id, "Charlie".into(), "/music/c.flac".into(), read())
     }
 
-    fn press(form: &mut TagForm, code: KeyCode) -> Outcome {
+    fn press(form: &mut TagForm, code: KeyCode) -> Outcome<TrackTags> {
         form.on_key(code)
     }
 
@@ -362,15 +395,15 @@ mod tests {
         ];
         for (at, edit) in edits.iter().enumerate() {
             let id = crate::domain::TrackId("local:/music/c.flac".into());
-            let mut form = TagForm::new(id, "t".into(), "/music/c.flac".into(), full.clone());
+            let mut form = TagForm::tags(id, "t".into(), "/music/c.flac".into(), full.clone());
             (0..at).for_each(|_| drop(press(&mut form, KeyCode::Down)));
             press(&mut form, KeyCode::Char('!'));
             let Outcome::Write(tags) = press(&mut form, KeyCode::Enter) else {
-                panic!("{} changed", FIELDS[at].label);
+                panic!("{} changed", TAG_FIELDS[at].label);
             };
             let mut wanted = full.clone();
             edit(&mut wanted);
-            assert_eq!(*tags, wanted, "{}", FIELDS[at].label);
+            assert_eq!(*tags, wanted, "{}", TAG_FIELDS[at].label);
         }
     }
 
@@ -383,7 +416,7 @@ mod tests {
             ..Default::default()
         };
         let id = crate::domain::TrackId("local:/music/c.flac".into());
-        let mut form = TagForm::new(id, "Charlie".into(), "/music/c.flac".into(), read.clone());
+        let mut form = TagForm::tags(id, "Charlie".into(), "/music/c.flac".into(), read.clone());
         assert!(matches!(press(&mut form, KeyCode::Enter), Outcome::Closed));
         typed(&mut form, "!");
         let Outcome::Write(tags) = press(&mut form, KeyCode::Enter) else {
