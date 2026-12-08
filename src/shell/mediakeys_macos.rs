@@ -221,6 +221,13 @@ impl Cover {
 /// Put the track in the Control Center, with `art` for its cover, or say
 /// nothing plays.
 fn announce(center: &NowPlayingInfoCenter, state: &State, art: Option<&Artwork>) {
+    // The Control Center greys out what is not enabled, and nothing else
+    // enables these two.
+    let commands = RemoteCommandCenter::shared();
+    commands.next_track_command().set_enabled(state.can_next);
+    commands
+        .previous_track_command()
+        .set_enabled(state.can_previous);
     let Some(track) = state.track.as_ref() else {
         center.clear();
         center.set_playback_state(PlaybackState::Stopped);
@@ -321,6 +328,7 @@ mod tests {
         let playing = State {
             track: Some(a_track(format!("file://{}", cover.display()))),
             playing: true,
+            can_previous: true,
             ..State::default()
         };
         let _ = states.send(playing.clone());
@@ -336,11 +344,16 @@ mod tests {
         let artist = Value::String("Someone".into());
         assert_eq!(told.get(constants::ARTIST), Some(&artist), "{told:?}");
         assert!(told.contains_key(constants::ARTWORK), "{told:?}");
+        let commands = RemoteCommandCenter::shared();
+        assert!(commands.previous_track_command().is_enabled());
+        assert!(!commands.next_track_command().is_enabled());
 
         // Paused, the cover stays: the one read for the track, not read
         // again, its file being gone by now.
         let paused = State {
             playing: false,
+            can_next: true,
+            can_previous: false,
             ..playing
         };
         let _ = states.send(paused);
@@ -348,6 +361,8 @@ mod tests {
         until(|shown| shown.get(constants::PLAYBACK_RATE) == Some(&still)).await;
         let told = shown();
         assert!(told.contains_key(constants::ARTWORK), "{told:?}");
+        assert!(!commands.previous_track_command().is_enabled());
+        assert!(commands.next_track_command().is_enabled());
 
         // Stopped, it is gone.
         let _ = states.send(State::default());
