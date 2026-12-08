@@ -9,6 +9,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::catalogue::Session;
 use crate::domain::TrackId;
 
 /// What a stream turned out to be, as the quality badge reads it: the
@@ -328,7 +329,7 @@ impl Commands {
             Cmd::Stop => self.engine = None,
             // Lined up on one engine, a track would never join one
             // playing on the other.
-            Cmd::Preload(id) if is_station(&id) != self.tuned_in => {}
+            Cmd::Preload(id) if Session::is_station(&id) != self.tuned_in => {}
             cmd => {
                 if let Some(station) = loads_station(&cmd) {
                     if self.tuned_in != station {
@@ -393,16 +394,11 @@ struct Attached {
     options: Options,
 }
 
-/// Whether `id` is an internet radio station's.
-fn is_station(id: &TrackId) -> bool {
-    engine_id(id).is_station()
-}
-
 /// Whether the track `cmd` loads is a station's, for a command that loads
 /// one.
 fn loads_station(cmd: &Cmd) -> Option<bool> {
     match cmd {
-        Cmd::Play(id) | Cmd::PlayAt(id, _) | Cmd::PausedAt(id, _) => Some(is_station(id)),
+        Cmd::Play(id) | Cmd::PlayAt(id, _) | Cmd::PausedAt(id, _) => Some(Session::is_station(id)),
         _ => None,
     }
 }

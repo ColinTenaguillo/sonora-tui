@@ -953,6 +953,12 @@ impl Session {
             .map_err(error)
     }
 
+    /// Whether `id` is an internet radio station's: it belongs to no
+    /// service, has no length and names no artist.
+    pub fn is_station(id: &TrackId) -> bool {
+        music::TrackId::from(id.as_str()).is_station()
+    }
+
     /// `station` as a track to play: named after it, with no artist and no
     /// length.
     pub fn station_track(station: &music::RadioStation) -> Track {

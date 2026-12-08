@@ -497,7 +497,9 @@ impl MusicApi for Sample {
 
 #[async_trait]
 impl Radio for Sample {
-    async fn track_radio(&self, _: &str, _: Option<&str>) -> Result<(Vec<Track>, Option<String>)> {
+    /// Written down in `listed` as "radio of {track}", and refused.
+    async fn track_radio(&self, id: &str, _: Option<&str>) -> Result<(Vec<Track>, Option<String>)> {
+        self.write_down(|shelf| &shelf.listed, format!("radio of {id}"))?;
         nothing!()
     }
 }
