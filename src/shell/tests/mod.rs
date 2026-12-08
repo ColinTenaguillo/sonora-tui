@@ -152,9 +152,10 @@ fn signed_in(section: sidebar::Section) -> App {
         session: Some(sample_session()),
         ..App::default()
     };
-    while app.sidebar.section() != section {
-        app.sidebar.next();
-    }
+    // Radio is listed where the service keeps stations: here, where a
+    // test asks for it.
+    app.sidebar.set_radio(section == sidebar::Section::Radio);
+    app.sidebar.select(section);
     // A size the renderer would have measured; the movement keys need it.
     app.last_main_width = 120;
     app.last_main_height = 40;

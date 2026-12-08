@@ -396,6 +396,13 @@ pub enum Action {
     ArtistsLoaded(Vec<crate::library::Artist>),
     /// Boxed for the same reason a home page is: it is rows of cards.
     ExploreLoaded(Box<crate::browse::Home>),
+    /// Fetch the internet radio stations the server keeps.
+    LoadStations,
+    /// The stations the session `from` keeps.
+    StationsLoaded {
+        from: std::sync::Arc<crate::catalogue::Session>,
+        stations: Vec<music::RadioStation>,
+    },
     /// A genre, mood or decade page, opened from Explore.
     PageLoaded {
         request: RequestId,
@@ -1633,6 +1640,9 @@ pub struct App {
     pub playlist_grid: grid::GridState,
     pub album_grid: grid::GridState,
     pub artist_grid: grid::GridState,
+    /// The internet radio stations the server keeps, which Radio lists.
+    pub stations: Vec<music::RadioStation>,
+    pub station_grid: grid::GridState,
     pub palette: theme::Palette,
     /// `None` in tests and until the terminal has been probed.
     pub artwork: Option<artwork::Artwork>,
@@ -1736,6 +1746,7 @@ impl App {
             }
             sidebar::Section::Albums => self.albums.iter().map(carousel::album_card).collect(),
             sidebar::Section::Profiles => self.artists.iter().map(carousel::artist_card).collect(),
+            sidebar::Section::Radio => self.stations.iter().map(carousel::station_card).collect(),
             _ => Vec::new(),
         }
     }
@@ -1785,6 +1796,7 @@ impl App {
         match section {
             sidebar::Section::Albums => &self.album_grid,
             sidebar::Section::Profiles => &self.artist_grid,
+            sidebar::Section::Radio => &self.station_grid,
             _ => &self.playlist_grid,
         }
     }
@@ -1796,6 +1808,7 @@ impl App {
         match section {
             sidebar::Section::Albums => &mut self.album_grid,
             sidebar::Section::Profiles => &mut self.artist_grid,
+            sidebar::Section::Radio => &mut self.station_grid,
             _ => &mut self.playlist_grid,
         }
     }
@@ -2596,6 +2609,9 @@ impl App {
 
     /// A session is in, from a sign-in or resumed from the last run.
     fn session_opened(&mut self, session: std::sync::Arc<crate::catalogue::Session>) {
+        // Another account's stations are its own.
+        self.sidebar.set_radio(session.keeps_stations());
+        self.stations.clear();
         self.session = Some(session);
         self.favourites.forget();
         self.login_input = None;
@@ -3352,6 +3368,8 @@ impl App {
         match section {
             // Three: the artist or the creator, then the year or the count.
             sidebar::Section::Playlists | sidebar::Section::Albums => 3,
+            // The station, and the host of its website or its stream.
+            sidebar::Section::Radio => 2,
             _ => 1,
         }
     }
@@ -3452,7 +3470,10 @@ impl App {
             | Showing::Zen => false,
             Showing::Section(section) => matches!(
                 section,
-                sidebar::Section::Playlists | sidebar::Section::Albums | sidebar::Section::Profiles
+                sidebar::Section::Playlists
+                    | sidebar::Section::Albums
+                    | sidebar::Section::Profiles
+                    | sidebar::Section::Radio
             ),
         }
     }
@@ -3507,6 +3528,7 @@ impl App {
             | Action::CloseCollection
             | Action::LyricsLoaded { .. }) => self.on_reply_action(a),
             a @ (Action::ExploreLoaded(..)
+            | Action::StationsLoaded { .. }
             | Action::PlaylistsLoaded(..)
             | Action::AlbumsLoaded(..)
             | Action::ArtistsLoaded(..)
@@ -3618,6 +3640,7 @@ impl App {
             | Action::DownloadCdm
             | Action::LoadHome
             | Action::LoadExplore
+            | Action::LoadStations
             | Action::LoadFavourites
             | Action::SetVolume(_)
             | Action::Preload(_)
@@ -3832,6 +3855,7 @@ impl App {
         match action {
             Action::ExploreLoaded(home) => self.on_explore_loaded(*home),
             Action::PlaylistsLoaded(playlists) => self.on_playlists_loaded(playlists),
+            Action::StationsLoaded { from, stations } => self.on_stations(&from, stations),
             Action::AlbumsLoaded(albums) => {
                 self.albums = albums;
                 self.album_grid.clamp(self.albums.len());
@@ -4442,7 +4466,9 @@ impl App {
             self.cdm = drmview::Cdm::Looking;
             return Some(Action::LookForCdm);
         }
-        None
+        // Radio is read as it is gone to; a session opened over it reads it
+        // now, or it stays empty.
+        (self.sidebar.section() == sidebar::Section::Radio).then_some(Action::LoadStations)
     }
 
     fn on_cdm_found(&mut self, found: Option<music::drm::Origin>) -> Option<Action> {
@@ -5977,6 +6003,23 @@ impl App {
         self.artist.section = present[moved].index();
     }
 
+    /// The stations as the session `from` keeps them, the selection kept
+    /// within them. A session since left is another account's: its
+    /// stations are not listed.
+    fn on_stations(
+        &mut self,
+        from: &std::sync::Arc<crate::catalogue::Session>,
+        stations: Vec<music::RadioStation>,
+    ) -> Option<Action> {
+        let current = self.session.as_ref();
+        if !current.is_some_and(|s| std::sync::Arc::ptr_eq(s, from)) {
+            return None;
+        }
+        self.stations = stations;
+        self.station_grid.clamp(self.stations.len());
+        None
+    }
+
     /// What the section just moved to still needs fetching.
     ///
     /// Explore is a page of its own, and nothing else asks for it: without
@@ -5994,6 +6037,7 @@ impl App {
                 Some(Action::LoadFavourites)
             }
             sidebar::Section::Albums if self.albums.is_empty() => Some(Action::LoadFavourites),
+            sidebar::Section::Radio if self.stations.is_empty() => Some(Action::LoadStations),
             // Every time: an output plugged in since the last visit is there.
             sidebar::Section::Settings => Some(Action::ListOutputs),
             _ => None,
@@ -7079,15 +7123,13 @@ impl App {
                 self.history_list = Default::default();
                 None
             }
-            // The nav by number, 1 through 7: there are exactly seven
-            // entries, Music first and Settings last, and reaching the far
-            // end with J took six presses.
-            KeyCode::Char(c @ '1'..='7') => {
+            // The nav by number, as drawn beside each entry: Music first
+            // and Settings last, seven or eight of them as Radio is listed,
+            // and reaching the far end with J took six presses.
+            KeyCode::Char(c @ '1'..='8') => {
                 let at = c as usize - '1' as usize;
-                sidebar::Section::ALL
-                    .get(at)
-                    .copied()
-                    .map(Action::GoToSection)
+                let shown = self.sidebar.shown();
+                shown.get(at).copied().map(Action::GoToSection)
             }
             KeyCode::Char(']') => Some(Action::GoForward),
             // j and k always drive the content. The sidebar has J and K to

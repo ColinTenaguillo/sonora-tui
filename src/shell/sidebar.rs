@@ -22,6 +22,7 @@ impl Section {
             Section::Albums => "Albums",
             Section::Tracks => "Tracks",
             Section::Profiles => "Profiles",
+            Section::Radio => "Radio",
             Section::Settings => "Settings",
         }
     }
@@ -36,6 +37,7 @@ impl Section {
             Section::Albums => icons::albums(),
             Section::Tracks => icons::tracks(),
             Section::Profiles => icons::profiles(),
+            Section::Radio => icons::radio(),
             Section::Settings => icons::settings(),
         }
     }
@@ -52,28 +54,52 @@ impl Section {
 #[derive(Debug, Default)]
 pub struct SidebarState {
     index: usize,
+    /// Whether the service keeps radio stations, which lists Radio.
+    radio: bool,
 }
 
 impl SidebarState {
+    /// The entries listed, in order: the number beside each, and the key
+    /// that reaches it, is its place here.
+    pub fn shown(&self) -> Vec<Section> {
+        let listed = |s: &Section| *s != Section::Radio || self.radio;
+        Section::ALL.into_iter().filter(listed).collect()
+    }
+
+    /// The entry selected: `step` and `select` keep the index within
+    /// those listed, and `set_radio` moves it off an entry that goes.
     pub fn section(&self) -> Section {
-        Section::ALL[self.index.min(Section::ALL.len() - 1)]
+        self.shown()[self.index]
     }
 
     /// Clamps rather than wrapping: running off the end of a nav list and
     /// reappearing at the top is disorienting.
     pub fn next(&mut self) {
-        super::cursor::step(&mut self.index, true, 1, Section::ALL.len());
+        self.step(true);
     }
 
     pub fn previous(&mut self) {
-        super::cursor::step(&mut self.index, false, 1, Section::ALL.len());
+        self.step(false);
+    }
+
+    fn step(&mut self, down: bool) {
+        let listed = self.shown().len();
+        super::cursor::step(&mut self.index, down, 1, listed);
     }
 
     /// Jump straight to a section, as opening a playlist does.
     pub fn select(&mut self, section: Section) {
-        if let Some(i) = Section::ALL.iter().position(|s| *s == section) {
+        if let Some(i) = self.shown().iter().position(|s| *s == section) {
             self.index = i;
         }
+    }
+
+    /// Radio listed or not, as the service signed in to keeps stations or
+    /// not, with the entry selected kept; Radio gone, the one after it.
+    pub fn set_radio(&mut self, radio: bool) {
+        let at = self.section();
+        self.radio = radio;
+        self.select(at);
     }
 }
 
@@ -92,7 +118,7 @@ pub fn render(
     let selected = state.section();
 
     let mut collection_heading_drawn = false;
-    for section in Section::ALL {
+    for (at, section) in state.shown().into_iter().enumerate() {
         // The "Collection" heading goes above the first entry that belongs to
         // it, so adding a section later does not need this to be re-counted.
         if section.in_collection() && !collection_heading_drawn {
@@ -114,7 +140,7 @@ pub fn render(
         //
         // The number that reaches this entry is written at the end of it:
         // the key is no use to anyone who cannot see which is which.
-        let number = section.number();
+        let number = at + 1;
         lines.push(Line::styled(
             format!(
                 "  {} {:width$}{number} ",
@@ -183,6 +209,32 @@ mod tests {
         assert!(!Section::Explore.in_collection());
         assert!(Section::Playlists.in_collection());
         assert!(Section::Profiles.in_collection());
+    }
+
+    #[test]
+    fn radio_is_listed_only_on_a_service_that_keeps_stations_and_the_numbers_follow() {
+        let mut s = SidebarState::default();
+        assert!(!s.shown().contains(&Section::Radio));
+        assert_eq!(s.shown().len(), 7);
+        s.select(Section::Radio);
+        assert_eq!(s.section(), Section::Music, "nowhere to go");
+        s.select(Section::Settings);
+        s.set_radio(true);
+        assert_eq!(s.section(), Section::Settings, "still there");
+        assert_eq!(
+            &s.shown()[5..],
+            [Section::Profiles, Section::Radio, Section::Settings]
+        );
+        let buf = crate::shell::geometry::draw(26, 16, |f, area, p| {
+            render(f, area, p, &s, true);
+        });
+        let text = crate::shell::geometry::text(&buf);
+        let line = |name: &str| text.lines().find(|l| l.contains(name)).map(str::trim_end);
+        assert!(line("Radio").is_some_and(|l| l.ends_with('7')), "{text}");
+        assert!(line("Settings").is_some_and(|l| l.ends_with('8')), "{text}");
+        s.select(Section::Radio);
+        s.set_radio(false);
+        assert_eq!(s.section(), Section::Settings, "the one after it");
     }
 
     #[test]

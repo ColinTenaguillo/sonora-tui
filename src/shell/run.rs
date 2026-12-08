@@ -865,6 +865,7 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
             }
         }
         Action::LoadExplore => load_explore(app, action_tx),
+        Action::LoadStations => load_stations(app, action_tx),
         Action::TogglePause => toggle_pause(app, cmd_tx),
         Action::SetVolume(v) => {
             let _ = cmd_tx.send(crate::playback::Cmd::Volume(*v));
@@ -1813,6 +1814,21 @@ fn load_explore(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action
                     let _ = t.send(Action::Error(e.to_string()));
                 }
             }
+        });
+    }
+}
+
+fn load_stations(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
+    if let Some(session) = &app.session {
+        let (client, t) = (std::sync::Arc::clone(session), action_tx.clone());
+        tokio::spawn(async move {
+            let _ = t.send(match client.radio_stations().await {
+                Ok(stations) => Action::StationsLoaded {
+                    from: client,
+                    stations,
+                },
+                Err(e) => Action::Error(e.to_string()),
+            });
         });
     }
 }
@@ -3423,9 +3439,10 @@ mod tests {
                 session: Some(session),
                 ..App::default()
             };
-            while app.sidebar.section() != section {
-                app.sidebar.next();
-            }
+            // Radio is listed where the service keeps stations: here, where a
+            // test asks for it.
+            app.sidebar.set_radio(section == Section::Radio);
+            app.sidebar.select(section);
             let (action_tx, rx) = tokio::sync::mpsc::unbounded_channel();
             let (cmd_tx, commands) = std::sync::mpsc::channel();
             let mut looped = Self {
@@ -3517,6 +3534,153 @@ mod tests {
 
     fn hearted(name: &str, heart: bool) -> (String, bool) {
         (name.to_owned(), heart)
+    }
+
+    /// The screen as drawn.
+    fn screen(looped: &mut Looped) -> String {
+        let app = &mut looped.app;
+        let buf = crate::shell::geometry::draw(100, 30, |f, _, _| crate::shell::draw(f, app));
+        crate::shell::geometry::text(&buf)
+    }
+
+    /// A server keeping two internet radio stations, or none at all.
+    fn stations(kept: bool) -> crate::catalogue::Shelf {
+        let station =
+            |id: &str, name: &str, address: &str, homepage: Option<&str>| music::RadioStation {
+                id: id.into(),
+                name: name.into(),
+                address: address.into(),
+                homepage: homepage.map(Into::into),
+                cover: None,
+            };
+        crate::catalogue::Shelf {
+            stations: kept.then(|| {
+                let jazz = station(
+                    "1",
+                    "Jazz FM",
+                    "http://jazz.test/live",
+                    Some("https://www.jazz.test/"),
+                );
+                vec![
+                    jazz,
+                    station("2", "Talk", "http://talk.test:8000/live", None),
+                ]
+                .into()
+            }),
+            saved_tracks: Some(Vec::new()),
+            saved_albums: Some(Vec::new().into()),
+            ..Default::default()
+        }
+    }
+
+    /// What the engine was told to play since last asked.
+    fn played(looped: &Looped) -> Vec<String> {
+        let told = looped.commands.try_iter();
+        let play = |cmd| match cmd {
+            crate::playback::Cmd::Play(id) => Some(id.to_string()),
+            _ => None,
+        };
+        told.filter_map(play).collect()
+    }
+
+    /// The sidebar as drawn: its entries and the numbers beside them.
+    fn nav(looped: &mut Looped) -> String {
+        let app = &mut looped.app;
+        let buf = crate::shell::geometry::draw(100, 30, |f, _, _| crate::shell::draw(f, app));
+        let text = crate::shell::geometry::text(&buf);
+        let entry = |l: &str| {
+            let sidebar: String = l.chars().take(26).collect();
+            sidebar.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        let entries = text
+            .lines()
+            .map(entry)
+            .filter(|l| l.ends_with(|c: char| c.is_ascii_digit()));
+        entries.collect::<Vec<_>>().join(" · ")
+    }
+
+    #[tokio::test]
+    async fn radio_lists_the_stations_the_server_keeps_and_enter_plays_the_one_selected() {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(stations(true), Section::Music).await;
+        let session = looped.app.session.clone().expect("signed in");
+        looped.app.update(Action::SessionOpened(session));
+        assert!(
+            nav(&mut looped).ends_with("☺ Profiles 6 · ≈ Radio 7 · ⚙ Settings 8"),
+            "{}",
+            nav(&mut looped)
+        );
+
+        looped.press('7').await;
+        assert_eq!(looped.app.sidebar.section(), Section::Radio);
+        let listed = looped.shelf.listed.lock().expect("listed").clone();
+        assert!(listed.contains(&"the stations".to_owned()), "{listed:?}");
+        let app = &mut looped.app;
+        let buf = crate::shell::geometry::draw(100, 30, |f, _, _| crate::shell::draw(f, app));
+        let screen = crate::shell::geometry::text(&buf);
+        for shown in ["Radio", "Jazz FM", "jazz.test", "Talk", "talk.test"] {
+            assert!(screen.contains(shown), "{shown}:\n{screen}");
+        }
+
+        looped.press('l').await;
+        looped.press_code(KeyCode::Enter).await;
+        assert_eq!(played(&looped), ["station:http://talk.test:8000/live"]);
+        assert!(looped.bar().contains("Talk"), "{}", looped.bar());
+
+        // Another account's stations are its own: signed in again, Radio
+        // reads them afresh, as it is gone to or, open, as the session is
+        // ready.
+        let readings = |looped: &Looped| {
+            let listed = looped.shelf.listed.lock().expect("listed").clone();
+            listed.iter().filter(|l| *l == "the stations").count()
+        };
+        let shelf = std::sync::Arc::clone(&looped.shelf);
+        let again = || crate::catalogue::Session::sample_with(std::sync::Arc::clone(&shelf));
+        looped.press('6').await;
+        looped.app.update(Action::SessionOpened(again()));
+        assert!(
+            looped.app.update(Action::SessionReady).is_none(),
+            "off Radio"
+        );
+        looped.press('7').await;
+        assert_eq!(readings(&looped), 2);
+        looped.app.update(Action::SessionOpened(again()));
+        let ready = looped.app.update(Action::SessionReady);
+        assert!(matches!(ready, Some(Action::LoadStations)), "{ready:?}");
+        looped.carry_out(Action::LoadStations).await;
+        assert_eq!(readings(&looped), 3);
+        let drawn = self::screen(&mut looped);
+        assert!(drawn.contains("talk.test"), "{drawn}");
+
+        // An answer for a session since left is another account's.
+        let left = looped.app.session.clone().expect("signed in");
+        let stations = looped.app.stations.clone();
+        looped.app.update(Action::SessionOpened(again()));
+        looped.app.update(Action::StationsLoaded {
+            from: left,
+            stations,
+        });
+        let drawn = self::screen(&mut looped);
+        assert!(!drawn.contains("talk.test"), "{drawn}");
+    }
+
+    #[tokio::test]
+    async fn a_service_that_keeps_no_stations_lists_no_radio() {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(stations(false), Section::Music).await;
+        let session = looped.app.session.clone().expect("signed in");
+        looped.app.update(Action::SessionOpened(session));
+        assert!(
+            nav(&mut looped).ends_with("☺ Profiles 6 · ⚙ Settings 7"),
+            "{}",
+            nav(&mut looped)
+        );
+        looped.press('7').await;
+        assert_eq!(looped.app.sidebar.section(), Section::Settings);
+        assert!(looped
+            .app
+            .on_key(KeyEvent::new(KeyCode::Char('8'), KeyModifiers::NONE))
+            .is_none());
     }
 
     #[tokio::test]

@@ -270,19 +270,26 @@ fn a_genre_on_the_home_page_opens_there_and_its_number_comes_back_to_the_list() 
 
 #[test]
 fn the_numbers_reach_every_nav_entry() {
-    // Nine entries and nine keys: 1 is Music and 9 is Settings, so the
-    // far end is one press rather than eight of J.
-    for (i, section) in sidebar::Section::ALL.iter().enumerate() {
-        let mut app = signed_in(sidebar::Section::Music);
-        let digit = char::from_digit(i as u32 + 1, 10).expect("1 to 9");
-        let action = key(&mut app, KeyCode::Char(digit)).expect("bound");
-        app.update(action);
-        assert_eq!(
-            app.sidebar.section(),
-            *section,
-            "{digit} reaches {:?}",
-            section.label()
-        );
+    // A key for each entry listed, Radio or not: 1 is Music and the last
+    // is Settings, so the far end is one press rather than seven of J.
+    for radio in [false, true] {
+        let mut listed = signed_in(sidebar::Section::Music);
+        listed.sidebar.set_radio(radio);
+        let shown = listed.sidebar.shown();
+        assert_eq!(shown.len(), 7 + usize::from(radio));
+        for (i, section) in shown.into_iter().enumerate() {
+            let mut app = signed_in(sidebar::Section::Music);
+            app.sidebar.set_radio(radio);
+            let digit = char::from_digit(i as u32 + 1, 10).expect("1 to 8");
+            let action = key(&mut app, KeyCode::Char(digit)).expect("bound");
+            app.update(action);
+            assert_eq!(
+                app.sidebar.section(),
+                section,
+                "{digit} reaches {:?}",
+                section.label()
+            );
+        }
     }
 }
 

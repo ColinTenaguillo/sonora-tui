@@ -67,6 +67,10 @@ pub fn tracks() -> &'static str {
 pub fn profiles() -> &'static str {
     pick("☺", "\u{f007}")
 }
+pub fn radio() -> &'static str {
+    // `md-radio`.
+    pick("≈", "\u{f0439}")
+}
 pub fn settings() -> &'static str {
     pick("⚙", "\u{f013}")
 }

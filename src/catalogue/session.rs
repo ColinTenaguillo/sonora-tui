@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use music::features::{
     CollectionRadio, FileDeletion, PlaylistCovers, PlaylistFiles, PlaylistOrder,
-    PlaylistVisibility, Radio, ServerShares, SkipSegments, TagEditing,
+    PlaylistVisibility, Radio, RadioStations, ServerShares, SkipSegments, TagEditing,
 };
 use music::{GenreItem, GenreSection, MusicApi, ProviderSession, ReleaseType};
 
@@ -341,6 +341,7 @@ pub const NO_FILE_DELETION: &str = "this service keeps no tracks in files";
 
 /// What a service whose tracks are no files says to an edit of their tags.
 pub const NO_TAG_EDITING: &str = "this service keeps no tags in files";
+const NO_STATIONS: &str = "this service keeps no radio stations";
 pub const NO_PLAYLIST_COVERS: &str = "this service keeps no playlist covers";
 
 /// sonora reports with `anyhow`; the shell matches on `Error`. The one
@@ -936,6 +937,26 @@ impl Session {
             .skip_segments(&id.0)
             .await
             .map_err(error)
+    }
+
+    /// Whether the account's server keeps internet radio stations.
+    pub fn keeps_stations(&self) -> bool {
+        self.features.has::<dyn RadioStations>()
+    }
+
+    /// The internet radio stations the account's server keeps, in its
+    /// order.
+    pub async fn radio_stations(&self) -> Result<Vec<music::RadioStation>> {
+        self.feature::<dyn RadioStations>(NO_STATIONS)?
+            .radio_stations()
+            .await
+            .map_err(error)
+    }
+
+    /// `station` as a track to play: named after it, with no artist and no
+    /// length.
+    pub fn station_track(station: &music::RadioStation) -> Track {
+        track(station.track())
     }
 
     /// Whether the tracks are files whose tags can be written.
