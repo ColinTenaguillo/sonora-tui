@@ -3726,6 +3726,66 @@ mod tests {
         assert_eq!(heard(&mut looped), said("Jazz FM"));
         let playing = looped.app.now_playing.track.as_ref().expect("playing");
         assert_eq!(playing.id.to_string(), jazz, "the station still plays");
+        // Its songs change under one id, and none is looked up.
+        assert!(looped.app.update(Action::ToggleLyrics).is_none());
+        assert!(screen(&mut looped).contains("No lyrics found"));
+        looped.app.update(Action::ToggleLyrics);
+    }
+
+    #[tokio::test]
+    async fn a_station_is_told_to_no_service_seeks_nowhere_and_leads_no_autoplay() {
+        let mut looped = Looped::signed_in(stations(true), Section::Radio).await;
+        looped.app.config.playback.autoplay = true;
+        looped.carry_out(Action::LoadStations).await;
+        looped.press_code(KeyCode::Enter).await;
+        looped
+            .carry_out(Action::Playback(crate::playback::PlaybackEvent::Started {
+                bit_depth: None,
+                sample_rate: 44_100,
+                delivered: crate::domain::Quality::High,
+            }))
+            .await;
+        for at in 1..=3 {
+            let at = Duration::from_secs(at);
+            looped
+                .carry_out(Action::Playback(crate::playback::PlaybackEvent::Position(
+                    at,
+                )))
+                .await;
+        }
+        looped.press('.').await;
+        let seeks = looped
+            .commands
+            .try_iter()
+            .filter(|c| matches!(c, crate::playback::Cmd::Seek(_)));
+        assert_eq!(seeks.count(), 0, "a live stream has nowhere to seek to");
+        assert_eq!(looped.app.now_playing.position, Duration::from_secs(3));
+        // No track radio and no link: the server knows no such track.
+        let key = |looped: &mut Looped, c| {
+            looped
+                .app
+                .on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))
+        };
+        assert!(key(&mut looped, 'R').is_none());
+        assert!(key(&mut looped, 'y').is_none());
+        assert_eq!(
+            looped.app.status.as_deref(),
+            Some("a radio station has no link to share")
+        );
+
+        looped.press_code(KeyCode::Enter).await;
+        let app = &mut looped.app;
+        for sending in crate::scrobble::drain(&app.scrobblers, &mut app.scrobble_outbox) {
+            tokio::spawn(sending);
+        }
+        tokio::task::yield_now().await;
+        let heard = looped.shelf.heard.lock().expect("heard").clone();
+        assert!(heard.is_empty(), "the server heard {heard:?}");
+        let listed = looped.shelf.listed.lock().expect("listed").clone();
+        assert!(
+            !listed.iter().any(|l| l.starts_with("radio of")),
+            "{listed:?}"
+        );
     }
 
     #[tokio::test]

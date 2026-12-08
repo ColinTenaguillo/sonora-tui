@@ -1969,6 +1969,10 @@ impl App {
     /// once, and for the command to the player, so the two cannot disagree.
     pub fn seek_target(&self, forward: bool) -> Option<std::time::Duration> {
         let track = self.now_playing.track.as_ref().filter(|_| !self.unloaded)?;
+        // A live stream has nowhere to seek to.
+        if crate::catalogue::Session::is_station(&track.id) {
+            return None;
+        }
         let at = self.now_playing.position;
         Some(if forward {
             // A track of unknown length has no end to stop short of.
@@ -2326,10 +2330,15 @@ impl App {
         if !self.lyrics.wants(&id) {
             return None;
         }
-        self.lyrics
-            .found
-            .insert(id.clone(), lyricsview::Found::Searching);
-        Some(Action::LoadLyrics(id))
+        // A station's songs change under one id: none is looked up, as
+        // Sonora looks none up.
+        let station = crate::catalogue::Session::is_station(&id);
+        let found = match station {
+            true => lyricsview::Found::Nothing,
+            false => lyricsview::Found::Searching,
+        };
+        self.lyrics.found.insert(id.clone(), found);
+        (!station).then_some(Action::LoadLyrics(id))
     }
 
     /// Tell Discord what changed, if anything did: the track, or whether
@@ -2463,7 +2472,10 @@ impl App {
     /// the services show as playing now.
     fn begin_listen(&mut self) {
         use crate::scrobble::Heard;
-        let Some(track) = self.now_playing.track.as_ref() else {
+        // A station belongs to no service, so none hears of it, and it
+        // names no artist a scrobbler could file it under.
+        let listened = |t: &&crate::domain::Track| !crate::catalogue::Session::is_station(&t.id);
+        let Some(track) = self.now_playing.track.as_ref().filter(listened) else {
             return;
         };
         let (id, at) = (track.id.clone(), self.now_playing.position);
@@ -2676,7 +2688,8 @@ impl App {
             return None;
         }
         let last = self.queue.last_track()?;
-        if self.queue.leads_nowhere(&last.id) {
+        // A station never runs out, and no service makes a radio of one.
+        if self.queue.leads_nowhere(&last.id) || crate::catalogue::Session::is_station(&last.id) {
             return None;
         }
         self.autoplay_fetching = true;
@@ -2777,6 +2790,7 @@ impl App {
     pub fn track_radio(&self) -> Option<crate::domain::TrackId> {
         self.selected_track_id()
             .or_else(|| self.now_playing.track.as_ref().map(|t| t.id.clone()))
+            .filter(|id| !crate::catalogue::Session::is_station(id))
     }
 
     /// The station built on the card under the selection, when it is an
@@ -6838,6 +6852,11 @@ impl App {
                 (card.target?, card.title)
             }
         };
+        let station = |t: &crate::domain::Track| crate::catalogue::Session::is_station(&t.id);
+        if matches!(&target, crate::domain::Target::Track(t) if station(t)) {
+            self.say("a radio station has no link to share");
+            return None;
+        }
         let request = self.next_request();
         self.share_asked = request;
         Some(Action::Share {
