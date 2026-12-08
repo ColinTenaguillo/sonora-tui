@@ -193,8 +193,14 @@ pub fn render<F>(
         return;
     }
 
-    // In rows of cards, which is what `offset` counts.
+    // In rows of cards, which is what `offset` counts. A scroll left by a
+    // narrower layout may be past the rows of this one: drawn from no
+    // further down than the last page, and with the selected card whole,
+    // in whole rows as the keys count them, until a key moves it.
     let total_rows = cards.len().div_ceil(cols.max(1));
+    let whole = rows_to_land_in(body.height, lines);
+    let mut offset = state.offset.min(total_rows.saturating_sub(whole));
+    super::cursor::scroll_into_view(&mut offset, state.selected / cols, whole);
     // Beside the cards, not the whole pane: the heading and filter box do
     // not scroll, so a bar spanning them measures the wrong thing.
     super::scrollbar::render(
@@ -206,7 +212,7 @@ pub fn render<F>(
         },
         palette,
         total_rows,
-        state.offset,
+        offset,
         visible_rows,
     );
 
@@ -224,7 +230,7 @@ pub fn render<F>(
         return;
     }
 
-    let first = state.offset * cols;
+    let first = offset * cols;
     for (i, card) in cards
         .iter()
         .enumerate()
@@ -497,6 +503,53 @@ mod tests {
             "row {row} is inside the two whole rows at offset {}",
             s.offset
         );
+    }
+
+    #[test]
+    fn a_grid_scrolled_for_another_width_still_shows_the_selected_card_whole() {
+        let drawn = |n, selected, offset, height| {
+            let all = cards(n);
+            let refs: Vec<&Card> = all.iter().collect();
+            let state = GridState {
+                selected,
+                offset,
+                ..GridState::default()
+            };
+            let buf = crate::shell::geometry::draw(100, height, |f, area, palette| {
+                render(
+                    f,
+                    area,
+                    palette,
+                    Grid {
+                        filtering: false,
+                        chrome: Chrome::Full,
+                        heading: "Albums",
+                        filter_hint: "Filter",
+                        cards: &refs,
+                        state: &state,
+                        focused: true,
+                        lines: 3,
+                        tabs: (&[], 0),
+                        liked: &crate::shell::carousel::nobody,
+                    },
+                    |_, _, _, _| false,
+                )
+            });
+            crate::shell::geometry::text(&buf)
+        };
+        // Scrolled to the last of six cards in a narrow pane, a row each;
+        // widened, the rows are fewer than that scroll, which only a key
+        // pressed would have moved back. They all fit now.
+        let tall = drawn(6, 5, 5, 40);
+        assert!(tall.contains("Item 5"), "{tall}");
+        assert!(tall.contains("Item 0"), "{tall}");
+        // One whole row high and part of a second: the selected card's row
+        // is the one drawn whole.
+        let short = drawn(6, 5, 5, 20);
+        assert!(short.contains("Item 5"), "{short}");
+        // Narrowed the other way, its row below the scroll: drawn whole.
+        let below = drawn(15, 12, 0, 20);
+        assert!(below.contains("Item 12"), "{below}");
     }
 
     #[test]
