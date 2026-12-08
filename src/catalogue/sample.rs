@@ -185,6 +185,18 @@ impl Sample {
         session
     }
 
+    /// The same as `sharing` with links, on a public streaming service
+    /// that names its own `ids` beside a song's page.
+    pub(super) fn public(ids: music::features::ServiceIds) -> ProviderSession {
+        let mut session = Self::sharing(true, false);
+        session.features =
+            std::mem::take(&mut session.features).fact(music::features::PublicService {
+                domain: "sample.test",
+                ids,
+            });
+        session
+    }
+
     /// The same as `session`, with or without the order of a playlist and
     /// the radio, for what the shell does on a service that lacks either.
     pub(super) fn offering(order: bool, radio: bool) -> ProviderSession {

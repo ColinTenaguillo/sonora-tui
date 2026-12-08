@@ -322,7 +322,7 @@ impl Listen {
             artists: track.credited.clone(),
             track_number: track.track_number,
             disc_number: track.disc_number,
-            source: None,
+            source: session.as_ref().and_then(|session| session.source(track)),
         };
         Self {
             id: track.id.clone(),
@@ -1179,6 +1179,74 @@ mod tests {
         let play = play_of(&track, SystemTime::UNIX_EPOCH).expect("a listen");
         assert_eq!(play.artists, ["Someone", "Guest"]);
         assert_eq!((play.track_number, play.disc_number), (Some(3), Some(2)));
+    }
+
+    #[test]
+    fn a_listen_of_a_public_service_names_it_and_links_to_the_song_there() {
+        use music::features::ServiceIds;
+        use scrobbling::SourceIds;
+        let mut track = Track {
+            id: TrackId::from("tr-1"),
+            album_id: Some("al-1".into()),
+            artists: ["ar-1", "ar-2"]
+                .map(|id| crate::domain::Credit {
+                    id: id.into(),
+                    name: id.to_uppercase(),
+                })
+                .into(),
+            ..Track::sample("Song", "Someone", Duration::from_secs(200))
+        };
+        let source = |session: Option<Arc<Session>>, track: &Track| {
+            Listen::of(track, session, SystemTime::UNIX_EPOCH)
+                .play
+                .source
+        };
+        let page = source(Some(Session::sample_public(ServiceIds::Page)), &track)
+            .expect("a song of a public service");
+        assert_eq!(
+            (page.domain.as_str(), page.name.as_str(), page.url.as_str()),
+            ("sample.test", "Sample", "https://sample.test/track/tr-1")
+        );
+        assert!(matches!(page.ids, SourceIds::None), "the page alone");
+
+        let spotify = source(Some(Session::sample_public(ServiceIds::Spotify)), &track);
+        let Some(SourceIds::Spotify { album, artists }) = spotify.map(|s| s.ids) else {
+            panic!("Spotify's own links");
+        };
+        assert_eq!(album.as_deref(), Some("https://sample.test/album/al-1"));
+        assert_eq!(
+            artists,
+            [
+                "https://sample.test/artist/ar-1",
+                "https://sample.test/artist/ar-2"
+            ]
+        );
+        track.album_id = Some(String::new());
+        let spotify = source(Some(Session::sample_public(ServiceIds::Spotify)), &track);
+        assert!(
+            matches!(
+                spotify.map(|s| s.ids),
+                Some(SourceIds::Spotify { album: None, .. })
+            ),
+            "no album, no link to it"
+        );
+
+        let youtube = source(Some(Session::sample_public(ServiceIds::YouTube)), &track);
+        assert!(
+            matches!(youtube.map(|s| s.ids), Some(SourceIds::YouTube(video)) if video == "tr-1"),
+            "the video is the song"
+        );
+
+        // A server of the listener's own, a file or a song with no id has
+        // no public page, and a listen with no session no service.
+        let own = Session::sample_sharing(true, false);
+        assert!(source(Some(own), &track).is_none());
+        assert!(source(None, &track).is_none());
+        let public = || Some(Session::sample_public(ServiceIds::Page));
+        track.id = TrackId::from("local:/music/song.flac");
+        assert!(source(public(), &track).is_none(), "a file");
+        track.id = TrackId::from("");
+        assert!(source(public(), &track).is_none(), "no id");
     }
 
     #[test]

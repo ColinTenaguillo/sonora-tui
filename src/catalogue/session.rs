@@ -156,6 +156,14 @@ impl Session {
         Arc::new(Self::open(Arc::new(Sample::default()), session))
     }
 
+    /// The same, with links, on a public streaming service that names its
+    /// own `ids` beside a song's page.
+    #[doc(hidden)]
+    pub fn sample_public(ids: music::features::ServiceIds) -> Arc<Self> {
+        use super::sample::Sample;
+        Arc::new(Self::open(Arc::new(Sample::default()), Sample::public(ids)))
+    }
+
     /// The same, on a service with no radio at all.
     #[doc(hidden)]
     pub fn sample_without_radio() -> Arc<Self> {
@@ -967,6 +975,42 @@ impl Session {
             .server_share(kind, id)
             .await
             .map_err(error)
+    }
+
+    /// Where `track` played, when it is a song of a public streaming
+    /// service with a page of its own: what a ListenBrainz listen names as
+    /// its service and links to. A file, a station or a song of a server
+    /// of the listener's own has none.
+    pub fn source(&self, track: &Track) -> Option<scrobbling::Source> {
+        use music::features::{PublicService, ServiceIds};
+        use music::MediaKind;
+        use scrobbling::SourceIds;
+        let id = music::TrackId::from(track.id.0.as_str());
+        let id = id.provider().filter(|id| !id.is_empty())?;
+        let service = self.features.get::<PublicService>()?;
+        let link = |kind, id: &str| self.api.share_url(kind, id);
+        let ids = match service.ids {
+            ServiceIds::Page => SourceIds::None,
+            ServiceIds::Spotify => SourceIds::Spotify {
+                album: track
+                    .album_id
+                    .as_deref()
+                    .filter(|album| !album.is_empty())
+                    .and_then(|album| link(MediaKind::Album, album)),
+                artists: track
+                    .artists
+                    .iter()
+                    .filter_map(|artist| link(MediaKind::Artist, &artist.id))
+                    .collect(),
+            },
+            ServiceIds::YouTube => SourceIds::YouTube(id.to_owned()),
+        };
+        Some(scrobbling::Source {
+            domain: service.domain.to_owned(),
+            name: self.name.to_owned(),
+            url: link(MediaKind::Track, id)?,
+            ids,
+        })
     }
 
     pub async fn set_playlist_public(&self, uuid: &str, public: bool) -> Result<()> {

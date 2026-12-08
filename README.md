@@ -513,6 +513,9 @@ ListenBrainz and teal.fm listens are looked up on MusicBrainz before they
 go, by the track's ISRC or else its artist and title, so they carry its
 recording, release and artist ids. Each track played is asked of
 musicbrainz.org, with a ListenBrainz server of your own too.
+A ListenBrainz listen also names every artist credited, the track and
+disc numbers, and, for a song with a page of its own on Spotify, TIDAL,
+Apple Music, Deezer or YouTube Music, that service and the link to it.
 
 The service a track comes from hears of it too, with nothing to set, and
 each by what it takes:
