@@ -577,26 +577,27 @@ impl Artwork {
     }
 }
 
+/// The picture at `url`, as it came: an address, asked for at a size worth
+/// drawing, or `file://` and a path.
+pub async fn cover_bytes(http: &reqwest::Client, url: &str) -> Option<Vec<u8>> {
+    match url.strip_prefix("file://") {
+        // The local provider's covers: the file beside the album, or the
+        // tag's picture written out to the cache.
+        Some(path) => tokio::fs::read(path).await.ok(),
+        None => {
+            let answer = http.get(sized(url).as_ref()).send().await.ok()?;
+            Some(answer.bytes().await.ok()?.to_vec())
+        }
+    }
+}
+
 async fn fetch_and_decode(
     http: &reqwest::Client,
     picker: &Picker,
     url: &str,
     shape: Shape,
 ) -> Option<image::DynamicImage> {
-    let bytes: Vec<u8> = match url.strip_prefix("file://") {
-        // The local provider's covers: the file beside the album, or the
-        // tag's picture written out to the cache.
-        Some(path) => tokio::fs::read(path).await.ok()?,
-        None => http
-            .get(sized(url).as_ref())
-            .send()
-            .await
-            .ok()?
-            .bytes()
-            .await
-            .ok()?
-            .to_vec(),
-    };
+    let bytes = cover_bytes(http, url).await?;
     let picker = picker.clone();
 
     // Decoding is CPU-bound and would stall the runtime's worker otherwise.
