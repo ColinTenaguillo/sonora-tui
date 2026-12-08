@@ -568,33 +568,49 @@ impl Queue {
     /// repeating track should still move.
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Option<&Track> {
-        if self.tracks.is_empty() {
-            return None;
-        }
-        if self.at + 1 < self.order.len() {
-            self.at += 1;
-        } else if self.repeat == Repeat::All {
-            self.at = 0;
-        } else {
-            return None;
-        }
+        self.at = self.after()?;
         self.current()
     }
 
     /// Step back. Stops at the first track rather than wrapping, unless the
     /// whole queue repeats.
     pub fn previous(&mut self) -> Option<&Track> {
-        if self.tracks.is_empty() {
-            return None;
-        }
-        if self.at > 0 {
-            self.at -= 1;
-        } else if self.repeat == Repeat::All {
-            self.at = self.order.len().saturating_sub(1);
-        } else {
-            return None;
-        }
+        self.at = self.before()?;
         self.current()
+    }
+
+    /// Whether `next` would move, for the desktop to offer it or not.
+    pub fn has_next(&self) -> bool {
+        self.after().is_some()
+    }
+
+    /// Whether `previous` would move.
+    pub fn has_previous(&self) -> bool {
+        self.before().is_some()
+    }
+
+    /// Where `next` goes: the track after this one, or the first when the
+    /// whole queue repeats.
+    fn after(&self) -> Option<usize> {
+        if self.tracks.is_empty() {
+            None
+        } else if self.at + 1 < self.order.len() {
+            Some(self.at + 1)
+        } else {
+            (self.repeat == Repeat::All).then_some(0)
+        }
+    }
+
+    /// Where `previous` goes: the track before this one, or the last when
+    /// the whole queue repeats.
+    fn before(&self) -> Option<usize> {
+        if self.tracks.is_empty() {
+            None
+        } else if self.at > 0 {
+            Some(self.at - 1)
+        } else {
+            (self.repeat == Repeat::All).then_some(self.order.len().saturating_sub(1))
+        }
     }
 
     /// What follows the track that just ended on its own.
@@ -678,6 +694,37 @@ pub fn clock_rng() -> impl FnMut(usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn next_and_previous_are_offered_where_they_would_move() {
+        let track = |n: u64| Track {
+            id: TrackId::from(n),
+            ..Track::sample(&format!("T{n}"), "A", Duration::from_secs(1))
+        };
+        let mut q = Queue::new(vec![track(1), track(2), track(3)], 0);
+        assert!(q.has_next() && !q.has_previous(), "the first track");
+        q.next();
+        assert!(q.has_next() && q.has_previous(), "the middle one");
+        q.next();
+        assert!(!q.has_next() && q.has_previous(), "the last, repeat off");
+        assert!(q.next().is_none(), "where next does not move");
+        q.repeat = Repeat::All;
+        assert!(q.has_next() && q.has_previous(), "the last, repeat all");
+
+        let mut one = Queue::new(vec![track(1)], 0);
+        assert!(
+            !one.has_next() && !one.has_previous(),
+            "one track, repeat off"
+        );
+        one.repeat = Repeat::All;
+        assert!(
+            one.has_next() && one.has_previous(),
+            "one track, repeat all"
+        );
+        assert!(one.next().is_some(), "next plays it again");
+        let none = Queue::new(Vec::new(), 0);
+        assert!(!none.has_next() && !none.has_previous(), "an empty queue");
+    }
 
     #[test]
     fn upcoming_is_what_advance_will_answer_without_moving() {

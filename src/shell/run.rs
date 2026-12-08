@@ -720,10 +720,8 @@ fn media_state(app: &App) -> mediakeys::State {
         track: app.now_playing.track.clone(),
         playing: app.now_playing.playing,
         position: app.now_playing.position,
-        // More than one track in the queue means there is something
-        // either side of this one to reach.
-        can_next: app.queue.len() > 1,
-        can_previous: app.queue.len() > 1,
+        can_next: app.queue.has_next(),
+        can_previous: app.queue.has_previous(),
     }
 }
 
@@ -2499,7 +2497,7 @@ fn unsettle(buf: &mut ratatui::buffer::Buffer) {
 #[cfg(test)]
 mod tests {
     use super::{
-        after_window, open_sign_in_window, repaint, shared, showing, unsettle, watch,
+        after_window, media_state, open_sign_in_window, repaint, shared, showing, unsettle, watch,
         write_clipboard,
     };
     use crate::shell::sidebar::Section;
@@ -2525,6 +2523,24 @@ mod tests {
         assert!(
             matches!(&refused, Action::Shared { link: Err(why), .. } if why.contains("no link"))
         );
+    }
+
+    #[test]
+    fn the_desktop_is_offered_next_and_previous_where_the_queue_would_move() {
+        use crate::domain::{Track, TrackId};
+        let track = |n: u64| Track {
+            id: TrackId::from(n),
+            ..Track::sample(&format!("T{n}"), "A", Duration::from_secs(1))
+        };
+        let mut app = App {
+            queue: crate::playback::Queue::new(vec![track(1), track(2), track(3)], 2),
+            ..App::default()
+        };
+        let state = media_state(&app);
+        assert!(!state.can_next, "the last track, repeat off");
+        assert!(state.can_previous);
+        app.queue.repeat = crate::playback::Repeat::All;
+        assert!(media_state(&app).can_next, "the whole queue repeating");
     }
 
     #[test]
