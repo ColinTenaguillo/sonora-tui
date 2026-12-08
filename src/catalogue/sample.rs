@@ -9,8 +9,9 @@ use std::time::{Duration, SystemTime};
 use anyhow::{bail, Result};
 use async_trait::async_trait;
 use music::features::{
-    FileDeletion, NewReleases, PlaylistCovers, PlaylistFiles, PlaylistOrder, PlaylistVisibility,
-    Qualities, Radio, RadioStations, ServerShares, SkipSegments, SmartPlaylists, TagEditing,
+    FileDeletion, NewReleases, Pins, PlaylistCovers, PlaylistFiles, PlaylistOrder,
+    PlaylistVisibility, Qualities, Radio, RadioStations, ServerShares, SkipSegments,
+    SmartPlaylists, TagEditing,
 };
 use music::{
     Album, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, Catalog, Features, InputSource,
@@ -127,6 +128,16 @@ pub struct Shelf {
     /// Each call is written down in `listed` as "releases of {ids} since
     /// {day}", and " with appearances" after where those are asked for.
     pub releases: Option<HashMap<String, super::session::Answer>>,
+    /// What the service can pin, each saying whether it is: a shelf with
+    /// some, even none, makes the service one that pins, as Spotify does,
+    /// and as Spotify a pin made goes first. Each listing is written down
+    /// in `listed` as "the pins", each change in `edits` as "pin {kind}
+    /// {id}" or "unpin {kind} {id}". The id "outside" is one the service
+    /// cannot pin, "full" one it turns away for holding too many,
+    /// "accepted" one it takes but leaves off its listing, "late" one it
+    /// says it took but lists only later, and "refused" a sign-in it no
+    /// longer takes.
+    pub pins: Option<Mutex<Vec<music::PinTarget>>>,
 }
 
 /// What `held` holds now.
@@ -187,6 +198,7 @@ impl Sample {
         let stations = shelf.as_ref().is_some_and(|s| s.stations.is_some());
         let smart = shelf.as_ref().is_some_and(|s| s.rules.is_some());
         let releases = shelf.as_ref().is_some_and(|s| s.releases.is_some());
+        let pins = shelf.as_ref().is_some_and(|s| s.pins.is_some());
         let api = Arc::new(Sample {
             shelf,
             links: false,
@@ -203,6 +215,7 @@ impl Sample {
             .with_if::<dyn RadioStations>(stations, || api.clone())
             .with_if::<dyn SmartPlaylists>(smart, || api.clone())
             .with_if::<dyn NewReleases>(releases, || api.clone())
+            .with_if::<dyn Pins>(pins, || api.clone())
             .with_if::<Qualities>(levels, || Arc::new(Qualities(LEVELS)))
             .with::<dyn PlaylistVisibility>(api.clone());
         ProviderSession {
@@ -278,6 +291,18 @@ impl Sample {
 
     fn hear(&self, said: String) -> Result<()> {
         self.write_down(|shelf| &shelf.heard, said)
+    }
+
+    /// What the shelf holds now in `held`, none where it holds no such
+    /// thing; the listing written down in `listed` as `said`.
+    fn held<T: Clone>(
+        &self,
+        said: &str,
+        held: impl Fn(&Shelf) -> Option<&Mutex<Vec<T>>>,
+    ) -> Result<Vec<T>> {
+        self.write_down(|shelf| &shelf.listed, said.into())?;
+        let kept = self.shelf.as_deref().and_then(held);
+        Ok(kept.map(now).unwrap_or_default())
     }
 
     fn write_down(&self, log: impl Fn(&Shelf) -> &Mutex<Vec<String>>, line: String) -> Result<()> {
@@ -644,11 +669,72 @@ impl NewReleases for Sample {
 }
 
 #[async_trait]
+impl Pins for Sample {
+    async fn set_pinned(
+        &self,
+        kind: music::PinTargetKind,
+        id: &str,
+        pinned: bool,
+    ) -> Result<music::PinOutcome> {
+        let change = if pinned { "pin" } else { "unpin" };
+        self.note(format!("{change} {kind:?} {id}"))?;
+        if let Some(answer) = pin_set_apart(id) {
+            return answer;
+        }
+        let Some(Ok(mut kept)) = self
+            .shelf
+            .as_ref()
+            .and_then(|s| s.pins.as_ref())
+            .map(|p| p.lock())
+        else {
+            nothing!()
+        };
+        kept.retain(|pin| (pin.kind, pin.id.to_string()) != (kind, id.to_owned()));
+        if pinned {
+            let pin = music::PinTarget {
+                id: music::ItemId::provider(id),
+                name: id.to_owned(),
+                subtitle: String::new(),
+                cover: None,
+                kind,
+                pinned,
+            };
+            kept.insert(0, pin);
+        }
+        Ok(music::PinOutcome::Updated)
+    }
+
+    async fn pin_targets(&self) -> Result<Vec<music::PinTarget>> {
+        self.held("the pins", |shelf| shelf.pins.as_ref())
+    }
+
+    // Never asked here: `set_pinned` answers for what it cannot pin.
+    fn pins(&self, _: music::PinTargetKind, _: &str) -> bool {
+        true
+    }
+}
+
+/// The answer to a pin of an id the shelf's pins set apart, when `id` is
+/// one of them.
+fn pin_set_apart(id: &str) -> Option<Result<music::PinOutcome>> {
+    let answer = match id {
+        "outside" => music::PinOutcome::Outside,
+        "full" => music::PinOutcome::LimitReached,
+        "accepted" => music::PinOutcome::Accepted,
+        "late" => music::PinOutcome::Updated,
+        "refused" => {
+            let refused = music::SignInFailure(music::SignInProblem::Credentials);
+            return Some(Err(refused.into()));
+        }
+        _ => return None,
+    };
+    Some(Ok(answer))
+}
+
+#[async_trait]
 impl RadioStations for Sample {
     async fn radio_stations(&self) -> Result<Vec<RadioStation>> {
-        self.write_down(|shelf| &shelf.listed, "the stations".into())?;
-        let kept = self.shelf.as_ref().and_then(|s| s.stations.as_ref());
-        Ok(kept.map(now).unwrap_or_default())
+        self.held("the stations", |shelf| shelf.stations.as_ref())
     }
 
     async fn add_radio_station(&self, draft: &StationDraft) -> Result<()> {

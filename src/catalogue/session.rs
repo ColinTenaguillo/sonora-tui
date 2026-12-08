@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use music::features::{
-    CollectionRadio, FileDeletion, NewReleases, PlaylistCovers, PlaylistFiles, PlaylistOrder,
+    CollectionRadio, FileDeletion, NewReleases, Pins, PlaylistCovers, PlaylistFiles, PlaylistOrder,
     PlaylistVisibility, Radio, RadioStations, ServerShares, SkipSegments, SmartPlaylists,
     TagEditing,
 };
@@ -346,12 +346,24 @@ const NO_STATIONS: &str = "this service keeps no radio stations";
 pub const NO_SMART_PLAYLISTS: &str = "this service fills no playlist from rules";
 pub const NO_PLAYLIST_COVERS: &str = "this service keeps no playlist covers";
 pub const NO_RELEASES: &str = "this service lists no new releases";
+pub const NO_PINS: &str = "this service pins nothing";
 
 /// How many artists one call asks about, and how many calls are under way
 /// at once: as Sonora asks, which keeps a long list of followed artists
 /// within what the services answer without refusing.
 const ARTISTS_A_CALL: usize = 8;
 const CALLS_AT_ONCE: usize = 2;
+
+/// A pin as what it pins, when it is one this library lists.
+fn pinned_as(pin: music::PinTarget) -> Option<Favourable> {
+    let id = pin.id.to_string();
+    match pin.kind {
+        music::PinTargetKind::Playlist => Some(Favourable::Playlist(id)),
+        music::PinTargetKind::Album => Some(Favourable::Album(id)),
+        music::PinTargetKind::Artist => Some(Favourable::Artist(id)),
+        _ => None,
+    }
+}
 
 /// sonora reports with `anyhow`; the shell matches on `Error`. The one
 /// case it tells apart, a session the service no longer accepts, is what
@@ -1061,6 +1073,35 @@ impl Session {
             .map_err(error)
     }
 
+    /// Whether the service pins playlists, albums and artists to the top
+    /// of the library.
+    pub fn keeps_pins(&self) -> bool {
+        self.features.has::<dyn Pins>()
+    }
+
+    /// What the account pinned to the top of its library, in the service's
+    /// order: its playlists, albums and artists, and nothing else a service
+    /// may pin, as its liked songs, which this library lists elsewhere.
+    pub async fn pins(&self) -> Result<Vec<Favourable>> {
+        let pins = self.feature::<dyn Pins>(NO_PINS)?;
+        let targets = pins.pin_targets().await.map_err(error)?;
+        let pinned = targets.into_iter().filter(|t| t.pinned);
+        Ok(pinned.filter_map(pinned_as).collect())
+    }
+
+    /// Pins `what` to the top of the library, or takes its pin off; the
+    /// answer says whether the service took it.
+    pub async fn set_pinned(&self, what: &Favourable, pinned: bool) -> Result<music::PinOutcome> {
+        use music::PinTargetKind as Kind;
+        let pins = self.feature::<dyn Pins>(NO_PINS)?;
+        let (kind, id) = match what {
+            Favourable::Playlist(id) => (Kind::Playlist, id),
+            Favourable::Album(id) => (Kind::Album, id),
+            Favourable::Artist(id) => (Kind::Artist, id),
+        };
+        pins.set_pinned(kind, id, pinned).await.map_err(error)
+    }
+
     /// Whether the service lists what the artists followed brought out.
     pub fn lists_releases(&self) -> bool {
         self.features.has::<dyn NewReleases>()
@@ -1760,6 +1801,69 @@ mod tests {
             Some(super::NO_RELEASES)
         );
         assert!(!super::Session::sample().lists_releases());
+    }
+
+    #[tokio::test]
+    async fn the_pins_are_the_playlists_albums_and_artists_pinned_in_the_services_order() {
+        use music::{PinOutcome, PinTargetKind as Kind};
+        let pin = |kind, id: &str, pinned| music::PinTarget {
+            id: music::ItemId::provider(id),
+            name: id.to_owned(),
+            subtitle: String::new(),
+            cover: None,
+            kind,
+            pinned,
+        };
+        let shelf = std::sync::Arc::new(super::super::Shelf {
+            pins: Some(std::sync::Mutex::new(vec![
+                pin(Kind::Album, "al1", true),
+                pin(Kind::Playlist, "pl1", true),
+                pin(Kind::LikedSongs, "", true),
+                pin(Kind::Artist, "ar1", true),
+                pin(Kind::Playlist, "pl2", false),
+                pin(Kind::Show, "sh1", true),
+            ])),
+            ..Default::default()
+        });
+        let session = super::Session::sample_with(std::sync::Arc::clone(&shelf));
+        assert!(session.keeps_pins());
+        let (album, playlist, artist) = (
+            |id: &str| Favourable::Album(id.into()),
+            |id: &str| Favourable::Playlist(id.into()),
+            |id: &str| Favourable::Artist(id.into()),
+        );
+        let pins = session.pins().await.expect("pins");
+        assert_eq!(pins, [album("al1"), playlist("pl1"), artist("ar1")]);
+
+        // Each change goes to the service as the kind and the id it names.
+        let set = session.set_pinned(&album("al1"), false).await;
+        assert_eq!(set.expect("unpinned"), PinOutcome::Updated);
+        let set = session.set_pinned(&playlist("pl2"), true).await;
+        assert_eq!(set.expect("pinned"), PinOutcome::Updated);
+        let set = session.set_pinned(&artist("outside"), true).await;
+        assert_eq!(set.expect("outside"), PinOutcome::Outside);
+        let edits = shelf.edits.lock().expect("edits").clone();
+        let sent = ["unpin Album al1", "pin Playlist pl2", "pin Artist outside"];
+        assert_eq!(edits, sent);
+        let pins = session.pins().await.expect("pins");
+        assert_eq!(pins, [playlist("pl2"), playlist("pl1"), artist("ar1")]);
+
+        // A sign-in the service no longer takes is the session's.
+        let refused = session.set_pinned(&album("refused"), true).await;
+        assert!(
+            matches!(refused, Err(super::Error::Unauthorized)),
+            "{refused:?}"
+        );
+        // A service without them says so.
+        let none = super::Session::sample();
+        assert!(!none.keeps_pins());
+        let said = |e: super::Error| e.to_string();
+        assert_eq!(
+            none.pins().await.map_err(said).err().as_deref(),
+            Some(super::NO_PINS)
+        );
+        let set = none.set_pinned(&album("al1"), true).await;
+        assert_eq!(set.map_err(said).err().as_deref(), Some(super::NO_PINS));
     }
 
     #[tokio::test]
