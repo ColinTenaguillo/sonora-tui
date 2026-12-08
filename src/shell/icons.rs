@@ -71,6 +71,10 @@ pub fn radio() -> &'static str {
     // `md-radio`.
     pick("≈", "\u{f0439}")
 }
+pub fn releases() -> &'static str {
+    // `fa-bell`, as Sonora marks its page of new releases.
+    pick("✦", "\u{f0f3}")
+}
 pub fn settings() -> &'static str {
     pick("⚙", "\u{f013}")
 }

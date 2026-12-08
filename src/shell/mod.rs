@@ -423,6 +423,23 @@ pub enum Action {
         said: String,
         stations: Vec<music::RadioStation>,
     },
+    /// Read what `of`, or every artist followed, brought out in the last
+    /// `months`, as the reading numbered `asked`.
+    LoadReleases {
+        months: i64,
+        of: Option<Vec<crate::library::Artist>>,
+        asked: u64,
+    },
+    /// What the session `from` heard of the artists' releases `months`
+    /// back from `today`, for the reading numbered `asked`, or why it
+    /// could not.
+    ReleasesLoaded {
+        from: std::sync::Arc<crate::catalogue::Session>,
+        asked: u64,
+        months: i64,
+        today: jiff::civil::Date,
+        read: Result<Vec<crate::library::Heard>, String>,
+    },
     /// A genre, mood or decade page, opened from Explore.
     PageLoaded {
         request: RequestId,
@@ -1700,6 +1717,14 @@ pub struct App {
     /// The internet radio stations the server keeps, which Radio lists.
     pub stations: Vec<music::RadioStation>,
     pub station_grid: grid::GridState,
+    /// What the artists followed brought out, which New releases lists.
+    pub releases: crate::library::Releases,
+    pub release_grid: grid::GridState,
+    /// The number of the last reading asked for, and whether its answer
+    /// is still awaited: the one answer taken, and until it comes no other
+    /// reading is asked for.
+    pub releases_asked: u64,
+    pub releases_waiting: bool,
     pub palette: theme::Palette,
     /// `None` in tests and until the terminal has been probed.
     pub artwork: Option<artwork::Artwork>,
@@ -1808,6 +1833,9 @@ impl App {
             sidebar::Section::Albums => self.albums.iter().map(carousel::album_card).collect(),
             sidebar::Section::Profiles => self.artists.iter().map(carousel::artist_card).collect(),
             sidebar::Section::Radio => self.stations.iter().map(carousel::station_card).collect(),
+            sidebar::Section::Releases => (self.releases.listed.iter())
+                .map(carousel::release_card)
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -1858,6 +1886,7 @@ impl App {
             sidebar::Section::Albums => &self.album_grid,
             sidebar::Section::Profiles => &self.artist_grid,
             sidebar::Section::Radio => &self.station_grid,
+            sidebar::Section::Releases => &self.release_grid,
             _ => &self.playlist_grid,
         }
     }
@@ -1870,6 +1899,7 @@ impl App {
             sidebar::Section::Albums => &mut self.album_grid,
             sidebar::Section::Profiles => &mut self.artist_grid,
             sidebar::Section::Radio => &mut self.station_grid,
+            sidebar::Section::Releases => &mut self.release_grid,
             _ => &mut self.playlist_grid,
         }
     }
@@ -2683,13 +2713,19 @@ impl App {
     /// A session is in, from a sign-in or resumed from the last run.
     fn session_opened(&mut self, session: std::sync::Arc<crate::catalogue::Session>) {
         // Another account's stations are its own.
-        let offered = [(sidebar::Section::Radio, session.keeps_stations())];
+        let offered = [
+            (sidebar::Section::Radio, session.keeps_stations()),
+            (sidebar::Section::Releases, session.lists_releases()),
+        ];
         let offered: Vec<_> = offered
             .into_iter()
             .filter_map(|(s, on)| on.then_some(s))
             .collect();
         self.sidebar.set_offered(&offered);
         self.stations.clear();
+        self.releases = Default::default();
+        self.release_grid = Default::default();
+        self.releases_waiting = false;
         self.session = Some(session);
         self.favourites.forget();
         self.login_input = None;
@@ -3446,8 +3482,11 @@ impl App {
             return 3;
         }
         match section {
-            // Three: the artist or the creator, then the year or the count.
-            sidebar::Section::Playlists | sidebar::Section::Albums => 3,
+            // Three: the artist or the creator, then the year or the count,
+            // or the day a release came out.
+            sidebar::Section::Playlists | sidebar::Section::Albums | sidebar::Section::Releases => {
+                3
+            }
             // The station, and the host of its website or its stream.
             sidebar::Section::Radio => 2,
             _ => 1,
@@ -3554,6 +3593,7 @@ impl App {
                     | sidebar::Section::Albums
                     | sidebar::Section::Profiles
                     | sidebar::Section::Radio
+                    | sidebar::Section::Releases
             ),
         }
     }
@@ -3610,6 +3650,7 @@ impl App {
             a @ (Action::ExploreLoaded(..)
             | Action::StationsLoaded { .. }
             | Action::StationEdited { .. }
+            | Action::ReleasesLoaded { .. }
             | Action::PlaylistsLoaded(..)
             | Action::AlbumsLoaded(..)
             | Action::ArtistsLoaded(..)
@@ -3731,6 +3772,7 @@ impl App {
             | Action::LoadHome
             | Action::LoadExplore
             | Action::LoadStations
+            | Action::LoadReleases { .. }
             | Action::LoadFavourites
             | Action::SetVolume(_)
             | Action::Preload(_)
@@ -3951,6 +3993,13 @@ impl App {
                 said,
                 stations,
             } => self.on_stations(&from, Some(said), stations),
+            Action::ReleasesLoaded {
+                from,
+                asked,
+                months,
+                today,
+                read,
+            } => self.on_releases(&from, asked, (months, today), read),
             Action::AlbumsLoaded(albums) => {
                 self.albums = albums;
                 self.album_grid.clamp(self.albums.len());
@@ -3983,8 +4032,11 @@ impl App {
     fn on_vertical_action(&mut self, action: Action) -> Option<Action> {
         match action {
             Action::TrackNext => {
+                // Asked before the move: down from New releases' last row
+                // reads further back, the row reached on the way does not.
+                let further = self.at_releases_end();
                 self.move_vertical(Dir::Down);
-                None
+                further.then(|| self.further_releases()).flatten()
             }
             Action::TrackPrevious => {
                 self.move_vertical(Dir::Up);
@@ -4561,9 +4613,20 @@ impl App {
             self.cdm = drmview::Cdm::Looking;
             return Some(Action::LookForCdm);
         }
-        // Radio is read as it is gone to; a session opened over it reads it
-        // now, or it stays empty.
-        (self.sidebar.section() == sidebar::Section::Radio).then_some(Action::LoadStations)
+        self.read_section_opened()
+    }
+
+    /// Radio and New releases are read as they are gone to; a session
+    /// opened over either reads it once it is ready, or once the module a
+    /// protected service needs is looked for, or it stays empty.
+    fn read_section_opened(&mut self) -> Option<Action> {
+        match self.sidebar.section() {
+            sidebar::Section::Radio => Some(Action::LoadStations),
+            sidebar::Section::Releases if !self.releases.read() && !self.releases_waiting => {
+                self.read_releases(SIX_MONTHS, None)
+            }
+            _ => None,
+        }
     }
 
     fn on_cdm_found(&mut self, found: Option<music::drm::Origin>) -> Option<Action> {
@@ -4575,7 +4638,7 @@ impl App {
             None => drmview::Cdm::Wanted,
         };
         self.repaint = Repaint::Wipe;
-        None
+        self.read_section_opened()
     }
 
     fn answer_cdm(&mut self, yes: bool) -> Option<Action> {
@@ -5036,6 +5099,10 @@ impl App {
 
     fn artist_followed(&mut self, id: &str, following: bool) {
         self.favourites.artists.mark(id.to_owned(), following);
+        // Another artist followed or not: New releases reads them all
+        // again as it is gone to, and a reading under way is not taken.
+        self.releases = Default::default();
+        self.releases_waiting = false;
         // The count on the page on screen moves with it, rather than
         // waiting for the page to be opened again.
         if let Some(page) = self.artist.page.as_mut().filter(|p| p.id == *id) {
@@ -6137,6 +6204,9 @@ impl App {
             }
             sidebar::Section::Albums if self.albums.is_empty() => Some(Action::LoadFavourites),
             sidebar::Section::Radio if self.stations.is_empty() => Some(Action::LoadStations),
+            sidebar::Section::Releases if !self.releases.read() && !self.releases_waiting => {
+                self.read_releases(SIX_MONTHS, None)
+            }
             // Every time: an output plugged in since the last visit is there.
             sidebar::Section::Settings => Some(Action::ListOutputs),
             _ => None,
@@ -7292,9 +7362,10 @@ impl App {
                 None
             }
             // The nav by number, as drawn beside each entry: Music first
-            // and Settings last, seven or eight of them as Radio is listed,
-            // and reaching the far end with J took six presses.
-            KeyCode::Char(c @ '1'..='8') => {
+            // and Settings last, seven to nine of them as Radio and New
+            // releases are listed, and reaching the far end with J took six
+            // presses.
+            KeyCode::Char(c @ '1'..='9') => {
                 let at = c as usize - '1' as usize;
                 let shown = self.sidebar.shown();
                 shown.get(at).copied().map(Action::GoToSection)
@@ -7453,6 +7524,72 @@ impl App {
         }
         self.stations = stations;
         self.station_grid.clamp(self.stations.len());
+        None
+    }
+
+    /// The releases of `of`, or of every artist followed, `months` back;
+    /// every artist's starts the listing over. A reading that fails leaves
+    /// a first one unread, which going to New releases again reads, and a
+    /// further one to be asked again from the last row.
+    fn read_releases(
+        &mut self,
+        months: i64,
+        of: Option<Vec<crate::library::Artist>>,
+    ) -> Option<Action> {
+        if of.is_none() {
+            self.releases = Default::default();
+        }
+        self.releases_asked += 1;
+        self.releases_waiting = true;
+        self.say("reading what the artists you follow brought out…");
+        let asked = self.releases_asked;
+        Some(Action::LoadReleases { months, of, asked })
+    }
+
+    /// Six months further back: asked of the service for the artists it
+    /// has older ones of or could not read, out of what was read for the
+    /// others.
+    fn further_releases(&mut self) -> Option<Action> {
+        let months = self.releases.window?.0 + SIX_MONTHS;
+        let ask = self.releases.to_ask();
+        if !ask.is_empty() {
+            return self.read_releases(months, Some(ask));
+        }
+        let today = self.releases.window?.1;
+        self.releases.reach(months, today);
+        self.say(releases_said(&self.releases));
+        None
+    }
+
+    /// Whether New releases is on its last row with older ones to be had,
+    /// which down reads six months further back.
+    fn at_releases_end(&self) -> bool {
+        let listing = self.showing() == Showing::Section(sidebar::Section::Releases);
+        let (cols, _) = self.grid_geometry();
+        let last = self.release_grid.on_last_row(self.grid_len(), cols);
+        listing && last && !self.releases_waiting && self.releases.older()
+    }
+
+    fn on_releases(
+        &mut self,
+        from: &std::sync::Arc<crate::catalogue::Session>,
+        asked: u64,
+        (months, today): (i64, jiff::civil::Date),
+        read: Result<Vec<crate::library::Heard>, String>,
+    ) -> Option<Action> {
+        let current = self.session.as_ref();
+        let ours = current.is_some_and(|s| std::sync::Arc::ptr_eq(s, from));
+        if !ours || !self.releases_waiting || asked != self.releases_asked {
+            return None;
+        }
+        self.releases_waiting = false;
+        let heard = match read {
+            Ok(heard) => heard,
+            Err(message) => return self.on_error(message),
+        };
+        self.releases.take(heard, months, today);
+        self.say(releases_said(&self.releases));
+        self.release_grid.clamp(self.releases.listed.len());
         None
     }
 
@@ -7885,6 +8022,41 @@ fn found(
             banner: None,
         });
     }
+}
+
+/// How far back New releases reads at first, and how much further each
+/// time it is taken past its last row, as Sonora does.
+const SIX_MONTHS: i64 = 6;
+
+/// What the status line says of the new releases read.
+fn releases_said(read: &crate::library::Releases) -> String {
+    let (failed, trouble) = read.failed();
+    let trouble = trouble.unwrap_or("no answer");
+    let artists = read.heard.len();
+    if artists == 0 {
+        return "follow artists to see their new releases here".into();
+    }
+    if failed == artists {
+        return format!("the new releases could not be read: {trouble}");
+    }
+    let Some(since) = read.since() else {
+        return String::new();
+    };
+    let day = since.strftime("%-d %b %Y");
+    let mut said = match read.listed.len() {
+        0 => format!("nothing from the artists you follow since {day}"),
+        1 => format!("1 release since {day}"),
+        n => format!("{n} releases since {day}"),
+    };
+    if read.older() {
+        said.push_str(": j past the last reads further back");
+    }
+    if failed > 0 {
+        said.push_str(&format!(
+            "; {failed} of {artists} artists could not be read: {trouble}"
+        ));
+    }
+    said
 }
 
 #[cfg(test)]

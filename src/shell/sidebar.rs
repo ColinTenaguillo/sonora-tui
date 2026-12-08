@@ -23,6 +23,7 @@ impl Section {
             Section::Tracks => "Tracks",
             Section::Profiles => "Profiles",
             Section::Radio => "Radio",
+            Section::Releases => "New releases",
             Section::Settings => "Settings",
         }
     }
@@ -38,13 +39,14 @@ impl Section {
             Section::Tracks => icons::tracks(),
             Section::Profiles => icons::profiles(),
             Section::Radio => icons::radio(),
+            Section::Releases => icons::releases(),
             Section::Settings => icons::settings(),
         }
     }
 
     /// Listed only where the service signed in to offers it.
     fn offered_alone(&self) -> bool {
-        matches!(self, Section::Radio)
+        matches!(self, Section::Radio | Section::Releases)
     }
 
     /// True for the entries under the "Collection" heading.
@@ -60,7 +62,8 @@ impl Section {
 pub struct SidebarState {
     index: usize,
     /// The entries listed only where the service offers them that it
-    /// does: Radio where it keeps stations.
+    /// does: Radio where it keeps stations, New releases where it lists
+    /// them.
     offered: Vec<Section>,
 }
 
