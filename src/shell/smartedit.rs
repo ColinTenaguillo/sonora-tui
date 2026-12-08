@@ -964,16 +964,16 @@ mod tests {
             &mut form,
             &[KeyCode::Down, KeyCode::Down, KeyCode::Char('f')],
         );
-        assert!(drawn(&form).contains(&line("year", "contains", "\"rock\"")));
+        assert!(drawn(&form).contains(&line("mood", "contains", "\"rock\"")));
         press(&mut form, &[KeyCode::Char('F'), KeyCode::Char('F')]);
-        assert!(drawn(&form).contains(&line("albumartist", "contains", "\"rock\"")));
+        assert!(drawn(&form).contains(&line("composer", "contains", "\"rock\"")));
         // A number field starts its value over, and the list wraps.
-        press(&mut form, &[KeyCode::Char('F'); 4]);
+        press(&mut form, &[KeyCode::Char('F'); 5]);
         assert!(drawn(&form).contains(&line("hascoverart", "contains", "\"\"")));
         // A truth field tested with is takes a truth, and text otherwise.
         let mut form = open();
         press(&mut form, &[KeyCode::Down, KeyCode::Down]);
-        press(&mut form, &[KeyCode::Char('f'); 11]);
+        press(&mut form, &[KeyCode::Char('f'); 15]);
         assert!(drawn(&form).contains(&line("compilation", "contains", "\"\"")));
         press(&mut form, &[KeyCode::Left; 4]);
         assert!(
@@ -1355,7 +1355,7 @@ mod tests {
         );
         let mut form = open();
         press(&mut form, &[KeyCode::Down, KeyCode::Down]);
-        press(&mut form, &[KeyCode::Char('f'); 10]);
+        press(&mut form, &[KeyCode::Char('f'); 14]);
         assert!(
             drawn(&form).contains(&line("bpm", "contains", "0")),
             "{}",
@@ -1394,6 +1394,7 @@ mod tests {
             fields: &["title", "year"],
             operators,
             converts: false,
+            custom_fields: false,
         };
         let mut playlist = workout();
         playlist.rules = Some(SmartRules::new(RuleGroup::All(vec![condition(

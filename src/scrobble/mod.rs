@@ -319,6 +319,10 @@ impl Listen {
             duration: track.duration,
             at,
             isrc: track.isrc.clone(),
+            artists: Vec::new(),
+            track_number: None,
+            disc_number: None,
+            source: None,
         };
         Self {
             id: track.id.clone(),
@@ -406,7 +410,7 @@ pub enum Now {
     /// `play` from `at` into it, as of `told`: by the time it goes out the
     /// track has played on.
     Playing {
-        play: Play,
+        play: Box<Play>,
         at: Duration,
         told: std::time::Instant,
     },
@@ -540,7 +544,11 @@ impl Outbox {
     pub fn show(&mut self, playing: Option<(Play, Duration)>) {
         let told = std::time::Instant::now();
         self.now_playing = match playing {
-            Some((play, at)) => Some(Now::Playing { play, at, told }),
+            Some((play, at)) => Some(Now::Playing {
+                play: Box::new(play),
+                at,
+                told,
+            }),
             None if self.showing => Some(Now::Stopped),
             None => return,
         };
@@ -1529,7 +1537,7 @@ mod tests {
         let fake = Arc::new(Fake::default());
         let told = std::time::Instant::now() - Duration::from_secs(30);
         let late = Now::Playing {
-            play: song("Playing"),
+            play: Box::new(song("Playing")),
             at: Duration::from_secs(5),
             told,
         };
