@@ -403,6 +403,14 @@ pub enum Action {
         from: std::sync::Arc<crate::catalogue::Session>,
         stations: Vec<music::RadioStation>,
     },
+    EditStation(StationEdit),
+    /// The stations as the session `from` keeps them after an edit, and
+    /// what the edit did.
+    StationEdited {
+        from: std::sync::Arc<crate::catalogue::Session>,
+        said: String,
+        stations: Vec<music::RadioStation>,
+    },
     /// A genre, mood or decade page, opened from Explore.
     PageLoaded {
         request: RequestId,
@@ -1457,6 +1465,43 @@ pub enum Showing {
     Section(sidebar::Section),
 }
 
+/// An internet radio station added, changed or removed on the server.
+#[derive(Debug, Clone)]
+pub enum StationEdit {
+    Add(music::StationDraft),
+    Change {
+        id: String,
+        draft: music::StationDraft,
+    },
+    Remove {
+        id: String,
+        name: String,
+    },
+}
+
+impl StationEdit {
+    /// `draft` written over the station `about`, or added where it is none.
+    fn of(about: Option<String>, draft: music::StationDraft) -> StationEdit {
+        match about {
+            Some(id) => StationEdit::Change { id, draft },
+            None => StationEdit::Add(draft),
+        }
+    }
+
+    /// What the status says of it, under way or done.
+    pub fn said(&self, done: bool) -> String {
+        let (name, doing, did) = match self {
+            StationEdit::Add(draft) => (&draft.name, "adding", "added"),
+            StationEdit::Change { draft, .. } => (&draft.name, "changing", "changed"),
+            StationEdit::Remove { name, .. } => (name, "removing", "removed"),
+        };
+        match done {
+            true => format!("{name} {did}"),
+            false => format!("{doing} {name}…"),
+        }
+    }
+}
+
 /// The one writer of the equaliser the engine reads, off and flat until
 /// `apply_equalizer` puts the config's preset in. `EqualizerWriter` is
 /// neither `Default` nor `Debug`, which `App` derives.
@@ -1667,6 +1712,8 @@ pub struct App {
     /// The tags of a track's file, while the form `T` opens is up. It
     /// takes the keys.
     pub tag_form: Option<form::TagForm>,
+    /// A station being added or changed, over Radio.
+    pub station_form: Option<form::StationForm>,
     /// A text setting being typed into, while its box is up.
     pub setting_edit: Option<settings::Edit>,
     /// The lyrics, on "L".
@@ -3543,6 +3590,7 @@ impl App {
             | Action::LyricsLoaded { .. }) => self.on_reply_action(a),
             a @ (Action::ExploreLoaded(..)
             | Action::StationsLoaded { .. }
+            | Action::StationEdited { .. }
             | Action::PlaylistsLoaded(..)
             | Action::AlbumsLoaded(..)
             | Action::ArtistsLoaded(..)
@@ -3627,6 +3675,10 @@ impl App {
             }
             Action::FileDeleted { id, title } => {
                 self.on_file_deleted(&id, &title);
+                None
+            }
+            Action::EditStation(edit) => {
+                self.say(edit.said(false));
                 None
             }
             Action::ReadTags { title, .. } => {
@@ -3869,7 +3921,12 @@ impl App {
         match action {
             Action::ExploreLoaded(home) => self.on_explore_loaded(*home),
             Action::PlaylistsLoaded(playlists) => self.on_playlists_loaded(playlists),
-            Action::StationsLoaded { from, stations } => self.on_stations(&from, stations),
+            Action::StationsLoaded { from, stations } => self.on_stations(&from, None, stations),
+            Action::StationEdited {
+                from,
+                said,
+                stations,
+            } => self.on_stations(&from, Some(said), stations),
             Action::AlbumsLoaded(albums) => {
                 self.albums = albums;
                 self.album_grid.clamp(self.albums.len());
@@ -6036,23 +6093,6 @@ impl App {
         self.artist.section = present[moved].index();
     }
 
-    /// The stations as the session `from` keeps them, the selection kept
-    /// within them. A session since left is another account's: its
-    /// stations are not listed.
-    fn on_stations(
-        &mut self,
-        from: &std::sync::Arc<crate::catalogue::Session>,
-        stations: Vec<music::RadioStation>,
-    ) -> Option<Action> {
-        let current = self.session.as_ref();
-        if !current.is_some_and(|s| std::sync::Arc::ptr_eq(s, from)) {
-            return None;
-        }
-        self.stations = stations;
-        self.station_grid.clamp(self.stations.len());
-        None
-    }
-
     /// What the section just moved to still needs fetching.
     ///
     /// Explore is a page of its own, and nothing else asks for it: without
@@ -6171,6 +6211,9 @@ impl App {
         if self.tag_form.is_some() {
             return Some(self.on_tag_form_key(code));
         }
+        if self.station_form.is_some() {
+            return Some(self.on_station_form_key(code));
+        }
         if self.prompt.is_some() {
             return Some(self.on_prompt_key(code));
         }
@@ -6210,6 +6253,11 @@ impl App {
                 self.prompt = None;
                 self.repaint = Repaint::Wipe;
                 Some(Action::DeleteFile { id, title })
+            }
+            playlistedit::Outcome::RemoveStation { id, name } => {
+                self.prompt = None;
+                self.repaint = Repaint::Wipe;
+                Some(Action::EditStation(StationEdit::Remove { id, name }))
             }
         }
     }
@@ -6252,6 +6300,23 @@ impl App {
             }),
             _ => None,
         }
+    }
+
+    /// A key into a station's form. One that is no station a server could
+    /// keep is said, and the form stays up to put it right.
+    fn on_station_form_key(&mut self, code: KeyCode) -> Option<Action> {
+        let draft = match self.station_form.as_mut()?.on_key(code) {
+            form::Outcome::Kept => return None,
+            form::Outcome::Closed => None,
+            form::Outcome::Write(draft) if !form::streamable(&draft) => {
+                self.say("a station needs a name and an http or https address");
+                return None;
+            }
+            form::Outcome::Write(draft) => Some(*draft),
+        };
+        let about = self.station_form.take()?.about;
+        self.repaint = Repaint::Wipe;
+        draft.map(|draft| Action::EditStation(StationEdit::of(about, draft)))
     }
 
     fn on_artist_pick_key(&mut self, pressed: KeyCode) -> Option<Action> {
@@ -7193,6 +7258,12 @@ impl App {
                 None
             }
             KeyCode::Char('y') => self.share_key(),
+            // On Radio, the playlist keys add, change and remove stations.
+            KeyCode::Char('N' | 'm' | 'D')
+                if self.showing() == Showing::Section(sidebar::Section::Radio) =>
+            {
+                self.station_key(code)
+            }
             KeyCode::Char('N') => {
                 self.prompt = Some(playlistedit::Prompt::NewPlaylist {
                     name: String::new(),
@@ -7261,6 +7332,60 @@ impl App {
                 _ => playlistedit::Prompt::Delete { uuid, title },
             });
         }
+        None
+    }
+
+    /// `N` opens the form of a new station, `m` that of the station
+    /// selected, and `D` asks whether the server forgets it.
+    fn station_key(&mut self, code: KeyCode) -> Option<Action> {
+        if code == KeyCode::Char('N') {
+            let new = music::StationDraft::default();
+            let heading = "A new station".to_owned();
+            self.station_form = Some(form::Form::new(None, heading, &form::STATION, new));
+            return None;
+        }
+        let station = self.station_in_hand()?.clone();
+        let music::RadioStation { id, name, .. } = station.clone();
+        if code == KeyCode::Char('D') {
+            self.prompt = Some(playlistedit::Prompt::RemoveStation { id, name });
+            return None;
+        }
+        let draft = music::StationDraft {
+            name: station.name,
+            address: station.address,
+            homepage: station.homepage,
+            cover: station.cover,
+        };
+        self.station_form = Some(form::Form::new(Some(id), name, &form::STATION, draft));
+        None
+    }
+
+    /// The station the selection is on in Radio.
+    fn station_in_hand(&self) -> Option<&music::RadioStation> {
+        let cards = self.grid_cards(sidebar::Section::Radio);
+        let state = &self.station_grid;
+        let shown = grid::filter_indices(&cards, &state.filter);
+        self.stations.get(*shown.get(state.selected)?)
+    }
+
+    /// The stations as the session `from` keeps them, the selection kept
+    /// within them, and what an edit did. A session since left is another
+    /// account's: its stations are not listed, nor what was done to them.
+    fn on_stations(
+        &mut self,
+        from: &std::sync::Arc<crate::catalogue::Session>,
+        said: Option<String>,
+        stations: Vec<music::RadioStation>,
+    ) -> Option<Action> {
+        let current = self.session.as_ref();
+        if !current.is_some_and(|s| std::sync::Arc::ptr_eq(s, from)) {
+            return None;
+        }
+        if let Some(said) = said {
+            self.say(said);
+        }
+        self.stations = stations;
+        self.station_grid.clamp(self.stations.len());
         None
     }
 

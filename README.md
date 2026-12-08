@@ -203,7 +203,9 @@ both keep the same sign-in.
 
 The internet radio stations the server keeps are listed under Radio, a nav
 entry only a Subsonic server has, between Profiles and Settings. Enter
-plays one.
+plays one, `N` adds one from its name, the address of its stream and
+its website, `m` changes the one selected, and `D` removes it after a
+`y`.
 
 ### Jellyfin
 
@@ -313,8 +315,8 @@ Press `?` in the app for the full list.
 | `F` | Favourite the artist, album, playlist or mix under the cursor, or the one whose view is open; again to take it out |
 | `y` | Copy a link to the selected track, album, playlist or artist; a Navidrome server makes a share for it. It is shown in the status bar, and sent to the clipboard through the terminal (OSC 52), which most pass on; in tmux, with `set -g set-clipboard on` |
 | `P` | Add the selected track, or every track of the album or playlist card under the cursor, to one of your playlists or one shared with you (Spotify, Apple Music, Jellyfin say which those are) — a list with covers and sizes, `/` to search it — or to a new one named on the spot. A smart playlist, whose tracks the server chooses, is not offered |
-| `N` | New playlist |
-| `m` / `D` | Rename, or delete after a `y`, the playlist open or under the cursor — yours only |
+| `N` | New playlist; on Radio, a new station |
+| `m` / `D` | Rename, or delete after a `y`, the playlist open or under the cursor — yours only; on Radio, change or remove the station |
 | `V` | Make the playlist open or under the cursor private, or public again — yours only, where the service allows it (Deezer does not); a private one says so beside its maker |
 | `x` | In a playlist of yours or one shared with you: take the highlighted track out |
 | `M` | Local files: make a new playlist of an M3U file, or of a folder of music and every folder inside it, from a path that starts in the music folder; files the library does not hold are left out and counted |

@@ -90,6 +90,11 @@ pub enum Prompt {
         title: String,
         file: String,
     },
+    /// Whether the server forgets the internet radio station `id`.
+    RemoveStation {
+        id: String,
+        name: String,
+    },
 }
 
 impl Prompt {
@@ -168,6 +173,11 @@ pub enum Outcome {
         id: crate::domain::TrackId,
         title: String,
     },
+    /// A station removed: an edit of no playlist.
+    RemoveStation {
+        id: String,
+        name: String,
+    },
 }
 
 /// The playlists the list shows for `filter`: all of them for none.
@@ -223,6 +233,10 @@ pub fn on_key(prompt: &mut Prompt, key: KeyCode, takers: &[Playlist]) -> Outcome
         Prompt::DeleteFile { id, title, .. } => yes(key, || Outcome::DeleteFile {
             id: id.clone(),
             title: title.clone(),
+        }),
+        Prompt::RemoveStation { id, name } => yes(key, || Outcome::RemoveStation {
+            id: id.clone(),
+            name: name.clone(),
         }),
     }
 }
@@ -474,6 +488,7 @@ pub fn render(
 fn heading(prompt: &Prompt) -> &'static str {
     match prompt {
         Prompt::DeleteFile { .. } => " File ",
+        Prompt::RemoveStation { .. } => " Station ",
         _ => " Playlist ",
     }
 }
@@ -531,6 +546,13 @@ fn question(prompt: &Prompt, palette: &Palette) -> Vec<Line<'static>> {
             Line::from(""),
             Line::from("It cannot be brought back, and leaves every playlist."),
             Line::styled("y to delete it, anything else to keep it.", palette.subtitle()),
+        ],
+        Prompt::RemoveStation { name, .. } => vec![
+            Line::from(format!("Remove \"{name}\"?")),
+            Line::from(""),
+            Line::from("The server forgets the station."),
+            Line::from(""),
+            Line::styled("y to remove it, anything else to keep it.", palette.subtitle()),
         ],
         Prompt::Import { path } => vec![
             Line::from("A new playlist from a file"),

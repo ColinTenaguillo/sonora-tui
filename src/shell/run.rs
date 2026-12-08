@@ -866,6 +866,7 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         }
         Action::LoadExplore => load_explore(app, action_tx),
         Action::LoadStations => load_stations(app, action_tx),
+        Action::EditStation(edit) => edit_station(app, edit.clone(), action_tx),
         Action::TogglePause => toggle_pause(app, cmd_tx),
         Action::SetVolume(v) => {
             let _ = cmd_tx.send(crate::playback::Cmd::Volume(*v));
@@ -1825,6 +1826,37 @@ fn load_stations(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Actio
             let _ = t.send(match client.radio_stations().await {
                 Ok(stations) => Action::StationsLoaded {
                     from: client,
+                    stations,
+                },
+                Err(e) => Action::Error(e.to_string()),
+            });
+        });
+    }
+}
+
+/// The edit made on the server, then the stations as it keeps them now.
+fn edit_station(
+    app: &App,
+    edit: crate::shell::StationEdit,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    use crate::shell::StationEdit;
+    if let Some(session) = &app.session {
+        let (client, t) = (std::sync::Arc::clone(session), action_tx.clone());
+        tokio::spawn(async move {
+            let made = match &edit {
+                StationEdit::Add(draft) => client.add_radio_station(draft).await,
+                StationEdit::Change { id, draft } => client.edit_radio_station(id, draft).await,
+                StationEdit::Remove { id, .. } => client.remove_radio_station(id).await,
+            };
+            let kept = match made {
+                Ok(()) => client.radio_stations().await,
+                Err(e) => Err(e),
+            };
+            let _ = t.send(match kept {
+                Ok(stations) => Action::StationEdited {
+                    from: client,
+                    said: edit.said(true),
                     stations,
                 },
                 Err(e) => Action::Error(e.to_string()),
@@ -3536,13 +3568,6 @@ mod tests {
         (name.to_owned(), heart)
     }
 
-    /// The screen as drawn.
-    fn screen(looped: &mut Looped) -> String {
-        let app = &mut looped.app;
-        let buf = crate::shell::geometry::draw(100, 30, |f, _, _| crate::shell::draw(f, app));
-        crate::shell::geometry::text(&buf)
-    }
-
     /// A server keeping two internet radio stations, or none at all.
     fn stations(kept: bool) -> crate::catalogue::Shelf {
         let station =
@@ -3652,14 +3677,21 @@ mod tests {
         let drawn = self::screen(&mut looped);
         assert!(drawn.contains("talk.test"), "{drawn}");
 
-        // An answer for a session since left is another account's.
+        // An answer for a session since left is another account's, and
+        // m or D on it would reach this one.
         let left = looped.app.session.clone().expect("signed in");
         let stations = looped.app.stations.clone();
         looped.app.update(Action::SessionOpened(again()));
         looped.app.update(Action::StationsLoaded {
+            from: std::sync::Arc::clone(&left),
+            stations: stations.clone(),
+        });
+        looped.app.update(Action::StationEdited {
             from: left,
+            said: "Talk changed".into(),
             stations,
         });
+        assert_eq!(looped.app.status, None);
         let drawn = self::screen(&mut looped);
         assert!(!drawn.contains("talk.test"), "{drawn}");
     }
@@ -3730,6 +3762,29 @@ mod tests {
         assert!(looped.app.update(Action::ToggleLyrics).is_none());
         assert!(screen(&mut looped).contains("No lyrics found"));
         looped.app.update(Action::ToggleLyrics);
+
+        // Renamed and played again, it keeps its new name under its songs.
+        assert!(looped
+            .app
+            .on_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE))
+            .is_none());
+        for _ in 0.."FM".len() {
+            looped
+                .app
+                .on_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        }
+        typed(&mut looped, "24");
+        looped.press_code(KeyCode::Enter).await;
+        looped.press_code(KeyCode::Enter).await;
+        let renamed = |looped: &mut Looped| {
+            let bar = looped.bar();
+            (bar.contains("Jazz 24"), bar.contains("Jazz FM"))
+        };
+        assert_eq!(renamed(&mut looped), (true, false));
+        looped.carry_out(titled(jazz, Some("Blue in Green"))).await;
+        assert_eq!(renamed(&mut looped), (true, false));
+        looped.carry_out(titled(jazz, None)).await;
+        assert_eq!(renamed(&mut looped), (true, false), "{}", looped.bar());
     }
 
     #[tokio::test]
@@ -3786,6 +3841,174 @@ mod tests {
             !listed.iter().any(|l| l.starts_with("radio of")),
             "{listed:?}"
         );
+    }
+
+    /// The screen as drawn.
+    fn screen(looped: &mut Looped) -> String {
+        let app = &mut looped.app;
+        let buf = crate::shell::geometry::draw(100, 30, |f, _, _| crate::shell::draw(f, app));
+        crate::shell::geometry::text(&buf)
+    }
+
+    fn typed(looped: &mut Looped, text: &str) {
+        for c in text.chars() {
+            let pressed = KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+            assert!(looped.app.on_key(pressed).is_none(), "{c} is typed");
+        }
+    }
+
+    #[tokio::test]
+    async fn n_adds_a_station_with_a_name_and_a_web_address_and_radio_lists_it() {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(stations(true), Section::Radio).await;
+        looped.carry_out(Action::LoadStations).await;
+        assert!(looped
+            .app
+            .on_key(KeyEvent::new(KeyCode::Char('N'), KeyModifiers::NONE))
+            .is_none());
+        let drawn = screen(&mut looped);
+        for line in [
+            "╭ Station ",
+            "A new station",
+            "› Name           _",
+            "  Address",
+            "  Website",
+            "Enter to keep the station, Esc to leave it as it was.",
+        ] {
+            assert!(drawn.contains(line), "{line}:\n{drawn}");
+        }
+        // q and the playlist keys are text here.
+        typed(&mut looped, "News qND");
+        assert!(looped
+            .app
+            .on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .is_none());
+        typed(&mut looped, "ftp://news.test");
+        // Not a web address: the form stays up and says what it lacks.
+        assert!(looped
+            .app
+            .on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .is_none());
+        assert_eq!(
+            looped.app.status.as_deref(),
+            Some("a station needs a name and an http or https address")
+        );
+        assert!(screen(&mut looped).contains("╭ Station "));
+        for _ in 0.."ftp://news.test".len() {
+            looped
+                .app
+                .on_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        }
+        typed(&mut looped, "  http://news.test/live ");
+        let add = looped
+            .app
+            .on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .expect("an edit");
+        // Said while the server is at it.
+        assert!(looped.app.update(add.clone()).is_none());
+        assert_eq!(looped.app.status.as_deref(), Some("adding News qND…"));
+        looped.carry_out(add).await;
+        assert_eq!(
+            looped.edits(),
+            ["add station News qND at http://news.test/live"]
+        );
+        assert_eq!(looped.app.status.as_deref(), Some("News qND added"));
+        let drawn = screen(&mut looped);
+        assert!(!drawn.contains("╭ Station "), "{drawn}");
+        for card in ["Jazz FM", "Talk", "News qND", "news.test"] {
+            assert!(drawn.contains(card), "{card}:\n{drawn}");
+        }
+        assert!(!looped.app.should_quit);
+    }
+
+    #[tokio::test]
+    async fn m_changes_the_station_selected_and_esc_or_nothing_changed_sends_nothing() {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(stations(true), Section::Radio).await;
+        looped.carry_out(Action::LoadStations).await;
+        let key =
+            |looped: &mut Looped, code| looped.app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+        assert!(key(&mut looped, KeyCode::Char('m')).is_none());
+        let drawn = screen(&mut looped);
+        for line in [
+            "› Name           Jazz FM_",
+            "  Address        http://jazz.test/live",
+            "  Website        https://www.jazz.test/",
+        ] {
+            assert!(drawn.contains(line), "{line}:\n{drawn}");
+        }
+        assert!(
+            key(&mut looped, KeyCode::Enter).is_none(),
+            "nothing changed"
+        );
+        assert!(key(&mut looped, KeyCode::Char('m')).is_none());
+        typed(&mut looped, " 2");
+        assert!(key(&mut looped, KeyCode::Esc).is_none());
+        assert_eq!(
+            looped.app.take_repaint(),
+            crate::shell::Repaint::Wipe,
+            "the form wiped off"
+        );
+        assert!(!screen(&mut looped).contains("╭ Station "));
+        looped.press('l').await;
+        assert!(key(&mut looped, KeyCode::Char('m')).is_none());
+        typed(&mut looped, " Radio");
+        key(&mut looped, KeyCode::Down);
+        key(&mut looped, KeyCode::Down);
+        typed(&mut looped, "https://talk.test");
+        looped.press_code(KeyCode::Enter).await;
+        assert_eq!(
+            looped.edits(),
+            ["change station 2 to Talk Radio at http://talk.test:8000/live, https://talk.test"]
+        );
+        assert_eq!(looped.app.status.as_deref(), Some("Talk Radio changed"));
+        assert!(screen(&mut looped).contains("Talk Radio"));
+    }
+
+    #[tokio::test]
+    async fn d_removes_the_station_selected_only_after_a_y() {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(stations(true), Section::Radio).await;
+        looped.carry_out(Action::LoadStations).await;
+        // Drawn first, as the keys move over the grid the screen holds.
+        screen(&mut looped);
+        looped.press('l').await;
+        let key =
+            |looped: &mut Looped, code| looped.app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+        assert!(key(&mut looped, KeyCode::Char('D')).is_none());
+        let drawn = screen(&mut looped);
+        for line in [
+            "╭ Station ",
+            "Remove \"Talk\"?",
+            "y to remove it, anything else to keep it.",
+        ] {
+            assert!(drawn.contains(line), "{line}:\n{drawn}");
+        }
+        assert!(key(&mut looped, KeyCode::Char('n')).is_none());
+        assert!(looped.app.prompt.is_none());
+        assert!(key(&mut looped, KeyCode::Char('D')).is_none());
+        looped.press('y').await;
+        assert_eq!(looped.edits(), ["remove station 2"]);
+        assert_eq!(looped.app.status.as_deref(), Some("Talk removed"));
+        let drawn = screen(&mut looped);
+        // Its card, under the status that names it.
+        assert!(
+            drawn.contains("jazz.test") && !drawn.contains("talk.test"),
+            "{drawn}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_station_keys_are_the_playlists_away_from_radio() {
+        let mut looped = Looped::signed_in(stations(true), Section::Playlists).await;
+        let key =
+            |looped: &mut Looped, code| looped.app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+        key(&mut looped, KeyCode::Char('N'));
+        assert!(matches!(
+            looped.app.prompt,
+            Some(crate::shell::playlistedit::Prompt::NewPlaylist { .. })
+        ));
+        assert!(looped.app.station_form.is_none());
     }
 
     #[tokio::test]

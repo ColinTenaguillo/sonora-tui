@@ -16,7 +16,7 @@ use music::{
     Album, AlbumDetail, Artist, ArtistProfile, Catalog, Features, InputSource, MediaKind, MusicApi,
     MusicProvider, PlaybackConfig, PlaybackEvent, PlaybackEvents, PlaybackFactory, Player,
     Playlist, PlaylistDetail, PromptSink, ProviderSession, RadioStation, Report, SavedArtist,
-    Shape, SignIn, SkipSegment, Track, TrackId, TrackTags, UserProfile,
+    Shape, SignIn, SkipSegment, StationDraft, Track, TrackId, TrackTags, UserProfile,
 };
 
 #[derive(Default)]
@@ -236,6 +236,14 @@ impl Sample {
         track
     }
 
+    /// The stations kept, changed by `change`.
+    fn keep_stations(&self, change: impl FnOnce(&mut Vec<RadioStation>)) {
+        let kept = self.shelf.as_ref().and_then(|s| s.stations.as_ref());
+        if let Some(Ok(mut kept)) = kept.map(|k| k.lock()) {
+            change(&mut kept);
+        }
+    }
+
     fn note(&self, edit: String) -> Result<()> {
         self.write_down(|shelf| &shelf.edits, edit)
     }
@@ -250,6 +258,29 @@ impl Sample {
             lines.push(line);
         }
         Ok(())
+    }
+}
+
+/// A station as an edit of it is written down: "{name} at {address}",
+/// and ", {website}" where it names one.
+fn described(draft: &StationDraft) -> String {
+    let site = draft.homepage.as_deref().map(|h| format!(", {h}"));
+    format!(
+        "{} at {}{}",
+        draft.name,
+        draft.address,
+        site.unwrap_or_default()
+    )
+}
+
+/// `draft` kept as the station `id`.
+fn station(id: String, draft: &StationDraft) -> RadioStation {
+    RadioStation {
+        id,
+        name: draft.name.clone(),
+        address: draft.address.clone(),
+        homepage: draft.homepage.clone(),
+        cover: draft.cover.clone(),
     }
 }
 
@@ -543,16 +574,28 @@ impl RadioStations for Sample {
         Ok(kept.map(now).unwrap_or_default())
     }
 
-    async fn add_radio_station(&self, _: &music::StationDraft) -> Result<()> {
-        nothing!()
+    async fn add_radio_station(&self, draft: &StationDraft) -> Result<()> {
+        self.note(format!("add station {}", described(draft)))?;
+        self.keep_stations(|kept| {
+            let id = (kept.len() + 1).to_string();
+            kept.push(station(id, draft));
+        });
+        Ok(())
     }
 
-    async fn edit_radio_station(&self, _: &str, _: &music::StationDraft) -> Result<()> {
-        nothing!()
+    async fn edit_radio_station(&self, id: &str, draft: &StationDraft) -> Result<()> {
+        self.note(format!("change station {id} to {}", described(draft)))?;
+        self.keep_stations(|kept| {
+            let changed = kept.iter_mut().filter(|s| s.id == id);
+            changed.for_each(|s| *s = station(id.to_owned(), draft));
+        });
+        Ok(())
     }
 
-    async fn remove_radio_station(&self, _: &str) -> Result<()> {
-        nothing!()
+    async fn remove_radio_station(&self, id: &str) -> Result<()> {
+        self.note(format!("remove station {id}"))?;
+        self.keep_stations(|kept| kept.retain(|s| s.id != id));
+        Ok(())
     }
 }
 

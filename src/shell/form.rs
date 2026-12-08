@@ -9,7 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 use ratatui::Frame;
 
-use music::TrackTags;
+use music::{StationDraft, TrackTags};
 
 use super::theme::Palette;
 
@@ -115,6 +115,42 @@ const TAG_FIELDS: [Field<TrackTags>; 14] = [
     },
 ];
 
+pub const STATION: Kind<StationDraft> = Kind {
+    name: " Station ",
+    fields: &STATION_FIELDS,
+    help: [
+        "The address is the stream's. Up and down to move,",
+        "Enter to keep the station, Esc to leave it as it was.",
+    ],
+};
+
+/// What a server keeps of a station; the logo is left as it was.
+const STATION_FIELDS: [Field<StationDraft>; 3] = [
+    Field {
+        label: "Name",
+        read: |d| d.name.clone(),
+        write: |d, v| d.name = v,
+    },
+    Field {
+        label: "Address",
+        read: |d| d.address.clone(),
+        write: |d, v| d.address = v,
+    },
+    Field {
+        label: "Website",
+        read: |d| d.homepage.clone().unwrap_or_default(),
+        write: |d, v| d.homepage = Some(v).filter(|v| !v.is_empty()),
+    },
+];
+
+/// Whether `draft` is a station a server can keep, by Sonora's rule: a
+/// name, and a web address to stream from.
+pub fn streamable(draft: &StationDraft) -> bool {
+    let address = draft.address.to_ascii_lowercase();
+    let web = address.starts_with("http://") || address.starts_with("https://");
+    !draft.name.is_empty() && web && address.len() > 8
+}
+
 /// A file credits its artists one name each; the form writes them on one
 /// line, apart by a semicolon, which a name has less often than a comma.
 fn names(names: &[String]) -> String {
@@ -148,6 +184,10 @@ pub struct Tagged {
 }
 
 pub type TagForm = Form<TrackTags, Tagged>;
+
+/// The form of a station, about the id the server keeps it under, or
+/// none for a new one.
+pub type StationForm = Form<StationDraft, Option<String>>;
 
 pub enum Outcome<T> {
     Kept,
@@ -283,7 +323,7 @@ mod tests {
         TagForm::tags(id, "Charlie".into(), "/music/c.flac".into(), read())
     }
 
-    fn press(form: &mut TagForm, code: KeyCode) -> Outcome<TrackTags> {
+    fn press<T: Clone + PartialEq, A>(form: &mut Form<T, A>, code: KeyCode) -> Outcome<T> {
         form.on_key(code)
     }
 
@@ -460,6 +500,51 @@ mod tests {
         typed(&mut form, "new");
         assert!(matches!(press(&mut form, KeyCode::Esc), Outcome::Closed));
         assert!(matches!(press(&mut form, KeyCode::Left), Outcome::Kept));
+    }
+
+    #[test]
+    fn a_station_is_kept_with_a_name_and_a_web_address_to_stream_from() {
+        let draft = |name: &str, address: &str| StationDraft {
+            name: name.into(),
+            address: address.into(),
+            ..Default::default()
+        };
+        assert!(streamable(&draft("Jazz", "http://jazz.test/live")));
+        assert!(streamable(&draft("Jazz", "HTTPS://j.test")));
+        assert!(!streamable(&draft("", "http://jazz.test/live")), "no name");
+        assert!(
+            !streamable(&draft("Jazz", "ftp://jazz.test/live")),
+            "not the web"
+        );
+        assert!(!streamable(&draft("Jazz", "jazz.test/live")), "no scheme");
+        assert!(!streamable(&draft("Jazz", "https://")), "no host");
+        assert!(!streamable(&draft("Jazz", "http://j")), "next to none");
+    }
+
+    #[test]
+    fn a_website_emptied_in_a_station_is_none_and_the_logo_stays() {
+        let read = StationDraft {
+            name: "Jazz".into(),
+            address: "http://jazz.test/live".into(),
+            homepage: Some("https://jazz.test".into()),
+            cover: Some("https://jazz.test/logo.png".into()),
+        };
+        let mut form: StationForm =
+            Form::new(Some("1".into()), "Jazz".into(), &STATION, read.clone());
+        press(&mut form, KeyCode::Up);
+        for _ in 0.."https://jazz.test".len() {
+            press(&mut form, KeyCode::Backspace);
+        }
+        let Outcome::Write(written) = press(&mut form, KeyCode::Enter) else {
+            panic!("the website changed");
+        };
+        assert_eq!(
+            *written,
+            StationDraft {
+                homepage: None,
+                ..read
+            }
+        );
     }
 
     #[test]
