@@ -149,15 +149,15 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "N",
-        what: "new playlist",
+        what: "new playlist; on Radio, a new station",
     },
     Binding {
         keys: "m",
-        what: "rename the one open or selected",
+        what: "rename the one open or selected; on Radio, change the station",
     },
     Binding {
         keys: "D",
-        what: "delete it, after a y",
+        what: "delete it, after a y; on Radio, remove the station",
     },
     Binding {
         keys: "V",

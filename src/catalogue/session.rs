@@ -953,6 +953,30 @@ impl Session {
             .map_err(error)
     }
 
+    /// A station kept on the server from now on.
+    pub async fn add_radio_station(&self, draft: &music::StationDraft) -> Result<()> {
+        self.feature::<dyn RadioStations>(NO_STATIONS)?
+            .add_radio_station(draft)
+            .await
+            .map_err(error)
+    }
+
+    /// The station `id` named, streamed and linked as `draft` says.
+    pub async fn edit_radio_station(&self, id: &str, draft: &music::StationDraft) -> Result<()> {
+        self.feature::<dyn RadioStations>(NO_STATIONS)?
+            .edit_radio_station(id, draft)
+            .await
+            .map_err(error)
+    }
+
+    /// The station `id` gone from the server.
+    pub async fn remove_radio_station(&self, id: &str) -> Result<()> {
+        self.feature::<dyn RadioStations>(NO_STATIONS)?
+            .remove_radio_station(id)
+            .await
+            .map_err(error)
+    }
+
     /// Whether `id` is an internet radio station's: it belongs to no
     /// service, has no length and names no artist.
     pub fn is_station(id: &TrackId) -> bool {
