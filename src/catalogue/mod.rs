@@ -23,8 +23,8 @@ pub use carried::tidal_sign_in as carry_tidal_sign_in_over;
 #[doc(hidden)]
 pub use sample::Shelf;
 pub use session::{
-    Session, Streamed, NO_FILE_DELETION, NO_PLAYLIST_COVERS, NO_PLAYLIST_FILES, NO_SMART_PLAYLISTS,
-    NO_TAG_EDITING,
+    Session, Streamed, NO_FILE_DELETION, NO_PLAYLIST_COVERS, NO_PLAYLIST_FILES, NO_RELEASES,
+    NO_SMART_PLAYLISTS, NO_TAG_EDITING,
 };
 
 /// What a request to the service can fail with, as the shell tells them

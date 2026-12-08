@@ -3,6 +3,9 @@
 
 use crate::domain::Track;
 
+mod releases;
+pub use releases::{months_before, Heard, Release, Releases};
+
 #[derive(Debug, Clone)]
 pub struct Playlist {
     pub uuid: String,

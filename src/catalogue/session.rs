@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use music::features::{
-    CollectionRadio, FileDeletion, PlaylistCovers, PlaylistFiles, PlaylistOrder,
+    CollectionRadio, FileDeletion, NewReleases, PlaylistCovers, PlaylistFiles, PlaylistOrder,
     PlaylistVisibility, Radio, RadioStations, ServerShares, SkipSegments, SmartPlaylists,
     TagEditing,
 };
@@ -20,7 +20,7 @@ use crate::browse::{Home, HomeRow, RowKind};
 use crate::catalogue::{Extras, Favourable, Provider, Result};
 use crate::domain::{Card, Target};
 use crate::domain::{Credit, Track, TrackId};
-use crate::library::{Album, Artist, ArtistPage, FavouriteIds, PageKind, Playlist};
+use crate::library::{Album, Artist, ArtistPage, FavouriteIds, Heard, PageKind, Playlist, Release};
 use crate::search::Results;
 
 /// One track's stretch of playback, from its start until it was left. A
@@ -345,6 +345,13 @@ pub const NO_TAG_EDITING: &str = "this service keeps no tags in files";
 const NO_STATIONS: &str = "this service keeps no radio stations";
 pub const NO_SMART_PLAYLISTS: &str = "this service fills no playlist from rules";
 pub const NO_PLAYLIST_COVERS: &str = "this service keeps no playlist covers";
+pub const NO_RELEASES: &str = "this service lists no new releases";
+
+/// How many artists one call asks about, and how many calls are under way
+/// at once: as Sonora asks, which keeps a long list of followed artists
+/// within what the services answer without refusing.
+const ARTISTS_A_CALL: usize = 8;
+const CALLS_AT_ONCE: usize = 2;
 
 /// sonora reports with `anyhow`; the shell matches on `Error`. The one
 /// case it tells apart, a session the service no longer accepts, is what
@@ -426,6 +433,78 @@ fn album(a: music::Album) -> Album {
         cover: a.cover,
         track_count: a.track_count,
         duration: None,
+    }
+}
+
+/// What an artist's new releases are read as: the releases and whether
+/// there are older ones, or why they could not be read.
+pub(super) type Answer = std::result::Result<(music::ArtistCatalogue, bool), String>;
+
+/// One answer for each of the `asked` artists of a call, in their order:
+/// a call that failed fails them all, and those it left out are failed too.
+/// A sign-in the service no longer takes is the session's, not an
+/// artist's: told as such, it signs out.
+fn answered(
+    asked: usize,
+    read: anyhow::Result<Vec<anyhow::Result<(music::ArtistCatalogue, bool)>>>,
+) -> Result<Vec<Answer>> {
+    let refusal = match &read {
+        Ok(answers) => answers.iter().any(|a| a.as_ref().is_err_and(refused)),
+        Err(e) => refused(e),
+    };
+    if refusal {
+        return Err(Error::Unauthorized);
+    }
+    let answers = match read {
+        Ok(answers) => answers
+            .into_iter()
+            .map(|a| a.map_err(|e| format!("{e:#}")))
+            .collect(),
+        Err(e) => vec![Err(format!("{e:#}")); asked],
+    };
+    let unanswered = asked.saturating_sub(answers.len());
+    let missing = std::iter::repeat_n(
+        Err("the service gave no answer for this artist".into()),
+        unanswered,
+    );
+    Ok(answers.into_iter().take(asked).chain(missing).collect())
+}
+
+/// What an artist's answer holds: each record with a full day, credited
+/// to the artist when the service names no one, as its own listing of an
+/// artist leaves them out.
+fn heard(artist_answer: (Artist, Answer)) -> Heard {
+    let (artist, answer) = artist_answer;
+    let (catalogue, older) = match answer {
+        Ok(answer) => answer,
+        Err(why) => {
+            tracing::warn!("no new releases of {}: {why}", artist.name);
+            let trouble = Some(why);
+            return Heard {
+                artist,
+                releases: Vec::new(),
+                older: false,
+                trouble,
+            };
+        }
+    };
+    let credit = music::ArtistRef {
+        name: artist.name.clone(),
+        ..Default::default()
+    };
+    let releases = (catalogue.albums.into_iter())
+        .filter_map(|record| {
+            let day = record.release_date.and_then(|d| d.full_day())?;
+            let kind = record.release_type.label();
+            let album = album(record.credit(&credit));
+            Some(Release { album, day, kind })
+        })
+        .collect();
+    Heard {
+        artist,
+        releases,
+        older,
+        trouble: None,
     }
 }
 
@@ -982,6 +1061,49 @@ impl Session {
             .map_err(error)
     }
 
+    /// Whether the service lists what the artists followed brought out.
+    pub fn lists_releases(&self) -> bool {
+        self.features.has::<dyn NewReleases>()
+    }
+
+    /// What `of`, or every artist followed, brought out from `since` on,
+    /// artist by artist in that order. One that cannot be read says why
+    /// and leaves the others'.
+    pub async fn new_releases(
+        &self,
+        since: jiff::civil::Date,
+        of: Option<Vec<Artist>>,
+    ) -> Result<Vec<Heard>> {
+        use futures::StreamExt as _;
+        let source = self.feature::<dyn NewReleases>(NO_RELEASES)?;
+        let artists = match of {
+            Some(artists) => artists,
+            None => {
+                let followed = self.api.saved_artists().await.map_err(error)?;
+                followed.into_iter().map(artist).collect()
+            }
+        };
+        // Each call owns its artists: one borrowing them from here would
+        // not be sent to another thread.
+        let calls: Vec<Vec<String>> = (artists.chunks(ARTISTS_A_CALL))
+            .map(|call| call.iter().map(|a| a.id.clone()).collect())
+            .collect();
+        let answers: Vec<_> = futures::stream::iter(calls)
+            .map(|batch| {
+                let source = Arc::clone(&source);
+                async move {
+                    let read = source.releases_since(&batch, since, false).await;
+                    answered(batch.len(), read)
+                }
+            })
+            .buffered(CALLS_AT_ONCE)
+            .collect()
+            .await;
+        let answers = answers.into_iter().collect::<Result<Vec<_>>>()?;
+        let answers = answers.into_iter().flatten();
+        Ok(artists.into_iter().zip(answers).map(heard).collect())
+    }
+
     /// Whether the account's server keeps internet radio stations.
     pub fn keeps_stations(&self) -> bool {
         self.features.has::<dyn RadioStations>()
@@ -1450,6 +1572,196 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn the_new_releases_are_read_eight_artists_to_a_call_and_answered_artist_by_artist() {
+        use music::ReleaseType::{Album, Ep, Single};
+        let record = |id: &str, name: &str, day: &str, kind, by: &str| music::Album {
+            id: music::ItemId::provider(id),
+            name: name.into(),
+            artists: by.into(),
+            release_type: kind,
+            release_date: music::ReleaseDate::parse(day),
+            ..Default::default()
+        };
+        let out = |albums: Vec<music::Album>, older| {
+            Ok((
+                music::ArtistCatalogue {
+                    albums,
+                    ..Default::default()
+                },
+                older,
+            ))
+        };
+        let followed: Vec<_> = (1..=9)
+            .map(|n| music::SavedArtist {
+                id: music::ItemId::provider(format!("a{n}")),
+                name: format!("Artist {n}"),
+                ..Default::default()
+            })
+            .collect();
+        let mut answers = std::collections::HashMap::new();
+        answers.insert(
+            "a1".to_string(),
+            out(
+                vec![
+                    record("x", "Xylo", "2026-11-20", Single, "Artist 1"),
+                    // Before the day asked for: the service leaves it out
+                    // and says there are older ones.
+                    record("y", "Yore", "2026-05-01", Album, "Artist 1"),
+                    // No day to place it by.
+                    record("z", "Zero", "2026", Album, "Artist 1"),
+                ],
+                false,
+            ),
+        );
+        // Credited to no one, as an artist's own listing leaves them out;
+        // and the single both share.
+        answers.insert(
+            "a2".to_string(),
+            out(
+                vec![
+                    record("w", "Wave", "2026-11-20", Album, ""),
+                    record("x", "Xylo", "2026-11-20", Single, "Artist 1"),
+                ],
+                false,
+            ),
+        );
+        answers.insert("a3".to_string(), Err("rate limited".to_string()));
+        answers.insert(
+            "a4".to_string(),
+            out(
+                vec![
+                    record("v", "Vivid", "2026-10-01", Ep, "Artist 4"),
+                    // The day asked for itself is in.
+                    record("e", "Edge", "2026-06-08", Album, "Artist 4"),
+                ],
+                false,
+            ),
+        );
+        answers.insert("a5".to_string(), out(vec![], true));
+        answers.insert("a6".to_string(), out(vec![], false));
+        // a7 is not answered for, nor a8 after it; a9, asked for alone,
+        // brings the whole call down.
+        answers.insert("a8".to_string(), out(vec![], false));
+        answers.insert("a9".to_string(), Err("down".to_string()));
+        let shelf = std::sync::Arc::new(super::super::Shelf {
+            saved_artists: followed.into(),
+            releases: Some(answers),
+            ..Default::default()
+        });
+        let session = super::Session::sample_with(std::sync::Arc::clone(&shelf));
+        assert!(session.lists_releases());
+        let since = jiff::civil::date(2026, 6, 8);
+        let read = session.new_releases(since, None).await.expect("read");
+
+        let heard: Vec<_> = read
+            .iter()
+            .map(|h| {
+                let releases: Vec<_> = (h.releases.iter())
+                    .map(|r| {
+                        format!(
+                            "{} by {} {} {}",
+                            r.album.title, r.album.artist, r.day, r.kind
+                        )
+                    })
+                    .collect();
+                let releases = releases.join("; ");
+                (
+                    h.artist.id.as_str(),
+                    releases,
+                    h.older,
+                    h.trouble.as_deref(),
+                )
+            })
+            .collect();
+        let none = "the service gave no answer for this artist";
+        let both = "Wave by Artist 2 2026-11-20 Album; Xylo by Artist 1 2026-11-20 Single";
+        let four = "Vivid by Artist 4 2026-10-01 EP; Edge by Artist 4 2026-06-08 Album";
+        let expected = [
+            ("a1", "Xylo by Artist 1 2026-11-20 Single", true, None),
+            ("a2", both, false, None),
+            (
+                "a3",
+                "",
+                false,
+                Some("cannot read the artist's releases: rate limited"),
+            ),
+            ("a4", four, false, None),
+            ("a5", "", true, None),
+            ("a6", "", false, None),
+            ("a7", "", false, Some(none)),
+            ("a8", "", false, Some(none)),
+            (
+                "a9",
+                "",
+                false,
+                Some("the service is down: connection reset"),
+            ),
+        ];
+        let expected: Vec<_> = (expected.into_iter())
+            .map(|(id, releases, older, trouble)| (id, releases.to_string(), older, trouble))
+            .collect();
+        assert_eq!(heard, expected);
+        let ids = |n: std::ops::RangeInclusive<u8>| {
+            n.map(|n| format!("a{n}")).collect::<Vec<_>>().join(",")
+        };
+        assert_eq!(
+            *shelf.listed.lock().expect("listed"),
+            [
+                format!("releases of {} since 2026-06-08", ids(1..=8)),
+                format!("releases of {} since 2026-06-08", ids(9..=9)),
+            ]
+        );
+
+        // The artists given are asked about alone, without the followed
+        // ones being listed: a shelf with none would fail that.
+        let mut answers = std::collections::HashMap::new();
+        answers.insert("a5".to_string(), out(vec![], false));
+        let shelf = std::sync::Arc::new(super::super::Shelf {
+            releases: Some(answers),
+            ..Default::default()
+        });
+        let session = super::Session::sample_with(std::sync::Arc::clone(&shelf));
+        let five = crate::library::Artist {
+            id: "a5".into(),
+            name: "Artist 5".into(),
+            picture: None,
+        };
+        let read = session.new_releases(since, Some(vec![five])).await;
+        let read = read.expect("read");
+        assert_eq!(read.len(), 1);
+        assert_eq!((read[0].artist.id.as_str(), read[0].older), ("a5", false));
+        assert_eq!(
+            *shelf.listed.lock().expect("listed"),
+            ["releases of a5 since 2026-06-08"]
+        );
+        // A sign-in refused for one artist is the session's.
+        let mut answers = std::collections::HashMap::new();
+        answers.insert("a5".to_string(), Err("refused".to_string()));
+        let shelf = std::sync::Arc::new(super::super::Shelf {
+            releases: Some(answers),
+            ..Default::default()
+        });
+        let five = crate::library::Artist {
+            id: "a5".into(),
+            name: "Artist 5".into(),
+            picture: None,
+        };
+        let session = super::Session::sample_with(shelf);
+        let refused = session.new_releases(since, Some(vec![five])).await;
+        assert!(
+            matches!(refused, Err(super::Error::Unauthorized)),
+            "{refused:?}"
+        );
+        // A service without them says so.
+        let none = super::Session::sample().new_releases(since, None).await;
+        assert_eq!(
+            none.err().map(|e| e.to_string()).as_deref(),
+            Some(super::NO_RELEASES)
+        );
+        assert!(!super::Session::sample().lists_releases());
+    }
+
     #[tokio::test]
     async fn a_playlist_file_or_folder_becomes_a_new_playlist_and_a_playlist_is_written_to_one() {
         use std::path::Path;
@@ -2074,6 +2386,20 @@ mod tests {
 
     fn refused() -> anyhow::Error {
         anyhow::Error::from(music::SignInFailure(music::SignInProblem::Credentials))
+    }
+
+    #[test]
+    fn a_sign_in_refused_while_new_releases_are_read_is_the_sessions_not_an_artists() {
+        let whole = super::answered(2, Err(refused()));
+        assert!(
+            matches!(whole, Err(super::Error::Unauthorized)),
+            "{whole:?}"
+        );
+        let one = Ok(vec![Ok((Default::default(), false)), Err(refused())]);
+        let one = super::answered(2, one);
+        assert!(matches!(one, Err(super::Error::Unauthorized)), "{one:?}");
+        let down = super::answered(2, Err(anyhow::anyhow!("down")));
+        assert_eq!(down.expect("answered").len(), 2);
     }
 
     #[test]

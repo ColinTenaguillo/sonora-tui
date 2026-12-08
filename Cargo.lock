@@ -4807,6 +4807,7 @@ dependencies = [
  "image",
  "insta",
  "jellyfin",
+ "jiff",
  "libc",
  "local",
  "logic",
