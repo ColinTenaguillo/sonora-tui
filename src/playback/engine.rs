@@ -193,6 +193,12 @@ pub enum PlaybackEvent {
     /// The whole of this track has arrived, so the next can be fetched
     /// without taking bandwidth from it.
     Downloaded(TrackId),
+    /// What the internet radio station `id` says it plays now, such as
+    /// `Artist - Title`, or `None` once it names nothing.
+    Titled {
+        id: TrackId,
+        title: Option<String>,
+    },
     Finished,
     /// A track that could not be fetched or opened. The shell takes back
     /// the bar it filled when the track was chosen.
@@ -653,17 +659,23 @@ fn translate(event: music::PlaybackEvent, starts: &mut Starts) -> Option<Playbac
         Engine::OutputChanged { heard } => Some(PlaybackEvent::OutputChanged {
             heard: heard.map(|(id, at)| (shell_id(&id), at)),
         }),
+        Engine::Titled {
+            id: Some(id),
+            title,
+        } => Some(PlaybackEvent::Titled {
+            id: shell_id(&id),
+            title,
+        }),
         // A resume, a seek and a pause are things the shell already knows.
         // A step back, or a command, is another Spotify app's, over a
-        // queue shared with it, which this one does not follow. Only a
-        // radio station names what it plays, and the TUI plays none.
+        // queue shared with it, which this one does not follow.
         Engine::Playing { .. }
         | Engine::Loading { .. }
         | Engine::Paused { .. }
         | Engine::Seeked { .. }
         | Engine::SteppedBack { .. }
         | Engine::Commanded(_)
-        | Engine::Titled { .. }
+        | Engine::Titled { id: None, .. }
         | Engine::Downloaded { id: None }
         | Engine::Unavailable { id: None, .. }
         | Engine::Throttled { id: None } => None,
@@ -696,6 +708,22 @@ mod tests {
             Some(PlaybackEvent::Length { id: Some(id), duration })
                 if id == TrackId::from("t") && duration == Duration::from_secs(90)
         ));
+    }
+
+    #[test]
+    fn what_a_station_says_it_plays_reaches_the_shell() {
+        let titled = |title: Option<&str>| {
+            let event = music::PlaybackEvent::Titled {
+                id: Some(music::TrackId::Station("http://jazz.test/live".into())),
+                title: title.map(Into::into),
+            };
+            translate(event, &mut Starts::default())
+        };
+        let station = TrackId::from("station:http://jazz.test/live");
+        assert!(matches!(titled(Some("So What")),
+            Some(PlaybackEvent::Titled { id, title: Some(t) }) if id == station && t == "So What"));
+        assert!(matches!(titled(None),
+            Some(PlaybackEvent::Titled { id, title: None }) if id == station));
     }
 
     #[test]

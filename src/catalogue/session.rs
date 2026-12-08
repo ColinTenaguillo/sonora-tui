@@ -959,6 +959,24 @@ impl Session {
         track(station.track())
     }
 
+    /// What the bar shows of `station` while it says it plays `title`: the
+    /// song as the name, its artist where the note follows `Artist -
+    /// Title`, and the station where the album goes, so it stays in sight.
+    /// A note that only names the station leaves it as it is.
+    pub fn on_air(station: &Track, title: &str) -> Track {
+        let listed = music::Track {
+            name: station.title.clone(),
+            ..Default::default()
+        };
+        let aired = track(music::stations::on_air(&listed, title));
+        Track {
+            title: aired.title,
+            artist: aired.artist,
+            album: aired.album,
+            ..station.clone()
+        }
+    }
+
     /// Whether the tracks are files whose tags can be written.
     pub fn edits_tags(&self) -> bool {
         self.features.has::<dyn TagEditing>()

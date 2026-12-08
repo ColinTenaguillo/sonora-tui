@@ -3664,6 +3664,70 @@ mod tests {
         assert!(!drawn.contains("talk.test"), "{drawn}");
     }
 
+    /// The station `id` says it plays `title`, or nothing.
+    fn titled(id: &str, title: Option<&str>) -> Action {
+        Action::Playback(crate::playback::PlaybackEvent::Titled {
+            id: crate::domain::TrackId::from(id),
+            title: title.map(Into::into),
+        })
+    }
+
+    #[tokio::test]
+    async fn the_song_a_station_names_shows_in_the_bar_over_it_until_it_names_none() {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(stations(true), Section::Radio).await;
+        looped.app.config.ui.notifications = true;
+        let (told, presence) = std::sync::mpsc::channel();
+        looped.app.presence = Some(told);
+        looped.carry_out(Action::LoadStations).await;
+        looped.press_code(KeyCode::Enter).await;
+        // Discord and the desktop hear of each song as of a new track.
+        let heard = |looped: &mut Looped| {
+            looped.app.tell_presence();
+            let notice = looped.app.track_to_announce().map(|n| n.title);
+            let shown = presence.try_iter().map(|p| match p {
+                crate::presence::Presence::Playing { title, .. } => title,
+                other => format!("{other:?}"),
+            });
+            (shown.collect::<Vec<_>>(), notice)
+        };
+        let said = |title: &str| (vec![title.to_owned()], Some(title.to_owned()));
+        assert_eq!(heard(&mut looped), said("Jazz FM"));
+        assert_eq!(heard(&mut looped), (vec![], None), "once");
+        let jazz = "station:http://jazz.test/live";
+        assert_eq!(played(&looped), [jazz]);
+        let shown = |looped: &mut Looped| {
+            let bar = looped.bar();
+            let words = ["Jazz FM", "So What", "Miles Davis", "Blue in Green"];
+            words
+                .into_iter()
+                .filter(|w| bar.contains(w))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&mut looped), ["Jazz FM"]);
+        looped
+            .carry_out(titled(jazz, Some("Miles Davis - So What")))
+            .await;
+        assert_eq!(shown(&mut looped), ["Jazz FM", "So What", "Miles Davis"]);
+        assert_eq!(heard(&mut looped), said("So What"));
+        // The next song is laid over the station, not over the last song.
+        looped.carry_out(titled(jazz, Some("Blue in Green"))).await;
+        assert_eq!(shown(&mut looped), ["Jazz FM", "Blue in Green"]);
+        // Another stream's word is not this one's.
+        looped
+            .carry_out(titled(
+                "station:http://talk.test:8000/live",
+                Some("Miles Davis - So What"),
+            ))
+            .await;
+        assert_eq!(shown(&mut looped), ["Jazz FM", "Blue in Green"]);
+        looped.carry_out(titled(jazz, None)).await;
+        assert_eq!(shown(&mut looped), ["Jazz FM"]);
+        assert_eq!(heard(&mut looped), said("Jazz FM"));
+        let playing = looped.app.now_playing.track.as_ref().expect("playing");
+        assert_eq!(playing.id.to_string(), jazz, "the station still plays");
+    }
+
     #[tokio::test]
     async fn a_service_that_keeps_no_stations_lists_no_radio() {
         let _plain = crate::shell::icons::Fixed::at(false);
