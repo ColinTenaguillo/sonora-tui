@@ -117,25 +117,30 @@ pub fn spawn(actions: tokio::sync::mpsc::UnboundedSender<Action>, state: StateRe
         Err(e) => tracing::warn!("could not register for the macOS media keys: {e}"),
     }
 
-    tokio::spawn(async move {
-        let mut watch = state;
-        let mut last = watch.borrow().clone();
-        announce(&last);
-        while watch.changed().await.is_ok() {
-            let now = watch.borrow().clone();
-            if !last.differs_from(&now) {
-                continue;
-            }
-            announce(&now);
-            last = now;
+    tokio::spawn(tell(state));
+}
+
+/// Keep the Control Center told what plays, for as long as the app runs.
+async fn tell(mut watch: StateReceiver) {
+    // Held to the end: dropping a center clears what the Control Center
+    // shows.
+    let center = NowPlayingInfoCenter::default_center();
+    let mut last = watch.borrow().clone();
+    announce(&center, &last);
+    while watch.changed().await.is_ok() {
+        let now = watch.borrow().clone();
+        if !last.differs_from(&now) {
+            continue;
         }
-    });
+        announce(&center, &now);
+        last = now;
+    }
 }
 
 /// Put the track in the Control Center, or clear it.
-fn announce(state: &State) {
-    let center = NowPlayingInfoCenter::default_center();
+fn announce(center: &NowPlayingInfoCenter, state: &State) {
     let Some(track) = state.track.as_ref() else {
+        center.clear();
         center.set_playback_state(PlaybackState::Stopped);
         return;
     };
@@ -163,6 +168,8 @@ fn announce(state: &State) {
 
 #[cfg(test)]
 mod tests {
+    use mediaplayer::constants;
+    use mediaplayer::now_playing::NowPlayingValue as Value;
     use mediaplayer::remote_commands::Command;
 
     use super::*;
@@ -183,6 +190,98 @@ mod tests {
             preserves_repeat_mode: None,
             language_option: None,
             language_option_setting: None,
+        }
+    }
+
+    type Shown = std::collections::BTreeMap<String, Value>;
+
+    /// What the Control Center reads. Never dropped: dropping a center
+    /// clears what it shows.
+    fn shown() -> Shown {
+        let center = std::mem::ManuallyDrop::new(NowPlayingInfoCenter::default_center());
+        center.now_playing_info().unwrap_or_default()
+    }
+
+    /// The process has one Control Center entry, so one test at a time
+    /// tells it anything.
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Tell the Control Center what the sender is given, until `done`.
+    fn telling() -> (
+        super::super::mediakeys::StateSender,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let (states, state) = super::super::mediakeys::channel();
+        (states, tokio::spawn(tell(state)))
+    }
+
+    /// Stop telling, the center dropped before the next test takes its turn.
+    async fn done(task: tokio::task::JoinHandle<()>) {
+        task.abort();
+        let _ = task.await;
+    }
+
+    #[tokio::test]
+    async fn what_plays_stays_in_the_control_center_until_it_stops() {
+        let _turn = TURN.lock().await;
+        let (states, task) = telling();
+        let track = crate::domain::Track::sample("A Track", "Someone", Duration::from_secs(200));
+        let _ = states.send(State {
+            track: Some(track),
+            playing: true,
+            ..State::default()
+        });
+
+        // Still there a while after it was told: the center that told it is
+        // held, and dropping one clears what it told.
+        let title = Value::String("A Track".into());
+        until(|shown| shown.get(constants::TITLE) == Some(&title)).await;
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let told = shown();
+        assert_eq!(told.get(constants::TITLE), Some(&title), "{told:?}");
+        let artist = Value::String("Someone".into());
+        assert_eq!(told.get(constants::ARTIST), Some(&artist), "{told:?}");
+
+        // Stopped, it is gone.
+        let _ = states.send(State::default());
+        until(Shown::is_empty).await;
+        assert_eq!(shown(), Shown::new());
+        done(task).await;
+    }
+
+    #[tokio::test]
+    async fn once_spawned_the_control_center_hears_what_plays_until_the_app_ends() {
+        let _turn = TURN.lock().await;
+        let (states, state) = super::super::mediakeys::channel();
+        let (actions, _heard) = tokio::sync::mpsc::unbounded_channel();
+        // What main calls, so the test binary has the media keys while it
+        // runs: calling it is the one way to see it set the Control Center
+        // going.
+        spawn(actions, state);
+        let track = crate::domain::Track::sample("A Track", "Someone", Duration::from_secs(200));
+        let _ = states.send(State {
+            track: Some(track),
+            playing: true,
+            ..State::default()
+        });
+        let title = Value::String("A Track".into());
+        until(|shown| shown.get(constants::TITLE) == Some(&title)).await;
+        assert_eq!(shown().get(constants::TITLE), Some(&title));
+
+        // The app gone, its center goes too, and takes what it showed.
+        drop(states);
+        until(Shown::is_empty).await;
+        assert_eq!(shown(), Shown::new());
+    }
+
+    /// Wait, for up to two seconds, for the Control Center to show what
+    /// `shows` looks for.
+    async fn until(shows: impl Fn(&Shown) -> bool) {
+        for _ in 0..40 {
+            if shows(&shown()) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
 

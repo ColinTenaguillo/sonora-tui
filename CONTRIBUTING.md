@@ -118,3 +118,9 @@ whatever registered as a media player.
 
 Both turn a command into the same `Action` a keystroke sends, so there is one
 path through the app however a command arrives.
+
+On macOS the unit tests tell the real Control Center a track of their own,
+and register for the media keys, while they run: the system's Now Playing
+holds one entry per process and offers no other to test against. Music
+playing meanwhile loses the Control Center and the keys to them until they
+end.
