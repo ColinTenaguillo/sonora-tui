@@ -31,14 +31,16 @@ pub struct State {
 }
 
 impl State {
-    /// Whether the OS needs telling. Compared by track id rather than by the
-    /// whole track: the position moves every tick, and re-announcing the
-    /// metadata that often makes the desktop redraw its player for nothing.
+    /// Whether the OS needs telling: the track or how it plays changed,
+    /// not the position alone, which moves every tick, and re-announcing
+    /// that often makes the desktop redraw its player for nothing. The
+    /// whole track rather than its id: a station's next song, or a
+    /// duration learned once the track plays, comes under the same id.
     pub fn differs_from(&self, other: &State) -> bool {
         self.playing != other.playing
             || self.can_next != other.can_next
             || self.can_previous != other.can_previous
-            || self.track.as_ref().map(|t| &t.id) != other.track.as_ref().map(|t| &t.id)
+            || self.track != other.track
     }
 }
 
@@ -156,8 +158,8 @@ mod tests {
             ..base.clone()
         };
         assert!(
-            !base.differs_from(&same_track_retitled),
-            "the same id is the same track, whatever the fields say"
+            base.differs_from(&same_track_retitled),
+            "and so is a station's next song, under the station's id"
         );
 
         let ran_out = State {
