@@ -1959,6 +1959,9 @@ mod tests {
     fn the_playing_track_is_marked_in_place_of_its_number() {
         use ratatui::backend::TestBackend;
         use ratatui::Terminal;
+        // The mark drawn and the one looked for are of one set: another
+        // test may switch sets between the two.
+        let _plain = crate::shell::icons::Fixed::at(false);
 
         let palette = Palette::detect();
         let favourites: std::collections::HashSet<crate::domain::TrackId> =
