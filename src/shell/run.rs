@@ -3499,7 +3499,7 @@ mod tests {
             };
             // Radio is listed where the service keeps stations: here, where a
             // test asks for it.
-            app.sidebar.set_radio(section == Section::Radio);
+            app.sidebar.set_offered(&[section]);
             app.sidebar.select(section);
             let (action_tx, rx) = tokio::sync::mpsc::unbounded_channel();
             let (cmd_tx, commands) = std::sync::mpsc::channel();

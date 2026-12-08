@@ -154,7 +154,7 @@ fn signed_in(section: sidebar::Section) -> App {
     };
     // Radio is listed where the service keeps stations: here, where a
     // test asks for it.
-    app.sidebar.set_radio(section == sidebar::Section::Radio);
+    app.sidebar.set_offered(&[section]);
     app.sidebar.select(section);
     // A size the renderer would have measured; the movement keys need it.
     app.last_main_width = 120;

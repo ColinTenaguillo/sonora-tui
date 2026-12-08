@@ -2683,7 +2683,12 @@ impl App {
     /// A session is in, from a sign-in or resumed from the last run.
     fn session_opened(&mut self, session: std::sync::Arc<crate::catalogue::Session>) {
         // Another account's stations are its own.
-        self.sidebar.set_radio(session.keeps_stations());
+        let offered = [(sidebar::Section::Radio, session.keeps_stations())];
+        let offered: Vec<_> = offered
+            .into_iter()
+            .filter_map(|(s, on)| on.then_some(s))
+            .collect();
+        self.sidebar.set_offered(&offered);
         self.stations.clear();
         self.session = Some(session);
         self.favourites.forget();
