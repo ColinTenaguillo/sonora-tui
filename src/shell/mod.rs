@@ -5234,6 +5234,7 @@ impl App {
             // Not with the sleep timer set to the end of the
             // track: the next is not to be lined up.
             PlaybackEvent::Downloaded(id) => self.on_downloaded(id),
+            PlaybackEvent::Titled { id, title } => self.on_titled(id, title),
             PlaybackEvent::Finished => self.on_finished(),
             PlaybackEvent::Spectrum(bands) => {
                 self.spectrum = Some(bands);
@@ -5342,6 +5343,24 @@ impl App {
             Action::SkipTo(to) => self.skip_to(to),
             other => unreachable!("{other:?} is routed elsewhere by update"),
         }
+    }
+
+    /// What the station playing says it plays now, laid over it in the
+    /// bar: the song, its artist, and the station where the album goes;
+    /// the station alone once it names nothing. Each song is laid over the
+    /// station as listed, kept aside the first time one is.
+    fn on_titled(&mut self, id: crate::domain::TrackId, title: Option<String>) -> Option<Action> {
+        // The station as it was queued, bare of the songs it named since.
+        let station = self.queue.current().filter(|t| t.id == id)?;
+        let playing = self.now_playing.track.as_mut().filter(|t| t.id == id)?;
+        *playing = match &title {
+            Some(title) => crate::catalogue::Session::on_air(station, title),
+            None => station.clone(),
+        };
+        // Discord and the desktop hear of each song as of a new track.
+        self.presence_shown = None;
+        self.announced = None;
+        None
     }
 
     /// The sections marked in `id`, kept while it is the track playing,
