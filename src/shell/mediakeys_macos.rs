@@ -18,6 +18,7 @@ use mediaplayer::now_playing::{NowPlayingInfo, NowPlayingInfoCenter, PlaybackSta
 use mediaplayer::remote_commands::{
     CommandEvent, CommandToken, HandlerStatus, RemoteCommandCenter,
 };
+use mediaplayer::Artwork;
 
 use super::mediakeys::{State, StateReceiver};
 use super::Action;
@@ -117,28 +118,109 @@ pub fn spawn(actions: tokio::sync::mpsc::UnboundedSender<Action>, state: StateRe
         Err(e) => tracing::warn!("could not register for the macOS media keys: {e}"),
     }
 
-    tokio::spawn(tell(state));
+    tokio::spawn(tell(state, crate::config::http()));
 }
 
-/// Keep the Control Center told what plays, for as long as the app runs.
-async fn tell(mut watch: StateReceiver) {
+/// Keep the Control Center told what plays, and with its cover, for as
+/// long as the app runs.
+async fn tell(mut watch: StateReceiver, http: reqwest::Client) {
     // Held to the end: dropping a center clears what the Control Center
     // shows.
     let center = NowPlayingInfoCenter::default_center();
-    let mut last = watch.borrow().clone();
-    announce(&center, &last);
-    while watch.changed().await.is_ok() {
-        let now = watch.borrow().clone();
-        if !last.differs_from(&now) {
-            continue;
+    let (read, mut covers) = tokio::sync::mpsc::unbounded_channel();
+    let mut cover = Cover::default();
+    let mut told: Option<State> = None;
+    loop {
+        let now = watch.borrow_and_update().clone();
+        let wanted = Cover::of(&now);
+        if cover.of != wanted {
+            let reading = wanted
+                .clone()
+                .map(|of| tokio::spawn(fetch(http.clone(), of, read.clone())));
+            cover = Cover {
+                of: wanted,
+                art: None,
+                reading,
+            };
         }
-        announce(&center, &now);
-        last = now;
+        if told.as_ref().is_none_or(|told| told.differs_from(&now)) {
+            announce(&center, &now, cover.art.as_ref());
+            told = Some(now);
+        }
+        tokio::select! {
+            changed = watch.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+            Some((of, art)) = covers.recv() => {
+                if art.is_some() && cover.of.as_ref() == Some(&of) {
+                    cover.art = art;
+                    told = None;
+                }
+            }
+        }
     }
 }
 
-/// Put the track in the Control Center, or clear it.
-fn announce(center: &NowPlayingInfoCenter, state: &State) {
+/// A track, and where its cover is.
+type CoverOf = (crate::domain::TrackId, String);
+
+/// Read the cover `of` names and send it back with it, in a task of its
+/// own: the track is told at once, and a pause while an address is slow
+/// to give its cover is told too.
+async fn fetch(
+    http: reqwest::Client,
+    of: CoverOf,
+    read: tokio::sync::mpsc::UnboundedSender<(CoverOf, Option<Artwork>)>,
+) {
+    let art = Cover::read(&http, &of.1).await;
+    let _ = read.send((of, art));
+}
+
+/// How long a cover may take to come before it is given up on: the client
+/// has no limit of its own.
+const COVER_WAIT: Duration = Duration::from_secs(10);
+
+/// The cover the Control Center shows, and the track and address it was
+/// read for: read once for each track, so that one that could not be had
+/// is tried again for the next track, though it be the same picture.
+#[derive(Default)]
+struct Cover {
+    of: Option<CoverOf>,
+    art: Option<Artwork>,
+    reading: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for Cover {
+    /// A read still under way for a track left, the next one taking its
+    /// place, is of no more use.
+    fn drop(&mut self) {
+        if let Some(reading) = &self.reading {
+            reading.abort();
+        }
+    }
+}
+
+impl Cover {
+    /// The track playing and where its cover is, when it has one.
+    fn of(state: &State) -> Option<CoverOf> {
+        let track = state.track.as_ref()?;
+        Some((track.id.clone(), track.cover.clone()?))
+    }
+
+    async fn read(http: &reqwest::Client, url: &str) -> Option<Artwork> {
+        let read = tokio::time::timeout(COVER_WAIT, super::artwork::cover_bytes(http, url));
+        let bytes = read.await.ok()??;
+        // Decoding is CPU-bound and would stall the runtime's worker.
+        let decoded = tokio::task::spawn_blocking(move || Artwork::from_image_data(&bytes, None));
+        decoded.await.ok()?.ok()
+    }
+}
+
+/// Put the track in the Control Center, with `art` for its cover, or say
+/// nothing plays.
+fn announce(center: &NowPlayingInfoCenter, state: &State, art: Option<&Artwork>) {
     let Some(track) = state.track.as_ref() else {
         center.clear();
         center.set_playback_state(PlaybackState::Stopped);
@@ -156,7 +238,7 @@ fn announce(center: &NowPlayingInfoCenter, state: &State) {
         playback_rate: Some(if state.playing { 1.0 } else { 0.0 }),
         ..Default::default()
     };
-    if let Err(e) = center.set_now_playing_info(&info) {
+    if let Err(e) = center.set_now_playing_info_with_artwork(&info, art) {
         tracing::warn!("could not update the Control Center: {e}");
     }
     center.set_playback_state(if state.playing {
@@ -212,7 +294,7 @@ mod tests {
         tokio::task::JoinHandle<()>,
     ) {
         let (states, state) = super::super::mediakeys::channel();
-        (states, tokio::spawn(tell(state)))
+        (states, tokio::spawn(tell(state, crate::config::http())))
     }
 
     /// Stop telling, the center dropped before the next test takes its turn.
@@ -221,26 +303,51 @@ mod tests {
         let _ = task.await;
     }
 
+    fn a_track(cover: String) -> crate::domain::Track {
+        crate::domain::Track {
+            cover: Some(cover),
+            ..crate::domain::Track::sample("A Track", "Someone", Duration::from_secs(200))
+        }
+    }
+
     #[tokio::test]
-    async fn what_plays_stays_in_the_control_center_until_it_stops() {
+    async fn what_plays_stays_in_the_control_center_with_its_cover_until_it_stops() {
         let _turn = TURN.lock().await;
+        let cover = std::env::temp_dir().join(format!("cover-{}.png", std::process::id()));
+        image::RgbImage::new(4, 4)
+            .save(&cover)
+            .expect("a cover written");
         let (states, task) = telling();
-        let track = crate::domain::Track::sample("A Track", "Someone", Duration::from_secs(200));
-        let _ = states.send(State {
-            track: Some(track),
+        let playing = State {
+            track: Some(a_track(format!("file://{}", cover.display()))),
             playing: true,
             ..State::default()
-        });
+        };
+        let _ = states.send(playing.clone());
 
         // Still there a while after it was told: the center that told it is
         // held, and dropping one clears what it told.
         let title = Value::String("A Track".into());
-        until(|shown| shown.get(constants::TITLE) == Some(&title)).await;
+        until(|shown| shown.contains_key(constants::ARTWORK)).await;
         tokio::time::sleep(Duration::from_millis(700)).await;
+        let _ = std::fs::remove_file(&cover);
         let told = shown();
         assert_eq!(told.get(constants::TITLE), Some(&title), "{told:?}");
         let artist = Value::String("Someone".into());
         assert_eq!(told.get(constants::ARTIST), Some(&artist), "{told:?}");
+        assert!(told.contains_key(constants::ARTWORK), "{told:?}");
+
+        // Paused, the cover stays: the one read for the track, not read
+        // again, its file being gone by now.
+        let paused = State {
+            playing: false,
+            ..playing
+        };
+        let _ = states.send(paused);
+        let still = Value::Double(0.0);
+        until(|shown| shown.get(constants::PLAYBACK_RATE) == Some(&still)).await;
+        let told = shown();
+        assert!(told.contains_key(constants::ARTWORK), "{told:?}");
 
         // Stopped, it is gone.
         let _ = states.send(State::default());
@@ -272,6 +379,173 @@ mod tests {
         drop(states);
         until(Shown::is_empty).await;
         assert_eq!(shown(), Shown::new());
+    }
+
+    #[tokio::test]
+    async fn a_cover_slow_to_come_holds_back_neither_the_title_nor_a_pause() {
+        let _turn = TURN.lock().await;
+        // Takes the request and never answers it.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let port = server.local_addr().expect("its address").port();
+        let (states, task) = telling();
+        let playing = State {
+            track: Some(a_track(format!("http://127.0.0.1:{port}/cover.jpg"))),
+            playing: true,
+            ..State::default()
+        };
+        let _ = states.send(playing.clone());
+        let title = Value::String("A Track".into());
+        until(|shown| shown.get(constants::TITLE) == Some(&title)).await;
+        assert_eq!(shown().get(constants::TITLE), Some(&title));
+
+        let _ = states.send(State {
+            playing: false,
+            ..playing
+        });
+        let still = Value::Double(0.0);
+        until(|shown| shown.get(constants::PLAYBACK_RATE) == Some(&still)).await;
+        let told = shown();
+        assert_eq!(told.get(constants::PLAYBACK_RATE), Some(&still), "{told:?}");
+        assert!(!told.contains_key(constants::ARTWORK), "{told:?}");
+        done(task).await;
+    }
+
+    #[tokio::test]
+    async fn a_cover_that_comes_once_its_track_has_gone_is_not_the_next_ones() {
+        use std::io::{Read, Write};
+        let _turn = TURN.lock().await;
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let port = server.local_addr().expect("its address").port();
+        // Answers with a picture, half a second late.
+        std::thread::spawn(move || {
+            let mut picture = std::io::Cursor::new(Vec::new());
+            let image = image::RgbImage::new(4, 4);
+            image
+                .write_to(&mut picture, image::ImageFormat::Png)
+                .expect("a png");
+            let picture = picture.into_inner();
+            let Ok((mut client, _)) = server.accept() else {
+                return;
+            };
+            let _ = client.read(&mut [0; 4096]);
+            std::thread::sleep(Duration::from_millis(500));
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                picture.len()
+            );
+            let _ = client.write_all(head.as_bytes());
+            let _ = client.write_all(&picture);
+        });
+        let (states, task) = telling();
+        let _ = states.send(State {
+            track: Some(a_track(format!("http://127.0.0.1:{port}/cover.png"))),
+            playing: true,
+            ..State::default()
+        });
+        let title = Value::String("A Track".into());
+        until(|shown| shown.get(constants::TITLE) == Some(&title)).await;
+
+        let next = crate::domain::Track {
+            id: crate::domain::TrackId::from(2),
+            ..crate::domain::Track::sample("Next", "Someone", Duration::from_secs(200))
+        };
+        let _ = states.send(State {
+            track: Some(next),
+            playing: true,
+            ..State::default()
+        });
+        let title = Value::String("Next".into());
+        until(|shown| shown.get(constants::TITLE) == Some(&title)).await;
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        let told = shown();
+        assert_eq!(told.get(constants::TITLE), Some(&title), "{told:?}");
+        assert!(!told.contains_key(constants::ARTWORK), "{told:?}");
+        done(task).await;
+    }
+
+    #[tokio::test]
+    async fn a_cover_still_coming_when_its_track_is_left_is_read_no_further() {
+        use std::io::Read;
+        let _turn = TURN.lock().await;
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let port = server.local_addr().expect("its address").port();
+        // Takes the request, never answers it, and says when it is taken
+        // and when it is hung up on.
+        let (heard, said) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let Ok((mut client, _)) = server.accept() else {
+                return;
+            };
+            let _ = heard.send("taken");
+            while matches!(client.read(&mut [0; 4096]), Ok(n) if n > 0) {}
+            let _ = heard.send("hung up");
+        });
+        let said = std::sync::Arc::new(std::sync::Mutex::new(said));
+        let next_word = || {
+            let said = said.clone();
+            tokio::task::spawn_blocking(move || {
+                let said = said.lock().expect("one reader");
+                said.recv_timeout(Duration::from_secs(2)).ok()
+            })
+        };
+        let (states, task) = telling();
+        let _ = states.send(State {
+            track: Some(a_track(format!("http://127.0.0.1:{port}/cover.png"))),
+            playing: true,
+            ..State::default()
+        });
+        assert_eq!(next_word().await.ok().flatten(), Some("taken"));
+
+        let next = crate::domain::Track {
+            id: crate::domain::TrackId::from(2),
+            ..crate::domain::Track::sample("Next", "Someone", Duration::from_secs(200))
+        };
+        let _ = states.send(State {
+            track: Some(next),
+            playing: true,
+            ..State::default()
+        });
+        assert_eq!(next_word().await.ok().flatten(), Some("hung up"));
+        done(task).await;
+    }
+
+    #[tokio::test]
+    async fn a_cover_that_could_not_be_read_is_read_again_for_the_next_track() {
+        let _turn = TURN.lock().await;
+        let cover = std::env::temp_dir().join(format!("late-{}.png", std::process::id()));
+        let _ = std::fs::remove_file(&cover);
+        let (states, task) = telling();
+        let first = a_track(format!("file://{}", cover.display()));
+        let _ = states.send(State {
+            track: Some(first.clone()),
+            playing: true,
+            ..State::default()
+        });
+        let title = Value::String("A Track".into());
+        until(|shown| shown.get(constants::TITLE) == Some(&title)).await;
+        // Time for the read of a file that is not there to come back.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!shown().contains_key(constants::ARTWORK));
+
+        // The album's next track, its picture there by now.
+        image::RgbImage::new(4, 4)
+            .save(&cover)
+            .expect("a cover written");
+        let next = crate::domain::Track {
+            id: crate::domain::TrackId::from(2),
+            title: "Next".into(),
+            ..first
+        };
+        let _ = states.send(State {
+            track: Some(next),
+            playing: true,
+            ..State::default()
+        });
+        until(|shown| shown.contains_key(constants::ARTWORK)).await;
+        let _ = std::fs::remove_file(&cover);
+        let told = shown();
+        assert!(told.contains_key(constants::ARTWORK), "{told:?}");
+        done(task).await;
     }
 
     /// Wait, for up to two seconds, for the Control Center to show what
