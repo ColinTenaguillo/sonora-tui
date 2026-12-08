@@ -128,10 +128,21 @@ pub struct Track {
     /// were kept has none, and its rows look their artists up again.
     #[serde(default)]
     pub artists: Vec<Credit>,
+    /// Every artist credited, by name and in order, with a page or not:
+    /// what a scrobbler lists. A history saved before they were kept has
+    /// none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credited: Vec<String>,
     /// The recording's ISRC, when the service gives one: what a scrobbler
     /// looks the listen up on MusicBrainz by before its artist and title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isrc: Option<String>,
+    /// Where it sits on its album, when the service says: a scrobbler
+    /// sends it beside the album's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_number: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disc_number: Option<u32>,
     /// How many times it was played, when the service counts: the user's
     /// own plays on a server of theirs, everyone's on Spotify. Left out of
     /// the history, where it would only go stale.
@@ -174,7 +185,10 @@ impl Track {
             radio: None,
             album_id: None,
             artists: Vec::new(),
+            credited: Vec::new(),
             isrc: None,
+            track_number: None,
+            disc_number: None,
             plays: None,
         }
     }
