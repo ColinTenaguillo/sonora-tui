@@ -201,6 +201,10 @@ const BINDINGS: &[Binding] = &[
         what: "favourite the artist, album, playlist or mix, or take it out",
     },
     Binding {
+        keys: "!",
+        what: "on Spotify and Apple Music: pin it to the top of its list, or unpin it",
+    },
+    Binding {
         keys: "y",
         what: "copy a link to the selected track, album, playlist or artist",
     },

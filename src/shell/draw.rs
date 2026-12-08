@@ -393,6 +393,21 @@ fn draw_grid(
     app.artwork = art;
 }
 
+/// The rows of the records `kept` of those `listed`, those pinned marked.
+fn pinned_rows<T>(
+    listed: &[(&T, bool)],
+    kept: &[usize],
+    row: fn(&T) -> crate::domain::Track,
+) -> Vec<crate::domain::Track> {
+    let marked = |&i: &usize| {
+        let (record, pinned) = listed[i];
+        let row = row(record);
+        let title = carousel::pinned_title(&row.title, pinned);
+        crate::domain::Track { title, ..row }
+    };
+    kept.iter().map(marked).collect()
+}
+
 /// A collection section's heading and its filter box's hint.
 fn section_heading(section: sidebar::Section) -> (&'static str, &'static str) {
     match section {
@@ -418,9 +433,7 @@ fn draw_records(
     let (heading, hint) = section_heading(section);
     let (rows, labels, liked): (Vec<_>, _, &std::collections::HashSet<String>) = match section {
         sidebar::Section::Albums => (
-            kept.iter()
-                .map(|&i| carousel::album_row(&app.albums[i]))
-                .collect(),
+            pinned_rows(&app.listed_albums(), kept, carousel::album_row),
             tracklist::Labels {
                 artist: "ARTIST",
                 album: "YEAR",
@@ -428,9 +441,7 @@ fn draw_records(
             &app.favourites.albums,
         ),
         _ => (
-            kept.iter()
-                .map(|&i| carousel::playlist_row(&app.playlists[i]))
-                .collect(),
+            pinned_rows(&app.listed_playlists(), kept, carousel::playlist_row),
             tracklist::Labels {
                 artist: "BY",
                 album: "TRACKS",

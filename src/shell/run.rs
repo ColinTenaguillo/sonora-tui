@@ -818,6 +818,7 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         // Jump straight to a queued track, skipping what is between.
         Action::JumpInQueue(at) => jump_in_queue(app, *at, cmd_tx),
         Action::ToggleFollow => toggle_follow(app, action_tx),
+        Action::SetPinned(pinning) => set_pinned(app, pinning.clone(), action_tx),
         // The settings that something off the loop reads: the
         // scrobblers are linked again from the config as it is now
         // -- Last.fm and Libre.fm through the browser if they have
@@ -866,6 +867,11 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         }
         Action::LoadExplore => load_explore(app, action_tx),
         Action::LoadStations => load_stations(app, action_tx),
+        Action::LoadPins => {
+            if let Some(session) = &app.session {
+                tokio::spawn(load_pins(std::sync::Arc::clone(session), action_tx.clone()));
+            }
+        }
         Action::LoadReleases { months, of, asked } => {
             load_releases(app, (*months, of.clone(), *asked), action_tx);
         }
@@ -2197,6 +2203,7 @@ fn load_collection(
     // One reply with every favourited id, for the key that toggles them:
     // the sections above are pages of covers, this is the list.
     tokio::spawn(load_favourite_ids(Arc::clone(&catalogue), tx.clone()));
+    tokio::spawn(load_pins(Arc::clone(&catalogue), tx.clone()));
     tokio::spawn(load_home_rows(catalogue, tx));
 }
 
@@ -2266,6 +2273,77 @@ async fn load_artists(
             let _ = t.send(Action::ArtistsLoaded(artists));
         }
         Err(e) => tracing::warn!("could not load artists: {e}"),
+    }
+}
+
+/// What the account pinned, where the service pins anything.
+async fn load_pins(
+    client: std::sync::Arc<crate::catalogue::Session>,
+    t: tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    if !client.keeps_pins() {
+        return;
+    }
+    match read_pins(&client).await {
+        Ok(read) => {
+            tracing::info!("loaded {} pins", read.pins.len());
+            let _ = t.send(Action::PinsLoaded { from: client, read });
+        }
+        Err(e) => tracing::warn!("could not load pins: {e}"),
+    }
+}
+
+/// The pins, and the place of the reading among those asked for.
+async fn read_pins(
+    client: &crate::catalogue::Session,
+) -> crate::catalogue::Result<crate::shell::PinsRead> {
+    let asked = client.ask();
+    let pins = client.pins().await?;
+    Ok(crate::shell::PinsRead { pins, asked })
+}
+
+/// A pin made or taken off, and the pins read again once the service says
+/// it did: a pin made elsewhere since may have moved them too.
+fn set_pinned(
+    app: &App,
+    pinning: crate::shell::Pinning,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    let Some(session) = &app.session else {
+        return;
+    };
+    let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
+    tokio::spawn(async move {
+        let answer = client.set_pinned(&pinning.what, pinning.pinned).await;
+        let read = match answer {
+            Ok(music::PinOutcome::Updated) => Some(read_pins(&client).await),
+            _ => None,
+        };
+        let _ = tx.send(pin_answered(&client, pinning, answer, read.transpose()));
+    });
+}
+
+/// The answer to a change of pin, and to the reading after. A sign-in
+/// refused to either signs out, as any request's does; a reading that
+/// fails otherwise leaves the pins as the service said it made them.
+fn pin_answered(
+    client: &std::sync::Arc<crate::catalogue::Session>,
+    pinning: crate::shell::Pinning,
+    answer: crate::catalogue::Result<music::PinOutcome>,
+    read: crate::catalogue::Result<Option<crate::shell::PinsRead>>,
+) -> Action {
+    use crate::catalogue::Error::Unauthorized;
+    match (answer, read) {
+        (Err(Unauthorized), _) | (_, Err(Unauthorized)) => Action::SessionExpired,
+        (answer, read) => Action::Pinned {
+            from: std::sync::Arc::clone(client),
+            pinning,
+            answer: answer.map_err(|e| e.to_string()),
+            read: read.unwrap_or_else(|e| {
+                tracing::warn!("could not read the pins again: {e}");
+                None
+            }),
+        },
     }
 }
 
@@ -4178,6 +4256,380 @@ mod tests {
         let session = looped.app.session.clone().expect("signed in");
         looped.app.update(Action::SessionOpened(session));
         assert!(!nav(&mut looped).contains("New releases"));
+    }
+
+    /// An account of three playlists, two albums and two artists, on a
+    /// service that pins, with `pins` pinned in that order.
+    fn pinned(pins: &[(music::PinTargetKind, &str)]) -> crate::catalogue::Shelf {
+        let id = |id: &str| music::ItemId::provider(id);
+        let playlist = |pid: &str, name: &str| music::Playlist {
+            id: id(pid),
+            name: name.into(),
+            ..Default::default()
+        };
+        let album = |aid: &str, name: &str| music::Album {
+            id: id(aid),
+            name: name.into(),
+            ..Default::default()
+        };
+        let artist = |aid: &str, name: &str| music::SavedArtist {
+            id: id(aid),
+            name: name.into(),
+            ..Default::default()
+        };
+        let pin = |&(kind, pid): &(music::PinTargetKind, &str)| music::PinTarget {
+            id: id(pid),
+            name: pid.into(),
+            subtitle: String::new(),
+            cover: None,
+            kind,
+            pinned: true,
+        };
+        crate::catalogue::Shelf {
+            playlists: vec![
+                playlist("pa", "Mix A"),
+                playlist("pb", "Mix B"),
+                playlist("pc", "Mix C"),
+            ],
+            saved_albums: Some(vec![album("al1", "Alpha"), album("al2", "Beta")].into()),
+            saved_artists: vec![artist("ar1", "Nina"), artist("ar2", "Omar")].into(),
+            saved_tracks: Some(Vec::new()),
+            pins: Some(pins.iter().map(pin).collect::<Vec<_>>().into()),
+            ..Default::default()
+        }
+    }
+
+    /// How often the pins were read.
+    fn pins_read(looped: &Looped) -> usize {
+        let listed = looped.shelf.listed.lock().expect("listed");
+        listed.iter().filter(|l| *l == "the pins").count()
+    }
+
+    #[tokio::test]
+    async fn what_is_pinned_comes_first_in_its_list_marked_and_bang_pins_or_unpins_the_one_lit() {
+        use music::PinTargetKind as Kind;
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let pins = [
+            (Kind::Playlist, "pc"),
+            (Kind::Album, "al2"),
+            (Kind::Artist, "ar2"),
+        ];
+        let mut looped = Looped::signed_in(pinned(&pins), Section::Playlists).await;
+        assert_eq!(pins_read(&looped), 1);
+        let drawn = self::screen(&mut looped);
+        assert!(drawn.contains("↥ Mix C"), "{drawn}");
+        assert!(drawn.find("Mix C") < drawn.find("Mix A"), "{drawn}");
+        assert_eq!(drawn.matches('↥').count(), 1, "{drawn}");
+        // The pins came after the playlists: the selection stayed on the
+        // card it was on, which they moved.
+        let lit = |looped: &Looped| looped.app.selected_card().map(|c| c.title);
+        assert_eq!(lit(&looped).as_deref(), Some("Mix A"));
+
+        // On the card pinned, ! takes its pin off, and the pins are read
+        // again.
+        looped.press('h').await;
+        looped.press('!').await;
+        let edits = |looped: &Looped| looped.shelf.edits.lock().expect("edits").clone();
+        assert_eq!(edits(&looped), ["unpin Playlist pc"]);
+        assert_eq!(looped.app.status.as_deref(), Some("Mix C unpinned"));
+        assert_eq!(pins_read(&looped), 2);
+        // The status line names the card, and is above the grid.
+        looped.app.status = None;
+        let drawn = self::screen(&mut looped);
+        assert!(!drawn.contains('↥'), "{drawn}");
+        assert!(drawn.find("Mix A") < drawn.find("Mix C"), "{drawn}");
+        assert_eq!(lit(&looped).as_deref(), Some("Mix C"));
+
+        // Mix B pinned goes first, and the selection with it.
+        looped.press('h').await;
+        assert_eq!(lit(&looped).as_deref(), Some("Mix B"));
+        looped.press('!').await;
+        assert_eq!(edits(&looped), ["unpin Playlist pc", "pin Playlist pb"]);
+        let said = looped.app.status.as_deref();
+        assert_eq!(said, Some("Mix B pinned to the top of the library"));
+        looped.app.status = None;
+        let drawn = self::screen(&mut looped);
+        assert!(drawn.contains("↥ Mix B"), "{drawn}");
+        assert!(drawn.find("Mix B") < drawn.find("Mix A"), "{drawn}");
+        assert_eq!(lit(&looped).as_deref(), Some("Mix B"));
+
+        // The albums, as covers and as a list, and the artists.
+        looped.press('4').await;
+        let drawn = self::screen(&mut looped);
+        assert!(drawn.contains("↥ Beta"), "{drawn}");
+        assert!(drawn.find("Beta") < drawn.find("Alpha"), "{drawn}");
+        looped.app.config.ui.list_view = true;
+        let drawn = self::screen(&mut looped);
+        assert!(drawn.contains("TITLE"), "{drawn}");
+        assert!(drawn.contains("↥ Beta"), "{drawn}");
+        assert!(drawn.find("Beta") < drawn.find("Alpha"), "{drawn}");
+        // Its grid too stayed on the card it was on.
+        assert_eq!(lit(&looped).as_deref(), Some("Alpha"));
+        looped.press('6').await;
+        let drawn = self::screen(&mut looped);
+        assert!(drawn.contains("↥ Omar"), "{drawn}");
+        assert!(drawn.find("Omar") < drawn.find("Nina"), "{drawn}");
+    }
+
+    #[tokio::test]
+    async fn a_pin_turned_away_or_not_yet_listed_is_said_and_a_refused_sign_in_signs_out() {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut shelf = pinned(&[]);
+        let playlist = |id: &str, name: &str| music::Playlist {
+            id: music::ItemId::provider(id),
+            name: name.into(),
+            ..Default::default()
+        };
+        shelf.playlists = vec![
+            playlist("outside", "Elsewhere"),
+            playlist("full", "Crowded"),
+            playlist("late", "Slow"),
+            playlist("accepted", "Quiet"),
+            playlist("refused", "Locked"),
+        ];
+        let mut looped = Looped::signed_in(shelf, Section::Playlists).await;
+        let said = |looped: &Looped| looped.app.status.clone().unwrap_or_default();
+
+        // Turned away: not pinned, and nothing read again.
+        looped.press('!').await;
+        let outside = "Elsewhere is not pinned: the service pins only what is in the library";
+        assert_eq!(said(&looped), outside);
+        looped.app.playlist_grid.selected = 1;
+        looped.press('!').await;
+        let full = "Crowded is not pinned: the service holds no more, unpin one first";
+        assert_eq!(said(&looped), full);
+        assert_eq!(pins_read(&looped), 1);
+        assert!(looped.app.pins.listed().is_empty(), "{:?}", looped.app.pins);
+
+        // Taken, but not in the pins read again after.
+        looped.app.playlist_grid.selected = 2;
+        looped.press('!').await;
+        let late = "Slow: the service took it, but its pins do not show it yet";
+        assert_eq!(said(&looped), late);
+        assert_eq!(pins_read(&looped), 2);
+        assert!(looped.app.pins.listed().is_empty(), "{:?}", looped.app.pins);
+
+        // Taken with its listing left alone: pinned here as the service
+        // said, and first.
+        looped.app.playlist_grid.selected = 3;
+        looped.press('!').await;
+        assert_eq!(said(&looped), "Quiet pinned to the top of the library");
+        assert_eq!(pins_read(&looped), 2);
+        let quiet = crate::catalogue::Favourable::Playlist("accepted".into());
+        assert_eq!(looped.app.pins.listed(), [quiet]);
+        looped.app.status = None;
+        let drawn = self::screen(&mut looped);
+        assert!(drawn.contains("↥ Quiet"), "{drawn}");
+        assert!(drawn.find("Quiet") < drawn.find("Elsewhere"), "{drawn}");
+
+        // A sign-in refused signs out.
+        looped.app.playlist_grid.selected = 4;
+        let lit = looped.app.selected_card().map(|c| c.title);
+        assert_eq!(lit.as_deref(), Some("Locked"));
+        looped.press('!').await;
+        assert!(looped.app.session.is_none());
+    }
+
+    #[tokio::test]
+    async fn pins_of_another_session_are_dropped_and_a_service_without_any_says_so() {
+        use crate::catalogue::Favourable;
+        use crate::shell::PinsRead;
+        let mut looped = Looped::signed_in(pinned(&[]), Section::Playlists).await;
+        let current = looped.app.session.clone().expect("signed in");
+        let other = crate::catalogue::Session::sample_with(pinned(&[]).into());
+        let pin = || crate::shell::Pinning {
+            what: Favourable::Playlist("pa".into()),
+            name: "Mix A".into(),
+            pinned: true,
+        };
+        let mix_a = vec![Favourable::Playlist("pa".into())];
+        let read = |asked| PinsRead {
+            pins: mix_a.clone(),
+            asked,
+        };
+        let from = std::sync::Arc::clone(&other);
+        let loaded = Action::PinsLoaded {
+            from,
+            read: read(other.ask()),
+        };
+        assert!(looped.app.update(loaded).is_none());
+        let late = Action::Pinned {
+            from: std::sync::Arc::clone(&other),
+            pinning: pin(),
+            answer: Ok(music::PinOutcome::Updated),
+            read: Some(read(other.ask())),
+        };
+        assert!(looped.app.update(late).is_none());
+        assert!(looped.app.pins.listed().is_empty(), "{:?}", looped.app.pins);
+        assert_eq!(looped.app.status, None);
+
+        // The session's own; one asked for before the last read says
+        // nothing; another account's starts with none.
+        let from = std::sync::Arc::clone(&current);
+        looped.app.update(Action::PinsLoaded {
+            from,
+            read: read(current.ask()),
+        });
+        assert_eq!(looped.app.pins.listed(), mix_a);
+        let from = std::sync::Arc::clone(&current);
+        let older = PinsRead {
+            pins: Vec::new(),
+            asked: 0,
+        };
+        looped.app.update(Action::PinsLoaded { from, read: older });
+        assert_eq!(looped.app.pins.listed(), mix_a);
+        looped.app.update(Action::SessionOpened(other));
+        assert!(looped.app.pins.listed().is_empty(), "{:?}", looped.app.pins);
+
+        // A failure is said.
+        let from = looped.app.session.clone().expect("signed in");
+        let answer = Err("the service is down".to_string());
+        let pinning = pin();
+        let failed = Action::Pinned {
+            from,
+            pinning,
+            answer,
+            read: None,
+        };
+        looped.app.update(failed);
+        let said = looped.app.status.clone().unwrap_or_default();
+        assert!(said.contains("the service is down"), "{said}");
+        assert!(looped.app.pins.listed().is_empty(), "{:?}", looped.app.pins);
+
+        // Taken without the service listing it: a pin goes first among
+        // the others, and one taken off leaves the rest in their order.
+        let (a, b, c) = (
+            Favourable::Playlist("pa".into()),
+            Favourable::Playlist("pb".into()),
+            Favourable::Playlist("pc".into()),
+        );
+        looped.app.pins.kept = Some(vec![a.clone(), b.clone()]);
+        let accepted = |looped: &mut Looped, what: &Favourable, pinned| {
+            let from = looped.app.session.clone().expect("signed in");
+            let (what, name) = (what.clone(), "Mix".to_string());
+            let pinning = crate::shell::Pinning { what, name, pinned };
+            let answer = Ok(music::PinOutcome::Accepted);
+            looped.app.update(Action::Pinned {
+                from,
+                pinning,
+                answer,
+                read: None,
+            });
+        };
+        accepted(&mut looped, &c, true);
+        assert_eq!(looped.app.pins.listed(), [c.clone(), a.clone(), b.clone()]);
+        accepted(&mut looped, &a, false);
+        assert_eq!(looped.app.pins.listed(), [c, b]);
+
+        // A service that pins nothing says so, and sends nothing.
+        let shelf = crate::catalogue::Shelf {
+            pins: None,
+            ..pinned(&[])
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Playlists).await;
+        let bang = KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE);
+        assert!(looped.app.on_key(bang).is_none());
+        let said = looped.app.status.as_deref();
+        assert_eq!(said, Some(crate::catalogue::NO_PINS));
+        assert!(looped.shelf.edits.lock().expect("edits").is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_album_pinned_from_its_page_stays_lit_in_the_grid_behind() {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut shelf = pinned(&[]);
+        let track = music::Track {
+            name: "Opening".into(),
+            ..Default::default()
+        };
+        shelf.tracks.insert("al2".into(), vec![track]);
+        let mut looped = Looped::signed_in(shelf, Section::Albums).await;
+        let lit = |looped: &Looped| looped.app.selected_card().map(|c| c.title);
+        looped.press('l').await;
+        assert_eq!(lit(&looped).as_deref(), Some("Beta"));
+        looped.press_code(KeyCode::Enter).await;
+        assert!(self::screen(&mut looped).contains("Opening"));
+
+        looped.press('!').await;
+        assert_eq!(looped.edits(), ["pin Album al2"]);
+        let said = looped.app.status.as_deref();
+        assert_eq!(said, Some("Beta pinned to the top of the library"));
+        looped.press_code(KeyCode::Esc).await;
+        looped.app.status = None;
+        let drawn = self::screen(&mut looped);
+        assert!(drawn.find("Beta") < drawn.find("Alpha"), "{drawn}");
+        assert_eq!(lit(&looped).as_deref(), Some("Beta"));
+    }
+
+    #[tokio::test]
+    async fn bang_before_the_pins_are_read_reads_them_and_a_change_on_its_way_is_not_sent_again() {
+        use crate::catalogue::Favourable;
+        let pins = [(music::PinTargetKind::Playlist, "pc")];
+        let mut looped = Looped::signed_in(pinned(&pins), Section::Playlists).await;
+        let mix_c = Favourable::Playlist("pc".into());
+        looped.app.pins = Default::default();
+        looped.app.playlist_grid.selected = 0;
+
+        // Whether ! pins or unpins cannot be told yet: the pins are read.
+        looped.press('!').await;
+        let said = looped.app.status.as_deref();
+        assert_eq!(said, Some("the pins are being read: ! again once they are"));
+        assert!(looped.edits().is_empty(), "{:?}", looped.edits());
+        assert_eq!(pins_read(&looped), 2);
+        assert_eq!(looped.app.pins.listed(), [mix_c]);
+
+        // A change on its way is not sent twice; its answer lets ! again.
+        let lit = looped.app.selected_card().map(|c| c.title);
+        assert_eq!(lit.as_deref(), Some("Mix A"));
+        let pinning = crate::shell::Pinning {
+            what: Favourable::Playlist("pa".into()),
+            name: "Mix A".into(),
+            pinned: true,
+        };
+        looped.app.update(Action::SetPinned(pinning.clone()));
+        let bang = KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE);
+        assert!(looped.app.on_key(bang).is_none());
+        let said = looped.app.status.as_deref();
+        assert_eq!(said, Some("Mix A: its change of pin is still on its way"));
+        assert!(looped.edits().is_empty(), "{:?}", looped.edits());
+        let from = looped.app.session.clone().expect("signed in");
+        looped.app.update(Action::Pinned {
+            from,
+            pinning,
+            answer: Ok(music::PinOutcome::Accepted),
+            read: None,
+        });
+        assert_eq!(
+            looped.app.selected_card().map(|c| c.title).as_deref(),
+            Some("Mix A")
+        );
+        looped.press('!').await;
+        assert_eq!(looped.edits(), ["unpin Playlist pa"]);
+    }
+
+    #[tokio::test]
+    async fn a_reading_after_a_pin_refused_signs_out_and_one_that_fails_leaves_the_pin_as_said() {
+        use crate::catalogue::Error;
+        let client = crate::catalogue::Session::sample_with(pinned(&[]).into());
+        let pinning = || crate::shell::Pinning {
+            what: crate::catalogue::Favourable::Playlist("pa".into()),
+            name: "Mix A".into(),
+            pinned: true,
+        };
+        let updated = || Ok(music::PinOutcome::Updated);
+        let refused = super::pin_answered(&client, pinning(), updated(), Err(Error::Unauthorized));
+        assert!(matches!(refused, Action::SessionExpired), "{refused:?}");
+        let down = Err(Error::Other("the service is down".into()));
+        let failed = super::pin_answered(&client, pinning(), updated(), down);
+        let kept = matches!(
+            failed,
+            Action::Pinned {
+                answer: Ok(_),
+                read: None,
+                ..
+            }
+        );
+        assert!(kept, "{failed:?}");
     }
 
     #[tokio::test]

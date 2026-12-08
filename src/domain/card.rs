@@ -38,6 +38,8 @@ pub struct Card {
     pub round: bool,
     /// What enter opens or plays. `None` on a card the API gave no id for.
     pub target: Option<Target>,
+    /// Pinned to the top of the library, and drawn with a pin.
+    pub pinned: bool,
 }
 
 impl Card {

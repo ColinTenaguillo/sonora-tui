@@ -118,6 +118,12 @@ pub fn favourite() -> &'static str {
     pick("♥", "\u{f004}")
 }
 
+/// Before what is pinned to the top of the library: an arrow up to a bar,
+/// or `fa-thumb-tack`.
+pub fn pin() -> &'static str {
+    pick("↥", "\u{f08d}")
+}
+
 // The transport controls.
 //
 // The plain set has a fault a nerd font does not: the pause is two half
