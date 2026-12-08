@@ -1726,20 +1726,12 @@ mod tests {
                 let state = NowPlaying {
                     track: Some(crate::domain::Track {
                         id: crate::domain::TrackId::from(1),
-                        title: "A Track".into(),
-                        artist: "Someone".into(),
                         album: "An Album".into(),
-                        duration: std::time::Duration::from_secs(200),
-                        cover: None,
-                        tags: Vec::new(),
-                        added: None,
-                        explicit: false,
-                        ai: false,
-                        radio: None,
-                        album_id: None,
-                        artists: Vec::new(),
-                        isrc: None,
-                        plays: None,
+                        ..crate::domain::Track::sample(
+                            "A Track",
+                            "Someone",
+                            std::time::Duration::from_secs(200),
+                        )
                     }),
                     playing,
                     ..Default::default()

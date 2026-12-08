@@ -425,7 +425,15 @@ fn track(t: music::Track) -> Track {
         radio: None,
         album_id: t.album_id.as_ref().map(ToString::to_string),
         artists,
+        credited: t
+            .artist_refs
+            .iter()
+            .map(|a| a.name.clone())
+            .filter(|name| !name.is_empty())
+            .collect(),
         isrc: t.meta.isrc.clone(),
+        track_number: (t.track_number > 0).then_some(t.track_number),
+        disc_number: (t.disc_number > 0).then_some(t.disc_number),
         plays: t.meta.playcount,
     }
 }
@@ -2684,7 +2692,32 @@ mod tests {
     }
 
     #[test]
-    fn a_track_keeps_each_credited_artist_that_has_a_page() {
+    fn a_track_keeps_its_place_on_its_album_where_the_service_says() {
+        for (number, disc) in [(1, 2), (2, 1)] {
+            let placed = track(music::Track {
+                track_number: number,
+                disc_number: disc,
+                ..a_track("tr-9")
+            });
+            assert_eq!(
+                (placed.track_number, placed.disc_number),
+                (Some(number), Some(disc))
+            );
+        }
+        let unplaced = track(music::Track {
+            track_number: 0,
+            disc_number: 0,
+            ..a_track("tr-9")
+        });
+        assert_eq!(
+            (unplaced.track_number, unplaced.disc_number),
+            (None, None),
+            "nought is a number the service does not know"
+        );
+    }
+
+    #[test]
+    fn a_track_opens_each_credited_artist_that_has_a_page_and_names_every_one() {
         let mut found = a_track("tr-9");
         found.artist_refs = found
             .artist_refs
@@ -2707,10 +2740,22 @@ mod tests {
                     id: Some(music::ItemId::provider("UC-1")),
                     channel: true,
                 },
+                music::ArtistRef::default(),
             ])
             .collect();
-        let names: Vec<String> = track(found).artists.into_iter().map(|a| a.name).collect();
+        let found = track(found);
+        let names: Vec<&str> = found.artists.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(names, ["Miles Davis", "John Coltrane"]);
+        assert_eq!(
+            found.credited,
+            [
+                "Miles Davis",
+                "John Coltrane",
+                "A Session Player",
+                "Fan Uploads"
+            ],
+            "a scrobbler lists every one that has a name"
+        );
     }
 
     #[test]

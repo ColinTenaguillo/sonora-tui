@@ -319,9 +319,9 @@ impl Listen {
             duration: track.duration,
             at,
             isrc: track.isrc.clone(),
-            artists: Vec::new(),
-            track_number: None,
-            disc_number: None,
+            artists: track.credited.clone(),
+            track_number: track.track_number,
+            disc_number: track.disc_number,
             source: None,
         };
         Self {
@@ -1164,6 +1164,21 @@ mod tests {
         let kept = backlog.oldest("lastfm", &[], BACKLOG_CAP + 5);
         assert_eq!(kept.len(), BACKLOG_CAP);
         assert_eq!(kept[0].title, "5", "the oldest go first");
+    }
+
+    #[test]
+    fn a_listen_names_every_credited_artist_and_the_tracks_place_on_its_album() {
+        let mut track = Track::sample("Song", "Someone, Guest", Duration::from_secs(200));
+        let play = play_of(&track, SystemTime::UNIX_EPOCH).expect("a listen");
+        assert!(play.artists.is_empty(), "no artist credited apart");
+        assert_eq!((play.track_number, play.disc_number), (None, None));
+
+        track.credited = vec!["Someone".into(), "Guest".into()];
+        track.track_number = Some(3);
+        track.disc_number = Some(2);
+        let play = play_of(&track, SystemTime::UNIX_EPOCH).expect("a listen");
+        assert_eq!(play.artists, ["Someone", "Guest"]);
+        assert_eq!((play.track_number, play.disc_number), (Some(3), Some(2)));
     }
 
     #[test]
