@@ -66,10 +66,9 @@ impl SidebarState {
         Section::ALL.into_iter().filter(listed).collect()
     }
 
-    /// The entry selected: `step` and `select` keep the index within
-    /// those listed, and `set_radio` moves it off an entry that goes.
     pub fn section(&self) -> Section {
-        self.shown()[self.index]
+        let shown = self.shown();
+        shown[self.index.min(shown.len() - 1)]
     }
 
     /// Clamps rather than wrapping: running off the end of a nav list and

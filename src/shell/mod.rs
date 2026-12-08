@@ -46,6 +46,7 @@ pub fn spawn_media_keys(
         let _ = (actions, state);
     }
 }
+pub mod form;
 pub mod login;
 pub mod nowplaying;
 pub mod playlistedit;
@@ -55,7 +56,6 @@ pub mod settings;
 pub mod sidebar;
 pub mod signin_window;
 pub mod skips;
-pub mod tagform;
 pub mod theme;
 pub mod tracklist;
 pub mod waiting;
@@ -1666,7 +1666,7 @@ pub struct App {
     pub artist_pick: Option<artistpick::Pick>,
     /// The tags of a track's file, while the form `T` opens is up. It
     /// takes the keys.
-    pub tag_form: Option<tagform::TagForm>,
+    pub tag_form: Option<form::TagForm>,
     /// A text setting being typed into, while its box is up.
     pub setting_edit: Option<settings::Edit>,
     /// The lyrics, on "L".
@@ -3635,7 +3635,7 @@ impl App {
             }
             Action::TagsRead { id, title, tags } => {
                 let file = crate::catalogue::Session::file_of(&id).to_owned();
-                self.tag_form = Some(tagform::TagForm::new(id, title, file, *tags));
+                self.tag_form = Some(form::TagForm::tags(id, title, file, *tags));
                 None
             }
             Action::WriteTags { title, .. } => {
@@ -6239,15 +6239,15 @@ impl App {
 
     fn on_tag_form_key(&mut self, code: KeyCode) -> Option<Action> {
         let outcome = self.tag_form.as_mut()?.on_key(code);
-        if matches!(outcome, tagform::Outcome::Kept) {
+        if matches!(outcome, form::Outcome::Kept) {
             return None;
         }
         let form = self.tag_form.take()?;
         self.repaint = Repaint::Wipe;
         match outcome {
-            tagform::Outcome::Write(tags) => Some(Action::WriteTags {
-                id: form.id,
-                title: form.title,
+            form::Outcome::Write(tags) => Some(Action::WriteTags {
+                id: form.about.id,
+                title: form.about.title,
                 tags,
             }),
             _ => None,
