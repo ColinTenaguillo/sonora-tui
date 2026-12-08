@@ -129,7 +129,7 @@ async fn tell(mut watch: StateReceiver, http: reqwest::Client) {
     let center = NowPlayingInfoCenter::default_center();
     let (read, mut covers) = tokio::sync::mpsc::unbounded_channel();
     let mut cover = Cover::default();
-    let mut told: Option<State> = None;
+    let mut told: Option<(State, std::time::Instant)> = None;
     loop {
         let now = watch.borrow_and_update().clone();
         let wanted = Cover::of(&now);
@@ -143,9 +143,12 @@ async fn tell(mut watch: StateReceiver, http: reqwest::Client) {
                 reading,
             };
         }
-        if told.as_ref().is_none_or(|told| told.differs_from(&now)) {
+        let stale = |(told, at): &(State, std::time::Instant)| {
+            told.differs_from(&now) || jumped(told, &now, at.elapsed())
+        };
+        if told.as_ref().is_none_or(stale) {
             announce(&center, &now, cover.art.as_ref());
-            told = Some(now);
+            told = Some((now, std::time::Instant::now()));
         }
         tokio::select! {
             changed = watch.changed() => {
@@ -161,6 +164,19 @@ async fn tell(mut watch: StateReceiver, http: reqwest::Client) {
             }
         }
     }
+}
+
+/// How far the position may stray from where playing on would have taken
+/// it before the Control Center is told: a tick late is no seek.
+const STRAY: Duration = Duration::from_secs(2);
+
+/// Whether the position went elsewhere than playing on from where it was
+/// told, `since` ago, would take it: a seek, a track begun again, a
+/// stretch skipped. The Control Center runs its own clock from what it
+/// was told, so only such a jump needs telling.
+fn jumped(told: &State, now: &State, since: Duration) -> bool {
+    let ran = if told.playing { since } else { Duration::ZERO };
+    now.position.abs_diff(told.position + ran) > STRAY
 }
 
 /// A track, and where its cover is.
@@ -572,6 +588,61 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+    }
+
+    #[test]
+    fn a_position_jumped_to_is_told_and_one_played_on_to_is_not() {
+        let at = |secs: u64, playing: bool| State {
+            position: Duration::from_secs(secs),
+            playing,
+            ..State::default()
+        };
+        let five = Duration::from_secs(5);
+        assert!(!jumped(&at(10, true), &at(15, true), five), "played on");
+        assert!(
+            !jumped(&at(10, true), &at(17, true), five),
+            "two seconds off"
+        );
+        assert!(jumped(&at(10, true), &at(150, true), five), "sought ahead");
+        assert!(jumped(&at(190, true), &at(0, true), five), "begun again");
+        assert!(
+            !jumped(&at(10, false), &at(10, false), five),
+            "still paused"
+        );
+        assert!(
+            jumped(&at(10, false), &at(60, false), five),
+            "sought, paused"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_seek_sets_the_control_centers_clock_where_the_track_now_is() {
+        let _turn = TURN.lock().await;
+        let (states, task) = telling();
+        let track = crate::domain::Track::sample("A Track", "Someone", Duration::from_secs(200));
+        let playing = State {
+            track: Some(track),
+            playing: true,
+            position: Duration::from_secs(10),
+            ..State::default()
+        };
+        let _ = states.send(playing.clone());
+        let ten = Value::Double(10.0);
+        until(|shown| shown.get(constants::ELAPSED_PLAYBACK_TIME) == Some(&ten)).await;
+
+        let _ = states.send(State {
+            position: Duration::from_secs(150),
+            ..playing
+        });
+        let there = Value::Double(150.0);
+        until(|shown| shown.get(constants::ELAPSED_PLAYBACK_TIME) == Some(&there)).await;
+        let told = shown();
+        assert_eq!(
+            told.get(constants::ELAPSED_PLAYBACK_TIME),
+            Some(&there),
+            "{told:?}"
+        );
+        done(task).await;
     }
 
     #[test]
