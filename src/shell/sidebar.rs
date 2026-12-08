@@ -42,6 +42,11 @@ impl Section {
         }
     }
 
+    /// Listed only where the service signed in to offers it.
+    fn offered_alone(&self) -> bool {
+        matches!(self, Section::Radio)
+    }
+
     /// True for the entries under the "Collection" heading.
     ///
     /// Settings sits below the collection rather than in it: it is not a
@@ -54,20 +59,21 @@ impl Section {
 #[derive(Debug, Default)]
 pub struct SidebarState {
     index: usize,
-    /// Whether the service keeps radio stations, which lists Radio.
-    radio: bool,
+    /// The entries listed only where the service offers them that it
+    /// does: Radio where it keeps stations.
+    offered: Vec<Section>,
 }
 
 impl SidebarState {
     /// The entries listed, in order: the number beside each, and the key
     /// that reaches it, is its place here.
     pub fn shown(&self) -> Vec<Section> {
-        let listed = |s: &Section| *s != Section::Radio || self.radio;
+        let listed = |s: &Section| !s.offered_alone() || self.offered.contains(s);
         Section::ALL.into_iter().filter(listed).collect()
     }
 
     /// The entry selected: `step` and `select` keep the index within
-    /// those listed, and `set_radio` moves it off an entry that goes.
+    /// those listed, and `set_offered` moves it off an entry that goes.
     pub fn section(&self) -> Section {
         self.shown()[self.index]
     }
@@ -94,11 +100,11 @@ impl SidebarState {
         }
     }
 
-    /// Radio listed or not, as the service signed in to keeps stations or
-    /// not, with the entry selected kept; Radio gone, the one after it.
-    pub fn set_radio(&mut self, radio: bool) {
+    /// The entries the service signed in to offers listed, the others
+    /// not, with the entry selected kept; that one gone, the one after it.
+    pub fn set_offered(&mut self, offered: &[Section]) {
         let at = self.section();
-        self.radio = radio;
+        self.offered = offered.to_vec();
         self.select(at);
     }
 }
@@ -219,7 +225,7 @@ mod tests {
         s.select(Section::Radio);
         assert_eq!(s.section(), Section::Music, "nowhere to go");
         s.select(Section::Settings);
-        s.set_radio(true);
+        s.set_offered(&[Section::Radio]);
         assert_eq!(s.section(), Section::Settings, "still there");
         assert_eq!(
             &s.shown()[5..],
@@ -233,7 +239,7 @@ mod tests {
         assert!(line("Radio").is_some_and(|l| l.ends_with('7')), "{text}");
         assert!(line("Settings").is_some_and(|l| l.ends_with('8')), "{text}");
         s.select(Section::Radio);
-        s.set_radio(false);
+        s.set_offered(&[]);
         assert_eq!(s.section(), Section::Settings, "the one after it");
     }
 

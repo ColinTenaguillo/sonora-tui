@@ -274,12 +274,13 @@ fn the_numbers_reach_every_nav_entry() {
     // is Settings, so the far end is one press rather than seven of J.
     for radio in [false, true] {
         let mut listed = signed_in(sidebar::Section::Music);
-        listed.sidebar.set_radio(radio);
+        let offered = radio.then_some(sidebar::Section::Radio);
+        listed.sidebar.set_offered(offered.as_slice());
         let shown = listed.sidebar.shown();
         assert_eq!(shown.len(), 7 + usize::from(radio));
         for (i, section) in shown.into_iter().enumerate() {
             let mut app = signed_in(sidebar::Section::Music);
-            app.sidebar.set_radio(radio);
+            app.sidebar.set_offered(offered.as_slice());
             let digit = char::from_digit(i as u32 + 1, 10).expect("1 to 8");
             let action = key(&mut app, KeyCode::Char(digit)).expect("bound");
             app.update(action);
