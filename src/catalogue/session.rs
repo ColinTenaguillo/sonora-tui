@@ -1549,6 +1549,7 @@ impl Session {
                 GenreSection {
                     title: "Quick picks".into(),
                     items: picks.into_iter().map(GenreItem::Track).collect(),
+                    more: None,
                 },
             );
         }
@@ -1567,6 +1568,7 @@ impl Session {
                 GenreSection {
                     title: "Listen again".into(),
                     items: feed.listen_again,
+                    more: None,
                 },
             );
         }
@@ -1607,6 +1609,7 @@ impl Session {
         Ok(rows(vec![GenreSection {
             title: "Genres".into(),
             items: genres.into_iter().map(GenreItem::Genre).collect(),
+            more: None,
         }]))
     }
 }
@@ -2263,6 +2266,7 @@ mod tests {
                 artist("a", None),
                 super::GenreItem::Track(music::Track::default()),
             ],
+            more: None,
         }];
         assert_eq!(super::faceless(&page), ["a"], "each once, and only those");
 
@@ -2857,10 +2861,12 @@ mod tests {
                     name: "Rock".into(),
                     cover: None,
                 })],
+                more: None,
             },
             GenreSection {
                 title: "Nothing".into(),
                 items: Vec::new(),
+                more: None,
             },
         ]);
         assert_eq!(home.rows.len(), 1);

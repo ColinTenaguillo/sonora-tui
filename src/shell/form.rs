@@ -85,8 +85,8 @@ const TAG_FIELDS: [Field<TrackTags>; 14] = [
     },
     Field {
         label: "Year",
-        read: |t| t.year.clone(),
-        write: |t, v| t.year = v,
+        read: |t| t.date.clone(),
+        write: |t, v| t.date = v,
     },
     Field {
         label: "Genre",
@@ -409,7 +409,7 @@ mod tests {
             disc_total: "4".into(),
             album: "al".into(),
             album_artists: vec!["aa".into()],
-            year: "1999".into(),
+            date: "1999".into(),
             genre: "g".into(),
             composer: "c".into(),
             publisher: "p".into(),
@@ -426,7 +426,7 @@ mod tests {
             |t| t.disc_total.push('!'),
             |t| t.album.push('!'),
             |t| t.album_artists[0].push('!'),
-            |t| t.year.push('!'),
+            |t| t.date.push('!'),
             |t| t.genre.push('!'),
             |t| t.composer.push('!'),
             |t| t.publisher.push('!'),
