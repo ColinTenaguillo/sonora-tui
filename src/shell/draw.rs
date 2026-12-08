@@ -700,6 +700,9 @@ fn draw_overlays(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layou
     if let Some(form) = &app.station_form {
         super::form::render(frame, frame.area(), &palette, form);
     }
+    if let Some(form) = &app.smart_form {
+        super::smartedit::render(frame, frame.area(), &palette, form);
+    }
     if app.showing_help {
         // Clamped here, where the height is known: the key handler only
         // counts.

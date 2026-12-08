@@ -224,6 +224,17 @@ pub enum Action {
         id: crate::domain::TrackId,
         title: String,
     },
+    /// The rules the playlist `uuid` is filled from, read for `g`.
+    ReadRules {
+        uuid: String,
+        title: String,
+    },
+    /// The playlist as the session `from` reads it, for the rules' editor
+    /// to open on.
+    RulesRead {
+        from: std::sync::Arc<crate::catalogue::Session>,
+        playlist: Box<music::SmartPlaylist>,
+    },
     /// The file's tags, for the form to open on.
     TagsRead {
         id: crate::domain::TrackId,
@@ -1715,6 +1726,8 @@ pub struct App {
     pub tag_form: Option<form::TagForm>,
     /// A station being added or changed, over Radio.
     pub station_form: Option<form::StationForm>,
+    /// The rules of a smart playlist, being made or changed.
+    pub smart_form: Option<smartedit::SmartForm>,
     /// A text setting being typed into, while its box is up.
     pub setting_edit: Option<settings::Edit>,
     /// The lyrics, on "L".
@@ -3686,6 +3699,11 @@ impl App {
                 self.say(format!("reading the tags of {title}…"));
                 None
             }
+            Action::ReadRules { title, .. } => {
+                self.say(format!("reading the rules of {title}…"));
+                None
+            }
+            Action::RulesRead { from, playlist } => self.on_rules_read(&from, *playlist),
             Action::TagsRead { id, title, tags } => {
                 let file = crate::catalogue::Session::file_of(&id).to_owned();
                 self.tag_form = Some(form::TagForm::tags(id, title, file, *tags));
@@ -5105,6 +5123,8 @@ impl App {
                 image: Some(path), ..
             } => format!("setting the cover to {}…", path.display()),
             Edit::Cover { image: None, .. } => "taking the cover off…".to_string(),
+            Edit::MakeSmart { name, .. } => format!("making {name}…"),
+            Edit::Rules { name, .. } => format!("saving {name}…"),
         });
         None
     }
@@ -6144,7 +6164,7 @@ impl App {
     /// Whatever has the keyboard is asked first, in this order; each takes
     /// the key or lets it through to the next, and the commands come last.
     pub fn on_key(&mut self, key: KeyEvent) -> Option<Action> {
-        if let Some(taken) = self.on_modal_key(key.code) {
+        if let Some(taken) = self.on_modal_key(key) {
             return taken;
         }
         if let Some(half) = self.half_page_key(key) {
@@ -6206,9 +6226,15 @@ impl App {
     /// The boxes over everything, each owning the keyboard while it is
     /// up. What is typed into a playlist prompt or a setting is text, `q`
     /// included, and the keymap does not apply to it.
-    fn on_modal_key(&mut self, code: KeyCode) -> Option<Option<Action>> {
-        // First, as it is drawn over the others: it can come up over one
-        // when its tags arrive.
+    fn on_modal_key(&mut self, key: KeyEvent) -> Option<Option<Action>> {
+        // The rules' editor is drawn over every box, as its rules can arrive
+        // while another is up; it takes the keys until it is left.
+        if self.smart_form.is_some() {
+            return Some(self.on_smart_form_key(key));
+        }
+        let code = key.code;
+        // Next, as it is drawn over the rest: it can come up over one when
+        // its tags arrive.
         if self.tag_form.is_some() {
             return Some(self.on_tag_form_key(code));
         }
@@ -6318,6 +6344,39 @@ impl App {
         let about = self.station_form.take()?.about;
         self.repaint = Repaint::Wipe;
         draft.map(|draft| Action::EditStation(StationEdit::of(about, draft)))
+    }
+
+    /// A key into the rules' editor. What it cannot take is said, and the
+    /// editor stays up to put it right.
+    fn on_smart_form_key(&mut self, key: KeyEvent) -> Option<Action> {
+        // The editor's letters change the rules, and ctrl-d is how a page
+        // is scrolled: a ctrl key pressed out of habit there does nothing.
+        let held = key
+            .modifiers
+            .contains(crossterm::event::KeyModifiers::CONTROL);
+        if held {
+            return None;
+        }
+        let edit = match self.smart_form.as_mut()?.on_key(key.code) {
+            smartedit::Outcome::Kept => return None,
+            smartedit::Outcome::Refused(why) => {
+                self.say(why);
+                return None;
+            }
+            smartedit::Outcome::Closed => None,
+            smartedit::Outcome::Create { name, rules } => Some(playlistedit::Edit::MakeSmart {
+                name,
+                rules: Box::new(rules),
+            }),
+            smartedit::Outcome::Update { id, name, update } => Some(playlistedit::Edit::Rules {
+                uuid: id,
+                name,
+                update: Box::new(update),
+            }),
+        };
+        self.smart_form = None;
+        self.repaint = Repaint::Wipe;
+        edit.map(Action::Edit)
     }
 
     fn on_artist_pick_key(&mut self, pressed: KeyCode) -> Option<Action> {
@@ -7276,6 +7335,8 @@ impl App {
             KeyCode::Char('M') => self.import_key(),
             KeyCode::Char('X') => self.export_key(),
             KeyCode::Char('C') => self.cover_key(),
+            KeyCode::Char('G') => self.new_smart_key(),
+            KeyCode::Char('g') => self.rules_key(),
             KeyCode::Char('d') => self.delete_file_key(),
             KeyCode::Char('T') => self.tags_key(),
             KeyCode::Char('A') => Some(Action::ToggleFavourite),
@@ -7429,6 +7490,56 @@ impl App {
             path: self.in_music_folder(""),
             before: p.cover,
         });
+        None
+    }
+
+    /// `G` opens the editor on a new smart playlist, named first.
+    fn new_smart_key(&mut self) -> Option<Action> {
+        let vocabulary = self.smart_vocabulary()?;
+        self.smart_form = Some(smartedit::SmartForm::new(vocabulary));
+        None
+    }
+
+    /// `g` reads the rules of the playlist in hand, for the editor to open
+    /// on: one of the account's own, and an ordinary one only where the
+    /// service turns it into a smart one.
+    fn rules_key(&mut self) -> Option<Action> {
+        let vocabulary = self.smart_vocabulary()?;
+        let p = self.own_playlist_in_hand()?;
+        if p.takes_tracks && !vocabulary.converts {
+            self.say("this server turns no ordinary playlist into a smart one");
+            return None;
+        }
+        Some(Action::ReadRules {
+            uuid: p.uuid,
+            title: p.title,
+        })
+    }
+
+    /// What the service's smart playlists are made from, or why it has
+    /// none.
+    fn smart_vocabulary(&mut self) -> Option<music::RuleVocabulary> {
+        let vocabulary = self.session.as_ref()?.smart_vocabulary();
+        if vocabulary.is_none() {
+            self.say(crate::catalogue::NO_SMART_PLAYLISTS);
+        }
+        vocabulary
+    }
+
+    /// The editor up on the rules the session `from` read. A session since
+    /// left is another account's, whose playlist this one may not have.
+    fn on_rules_read(
+        &mut self,
+        from: &std::sync::Arc<crate::catalogue::Session>,
+        playlist: music::SmartPlaylist,
+    ) -> Option<Action> {
+        let current = self.session.as_ref()?;
+        if !std::sync::Arc::ptr_eq(from, current) {
+            return None;
+        }
+        let vocabulary = current.smart_vocabulary()?;
+        self.status = None;
+        self.smart_form = Some(smartedit::SmartForm::of(playlist, vocabulary));
         None
     }
 

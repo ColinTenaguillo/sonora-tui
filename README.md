@@ -62,6 +62,8 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
   Spotify gives them
 - Internet radio stations kept on a Subsonic server, played whatever the
   service
+- Smart playlists, which a Navidrome or Plex server fills from rules on
+  the tracks' fields, made and changed from the keyboard
 - Synced lyrics, following the track
 - Scrobbling to Last.fm, Libre.fm, ListenBrainz, Maloja and teal.fm, and
   play counts and now playing kept on your Plex, Subsonic or Jellyfin server
@@ -322,6 +324,8 @@ Press `?` in the app for the full list.
 | `M` | Local files: make a new playlist of an M3U file, or of a folder of music and every folder inside it, from a path that starts in the music folder; files the library does not hold are left out and counted |
 | `X` | Local files: write the playlist open or under the cursor to an M3U8 file, by default one of its name in the music folder |
 | `C` | Give the playlist open or under the cursor a cover from a JPEG, PNG or WebP file — yours only, on local files and the services that take one; Enter with no path takes the cover off |
+| `G` | Navidrome, Plex: a new smart playlist, which the server fills from rules — its name typed first, then the rules |
+| `g` | Navidrome, Plex: the rules of the playlist open or under the cursor, yours only, in an editor — on Navidrome an ordinary playlist takes rules too, and keeps its tracks until its first condition is changed. `j` `k` move, `←` `→` change a condition's test or a group's all/any, `f` `F` its field, Enter edits the value, `a` adds a condition, `g` a group, `d` removes one, `s` saves and Esc leaves. A rule Sonora has no row for is kept as written |
 | `d` | Local files: delete the selected track's file from the disk, after a `y` to the question that names it. It cannot be brought back; the track leaves the lists, the queue and every playlist, and the one playing gives way to the next |
 | `T` | Local files: edit the tags of the selected track's file in a form: title, artists, numbers, album, year, genre and the rest, the artists apart by a semicolon. Enter writes them and the folder is read again, so every list shows the track as it now reads; Esc leaves the file as it was. What is playing goes on |
 | `<` `>` | In a playlist of yours or one shared with you, in its own order: move the highlighted track up / down (Spotify, Subsonic, local files) |

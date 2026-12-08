@@ -881,6 +881,7 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         Action::DeleteFile { id, title } => delete_file(app, id, title, action_tx),
         Action::FileDeleted { id, .. } => forget_track(app, id, cmd_tx),
         Action::ReadTags { id, title } => read_tags(app, id, title, action_tx),
+        Action::ReadRules { uuid, .. } => read_rules(app, uuid, action_tx),
         Action::WriteTags { id, title, tags } => write_tags(app, id, title, tags, action_tx),
         Action::TagsWritten { session, track } => retag_queue(app, session, track),
         Action::DownloadCdm => download_cdm(app, action_tx),
@@ -1430,6 +1431,14 @@ async fn apply_edit(
             image,
             before,
         } => cover(client, uuid, image.as_deref(), before).await,
+        Edit::MakeSmart { name, rules } => client
+            .create_smart_playlist(&name, &rules)
+            .await
+            .map(|uuid| Edited::of(format!("{name} made"), uuid)),
+        Edit::Rules { uuid, name, update } => client
+            .update_smart_playlist(&uuid, *update)
+            .await
+            .map(|()| Edited::of(format!("{name} saved"), uuid)),
         Edit::Rename { uuid, name } => client
             .rename_playlist(&uuid, &name)
             .await
@@ -1504,6 +1513,23 @@ fn delete_file(
             if deleted {
                 read_playlists_again(&client, &tx).await;
             }
+        });
+    }
+}
+
+/// The playlist `uuid` as the server reads it, for the editor `g` opens.
+fn read_rules(app: &App, uuid: &str, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
+    if let Some(session) = &app.session {
+        let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
+        let uuid = uuid.to_owned();
+        tokio::spawn(async move {
+            let _ = tx.send(match client.smart_playlist(&uuid).await {
+                Ok(playlist) => Action::RulesRead {
+                    from: client,
+                    playlist: Box::new(playlist),
+                },
+                Err(e) => Action::Error(e.to_string()),
+            });
         });
     }
 }
@@ -4447,6 +4473,254 @@ mod tests {
     }
 
     /// A folder of its own under the system's temporary one, emptied.
+    /// A server that fills playlists from rules, as Navidrome does:
+    /// Workout is filled from its genre, Mine is ordinary and Theirs is
+    /// another account's. Unless it `converts`, an ordinary playlist takes
+    /// no rules, as on Plex.
+    fn smart(converts: bool) -> crate::catalogue::Shelf {
+        let playlist = |id: &str, name: &str, owned, read_only| music::Playlist {
+            id: music::ItemId::provider(id),
+            name: name.into(),
+            owned,
+            read_only,
+            ..Default::default()
+        };
+        let rock = music::SmartRules::new(music::RuleGroup::All(vec![music::Rule::Condition(
+            music::Condition {
+                operator: music::Operator::Contains,
+                field: "genre".into(),
+                value: music::Operand::Text("rock".into()),
+            },
+        )]));
+        crate::catalogue::Shelf {
+            playlists: vec![
+                playlist("workout", "Workout", true, true),
+                playlist("mine", "Mine", true, false),
+                playlist("theirs", "Theirs", false, false),
+            ],
+            tracks: ["workout", "mine", "theirs"]
+                .map(|id| (id.to_owned(), Vec::new()))
+                .into(),
+            saved_tracks: Some(Vec::new()),
+            saved_albums: Some(Vec::new().into()),
+            rules: Some(std::sync::Mutex::new([("workout".to_owned(), rock)].into())),
+            converts,
+            ..Default::default()
+        }
+    }
+
+    /// `code` pressed, and what it asks for carried out.
+    async fn key(looped: &mut Looped, code: KeyCode) {
+        if let Some(asked) = looped.app.on_key(KeyEvent::new(code, KeyModifiers::NONE)) {
+            looped.carry_out(asked).await;
+        }
+    }
+
+    async fn keys(looped: &mut Looped, codes: &[KeyCode]) {
+        for code in codes {
+            key(looped, *code).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn g_opens_the_rules_of_the_playlist_selected_and_s_writes_what_was_changed() {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(smart(true), Section::Playlists).await;
+        let read = looped
+            .app
+            .on_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE))
+            .expect("a reading");
+        assert!(looped.app.update(read.clone()).is_none());
+        assert_eq!(
+            looped.app.status.as_deref(),
+            Some("reading the rules of Workout…")
+        );
+        looped.carry_out(read).await;
+        assert_eq!(looped.app.status, None, "read");
+        let listed = looped.shelf.listed.lock().expect("listed").clone();
+        assert!(
+            listed.contains(&"rules of workout".to_owned()),
+            "{listed:?}"
+        );
+        let drawn = screen(&mut looped);
+        for shown in ["Smart playlist", "Name      Workout", "Match all of:"] {
+            assert!(drawn.contains(shown), "{shown}:\n{drawn}");
+        }
+        assert!(drawn.contains("genre        contains             \"rock\""));
+        // q and the app's keys are the editor's here.
+        let down = KeyCode::Down;
+        keys(&mut looped, &[down, down]).await;
+        // A ctrl key pressed out of habit, to scroll, changes no rule.
+        for c in ['d', 'x', 'a', 'g'] {
+            let held = KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+            assert!(looped.app.on_key(held).is_none());
+        }
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("genre        contains             \"rock\""));
+        assert!(!drawn.contains("title"), "{drawn}");
+        key(&mut looped, KeyCode::Enter).await;
+        keys(&mut looped, &[KeyCode::Backspace; 4]).await;
+        typed(&mut looped, "jazz q");
+        keys(&mut looped, &[KeyCode::Backspace, KeyCode::Backspace]).await;
+        key(&mut looped, KeyCode::Enter).await;
+        let save = looped
+            .app
+            .on_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE))
+            .expect("a save");
+        assert!(looped.app.update(save.clone()).is_none());
+        assert_eq!(looped.app.status.as_deref(), Some("saving Workout…"));
+        looped.carry_out(save).await;
+        assert_eq!(
+            looped.edits(),
+            [r#"update workout: {"rules":{"all":[{"contains":{"genre":"jazz"}}]}}"#]
+        );
+        assert_eq!(looped.app.status.as_deref(), Some("Workout saved"));
+        assert!(!screen(&mut looped).contains("Smart playlist"));
+        assert!(!looped.app.should_quit);
+
+        // Unchanged, or left with Esc, nothing is written.
+        looped.press('g').await;
+        key(&mut looped, KeyCode::Char('s')).await;
+        looped.press('g').await;
+        key(&mut looped, KeyCode::Char('d')).await;
+        // What the box covered is written again, covers included, which
+        // the image protocols do not redraw by themselves.
+        looped.app.repaint = crate::shell::Repaint::default();
+        key(&mut looped, KeyCode::Esc).await;
+        assert!(looped.app.repaint == crate::shell::Repaint::Wipe);
+        assert_eq!(looped.edits().len(), 1);
+        assert!(!screen(&mut looped).contains("Smart playlist"));
+
+        // Rules that arrive over another box come up on top of it, and
+        // take the keys until they are left.
+        looped.app.station_form = Some(crate::shell::form::Form::new(
+            None,
+            "A new station".into(),
+            &crate::shell::form::STATION,
+            music::StationDraft::default(),
+        ));
+        let read = looped
+            .app
+            .on_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
+        assert!(read.is_none(), "the station's form has the keys");
+        looped
+            .carry_out(Action::ReadRules {
+                uuid: "workout".into(),
+                title: "Workout".into(),
+            })
+            .await;
+        key(&mut looped, KeyCode::Esc).await;
+        let drawn = screen(&mut looped);
+        assert!(!drawn.contains("Smart playlist"), "{drawn}");
+        assert!(drawn.contains("╭ Station "), "{drawn}");
+        looped.app.station_form = None;
+
+        // An answer for a session since left is another account's.
+        let left = looped.app.session.clone().expect("signed in");
+        let shelf = std::sync::Arc::clone(&looped.shelf);
+        let again = crate::catalogue::Session::sample_with(shelf);
+        looped.app.update(Action::SessionOpened(again));
+        looped.app.update(Action::RulesRead {
+            from: left,
+            playlist: Box::default(),
+        });
+        assert!(!screen(&mut looped).contains("Smart playlist"));
+    }
+
+    #[tokio::test]
+    async fn shift_g_makes_a_smart_playlist_and_g_gives_rules_to_your_own_alone() {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(smart(true), Section::Playlists).await;
+        key(&mut looped, KeyCode::Char('G')).await;
+        assert!(screen(&mut looped).contains("Smart playlist"));
+        // Unnamed, it stays up and says why.
+        keys(&mut looped, &[KeyCode::Enter, KeyCode::Char('s')]).await;
+        assert_eq!(
+            looped.app.status.as_deref(),
+            Some("a smart playlist needs a name")
+        );
+        assert!(screen(&mut looped).contains("Smart playlist"));
+        key(&mut looped, KeyCode::Enter).await;
+        typed(&mut looped, "Fresh");
+        keys(&mut looped, &[KeyCode::Enter, KeyCode::Down, KeyCode::Down]).await;
+        key(&mut looped, KeyCode::Enter).await;
+        typed(&mut looped, "Hey");
+        key(&mut looped, KeyCode::Enter).await;
+        let make = looped
+            .app
+            .on_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE))
+            .expect("a save");
+        assert!(looped.app.update(make.clone()).is_none());
+        assert_eq!(looped.app.status.as_deref(), Some("making Fresh…"));
+        looped.carry_out(make).await;
+        let hey = r#"{"all":[{"is":{"title":"Hey"}}]}"#;
+        assert_eq!(looped.edits(), [format!("create smart Fresh: {hey}")]);
+        assert_eq!(looped.app.status.as_deref(), Some("Fresh made"));
+
+        // Mine is ordinary: its blank condition, typed into, fills it.
+        looped.press('l').await;
+        looped.press('g').await;
+        let drawn = screen(&mut looped);
+        assert!(
+            drawn.contains("title        is                   \"\""),
+            "{drawn}"
+        );
+        keys(&mut looped, &[KeyCode::Down, KeyCode::Down, KeyCode::Enter]).await;
+        typed(&mut looped, "Hey");
+        keys(&mut looped, &[KeyCode::Enter, KeyCode::Char('s')]).await;
+        assert_eq!(
+            looped.edits()[1],
+            r#"update mine: {"rules":{"all":[{"is":{"title":"Hey"}}]}}"#
+        );
+        assert_eq!(looped.app.status.as_deref(), Some("Mine saved"));
+
+        // Theirs is not one to change.
+        looped.press('l').await;
+        assert!(looped
+            .app
+            .on_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE))
+            .is_none());
+        assert_eq!(
+            looped.app.status.as_deref(),
+            Some("not one of your playlists")
+        );
+        assert!(!screen(&mut looped).contains("Smart playlist"));
+    }
+
+    #[tokio::test]
+    async fn g_and_shift_g_say_why_where_the_service_fills_no_such_playlist() {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let status = |looped: &mut Looped, code| {
+            let asked = looped.app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+            assert!(asked.is_none(), "{asked:?}");
+            assert!(!screen(looped).contains("Smart playlist"));
+            looped.app.status.take()
+        };
+        // Plex fills its own smart playlists from rules, but turns no
+        // ordinary one into one.
+        let mut looped = Looped::signed_in(smart(false), Section::Playlists).await;
+        looped.press('l').await;
+        assert_eq!(
+            status(&mut looped, KeyCode::Char('g')).as_deref(),
+            Some("this server turns no ordinary playlist into a smart one")
+        );
+        looped.press('h').await;
+        looped.press('g').await;
+        assert!(screen(&mut looped).contains("Smart playlist"));
+
+        let ordinary = crate::catalogue::Shelf {
+            rules: None,
+            ..smart(true)
+        };
+        let mut looped = Looped::signed_in(ordinary, Section::Playlists).await;
+        for code in [KeyCode::Char('G'), KeyCode::Char('g')] {
+            assert_eq!(
+                status(&mut looped, code).as_deref(),
+                Some(crate::catalogue::NO_SMART_PLAYLISTS)
+            );
+        }
+    }
+
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("sonora-tui-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

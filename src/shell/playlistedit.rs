@@ -152,6 +152,18 @@ pub enum Edit {
         image: Option<std::path::PathBuf>,
         before: Option<String>,
     },
+    /// A playlist the server fills from `rules`.
+    MakeSmart {
+        name: String,
+        rules: Box<music::SmartRules>,
+    },
+    /// The playlist `uuid`, called `name` once saved, changed as `update`
+    /// says.
+    Rules {
+        uuid: String,
+        name: String,
+        update: Box<music::SmartPlaylistUpdate>,
+    },
 }
 
 /// What a key did to the prompt.

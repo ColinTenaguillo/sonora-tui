@@ -10,7 +10,8 @@ use std::time::{Duration, SystemTime};
 
 use music::features::{
     CollectionRadio, FileDeletion, PlaylistCovers, PlaylistFiles, PlaylistOrder,
-    PlaylistVisibility, Radio, RadioStations, ServerShares, SkipSegments, TagEditing,
+    PlaylistVisibility, Radio, RadioStations, ServerShares, SkipSegments, SmartPlaylists,
+    TagEditing,
 };
 use music::{GenreItem, GenreSection, MusicApi, ProviderSession, ReleaseType};
 
@@ -342,6 +343,7 @@ pub const NO_FILE_DELETION: &str = "this service keeps no tracks in files";
 /// What a service whose tracks are no files says to an edit of their tags.
 pub const NO_TAG_EDITING: &str = "this service keeps no tags in files";
 const NO_STATIONS: &str = "this service keeps no radio stations";
+pub const NO_SMART_PLAYLISTS: &str = "this service fills no playlist from rules";
 pub const NO_PLAYLIST_COVERS: &str = "this service keeps no playlist covers";
 
 /// sonora reports with `anyhow`; the shell matches on `Error`. The one
@@ -936,6 +938,47 @@ impl Session {
         self.feature::<dyn SkipSegments>("this service marks no sections to skip")?
             .skip_segments(&id.0)
             .await
+            .map_err(error)
+    }
+
+    /// The fields and tests the service fills a playlist from, where it
+    /// fills any from rules.
+    pub fn smart_vocabulary(&self) -> Option<music::RuleVocabulary> {
+        let smart = self.features.get::<dyn SmartPlaylists>()?;
+        Some(smart.vocabulary())
+    }
+
+    /// The playlist `uuid` as the server reads it: the rules it is filled
+    /// from, or none for an ordinary one.
+    pub async fn smart_playlist(&self, uuid: &str) -> Result<music::SmartPlaylist> {
+        self.feature::<dyn SmartPlaylists>(NO_SMART_PLAYLISTS)?
+            .smart_playlist(uuid)
+            .await
+            .map_err(error)
+    }
+
+    /// A playlist called `name`, filled from `rules`; its id.
+    pub async fn create_smart_playlist(
+        &self,
+        name: &str,
+        rules: &music::SmartRules,
+    ) -> Result<String> {
+        self.feature::<dyn SmartPlaylists>(NO_SMART_PLAYLISTS)?
+            .create_smart_playlist(name, rules)
+            .await
+            .map_err(error)
+    }
+
+    /// What `update` names written to the playlist `uuid`, the rest kept.
+    pub async fn update_smart_playlist(
+        &self,
+        uuid: &str,
+        update: music::SmartPlaylistUpdate,
+    ) -> Result<()> {
+        self.feature::<dyn SmartPlaylists>(NO_SMART_PLAYLISTS)?
+            .update_smart_playlist(uuid, update)
+            .await
+            .map(drop)
             .map_err(error)
     }
 
