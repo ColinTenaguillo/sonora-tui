@@ -10,13 +10,14 @@ use anyhow::{bail, Result};
 use async_trait::async_trait;
 use music::features::{
     FileDeletion, PlaylistCovers, PlaylistFiles, PlaylistOrder, PlaylistVisibility, Qualities,
-    Radio, RadioStations, ServerShares, SkipSegments, TagEditing,
+    Radio, RadioStations, ServerShares, SkipSegments, SmartPlaylists, TagEditing,
 };
 use music::{
     Album, AlbumDetail, Artist, ArtistProfile, Catalog, Features, InputSource, MediaKind, MusicApi,
     MusicProvider, PlaybackConfig, PlaybackEvent, PlaybackEvents, PlaybackFactory, Player,
-    Playlist, PlaylistDetail, PromptSink, ProviderSession, RadioStation, Report, SavedArtist,
-    Shape, SignIn, SkipSegment, StationDraft, Track, TrackId, TrackTags, UserProfile,
+    Playlist, PlaylistDetail, PromptSink, ProviderSession, RadioStation, Report, RuleVocabulary,
+    SavedArtist, Shape, SignIn, SkipSegment, SmartPlaylist, SmartPlaylistUpdate, SmartRules,
+    StationDraft, Track, TrackId, TrackTags, UserProfile,
 };
 
 #[derive(Default)]
@@ -103,6 +104,17 @@ pub struct Shelf {
     /// Subsonic server does. Each listing is written down in `listed` as
     /// "the stations".
     pub stations: Option<Mutex<Vec<RadioStation>>>,
+    /// The rules each playlist is filled from, by its id: a shelf with
+    /// some, even none, makes the service one that fills playlists from
+    /// rules, as Navidrome does. Each reading is written down in `listed`
+    /// as "rules of {playlist}", a playlist made as "create smart {name}:
+    /// {rules}" and a change as "update {playlist}: {what changed}", both
+    /// as the server is sent them.
+    pub rules: Option<Mutex<HashMap<String, SmartRules>>>,
+    /// An ordinary playlist takes rules, which turn it into a smart one,
+    /// as on Navidrome; without, only one filled from rules has them, as
+    /// on Plex.
+    pub converts: bool,
 }
 
 /// What `held` holds now.
@@ -161,6 +173,7 @@ impl Sample {
         let files = shelf.as_ref().is_some_and(|s| s.files);
         let marks = shelf.as_ref().is_some_and(|s| !s.segments.is_empty());
         let stations = shelf.as_ref().is_some_and(|s| s.stations.is_some());
+        let smart = shelf.as_ref().is_some_and(|s| s.rules.is_some());
         let api = Arc::new(Sample {
             shelf,
             links: false,
@@ -175,6 +188,7 @@ impl Sample {
             .with_if::<dyn PlaylistCovers>(files, || api.clone())
             .with_if::<dyn SkipSegments>(marks, || api.clone())
             .with_if::<dyn RadioStations>(stations, || api.clone())
+            .with_if::<dyn SmartPlaylists>(smart, || api.clone())
             .with_if::<Qualities>(levels, || Arc::new(Qualities(LEVELS)))
             .with::<dyn PlaylistVisibility>(api.clone());
         ProviderSession {
@@ -596,6 +610,65 @@ impl RadioStations for Sample {
         self.note(format!("remove station {id}"))?;
         self.keep_stations(|kept| kept.retain(|s| s.id != id));
         Ok(())
+    }
+}
+
+impl Sample {
+    /// The playlist `id` as the server reads it, filled from the rules
+    /// kept for it, if any.
+    fn smart_of(&self, id: &str) -> Result<SmartPlaylist> {
+        let Some(shelf) = &self.shelf else { nothing!() };
+        let listed = shelf.playlists.iter().find(|p| p.id.to_string() == id);
+        let kept = shelf.rules.as_ref().and_then(|r| r.lock().ok());
+        Ok(SmartPlaylist {
+            id: id.to_owned(),
+            name: listed.map(|p| p.name.clone()).unwrap_or_default(),
+            owned: listed.is_some_and(|p| p.owned),
+            rules: kept.and_then(|kept| kept.get(id).cloned()),
+            ..SmartPlaylist::default()
+        })
+    }
+
+    fn keep_rules(&self, id: &str, rules: &SmartRules) {
+        let kept = self.shelf.as_ref().and_then(|s| s.rules.as_ref());
+        if let Some(Ok(mut kept)) = kept.map(|k| k.lock()) {
+            kept.insert(id.to_owned(), rules.clone());
+        }
+    }
+}
+
+#[async_trait]
+impl SmartPlaylists for Sample {
+    async fn smart_playlist(&self, id: &str) -> Result<SmartPlaylist> {
+        self.write_down(|shelf| &shelf.listed, format!("rules of {id}"))?;
+        self.smart_of(id)
+    }
+
+    async fn create_smart_playlist(&self, name: &str, rules: &SmartRules) -> Result<String> {
+        self.note(format!("create smart {name}: {}", rules.to_wire()))?;
+        let id = name.to_lowercase();
+        self.keep_rules(&id, rules);
+        Ok(id)
+    }
+
+    async fn update_smart_playlist(
+        &self,
+        id: &str,
+        update: SmartPlaylistUpdate,
+    ) -> Result<SmartPlaylist> {
+        self.note(format!("update {id}: {}", update.to_wire()))?;
+        if let Some(rules) = &update.rules {
+            self.keep_rules(id, rules);
+        }
+        self.smart_of(id)
+    }
+
+    fn vocabulary(&self) -> RuleVocabulary {
+        let converts = self.shelf.as_ref().is_some_and(|s| s.converts);
+        RuleVocabulary {
+            converts,
+            ..RuleVocabulary::NAVIDROME
+        }
     }
 }
 
