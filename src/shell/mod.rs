@@ -56,6 +56,7 @@ pub mod settings;
 pub mod sidebar;
 pub mod signin_window;
 pub mod skips;
+pub mod smartedit;
 pub mod theme;
 pub mod tracklist;
 pub mod waiting;
