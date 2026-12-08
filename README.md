@@ -60,6 +60,8 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
 - How many times each track was played, in a column of the track lists:
   your own plays on Plex, Subsonic or Jellyfin, and everyone's where
   Spotify gives them
+- Internet radio stations kept on a Subsonic server, played whatever the
+  service
 - Synced lyrics, following the track
 - Scrobbling to Last.fm, Libre.fm, ListenBrainz, Maloja and teal.fm, and
   play counts and now playing kept on your Plex, Subsonic or Jellyfin server
@@ -140,7 +142,7 @@ The service comes from the config, and TIDAL is the default:
 kind = "tidal"   # spotify, apple, deezer, youtube, subsonic, jellyfin, plex, local
 ```
 
-Settings (`8`) has the same choice as its first row: pick a service with
+Settings (`7`, or `8` where Radio is listed) has the same choice as its first row: pick a service with
 `h`/`l`, press Enter, and the app leaves the one it is on and signs in to the
 other. On the sign-in screen itself, `Tab` steps to the next service. Each
 service keeps its own session, so coming back asks nothing.
@@ -198,6 +200,10 @@ at once, and Space ticks as many as wanted; any other server reads the one
 highlighted. Enter opens the session again on the choice. The row names
 every library the account reads, those picked in Sonora included, since
 both keep the same sign-in.
+
+The internet radio stations the server keeps are listed under Radio, a nav
+entry only a Subsonic server has, between Profiles and Settings. Enter
+plays one.
 
 ### Jellyfin
 
@@ -288,7 +294,7 @@ Press `?` in the app for the full list.
 | `Ctrl-d` / `Ctrl-u` | Half a screen down / up |
 | `h` / `l`, `←` / `→` | Left / right along a row |
 | `J` / `K` | Move through the sidebar |
-| `1` – `7` | Straight to a nav entry — `1` is Music, `7` is Settings |
+| `1` – `8` | Straight to a nav entry, by the number beside it — `1` is Music, the last is Settings |
 | `Enter` | Open a playlist, album or artist, or play a track |
 | `Esc`, `[` | Back one view, or out of the filter or the bio; on the sign-in screen, out of the sign-in under way |
 | `]` | Forward again, through views and sections |
@@ -378,7 +384,7 @@ delivers them rather than the terminal.
 
 ## Settings
 
-Settings (`8`) edits `config.toml` in place, row by row: the service, the
+Settings, the last nav entry, edits `config.toml` in place, row by row: the service, the
 sound, the content filters, the look, the proxy, the scrobbling accounts, the Discord
 application, the Subsonic and Jellyfin servers and the music folders. `h`/`l` step a
 value, Enter opens a box on a text row and

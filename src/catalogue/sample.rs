@@ -10,13 +10,13 @@ use anyhow::{bail, Result};
 use async_trait::async_trait;
 use music::features::{
     FileDeletion, PlaylistCovers, PlaylistFiles, PlaylistOrder, PlaylistVisibility, Qualities,
-    Radio, ServerShares, SkipSegments, TagEditing,
+    Radio, RadioStations, ServerShares, SkipSegments, TagEditing,
 };
 use music::{
     Album, AlbumDetail, Artist, ArtistProfile, Catalog, Features, InputSource, MediaKind, MusicApi,
     MusicProvider, PlaybackConfig, PlaybackEvent, PlaybackEvents, PlaybackFactory, Player,
-    Playlist, PlaylistDetail, PromptSink, ProviderSession, Report, SavedArtist, Shape, SignIn,
-    SkipSegment, Track, TrackId, TrackTags, UserProfile,
+    Playlist, PlaylistDetail, PromptSink, ProviderSession, RadioStation, Report, SavedArtist,
+    Shape, SignIn, SkipSegment, Track, TrackId, TrackTags, UserProfile,
 };
 
 #[derive(Default)]
@@ -98,6 +98,11 @@ pub struct Shelf {
     /// does. Each lookup is written down in `listed` as "sections of
     /// {track}".
     pub segments: HashMap<String, Vec<SkipSegment>>,
+    /// The internet radio stations the server keeps, in its order: a shelf
+    /// with some, even none, makes the service one that keeps them, as a
+    /// Subsonic server does. Each listing is written down in `listed` as
+    /// "the stations".
+    pub stations: Option<Mutex<Vec<RadioStation>>>,
 }
 
 /// What `held` holds now.
@@ -155,6 +160,7 @@ impl Sample {
         let whole = shelf.as_ref().is_some_and(|s| s.all_tracks.is_some());
         let files = shelf.as_ref().is_some_and(|s| s.files);
         let marks = shelf.as_ref().is_some_and(|s| !s.segments.is_empty());
+        let stations = shelf.as_ref().is_some_and(|s| s.stations.is_some());
         let api = Arc::new(Sample {
             shelf,
             links: false,
@@ -168,6 +174,7 @@ impl Sample {
             .with_if::<dyn TagEditing>(files, || api.clone())
             .with_if::<dyn PlaylistCovers>(files, || api.clone())
             .with_if::<dyn SkipSegments>(marks, || api.clone())
+            .with_if::<dyn RadioStations>(stations, || api.clone())
             .with_if::<Qualities>(levels, || Arc::new(Qualities(LEVELS)))
             .with::<dyn PlaylistVisibility>(api.clone());
         ProviderSession {
@@ -523,6 +530,27 @@ impl PlaylistCovers for Sample {
         }
         let unsaid = self.shelf.as_ref().is_some_and(|s| s.covers_unsaid);
         Ok(cover.filter(|_| !unsaid))
+    }
+}
+
+#[async_trait]
+impl RadioStations for Sample {
+    async fn radio_stations(&self) -> Result<Vec<RadioStation>> {
+        self.write_down(|shelf| &shelf.listed, "the stations".into())?;
+        let kept = self.shelf.as_ref().and_then(|s| s.stations.as_ref());
+        Ok(kept.map(now).unwrap_or_default())
+    }
+
+    async fn add_radio_station(&self, _: &music::StationDraft) -> Result<()> {
+        nothing!()
+    }
+
+    async fn edit_radio_station(&self, _: &str, _: &music::StationDraft) -> Result<()> {
+        nothing!()
+    }
+
+    async fn remove_radio_station(&self, _: &str) -> Result<()> {
+        nothing!()
     }
 }
 

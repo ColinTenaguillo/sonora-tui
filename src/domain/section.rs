@@ -10,22 +10,21 @@ pub enum Section {
     Albums,
     Tracks,
     Profiles,
+    /// The internet radio stations the account's server keeps, listed only
+    /// on a service that keeps them.
+    Radio,
     Settings,
 }
 
 impl Section {
-    pub const ALL: [Section; 7] = [
+    pub const ALL: [Section; 8] = [
         Section::Music,
         Section::Explore,
         Section::Playlists,
         Section::Albums,
         Section::Tracks,
         Section::Profiles,
+        Section::Radio,
         Section::Settings,
     ];
-
-    /// The key that reaches this entry: 1 for Music, 7 for Settings.
-    pub fn number(&self) -> usize {
-        Self::ALL.iter().position(|s| s == self).unwrap_or(0) + 1
-    }
 }

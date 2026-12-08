@@ -133,6 +133,19 @@ pub fn artist_card(a: &crate::library::Artist) -> Card {
     }
 }
 
+/// The card for an internet radio station, which plays it: the host of
+/// its website, or of its stream, under its name.
+pub fn station_card(s: &music::RadioStation) -> Card {
+    let track = crate::catalogue::Session::station_track(s);
+    Card {
+        title: s.name.clone(),
+        subtitle: s.caption().unwrap_or_default().to_owned(),
+        cover_url: s.cover.clone(),
+        target: Some(Target::Track(Box::new(track))),
+        ..Default::default()
+    }
+}
+
 /// The card for a playlist, with its count and running time.
 pub fn playlist_card(p: &crate::library::Playlist) -> Card {
     Card {
