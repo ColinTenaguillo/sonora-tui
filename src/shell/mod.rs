@@ -377,6 +377,25 @@ pub enum Action {
         name: String,
         following: bool,
     },
+    /// `!`: pin what is under the cursor to the top of the library, or
+    /// take its pin off.
+    SetPinned(Pinning),
+    /// What the account pinned, read off the session `from`.
+    PinsLoaded {
+        from: std::sync::Arc<crate::catalogue::Session>,
+        read: PinsRead,
+    },
+    /// `!` before the pins came in: read them, as the one reading at
+    /// sign-in may have failed.
+    LoadPins,
+    /// How the service took a change of pin, and the pins it lists after
+    /// where it said it made it; none where they were not read again.
+    Pinned {
+        from: std::sync::Arc<crate::catalogue::Session>,
+        pinning: Pinning,
+        answer: Result<music::PinOutcome, String>,
+        read: Option<PinsRead>,
+    },
     /// The playlist a station is, learnt as it opens: what `F` saves there.
     RadioNamed {
         seed: crate::domain::TrackId,
@@ -1299,6 +1318,65 @@ pub struct Reorder {
     pub sending: bool,
 }
 
+/// A pin to make or to take off, and the name what it pins is said by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pinning {
+    pub what: Favourable,
+    pub name: String,
+    pub pinned: bool,
+}
+
+/// The pins as a reading found them, and the place of that reading: one
+/// asked for before another cannot tell what the other did not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinsRead {
+    pub pins: Vec<Favourable>,
+    pub asked: u64,
+}
+
+/// What the account pinned to the top of its library: what Playlists,
+/// Albums and Profiles list first.
+#[derive(Debug, Default)]
+pub struct Pins {
+    /// In the service's order; `None` until a reading comes in, when
+    /// whether `!` would pin or unpin cannot be told.
+    pub kept: Option<Vec<Favourable>>,
+    /// The place of the reading taken last.
+    seen: u64,
+    /// What a change of pin is on its way for: `!` again would send the
+    /// same change twice.
+    pending: Vec<Favourable>,
+}
+
+impl Pins {
+    /// The pins, none until read.
+    pub fn listed(&self) -> &[Favourable] {
+        self.kept.as_deref().unwrap_or_default()
+    }
+
+    /// A reading taken in, unless one asked for after it came in first.
+    fn take(&mut self, read: PinsRead) {
+        if read.asked >= self.seen {
+            self.seen = read.asked;
+            self.kept = Some(read.pins);
+        }
+    }
+
+    /// The pins after a change the service took: as read again, or, where
+    /// they were not, with `what` pinned first or its pin taken off, as
+    /// the service said.
+    fn changed(&mut self, read: Option<PinsRead>, what: &Favourable, pinned: bool) {
+        if let Some(read) = read {
+            return self.take(read);
+        }
+        let kept = self.kept.get_or_insert_default();
+        kept.retain(|p| p != what);
+        if pinned {
+            kept.insert(0, what.clone());
+        }
+    }
+}
+
 /// What queueing `title` says: a track by its name, an album or a
 /// playlist with its count.
 fn queued_said(title: &str, next: bool, whole: bool, count: usize) -> String {
@@ -1725,6 +1803,7 @@ pub struct App {
     /// reading is asked for.
     pub releases_asked: u64,
     pub releases_waiting: bool,
+    pub pins: Pins,
     pub palette: theme::Palette,
     /// `None` in tests and until the terminal has been probed.
     pub artwork: Option<artwork::Artwork>,
@@ -1826,18 +1905,68 @@ impl App {
         if self.open.is_some() && !self.open_cards.is_empty() {
             return self.open_cards.clone();
         }
+        self.section_cards(section)
+    }
+
+    /// The cards the grid of `section` lists, whatever is open over it.
+    fn section_cards(&self, section: sidebar::Section) -> Vec<carousel::Card> {
         match section {
             sidebar::Section::Playlists => {
-                self.playlists.iter().map(carousel::playlist_card).collect()
+                pinned_cards(self.listed_playlists(), carousel::playlist_card)
             }
-            sidebar::Section::Albums => self.albums.iter().map(carousel::album_card).collect(),
-            sidebar::Section::Profiles => self.artists.iter().map(carousel::artist_card).collect(),
+            sidebar::Section::Albums => pinned_cards(self.listed_albums(), carousel::album_card),
+            sidebar::Section::Profiles => {
+                pinned_cards(self.listed_artists(), carousel::artist_card)
+            }
             sidebar::Section::Radio => self.stations.iter().map(carousel::station_card).collect(),
             sidebar::Section::Releases => (self.releases.listed.iter())
                 .map(carousel::release_card)
                 .collect(),
             _ => Vec::new(),
         }
+    }
+
+    /// The playlists as Playlists lists them, each with whether it is
+    /// pinned: those pinned first.
+    pub fn listed_playlists(&self) -> Vec<(&crate::library::Playlist, bool)> {
+        self.pinned_first(
+            &self.playlists,
+            |p, pin| matches!(pin, Favourable::Playlist(id) if *id == p.uuid),
+        )
+    }
+
+    /// The albums as Albums lists them, likewise.
+    pub fn listed_albums(&self) -> Vec<(&crate::library::Album, bool)> {
+        self.pinned_first(
+            &self.albums,
+            |a, pin| matches!(pin, Favourable::Album(id) if *id == a.id),
+        )
+    }
+
+    fn listed_artists(&self) -> Vec<(&crate::library::Artist, bool)> {
+        self.pinned_first(
+            &self.artists,
+            |a, pin| matches!(pin, Favourable::Artist(id) if *id == a.id),
+        )
+    }
+
+    /// `items` with those pinned first, in the order of the pins, and the
+    /// rest as the service listed them; each with whether it is pinned.
+    /// `pins` says whether a pin is an item's: comparing in place copies
+    /// nothing, on every draw of a library of thousands.
+    fn pinned_first<'a, T>(
+        &self,
+        items: &'a [T],
+        pins: impl Fn(&T, &Favourable) -> bool,
+    ) -> Vec<(&'a T, bool)> {
+        let listed = self.pins.listed();
+        let place = |item: &T| listed.iter().position(|pin| pins(item, pin));
+        let mut placed: Vec<_> = items.iter().map(|item| (place(item), item)).collect();
+        placed.sort_by_key(|(at, _)| at.unwrap_or(usize::MAX));
+        placed
+            .into_iter()
+            .map(|(at, item)| (item, at.is_some()))
+            .collect()
     }
 
     /// The filter text of whichever view is showing.
@@ -1895,6 +2024,11 @@ impl App {
         if self.open.is_some() && !self.open_cards.is_empty() {
             return &mut self.open_grid;
         }
+        self.section_grid(section)
+    }
+
+    /// The grid of `section`, whatever is open over it.
+    fn section_grid(&mut self, section: sidebar::Section) -> &mut grid::GridState {
         match section {
             sidebar::Section::Albums => &mut self.album_grid,
             sidebar::Section::Profiles => &mut self.artist_grid,
@@ -2726,6 +2860,7 @@ impl App {
         self.releases = Default::default();
         self.release_grid = Default::default();
         self.releases_waiting = false;
+        self.pins = Pins::default();
         self.session = Some(session);
         self.favourites.forget();
         self.login_input = None;
@@ -3760,6 +3895,28 @@ impl App {
                 None
             }
             Action::TagsWritten { session, track } => self.on_tags_written(session, &track),
+            Action::SetPinned(pinning) => {
+                let change = if pinning.pinned {
+                    "pinning"
+                } else {
+                    "unpinning"
+                };
+                self.say(format!("{change} {}…", pinning.name));
+                self.pins.pending.push(pinning.what.clone());
+                None
+            }
+            Action::PinsLoaded { from, read } => {
+                if self.ours(&from) {
+                    self.repin(|pins| pins.take(read));
+                }
+                None
+            }
+            Action::Pinned {
+                from,
+                pinning,
+                answer,
+                read,
+            } => self.on_pinned(&from, pinning, answer, read),
             // The loop does these: it has the client, the engine and the
             // devices, and owns the channel to the audio thread. Nothing here
             // changes until it answers.
@@ -3772,6 +3929,7 @@ impl App {
             | Action::LoadHome
             | Action::LoadExplore
             | Action::LoadStations
+            | Action::LoadPins
             | Action::LoadReleases { .. }
             | Action::LoadFavourites
             | Action::SetVolume(_)
@@ -5073,6 +5231,107 @@ impl App {
 
     fn on_favourite_ids(&mut self, ids: crate::library::FavouriteIds) -> Option<Action> {
         self.favourites.read(ids);
+        None
+    }
+
+    /// `F` favourites what is under the cursor and `!` pins it.
+    fn on_favourable_key(&mut self, code: KeyCode) -> Option<Action> {
+        match code {
+            KeyCode::Char('!') => self.pin_selected(),
+            _ => self.selected_favourable().map(|_| Action::ToggleFollow),
+        }
+    }
+
+    /// What `!` does: pin the playlist, album or artist under the cursor,
+    /// as `F` finds it, to the top of the library, or take its pin off.
+    fn pin_selected(&mut self) -> Option<Action> {
+        let (what, name) = self.selected_favourable()?;
+        if !self.session.as_ref().is_some_and(|s| s.keeps_pins()) {
+            self.say(crate::catalogue::NO_PINS);
+            return None;
+        }
+        let pinned = self.pins.kept.as_ref().map(|kept| !kept.contains(&what));
+        let Some(pinned) = pinned else {
+            self.say("the pins are being read: ! again once they are");
+            return Some(Action::LoadPins);
+        };
+        if self.pins.pending.contains(&what) {
+            self.say(format!("{name}: its change of pin is still on its way"));
+            return None;
+        }
+        Some(Action::SetPinned(Pinning { what, name, pinned }))
+    }
+
+    /// Whether an answer comes from the session signed in now: one from a
+    /// session since left is about another account.
+    fn ours(&self, from: &std::sync::Arc<crate::catalogue::Session>) -> bool {
+        let current = self.session.as_ref();
+        current.is_some_and(|s| std::sync::Arc::ptr_eq(s, from))
+    }
+
+    /// The pins as `change` leaves them, each grid they order kept on the
+    /// card it was on, which they may have moved: what the listener had
+    /// lit, behind a page or a search too, is still what Enter, `x` or
+    /// `!` act on, and on a card just pinned `!` again takes the pin off.
+    fn repin(&mut self, change: impl FnOnce(&mut Pins)) {
+        use sidebar::Section::{Albums, Playlists, Profiles};
+        let sections = [Playlists, Albums, Profiles];
+        let lit = sections.map(|section| {
+            let targets = self.targets_in(section);
+            targets.get(self.section_grid(section).selected).cloned()
+        });
+        change(&mut self.pins);
+        for (section, lit) in sections.into_iter().zip(lit) {
+            let Some(Some(lit)) = lit else { continue };
+            let targets = self.targets_in(section);
+            let at = targets.iter().position(|t| t.as_ref() == Some(&lit));
+            if let Some(at) = at {
+                self.section_grid(section).selected = at;
+            }
+        }
+    }
+
+    /// What the cards of the grid of `section` point at, as its filter
+    /// leaves them.
+    fn targets_in(&mut self, section: sidebar::Section) -> Vec<Option<carousel::Target>> {
+        let cards = self.section_cards(section);
+        let kept = grid::filter_indices(&cards, &self.section_grid(section).filter);
+        kept.into_iter().map(|i| cards[i].target.clone()).collect()
+    }
+
+    /// The service's answer to a change of pin, said, and the pins as it
+    /// lists them after, or, where they were not read again, as it said.
+    fn on_pinned(
+        &mut self,
+        from: &std::sync::Arc<crate::catalogue::Session>,
+        Pinning { what, name, pinned }: Pinning,
+        answer: Result<music::PinOutcome, String>,
+        read: Option<PinsRead>,
+    ) -> Option<Action> {
+        if !self.ours(from) {
+            return None;
+        }
+        self.pins.pending.retain(|p| *p != what);
+        let said = match answer {
+            Err(e) => return self.on_error(format!("the pin of {name} is as it was: {e}")),
+            Ok(music::PinOutcome::Outside) => {
+                format!("{name} is not pinned: the service pins only what is in the library")
+            }
+            Ok(music::PinOutcome::LimitReached) => {
+                format!("{name} is not pinned: the service holds no more, unpin one first")
+            }
+            Ok(_) => {
+                self.repin(|pins| pins.changed(read, &what, pinned));
+                match (self.pins.listed().contains(&what) == pinned, pinned) {
+                    (false, _) => {
+                        format!("{name}: the service took it, but its pins do not show it yet")
+                    }
+                    (true, true) => format!("{name} pinned to the top of the library"),
+                    (true, false) => format!("{name} unpinned"),
+                }
+            }
+        };
+        self.say(said);
         None
     }
 
@@ -6889,9 +7148,8 @@ impl App {
             KeyCode::Esc | KeyCode::Char('[' | '/') => self.on_back_key(code),
             KeyCode::Char('e' | 'E' | 'c' | 'a' | 'R') => self.on_track_key(code),
             KeyCode::Char('h' | 'l') | KeyCode::Left | KeyCode::Right => self.on_sideways_key(code),
-            KeyCode::Char('b' | 'O' | 'I' | 'x' | 'u' | 'F' | 't' | '.' | ',') | KeyCode::Tab => {
-                self.on_view_key(code)
-            }
+            KeyCode::Char('b' | 'O' | 'I' | 'x' | 'u' | 'F' | '!' | 't' | '.' | ',')
+            | KeyCode::Tab => self.on_view_key(code),
             KeyCode::Char('<') | KeyCode::Char('>') => self.move_track(code == KeyCode::Char('>')),
             KeyCode::Char('q') => Some(Action::Quit),
             KeyCode::Enter if self.session.is_none() => Some(Action::BeginLogin),
@@ -7166,9 +7424,7 @@ impl App {
             // The collections' own `A`: the artist, album, playlist or mix
             // under the cursor. Not `A` itself: on an artist's page that
             // key still means the top track selected.
-            KeyCode::Char('F') if self.selected_favourable().is_some() => {
-                Some(Action::ToggleFollow)
-            }
+            KeyCode::Char('F') | KeyCode::Char('!') => self.on_favourable_key(code),
             // Tab keeps working in search too, since it is what the web
             // client's own tab strip responds to.
             KeyCode::Char('t') | KeyCode::Tab if self.on_search() => Some(Action::NextSearchTab),
@@ -8027,6 +8283,15 @@ fn found(
 /// How far back New releases reads at first, and how much further each
 /// time it is taken past its last row, as Sonora does.
 const SIX_MONTHS: i64 = 6;
+
+/// The cards of `listed`, those pinned marked.
+fn pinned_cards<T>(listed: Vec<(&T, bool)>, card: fn(&T) -> carousel::Card) -> Vec<carousel::Card> {
+    let marked = |(item, pinned)| carousel::Card {
+        pinned,
+        ..card(item)
+    };
+    listed.into_iter().map(marked).collect()
+}
 
 /// What the status line says of the new releases read.
 fn releases_said(read: &crate::library::Releases) -> String {

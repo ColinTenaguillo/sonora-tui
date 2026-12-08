@@ -193,6 +193,16 @@ older ones, asking the service again only about those, and about any it
 could not answer for, which the status line names with the others'
 releases still listed.
 
+On Spotify and Apple Music, what you pin comes first in Playlists,
+Albums and Profiles, in the order the service keeps the pins, with ↥
+before its name (a thumb tack with a Nerd Font), as a list too. `!` pins
+the artist, album or playlist under the cursor, or the one whose view is
+open, or takes its pin off. The pins are read again once the service
+says it made the change; one it took without listing it yet shows first
+here until the next reading. The status line says when the service
+turned the pin away, as Apple Music does past six pins or for what is
+not in the library.
+
 ### Subsonic
 
 Navidrome, Gonic, Airsonic — anything that speaks the Subsonic API. The
@@ -327,6 +337,7 @@ Press `?` in the app for the full list.
 | `Space` | Pause / resume |
 | `A` | Favourite the track, or take it out again |
 | `F` | Favourite the artist, album, playlist or mix under the cursor, or the one whose view is open; again to take it out |
+| `!` | Spotify, Apple Music: pin the artist, album or playlist under the cursor, or the one whose view is open, to the top of its list; again to unpin it |
 | `y` | Copy a link to the selected track, album, playlist or artist; a Navidrome server makes a share for it. It is shown in the status bar, and sent to the clipboard through the terminal (OSC 52), which most pass on; in tmux, with `set -g set-clipboard on` |
 | `P` | Add the selected track, or every track of the album or playlist card under the cursor, to one of your playlists or one shared with you (Spotify, Apple Music, Jellyfin say which those are) — a list with covers and sizes, `/` to search it — or to a new one named on the spot. A smart playlist, whose tracks the server chooses, is not offered |
 | `N` | New playlist; on Radio, a new station |

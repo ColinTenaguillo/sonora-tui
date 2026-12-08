@@ -117,8 +117,8 @@ pub fn album_card(a: &crate::library::Album) -> Card {
         // is opened.
         detail: a.year.clone().unwrap_or_default(),
         cover_url: a.cover.clone(),
-        round: false,
         target: Some(Target::Album(a.id.clone())),
+        ..Default::default()
     }
 }
 
@@ -168,8 +168,8 @@ pub fn playlist_card(p: &crate::library::Playlist) -> Card {
         subtitle: playlist_byline(p),
         detail: collection_detail(p.track_count, p.duration),
         cover_url: p.cover.clone(),
-        round: false,
         target: Some(Target::Playlist(p.uuid.clone())),
+        ..Default::default()
     }
 }
 
@@ -378,6 +378,15 @@ pub fn heart(liked: bool) -> String {
         format!(" {}", super::icons::favourite())
     } else {
         String::new()
+    }
+}
+
+/// `title`, with the pin before it when it is pinned: before rather than
+/// after, where a title cut short would take it off.
+pub fn pinned_title(title: &str, pinned: bool) -> String {
+    match pinned {
+        true => format!("{} {title}", super::icons::pin()),
+        false => title.to_owned(),
     }
 }
 
@@ -792,7 +801,8 @@ pub(crate) fn render_card<F>(
     // The heart a favourite track carries, after the title: what `F` did
     // has to show somewhere, and the title line is the one every card has.
     let mark = heart(liked);
-    let title_line = |width: u16| marked_title(&card.title, &mark, width, text_style, palette);
+    let title = pinned_title(&card.title, card.pinned);
+    let title_line = |width: u16| marked_title(&title, &mark, width, text_style, palette);
 
     // A round card centres its single label under the avatar; a square one
     // left-aligns a title and its subtitles.
