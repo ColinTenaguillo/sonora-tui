@@ -14,6 +14,8 @@ use super::theme::Palette;
 pub struct ListBox<'a> {
     pub title: &'a str,
     pub heading: &'a str,
+    /// A search line under the heading, for a list that has one.
+    pub search: Option<Line<'a>>,
     pub rows: Vec<String>,
     pub selected: usize,
     pub hint: &'a str,
@@ -22,7 +24,16 @@ pub struct ListBox<'a> {
 pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, list: ListBox) {
     // The rows that fit under the heading and over the hint, moved down
     // with the selection so the one Enter takes is always drawn.
-    let fit = usize::from(area.height.saturating_sub(2 + 4)).max(1);
+    // As wide as its widest row, heading or hint, within the screen: two
+    // folders deep in the same ones differ by their ends.
+    let texts = (list.rows.iter().map(String::as_str)).chain([list.heading, list.hint]);
+    let widest = texts
+        .map(|text| Line::from(text).width())
+        .max()
+        .unwrap_or(0);
+    let width = u16::try_from(widest + 4).unwrap_or(u16::MAX).max(44);
+    let head = 2 + usize::from(list.search.is_some());
+    let fit = usize::from(area.height).saturating_sub(2 + head + 2).max(1);
     let first = list.selected.saturating_sub(fit - 1);
     let rows = list.rows.into_iter().enumerate().skip(first).take(fit);
     let rows = rows.map(|(i, row)| {
@@ -34,12 +45,14 @@ pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, list: ListBox) {
         };
         Line::styled(row, style)
     });
-    let lines: Vec<Line> = [Line::from(list.heading), Line::from("")]
+    let lines: Vec<Line> = [Line::from(list.heading)]
         .into_iter()
+        .chain(list.search)
+        .chain([Line::from("")])
         .chain(rows)
         .chain([Line::from(""), Line::styled(list.hint, palette.subtitle())])
         .collect();
-    let modal = centred(area, 44, lines.len() as u16 + 2);
+    let modal = centred(area, width, lines.len() as u16 + 2);
     if modal.width < 4 || modal.height < 3 {
         return;
     }
@@ -59,11 +72,16 @@ mod tests {
     use super::*;
 
     fn drawn(width: u16, height: u16, selected: usize) -> String {
+        drawn_with(width, height, selected, None)
+    }
+
+    fn drawn_with(width: u16, height: u16, selected: usize, search: Option<&str>) -> String {
         let backend = ratatui::backend::TestBackend::new(width, height);
         let mut terminal = ratatui::Terminal::new(backend).expect("a test terminal");
         let list = || ListBox {
             title: " T ",
             heading: "Pick one?",
+            search: search.map(Line::from),
             rows: vec!["Alpha".into(), "Bravo".into(), "Charlie".into()],
             selected,
             hint: "Esc.",
@@ -86,6 +104,37 @@ mod tests {
             screen.contains("Charlie") && !screen.contains("Alpha"),
             "{screen}"
         );
+    }
+
+    #[test]
+    fn a_search_line_takes_its_row_from_the_list_rather_than_from_the_hint() {
+        let screen = drawn_with(60, 8, 2, Some("Search"));
+        let whole = screen.contains("Search") && screen.contains("Esc.");
+        assert!(whole && screen.contains("Charlie"), "{screen}");
+        assert!(!screen.contains("Bravo"), "{screen}");
+    }
+
+    #[test]
+    fn a_row_wider_than_the_box_widens_it_to_the_screen() {
+        let backend = ratatui::backend::TestBackend::new(100, 12);
+        let mut terminal = ratatui::Terminal::new(backend).expect("a test terminal");
+        let row = "Moods / Evenings / Winter / The longest folder of them all".to_string();
+        let list = ListBox {
+            title: " T ",
+            heading: "Pick one?",
+            search: None,
+            rows: vec!["Alpha".into(), row.clone()],
+            selected: 0,
+            hint: "Esc.",
+        };
+        terminal
+            .draw(|f| render(f, f.area(), &Palette::default(), list))
+            .expect("drawn");
+        let screen = crate::shell::geometry::text(terminal.backend().buffer());
+        assert!(screen.contains(&row), "{screen}");
+        // Left as it was for rows that fit.
+        let bottom = format!("╰{}╯", "─".repeat(42));
+        assert!(drawn(60, 20, 0).contains(&bottom));
     }
 
     #[test]

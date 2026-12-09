@@ -160,6 +160,10 @@ const BINDINGS: &[Binding] = &[
         what: "delete it after a y (a folder's playlists stay); on Radio, remove the station",
     },
     Binding {
+        keys: "f",
+        what: "move the playlist or folder to a folder, or to a new one",
+    },
+    Binding {
         keys: "V",
         what: "make it private, or public again",
     },

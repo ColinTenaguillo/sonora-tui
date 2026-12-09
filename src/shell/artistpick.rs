@@ -61,6 +61,7 @@ pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, pick: &Pick) {
     let list = ListBox {
         title: " Artist ",
         heading: "Open which artist?",
+        search: None,
         rows: pick.artists.iter().map(|a| a.name.clone()).collect(),
         selected: pick.selected,
         hint: "Enter to open, Esc to close.",

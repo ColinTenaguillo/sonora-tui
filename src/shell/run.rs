@@ -6268,6 +6268,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_playlist_moved_or_a_folder_filed_in_a_new_one_shows_there_at_once() {
+        use crate::library::outline::Entry;
+        use crate::shell::folderedit::FolderEdit;
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(moods(), Section::Playlists).await;
+        let moved = FolderEdit::Move {
+            entry: Entry::Playlist("p1".into()),
+            title: "Road".into(),
+            folder: Some("f1".into()),
+            into: Some("Moods".into()),
+        };
+        looped.carry_out(Action::EditFolders(moved)).await;
+        assert_eq!(looped.edits(), ["move p1 into f1"]);
+        assert_eq!(looped.app.status.as_deref(), Some("moved to Moods"));
+        let drawn = self::screen(&mut looped);
+        assert!(!drawn.contains("Road"), "{drawn}");
+
+        let filed = FolderEdit::Create {
+            name: "Spare".into(),
+            parent: None,
+            filing: Some(Entry::Folder("f1".into())),
+        };
+        looped.carry_out(Action::EditFolders(filed)).await;
+        let written = [
+            "create folder Spare at the top",
+            "move folder f1 into Spare",
+        ];
+        assert_eq!(looped.edits()[1..], written);
+        assert_eq!(looped.app.status.as_deref(), Some("moved to Spare"));
+        let drawn = self::screen(&mut looped);
+        assert!(
+            drawn.contains("Spare") && !drawn.contains("Moods"),
+            "{drawn}"
+        );
+    }
+
+    #[tokio::test]
     async fn a_folder_write_refused_part_way_keeps_what_was_taken_and_reads_the_folders_again() {
         let looped = Looped::signed_in(moods(), Section::Playlists).await;
         file_in_moods(&looped, "stuck");

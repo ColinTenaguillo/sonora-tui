@@ -6,6 +6,7 @@ pub mod cursor;
 mod draw;
 pub mod drmview;
 pub mod folderedit;
+pub mod folderpick;
 pub mod fuzzy;
 #[cfg(test)]
 pub mod geometry;
@@ -7577,6 +7578,28 @@ impl App {
         self.folder_path(&id)?.last().copied()
     }
 
+    /// `f`: which folder the folder or the playlist in hand goes in.
+    fn move_key(&mut self) -> Option<Action> {
+        use crate::library::outline::{self, Entry};
+        let (entry, title) = match (self.folder_in_hand(), self.playlist_in_hand()) {
+            (Some(folder), _) => (Entry::Folder(folder.id.clone()), folder.name.clone()),
+            (None, Some(p)) => (Entry::Playlist(p.uuid.clone()), p.title.clone()),
+            (None, None) => return None,
+        };
+        if !self.folders_editable() {
+            return None;
+        }
+        if !self.session.as_ref().is_some_and(|s| s.files(&entry)) {
+            self.say("this playlist cannot go in a folder");
+            return None;
+        }
+        let folders = outline::destinations(&self.outline, &entry);
+        let current = outline::parent(&self.outline, &entry).map(String::from);
+        let pick = folderpick::Pick::new(entry, title, folders, current);
+        self.prompt = Some(playlistedit::Prompt::Folder(folderedit::Ask::Move(pick)));
+        None
+    }
+
     /// Whether the folders can take a write now, saying why not.
     fn folders_editable(&mut self) -> bool {
         let edits = self.session.as_ref().is_some_and(|s| s.edits_folders());
@@ -8033,6 +8056,7 @@ impl App {
                 None
             }
             KeyCode::Char('m') | KeyCode::Char('D') => self.playlist_prompt(code),
+            KeyCode::Char('f') => self.move_key(),
             KeyCode::Char('V') => self.toggle_visibility(),
             KeyCode::Char('M') => self.import_key(),
             KeyCode::Char('X') => self.export_key(),

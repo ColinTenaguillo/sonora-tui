@@ -230,6 +230,34 @@ pub fn inside(outline: &[Filed], id: &str) -> Vec<Entry> {
     entries.into_iter().flatten().collect()
 }
 
+/// Every folder `entry` can be moved into, by id and by the names of the
+/// folders around it and its own, as "A / B", each before the folders
+/// inside it: all of them but, for a folder, itself and those inside it.
+pub fn destinations(outline: &[Filed], entry: &Entry) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    list_destinations(outline, entry, None, &mut found);
+    found
+}
+
+fn list_destinations(
+    entries: &[Filed],
+    moved: &Entry,
+    around: Option<&str>,
+    found: &mut Vec<(String, String)>,
+) {
+    for folder in folders(entries) {
+        if matches!(moved, Entry::Folder(id) if *id == folder.id) {
+            continue;
+        }
+        let path = match around {
+            Some(around) => format!("{around} / {}", folder.name),
+            None => folder.name.clone(),
+        };
+        found.push((folder.id.clone(), path.clone()));
+        list_destinations(&folder.entries, moved, Some(&path), found);
+    }
+}
+
 /// Whether `entry` can go into `folder`: a folder the outline knows, and
 /// for a folder moved, one that is not it or inside it.
 fn placeable(outline: &[Filed], entry: &Entry, folder: Option<&str>) -> bool {
@@ -443,6 +471,19 @@ mod tests {
         let mut listed = behind.clone();
         assert_eq!(settle(&mut listed, &changes), 3);
         assert_eq!(drawn(&listed), drawn(&behind));
+    }
+
+    #[test]
+    fn a_folder_goes_in_any_folder_but_itself_and_those_inside_it_each_by_its_path() {
+        let listed = |entry: Entry| {
+            let found = destinations(&outline(), &entry).into_iter();
+            found
+                .map(|(id, path)| format!("{id}={path}"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(listed(Entry::Playlist("p3".into())), ["a=A", "b=A / B"]);
+        assert_eq!(listed(Entry::Folder("b".into())), ["a=A"]);
+        assert!(listed(Entry::Folder("a".into())).is_empty());
     }
 
     #[test]
