@@ -2053,7 +2053,17 @@ impl App {
             &self.playlists,
             |p, pin| matches!(pin, Favourable::Playlist(id) if *id == p.uuid),
         );
-        let unfiled = |(p, _): &(&crate::library::Playlist, bool)| !filed.contains(p.uuid.as_str());
+        // One that left the library left its folder at once, and keeps out
+        // of the top level too while the service still lists it.
+        let gone: std::collections::HashSet<&str> = (self.unlisted.iter())
+            .filter_map(|(_, change)| match change {
+                crate::library::outline::Change::Forget(id) => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        let unfiled = |(p, _): &(&crate::library::Playlist, bool)| {
+            !filed.contains(p.uuid.as_str()) && !gone.contains(p.uuid.as_str())
+        };
         listed.into_iter().filter(unfiled).collect()
     }
 
@@ -5538,7 +5548,12 @@ impl App {
         match &what {
             Favourable::Artist(id) => self.artist_followed(id, following),
             Favourable::Album(id) => self.favourites.albums.mark(id.clone(), following),
-            Favourable::Playlist(uuid) => self.favourites.playlists.mark(uuid.clone(), following),
+            Favourable::Playlist(uuid) => {
+                self.favourites.playlists.mark(uuid.clone(), following);
+                if !following {
+                    self.left_library(uuid);
+                }
+            }
         }
         self.say(said);
         None
@@ -5712,6 +5727,7 @@ impl App {
             }
         }
         if deleted {
+            self.left_library(&uuid);
             let open_is_it = self.open.as_ref().is_some_and(|o| o.is_playlist(&uuid));
             return open_is_it.then_some(Action::CloseCollection);
         }
@@ -7544,6 +7560,15 @@ impl App {
             .iter()
             .map(|(_, change)| change.clone())
             .collect()
+    }
+
+    /// A playlist gone from the library leaves its folder at once, over
+    /// the readings that still file it there.
+    fn left_library(&mut self, uuid: &str) {
+        use crate::library::outline::{parent, Change, Entry};
+        if parent(&self.outline, &Entry::Playlist(uuid.to_owned())).is_some() {
+            self.confirm(Change::Forget(uuid.to_owned()));
+        }
     }
 
     /// A change the service took, shown at once and kept for the readings
