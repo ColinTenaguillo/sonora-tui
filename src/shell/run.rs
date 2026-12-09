@@ -257,6 +257,51 @@ fn queue_collection(
     });
 }
 
+/// The tracks of every playlist of a folder, read at once, for `z` to
+/// play: one that fails or does not answer in time is left out rather
+/// than failing the lot, and their order does not matter, as they are
+/// shuffled.
+fn gather_folder(
+    app: &App,
+    request: RequestId,
+    name: &str,
+    playlists: &[String],
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    let (name, playlists) = (name.to_owned(), playlists.to_vec());
+    // Answered all the same, or `z` would wait on it for good.
+    let Some(session) = &app.session else {
+        let tracks = Vec::new();
+        let _ = action_tx.send(Action::FolderGathered {
+            request,
+            name,
+            tracks,
+        });
+        return;
+    };
+    let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
+    tokio::spawn(async move {
+        let client = &client;
+        let reads = playlists.iter().map(|uuid| async move {
+            let read = tokio::time::timeout(QUEUE_FETCH_LIMIT, client.playlist_tracks(uuid));
+            (uuid, read.await)
+        });
+        let mut tracks = Vec::new();
+        for (uuid, read) in futures::future::join_all(reads).await {
+            match read {
+                Ok(Ok(read)) => tracks.extend(read),
+                Ok(Err(e)) => tracing::warn!("cannot read {uuid} in {name}: {e}"),
+                Err(_) => tracing::warn!("no answer in time for {uuid} in {name}"),
+            }
+        }
+        let _ = tx.send(Action::FolderGathered {
+            request,
+            name,
+            tracks,
+        });
+    });
+}
+
 /// How long the tracks of an album or a playlist to queue are waited for.
 /// Long enough for a playlist of thousands read a page at a time; a fetch
 /// that never answers would hold everything asked to queue after it.
@@ -843,6 +888,11 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         Action::QueueCollection {
             request, target, ..
         } => queue_collection(app, *request, target, action_tx),
+        Action::ShuffleFolder {
+            request,
+            name,
+            playlists,
+        } => gather_folder(app, *request, name, playlists, action_tx),
         Action::ToggleFavourite => toggle_favourite(app, action_tx),
         Action::ActivateSelection => activate_selection(app, cmd_tx),
         // The queue decided which track; this fetches it. Same path
@@ -1740,6 +1790,8 @@ fn activate_selection(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::pla
         "activate: the list under the selection"
     );
     if !list.is_empty() {
+        // The listener's own start wins over a folder still being read.
+        app.gathering = None;
         let shuffled = app.queue.shuffled();
         // A new context rather than a new queue: what the
         // user put next by hand outlives the album it was
@@ -5966,6 +6018,120 @@ mod tests {
         let delete = crate::shell::playlistedit::Edit::Delete { uuid: "p1".into() };
         looped.carry_out(Action::Edit(delete)).await;
         assert_eq!(read(&looped), 2);
+    }
+
+    /// Road at the top and Moods, holding Rain, whose tracks the service
+    /// gives, and Dusk, which it fails to read.
+    fn moods() -> crate::catalogue::Shelf {
+        use music::OutlineEntry::{Folder, Playlist};
+        let id = |text: &str| music::ItemId::provider(text);
+        let playlist = |text: &str, name: &str| music::Playlist {
+            id: id(text),
+            name: name.into(),
+            ..Default::default()
+        };
+        let moods = music::PlaylistFolder {
+            id: id("f1"),
+            name: "Moods".into(),
+            entries: vec![Playlist(id("p2")), Playlist(id("p4"))],
+        };
+        let track = |id: &str| music::Track {
+            id: Some(id.into()),
+            name: format!("Track {id}"),
+            playable: true,
+            ..Default::default()
+        };
+        crate::catalogue::Shelf {
+            playlists: vec![
+                playlist("p1", "Road"),
+                playlist("p2", "Rain"),
+                playlist("p4", "Dusk"),
+            ],
+            outline: Some(vec![Playlist(id("p1")), Folder(moods)].into()),
+            tracks: [
+                ("p1".to_string(), vec![track("1")]),
+                ("p2".to_string(), vec![track("2"), track("3")]),
+            ]
+            .into(),
+            saved_tracks: Some(Vec::new()),
+            saved_albums: Some(Vec::new().into()),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn z_in_a_folder_plays_the_tracks_of_every_playlist_inside_leaving_out_one_that_fails() {
+        let mut looped = Looped::signed_in(moods(), Section::Playlists).await;
+        looped.press('h').await;
+        looped.press_code(KeyCode::Enter).await;
+        looped.press('z').await;
+        let mut queued: Vec<_> = looped
+            .app
+            .queue
+            .entries()
+            .iter()
+            .map(|(t, _)| t.title.clone())
+            .collect();
+        queued.sort();
+        assert_eq!(queued, ["Track 2", "Track 3"]);
+        let playing = looped
+            .app
+            .now_playing
+            .track
+            .as_ref()
+            .map(|t| t.title.clone());
+        assert!(
+            playing.as_ref().is_some_and(|t| queued.contains(t)),
+            "{playing:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_folder_asked_for_with_no_session_is_answered_with_no_tracks() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let asked = crate::shell::RequestId(3);
+        super::gather_folder(&App::default(), asked, "Moods", &["p1".into()], &tx);
+        let answer = rx.try_recv();
+        let answered = matches!(
+            &answer,
+            Ok(Action::FolderGathered { request, tracks, .. }) if *request == asked && tracks.is_empty()
+        );
+        assert!(answered, "{answer:?}");
+    }
+
+    #[tokio::test]
+    async fn a_list_the_listener_starts_while_a_folder_is_read_wins_over_it() {
+        let mut looped = Looped::signed_in(moods(), Section::Playlists).await;
+        looped.press('h').await;
+        looped.press_code(KeyCode::Enter).await;
+        // Nothing awaited from here to the start: the folder's playlists
+        // are read only once the test yields, after the listener's start.
+        let (app, out, fetched) = (&mut looped.app, &looped.out, &mut looped.fetched);
+        let z = app.on_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE));
+        super::settle(app, z, out, fetched);
+        let own = crate::domain::Track::sample("Own", "A", Duration::from_secs(60));
+        app.open = Some(crate::shell::OpenCollection {
+            target: Some(crate::shell::Collection::Playlist("p1".into())),
+            ..app.open.clone().expect("open")
+        });
+        app.tracks = vec![own];
+        super::settle(app, Some(Action::ActivateSelection), out, fetched);
+        looped.carry_out(Action::Tick).await;
+        let queued: Vec<_> = looped
+            .app
+            .queue
+            .entries()
+            .iter()
+            .map(|(t, _)| t.title.clone())
+            .collect();
+        assert_eq!(queued, ["Own"]);
+        let playing = looped
+            .app
+            .now_playing
+            .track
+            .as_ref()
+            .map(|t| t.title.clone());
+        assert_eq!(playing.as_deref(), Some("Own"));
     }
 
     #[tokio::test]

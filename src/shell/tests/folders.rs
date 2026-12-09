@@ -244,3 +244,134 @@ fn a_folder_open_keeps_a_card_lit_when_a_reading_leaves_it_fewer() {
     app.update(read_folders(&app, vec![moods]));
     assert_eq!(lit(&app).as_deref(), Some("Dawn"));
 }
+
+/// Moods open, holding Calm (Dawn, Dusk, and one the library does not
+/// list) and Rain; Road outside it.
+fn in_moods() -> App {
+    let mut app = signed_in(sidebar::Section::Playlists);
+    let playlists = [
+        ("p1", "Road"),
+        ("p2", "Rain"),
+        ("p3", "Dawn"),
+        ("p4", "Dusk"),
+    ];
+    let playlists = playlists.iter().map(|(u, t)| playlist(u, t)).collect();
+    app.update(Action::PlaylistsLoaded(playlists));
+    let calm = folder("f2", "Calm", vec![filed("p3"), filed("gone"), filed("p4")]);
+    let moods = folder("f1", "Moods", vec![calm, filed("p2")]);
+    app.update(read_folders(&app, vec![moods, filed("p1")]));
+    press(&mut app, KeyCode::Char('h'));
+    press(&mut app, KeyCode::Enter);
+    app
+}
+
+#[test]
+fn z_in_a_folder_asks_once_for_every_playlist_inside_it_that_the_library_lists() {
+    let mut app = in_moods();
+    let asked = key(&mut app, KeyCode::Char('z'));
+    let Some(Action::ShuffleFolder {
+        playlists, name, ..
+    }) = asked.clone()
+    else {
+        panic!("{asked:?}");
+    };
+    assert_eq!(
+        (name.as_str(), playlists),
+        ("Moods", vec!["p3".to_string(), "p4".into(), "p2".into()])
+    );
+    app.update(asked.expect("asked"));
+    assert_eq!(
+        app.status.as_deref(),
+        Some("reading the playlists in Moods…")
+    );
+    let again = key(&mut app, KeyCode::Char('z'));
+    assert!(again.is_none(), "while they are read: {again:?}");
+}
+
+#[test]
+fn the_tracks_read_play_shuffled_with_every_one_ahead_and_an_answer_not_awaited_plays_nothing() {
+    let mut app = in_moods();
+    let asked = key(&mut app, KeyCode::Char('z')).expect("asked");
+    let Action::ShuffleFolder { request, .. } = asked else {
+        panic!("{asked:?}");
+    };
+    app.update(asked);
+    // Twenty, so the order they come in is not the order they play in by
+    // chance: one time in twenty factorial.
+    let titles: Vec<String> = (10..30).map(|n| format!("T{n}")).collect();
+    let tracks = some_tracks(&titles.iter().map(String::as_str).collect::<Vec<_>>());
+    let gathered = |request| Action::FolderGathered {
+        request,
+        name: "Moods".into(),
+        tracks: tracks.clone(),
+    };
+    assert!(app.update(gathered(RequestId(request.0 + 1))).is_none());
+    assert!(app.queue.current().is_none(), "an answer to nothing asked");
+
+    let play = app.update(gathered(request));
+    assert!(matches!(play, Some(Action::PlayQueued)), "{play:?}");
+    let mut heard = vec![app.queue.current().expect("playing").title.clone()];
+    while let Some(next) = app.queue.next() {
+        heard.push(next.title.clone());
+    }
+    assert_ne!(heard, titles, "shuffled");
+    heard.sort();
+    assert_eq!(heard, titles, "every one of them ahead");
+    assert_eq!(app.queue.context_name(), Some("Moods"));
+    assert!(app.queue.shuffled(), "shuffle on, as for any list shuffled");
+
+    // Taken: the same answer again plays nothing, and z asks anew.
+    assert!(app.update(gathered(request)).is_none());
+    assert!(key(&mut app, KeyCode::Char('z')).is_some());
+}
+
+#[test]
+fn a_folder_with_nothing_the_library_lists_says_so_and_asks_for_nothing() {
+    let mut app = signed_in(sidebar::Section::Playlists);
+    app.update(read_folders(
+        &app,
+        vec![folder("f1", "Moods", vec![filed("gone")])],
+    ));
+    press(&mut app, KeyCode::Enter);
+    assert!(key(&mut app, KeyCode::Char('z')).is_none());
+    assert_eq!(app.status.as_deref(), Some("nothing in Moods to play"));
+}
+
+#[test]
+fn a_folder_read_for_the_account_left_plays_nothing_on_the_next() {
+    let mut app = in_moods();
+    let asked = key(&mut app, KeyCode::Char('z')).expect("asked");
+    let Action::ShuffleFolder { request, .. } = asked else {
+        panic!("{asked:?}");
+    };
+    app.update(asked);
+    app.update(Action::SessionOpened(sample_session()));
+    let tracks = some_tracks(&["T1", "T2"]);
+    let name = "Moods".into();
+    let late = app.update(Action::FolderGathered {
+        request,
+        name,
+        tracks,
+    });
+    assert!(late.is_none() && app.queue.current().is_none(), "{late:?}");
+}
+
+#[test]
+fn a_folder_whose_playlists_give_no_track_says_there_is_nothing_to_play() {
+    let mut app = in_moods();
+    let asked = key(&mut app, KeyCode::Char('z')).expect("asked");
+    let Action::ShuffleFolder { request, .. } = asked else {
+        panic!("{asked:?}");
+    };
+    app.update(asked);
+    let name = "Moods".into();
+    let tracks = Vec::new();
+    assert!(app
+        .update(Action::FolderGathered {
+            request,
+            name,
+            tracks
+        })
+        .is_none());
+    assert_eq!(app.status.as_deref(), Some("nothing in Moods to play"));
+}

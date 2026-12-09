@@ -138,6 +138,22 @@ impl Queue {
     /// chosen to follow a track nobody is listening to any more. What the
     /// user asked for by name stays, ahead of the new context, because they
     /// asked for the track rather than for the album it came from.
+    /// `tracks` started as a new list, shuffle on, with every one of them
+    /// ahead: a context started and then shuffled keeps its first track
+    /// where the shuffle puts it, and the tracks before it behind. Shuffle
+    /// off gives them back in the order they came.
+    pub fn start_shuffled(
+        &mut self,
+        tracks: Vec<Track>,
+        named: Option<String>,
+        rng: &mut impl FnMut(usize) -> usize,
+    ) {
+        self.start_context(tracks, 0, named, None);
+        let first = self.at;
+        shuffle(&mut self.order[first..], rng);
+        self.shuffled = true;
+    }
+
     pub fn start_context(
         &mut self,
         tracks: Vec<Track>,
@@ -652,11 +668,7 @@ impl Queue {
         self.shuffled = on;
         self.order = (0..self.tracks.len()).collect();
         if on {
-            // Fisher-Yates, with the caller's source of randomness so the
-            // shuffle can be made deterministic in a test.
-            for i in (1..self.order.len()).rev() {
-                self.order.swap(i, rng(i + 1));
-            }
+            shuffle(&mut self.order, rng);
         }
         if let Some(track) = playing {
             self.at = self.position_of_track(track);
@@ -665,6 +677,14 @@ impl Queue {
 
     pub fn contains(&self, id: TrackId) -> bool {
         self.tracks.iter().any(|t| t.id == id)
+    }
+}
+
+/// `items` in a random order: Fisher-Yates, with the caller's source of
+/// randomness so the shuffle can be made deterministic in a test.
+fn shuffle<T>(items: &mut [T], rng: &mut impl FnMut(usize) -> usize) {
+    for i in (1..items.len()).rev() {
+        items.swap(i, rng(i + 1));
     }
 }
 
