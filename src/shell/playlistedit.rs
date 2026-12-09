@@ -297,45 +297,87 @@ fn on_list_key(
     filter: &mut String,
     typing: &mut bool,
 ) -> Outcome {
-    let listed = shown(takers, filter).len();
-    match key {
-        // The list moves from the box too: a search that leaves
-        // three rows should not need a second mode to pick one.
-        KeyCode::Down => *selected = (*selected + 1).min(listed),
-        KeyCode::Up => *selected = selected.saturating_sub(1),
-        KeyCode::Char('j') if !*typing => *selected = (*selected + 1).min(listed),
-        KeyCode::Char('k') if !*typing => *selected = selected.saturating_sub(1),
-        KeyCode::Char('/') if !*typing => *typing = true,
-        KeyCode::Char(c) if *typing => {
-            filter.push(c);
-            *selected = 0;
+    let rows = 1 + shown(takers, filter).len();
+    match browse(key, rows, selected, filter, typing) {
+        Browse::Kept => Outcome::Kept,
+        Browse::Closed => Outcome::Closed,
+        Browse::Picked if *selected == 0 => {
+            *naming = Some(String::new());
+            Outcome::Kept
         }
-        KeyCode::Backspace if *typing => {
-            filter.pop();
-            *selected = 0;
-        }
-        KeyCode::Enter if *selected == 0 => *naming = Some(String::new()),
-        KeyCode::Enter => {
-            return match shown(takers, filter).get(*selected - 1) {
-                Some(p) => Outcome::Done(Edit::AddTo {
-                    uuid: p.uuid.clone(),
-                    title: p.title.clone(),
-                    what: what.clone(),
-                }),
-                None => Outcome::Closed,
-            };
-        }
-        // Esc backs out one step: the box, then the search, then
-        // the prompt.
-        KeyCode::Esc if *typing => *typing = false,
-        KeyCode::Esc if !filter.is_empty() => {
+        Browse::Picked => match shown(takers, filter).get(*selected - 1) {
+            Some(p) => Outcome::Done(Edit::AddTo {
+                uuid: p.uuid.clone(),
+                title: p.title.clone(),
+                what: what.clone(),
+            }),
+            None => Outcome::Closed,
+        },
+    }
+}
+
+/// What a key did to a pick list with a search box.
+pub(super) enum Browse {
+    Kept,
+    Closed,
+    /// Enter, on the row `selected`.
+    Picked,
+}
+
+/// One key into a pick list of `rows` rows, the search box over them
+/// filtering `filter` while `typing`.
+pub(super) fn browse(
+    key: KeyCode,
+    rows: usize,
+    selected: &mut usize,
+    filter: &mut String,
+    typing: &mut bool,
+) -> Browse {
+    // The list moves from the box too: a search that leaves three rows
+    // should not need a second mode to pick one.
+    let step = match (key, *typing) {
+        (KeyCode::Down, _) | (KeyCode::Char('j'), false) => Some(true),
+        (KeyCode::Up, _) | (KeyCode::Char('k'), false) => Some(false),
+        _ => None,
+    };
+    match (step, key) {
+        (Some(true), _) => *selected = (*selected + 1).min(rows.saturating_sub(1)),
+        (Some(false), _) => *selected = selected.saturating_sub(1),
+        (None, KeyCode::Enter) => return Browse::Picked,
+        (None, KeyCode::Esc) => return back_out(selected, filter, typing),
+        (None, _) => search_key(key, selected, filter, typing),
+    }
+    Browse::Kept
+}
+
+/// Esc backs out one step: the box, then the search, then the list.
+fn back_out(selected: &mut usize, filter: &mut String, typing: &mut bool) -> Browse {
+    match (*typing, filter.is_empty()) {
+        (true, _) => *typing = false,
+        (false, false) => {
             filter.clear();
             *selected = 0;
         }
-        KeyCode::Esc => return Outcome::Closed,
+        (false, true) => return Browse::Closed,
+    }
+    Browse::Kept
+}
+
+/// `/` opens the search box, in which a key types and Backspace rubs out,
+/// the cursor going back to the first row.
+fn search_key(key: KeyCode, selected: &mut usize, filter: &mut String, typing: &mut bool) {
+    match (key, *typing) {
+        (KeyCode::Char('/'), false) => *typing = true,
+        (KeyCode::Char(c), true) => {
+            filter.push(c);
+            *selected = 0;
+        }
+        (KeyCode::Backspace, true) => {
+            filter.pop();
+            *selected = 0;
+        }
         _ => {}
     }
-    Outcome::Kept
 }
 
 /// A key into the name of the playlist the pick list's first row makes
