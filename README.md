@@ -65,6 +65,8 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
   service
 - New releases: what the artists you follow on Spotify or Apple Music
   brought out lately, newest first
+- Editors' picks: the page of what Spotify's or Apple Music's editors
+  picked as new
 - Smart playlists, which a Navidrome or Plex server fills from rules on
   the tracks' fields, made and changed from the keyboard
 - Synced lyrics, following the track
@@ -147,8 +149,9 @@ The service comes from the config, and TIDAL is the default:
 kind = "tidal"   # spotify, apple, deezer, youtube, subsonic, jellyfin, plex, local
 ```
 
-Settings (`7`, or `8` where Radio or New releases is listed, `9` where both
-are) has the same choice as its first row: pick a service with `h`/`l`, press
+Settings (`7`, `8` on a Subsonic server, which lists Radio, or `9` on
+Spotify and Apple Music, which list Editors' picks and New releases) has the
+same choice as its first row: pick a service with `h`/`l`, press
 Enter, and the app leaves the one it is on and signs in to the other. On the sign-in screen itself, `Tab` steps to the next service. Each
 service keeps its own session, so coming back asks nothing.
 
@@ -193,6 +196,12 @@ past the last row reaches six months further back while some artist has
 older ones, asking the service again only about those, and about any it
 could not answer for, which the status line names with the others'
 releases still listed.
+
+On Spotify and Apple Music, a nav entry Editors' picks sits under Explore:
+the page of what the service's editors picked as new, led on Apple Music by
+a Featured row whose cards say how the editors file each pick ("New
+album"), then their shelves. `u` reads it again, and one that could not be
+read says why and is asked for again on the way back to it.
 
 On Spotify, Apple Music and TIDAL, Playlists lists the folders the
 account files its playlists into before the playlists outside them, each
@@ -351,7 +360,7 @@ Press `?` in the app for the full list.
 | `R` | Radio from the selected track, album, playlist or artist, or from the track playing. The service's own radio of an album, playlist or artist where it has one, else a mix of the radios of a few of its songs |
 | `t`, `Tab` | Next tab in search; on the sign-in screen, the next service |
 | `v` | Playlists and Albums as covers, or as rows like a track list's (year, or count, and length beside each); kept for next time |
-| `u` | On the home page or Explore, read it again for what the service recommends now |
+| `u` | On the home page, Explore or Editors' picks, read it again for what the service recommends now |
 | `Space` | Pause / resume |
 | `A` | Favourite the track, or take it out again |
 | `F` | Favourite the artist, album, playlist or mix under the cursor, or the one whose view is open; again to take it out |

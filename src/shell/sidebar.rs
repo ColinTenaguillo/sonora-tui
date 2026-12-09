@@ -18,6 +18,7 @@ impl Section {
         match self {
             Section::Music => "Music",
             Section::Explore => "Explore",
+            Section::Picks => "Editors' picks",
             Section::Playlists => "Playlists",
             Section::Albums => "Albums",
             Section::Tracks => "Tracks",
@@ -34,6 +35,7 @@ impl Section {
         match self {
             Section::Music => icons::music(),
             Section::Explore => icons::explore(),
+            Section::Picks => icons::picks(),
             Section::Playlists => icons::playlists(),
             Section::Albums => icons::albums(),
             Section::Tracks => icons::tracks(),
@@ -46,7 +48,7 @@ impl Section {
 
     /// Listed only where the service signed in to offers it.
     fn offered_alone(&self) -> bool {
-        matches!(self, Section::Radio | Section::Releases)
+        matches!(self, Section::Radio | Section::Releases | Section::Picks)
     }
 
     /// True for the entries under the "Collection" heading.
@@ -54,7 +56,10 @@ impl Section {
     /// Settings sits below the collection rather than in it: it is not a
     /// shelf of the user's music, it is where the app is configured.
     fn in_collection(&self) -> bool {
-        !matches!(self, Section::Music | Section::Explore | Section::Settings)
+        !matches!(
+            self,
+            Section::Music | Section::Explore | Section::Picks | Section::Settings
+        )
     }
 }
 
@@ -108,7 +113,11 @@ impl SidebarState {
     pub fn set_offered(&mut self, offered: &[Section]) {
         let at = self.section();
         self.offered = offered.to_vec();
-        self.select(at);
+        let shown = self.shown();
+        let from = Section::ALL.into_iter().skip_while(|s| *s != at);
+        // Settings, listed everywhere, is last: there is always one after.
+        let mut kept = from.filter_map(|s| shown.iter().position(|listed| *listed == s));
+        self.index = kept.next().unwrap_or_default();
     }
 }
 
@@ -244,6 +253,21 @@ mod tests {
         s.select(Section::Radio);
         s.set_offered(&[]);
         assert_eq!(s.section(), Section::Settings, "the one after it");
+    }
+
+    #[test]
+    fn an_entry_that_goes_leaves_the_one_after_it_selected_whatever_else_goes() {
+        let mut s = SidebarState::default();
+        s.set_offered(&[Section::Picks, Section::Releases]);
+        s.select(Section::Releases);
+        // Signed in to a service with neither: two fewer entries, the
+        // place of New releases is past the end of the list.
+        s.set_offered(&[]);
+        assert_eq!(s.section(), Section::Settings);
+        s.set_offered(&[Section::Picks]);
+        s.select(Section::Picks);
+        s.set_offered(&[]);
+        assert_eq!(s.section(), Section::Playlists);
     }
 
     #[test]

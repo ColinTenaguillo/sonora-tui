@@ -46,6 +46,10 @@ pub fn music() -> &'static str {
 pub fn explore() -> &'static str {
     pick("⊕", "\u{f002}")
 }
+pub fn picks() -> &'static str {
+    // `md-creation`: sparkles, as Sonora marks its page of editors' picks.
+    pick("✧", "\u{f0674}")
+}
 pub fn playlists() -> &'static str {
     // `md-playlist_music_outline`: a list with a note on it, rather than
     // the numbered list the Font Awesome block offers -- which is a list
