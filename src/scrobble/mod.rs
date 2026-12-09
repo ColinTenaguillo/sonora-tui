@@ -346,12 +346,21 @@ impl Listen {
     }
 
     /// The listen as the scrobblers take it. A track with no artist or no
-    /// title is nothing they can file, so it is none of theirs; the server
-    /// it came from counts it all the same.
-    pub fn scrobbled(&self) -> Option<&Play> {
+    /// title is nothing they can file, so it is none of theirs, and nor is
+    /// one from a service the config keeps out of them; the server it came
+    /// from counts it all the same.
+    pub fn scrobbled(&self, config: &ScrobbleConfig) -> Option<&Play> {
         let play = &self.play;
         let named = !play.artist.trim().is_empty() && !play.title.trim().is_empty();
-        named.then_some(play)
+        (named && !self.kept_out(config)).then_some(play)
+    }
+
+    /// Whether the listen came from a service whose plays the config keeps
+    /// out of the scrobblers. A file always goes, as sonora sends it.
+    fn kept_out(&self, config: &ScrobbleConfig) -> bool {
+        let service = self.session.as_ref().and_then(|session| session.service());
+        let skipped = service.is_some_and(|kind| config.skip_providers.contains(&kind));
+        skipped && !music::TrackId::from(self.id.as_str()).is_local()
     }
 }
 
@@ -1250,6 +1259,34 @@ mod tests {
     }
 
     #[test]
+    fn a_service_kept_out_of_the_scrobblers_sends_none_of_its_plays_but_a_file_still_goes() {
+        use crate::catalogue::Provider;
+        use crate::config::ProviderKind;
+        let config = ScrobbleConfig {
+            skip_providers: [ProviderKind::Tidal].into(),
+            ..ScrobbleConfig::default()
+        };
+        let scrobbled = |provider: Arc<dyn Provider>, track: &Track| {
+            let session = Some(Session::sample_on(provider));
+            let listen = Listen::of(track, session, SystemTime::UNIX_EPOCH);
+            listen.scrobbled(&config).is_some()
+        };
+        let tidal = || Arc::new(tidal::TidalProvider::new());
+        let mut track = Track::sample("Song", "Someone", Duration::from_secs(200));
+        assert!(!scrobbled(tidal(), &track), "TIDAL's own");
+        let deezer = Arc::new(deezer::DeezerProvider::new());
+        assert!(scrobbled(deezer, &track), "another service's");
+        assert!(
+            Listen::of(&track, None, SystemTime::UNIX_EPOCH)
+                .scrobbled(&config)
+                .is_some(),
+            "from no service"
+        );
+        track.id = TrackId::from("local:/music/song.flac");
+        assert!(scrobbled(tidal(), &track), "a file");
+    }
+
+    #[test]
     fn a_track_is_a_listen_only_with_an_artist_and_a_title() {
         let mut track = Track::sample("Song", "Someone", Duration::from_secs(200));
         track.album = String::new();
@@ -1447,7 +1484,8 @@ mod tests {
 
     /// A track as the scrobblers take it, if they take it.
     fn play_of(track: &Track, at: SystemTime) -> Option<Play> {
-        Listen::of(track, None, at).scrobbled().cloned()
+        let config = ScrobbleConfig::default();
+        Listen::of(track, None, at).scrobbled(&config).cloned()
     }
 
     fn song(title: &str) -> Play {
