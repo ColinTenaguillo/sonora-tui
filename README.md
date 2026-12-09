@@ -200,6 +200,9 @@ saying what it holds directly ("3 playlists · 1 folder"), and leaves the
 playlists filed in a folder to it; the filter still finds one by name,
 keeping its folder. Enter opens a folder: the folders in it, then its
 playlists, under the names of the folders around it ("Moods / Calm").
+`z` there reads every playlist inside, however deep, and plays all their
+tracks shuffled, leaving out one the service fails to read; a list you
+start while they are read wins over it.
 
 On Spotify and Apple Music, what you pin comes first in Playlists,
 Albums and Profiles, in the order the service keeps the pins, with ↥
@@ -365,7 +368,7 @@ Press `?` in the app for the full list.
 | `e` / `E` | Queue the selected track, or a whole album or playlist, next or after the rest |
 | `Q` | What is playing next — `j`/`k` to move, `x` to remove, enter to play, `i` to switch autoplay off or on |
 | `H` | What has been played |
-| `z` | Shuffle the queue |
+| `z` | Shuffle the queue; in a folder, play the tracks of every playlist in it, however deep, shuffled |
 | `r` | Repeat: off, all, one |
 | `S` | Sleep timer: 15, 30, 45, 60 minutes, end of track, off |
 | `L` | The lyrics, synced where they are — `j`/`k` to scroll, `Esc` to close |

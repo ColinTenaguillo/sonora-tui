@@ -226,7 +226,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "z",
-        what: "shuffle the queue",
+        what: "shuffle the queue; in a folder, play every playlist in it shuffled",
     },
     Binding {
         keys: "r",

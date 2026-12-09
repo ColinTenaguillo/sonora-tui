@@ -306,6 +306,19 @@ pub enum Action {
         request: RequestId,
         tracks: Result<Vec<crate::domain::Track>, String>,
     },
+    /// `z` in the folder `name`: the loop reads each of `playlists`, every
+    /// one inside it however deep, to play their tracks shuffled.
+    ShuffleFolder {
+        request: RequestId,
+        name: String,
+        playlists: Vec<String>,
+    },
+    /// The tracks of the playlists `request` read, those that could be.
+    FolderGathered {
+        request: RequestId,
+        name: String,
+        tracks: Vec<crate::domain::Track>,
+    },
     /// Take the queued track at this position out of the queue.
     RemoveQueued(usize),
     /// Play the queued track at this position, skipping what is between.
@@ -1799,6 +1812,9 @@ pub struct App {
     /// no folders. Kept apart from `playlists`, which every view that
     /// picks a playlist reads whole.
     pub outline: Vec<crate::library::Filed>,
+    /// The request reading a folder's playlists for `z`, until they are
+    /// played or the listener starts a list of their own, which wins.
+    pub gathering: Option<RequestId>,
     pub albums: Vec<crate::library::Album>,
     pub artists: Vec<crate::library::Artist>,
     /// One grid state per grid view, so moving around Albums does not disturb
@@ -2981,8 +2997,10 @@ impl App {
         self.release_grid = Default::default();
         self.releases_waiting = false;
         self.pins = Pins::default();
-        // The folders are the account's being left.
+        // The folders, and the playlists being read for a folder's
+        // shuffle, are the account's being left.
         self.outline.clear();
+        self.gathering = None;
         self.session = Some(session);
         self.favourites.forget();
         self.login_input = None;
@@ -3961,6 +3979,9 @@ impl App {
             | Action::QueueTrackLast
             | Action::QueueCollection { .. }
             | Action::CollectionQueued { .. }) => self.on_queue_action(a),
+            a @ (Action::ShuffleFolder { .. } | Action::FolderGathered { .. }) => {
+                self.on_folder_shuffle(a)
+            }
             a @ (Action::FollowChanged { .. }
             | Action::RadioNamed { .. }
             | Action::Edit(..)
@@ -7410,6 +7431,72 @@ impl App {
         })
     }
 
+    /// `z` in a folder: every playlist inside it, however deep, that the
+    /// library lists, to be read and played shuffled, as Sonora's Shuffle
+    /// on a folder's page; nothing while the last are still being read.
+    fn shuffle_folder_key(&mut self) -> Option<Action> {
+        if self.gathering.is_some() {
+            return None;
+        }
+        let folder = *self.folder_path(self.open_folder()?)?.last()?;
+        let listed = |id: &&str| self.playlists.iter().any(|p| p.uuid == *id);
+        let inside = folder.playlists().into_iter().filter(listed);
+        let playlists: Vec<String> = inside.map(str::to_owned).collect();
+        let name = folder.name.clone();
+        if playlists.is_empty() {
+            self.say(format!("nothing in {name} to play"));
+            return None;
+        }
+        let request = self.next_request();
+        Some(Action::ShuffleFolder {
+            request,
+            name,
+            playlists,
+        })
+    }
+
+    /// `z` in a folder, and the tracks its playlists gave.
+    fn on_folder_shuffle(&mut self, action: Action) -> Option<Action> {
+        match action {
+            Action::ShuffleFolder { request, name, .. } => {
+                self.gathering = Some(request);
+                self.say(format!("reading the playlists in {name}…"));
+                None
+            }
+            Action::FolderGathered {
+                request,
+                name,
+                tracks,
+            } => self.on_folder_gathered(request, name, tracks),
+            other => unreachable!("{other:?} is routed elsewhere by update"),
+        }
+    }
+
+    /// The tracks of the folder `z` asked for, played in an order of their
+    /// own as a new list, unless the listener started something since.
+    /// Shuffled here rather than by the queue's shuffle, which keeps the
+    /// track playing where it lands and leaves those before it behind.
+    fn on_folder_gathered(
+        &mut self,
+        request: RequestId,
+        name: String,
+        tracks: Vec<crate::domain::Track>,
+    ) -> Option<Action> {
+        if self.gathering != Some(request) {
+            return None;
+        }
+        self.gathering = None;
+        // None read, or none with a track: a failed read is in the log.
+        if tracks.is_empty() {
+            self.say(format!("nothing in {name} to play"));
+            return None;
+        }
+        self.say(format!("{name}, shuffled"));
+        let rng = &mut crate::playback::clock_rng();
+        self.queue.start_shuffled(tracks, Some(name), rng);
+        Some(Action::PlayQueued)
+    }
+
     /// The album or playlist card selected, which has tracks of its own; an
     /// artist or a page has none.
     fn selected_queueable(&self) -> Option<Queueable> {
@@ -7815,6 +7902,7 @@ impl App {
             // nothing was behind.
             KeyCode::Char('n') => Some(Action::QueueNext),
             KeyCode::Char('p') => Some(Action::QueuePrevious),
+            KeyCode::Char('z') if self.open_folder().is_some() => self.shuffle_folder_key(),
             KeyCode::Char('z') => Some(Action::ToggleShuffle),
             KeyCode::Char('r') => Some(Action::CycleRepeat),
             KeyCode::Char('S') => Some(Action::CycleSleep),
