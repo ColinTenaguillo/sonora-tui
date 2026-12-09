@@ -173,6 +173,49 @@ pub fn playlist_card(p: &crate::library::Playlist) -> Card {
     }
 }
 
+/// A folder of playlists: what it holds directly under its name, and the
+/// cover of the first playlist `inside` it, however deep, that has one.
+pub fn folder_card(folder: &crate::library::Folder, inside: &[&crate::library::Playlist]) -> Card {
+    Card {
+        title: folder.name.clone(),
+        subtitle: holding(folder),
+        cover_url: inside.iter().find_map(|p| p.cover.clone()),
+        target: Some(Target::Folder(folder.id.clone())),
+        inside: inside.iter().map(|p| p.title.clone()).collect(),
+        ..Default::default()
+    }
+}
+
+/// What sits directly in a folder: "2 playlists", and "· 1 folder" after
+/// where it holds folders.
+fn holding(folder: &crate::library::Folder) -> String {
+    let count = |n: usize, what: &str| match n {
+        1 => format!("1 {what}"),
+        n => format!("{n} {what}s"),
+    };
+    match folder.holding() {
+        (playlists, 0) => count(playlists, "playlist"),
+        (playlists, folders) => {
+            let (playlists, folders) = (count(playlists, "playlist"), count(folders, "folder"));
+            format!("{playlists} · {folders}")
+        }
+    }
+}
+
+/// A folder's card as a row of the Playlists list: what it holds where a
+/// playlist's maker is, and no count.
+pub fn folder_row(card: &Card) -> crate::domain::Track {
+    let id = match &card.target {
+        Some(Target::Folder(id)) => id.as_str(),
+        _ => "",
+    };
+    crate::domain::Track {
+        id: crate::domain::TrackId::from(id),
+        cover: card.cover_url.clone(),
+        ..crate::domain::Track::sample(&card.title, &card.subtitle, std::time::Duration::ZERO)
+    }
+}
+
 /// An album as a row of the list every track list draws, for the Albums
 /// view shown as a list: its year where a track has its album.
 pub fn album_row(a: &crate::library::Album) -> crate::domain::Track {

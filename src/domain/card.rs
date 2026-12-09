@@ -18,6 +18,8 @@ pub enum Target {
     /// Another page of rows, which is what an Explore link opens: a genre,
     /// a mood, a decade. They carry a path rather than an id.
     Page(String),
+    /// A folder of the account's playlists, by its id.
+    Folder(String),
     /// One of this app's own views: what a `DEEP_LINK` shortcut such as
     /// "My Tracks" points at. The feed gives it a `tidal://` url for an
     /// id, and read as a mix it asked the API for a mix called that.
@@ -40,6 +42,10 @@ pub struct Card {
     pub target: Option<Target>,
     /// Pinned to the top of the library, and drawn with a pin.
     pub pinned: bool,
+    /// The names of the playlists a folder holds, however deep: the filter
+    /// keeps the folder when one of them passes, as they are not listed
+    /// beside it.
+    pub inside: Vec<String>,
 }
 
 impl Card {

@@ -423,6 +423,11 @@ pub enum Action {
         tracks: Vec<crate::domain::Track>,
     },
     PlaylistsLoaded(Vec<crate::library::Playlist>),
+    /// The folders the playlists are filed in, as the service lists them.
+    OutlineLoaded {
+        from: std::sync::Arc<crate::catalogue::Session>,
+        outline: Vec<crate::library::Filed>,
+    },
     AlbumsLoaded(Vec<crate::library::Album>),
     ArtistsLoaded(Vec<crate::library::Artist>),
     /// Boxed for the same reason a home page is: it is rows of cards.
@@ -1785,6 +1790,11 @@ pub struct App {
     /// test that plays a track writes nothing to the user's cache.
     pub history_file: Option<std::path::PathBuf>,
     pub playlists: Vec<crate::library::Playlist>,
+    /// The folders the playlists are filed in, with what sits beside them
+    /// at the top, as the service last listed them; none where it keeps
+    /// no folders. Kept apart from `playlists`, which every view that
+    /// picks a playlist reads whole.
+    pub outline: Vec<crate::library::Filed>,
     pub albums: Vec<crate::library::Album>,
     pub artists: Vec<crate::library::Artist>,
     /// One grid state per grid view, so moving around Albums does not disturb
@@ -1912,7 +1922,12 @@ impl App {
     fn section_cards(&self, section: sidebar::Section) -> Vec<carousel::Card> {
         match section {
             sidebar::Section::Playlists => {
-                pinned_cards(self.listed_playlists(), carousel::playlist_card)
+                let mut cards = self.folder_cards(&self.outline);
+                cards.extend(pinned_cards(
+                    self.listed_playlists(),
+                    carousel::playlist_card,
+                ));
+                cards
             }
             sidebar::Section::Albums => pinned_cards(self.listed_albums(), carousel::album_card),
             sidebar::Section::Profiles => {
@@ -1926,13 +1941,41 @@ impl App {
         }
     }
 
-    /// The playlists as Playlists lists them, each with whether it is
-    /// pinned: those pinned first.
+    /// The playlists as Playlists lists them, after the folders, each with
+    /// whether it is pinned: those pinned first, and none filed in a folder.
     pub fn listed_playlists(&self) -> Vec<(&crate::library::Playlist, bool)> {
-        self.pinned_first(
+        let filed = crate::library::outline::filed(&self.outline);
+        let listed = self.pinned_first(
             &self.playlists,
             |p, pin| matches!(pin, Favourable::Playlist(id) if *id == p.uuid),
-        )
+        );
+        let unfiled = |(p, _): &(&crate::library::Playlist, bool)| !filed.contains(p.uuid.as_str());
+        listed.into_iter().filter(unfiled).collect()
+    }
+
+    /// The cards of the folders among `entries`, in the service's order.
+    pub fn folder_cards(&self, entries: &[crate::library::Filed]) -> Vec<carousel::Card> {
+        // Looked up by id once a call rather than searched once a playlist:
+        // every frame and key asks for these cards.
+        let by_id: std::collections::HashMap<&str, &crate::library::Playlist> =
+            (self.playlists.iter())
+                .map(|p| (p.uuid.as_str(), p))
+                .collect();
+        let card = |folder: &crate::library::Folder| {
+            let inside: Vec<_> = (folder.playlists().into_iter())
+                .filter_map(|id| by_id.get(id).copied())
+                .collect();
+            carousel::folder_card(folder, &inside)
+        };
+        crate::library::outline::folders(entries)
+            .map(card)
+            .collect()
+    }
+
+    /// Playlists' selection kept within its cards.
+    fn clamp_playlists(&mut self) {
+        let cards = self.section_cards(sidebar::Section::Playlists).len();
+        self.playlist_grid.clamp(cards);
     }
 
     /// The albums as Albums lists them, likewise.
@@ -2052,6 +2095,7 @@ impl App {
             // A track plays rather than opening, and a shortcut into one
             // of the app's own views has nothing to fetch.
             carousel::Target::Track(_) | carousel::Target::Section(_) => None,
+            carousel::Target::Folder(_) => None,
         }
     }
 
@@ -2872,6 +2916,8 @@ impl App {
         self.release_grid = Default::default();
         self.releases_waiting = false;
         self.pins = Pins::default();
+        // The folders are the account's being left.
+        self.outline.clear();
         self.session = Some(session);
         self.favourites.forget();
         self.login_input = None;
@@ -3798,6 +3844,7 @@ impl App {
             | Action::StationEdited { .. }
             | Action::ReleasesLoaded { .. }
             | Action::PlaylistsLoaded(..)
+            | Action::OutlineLoaded { .. }
             | Action::AlbumsLoaded(..)
             | Action::ArtistsLoaded(..)
             | Action::HomeLoaded(..)
@@ -4156,6 +4203,13 @@ impl App {
         match action {
             Action::ExploreLoaded(home) => self.on_explore_loaded(*home),
             Action::PlaylistsLoaded(playlists) => self.on_playlists_loaded(playlists),
+            Action::OutlineLoaded { from, outline } => {
+                if self.ours(&from) {
+                    self.keep_lit(|app| app.outline = outline);
+                    self.clamp_playlists();
+                }
+                None
+            }
             Action::StationsLoaded { from, stations } => self.on_stations(&from, None, stations),
             Action::StationEdited {
                 from,
@@ -4978,7 +5032,7 @@ impl App {
                 .map(|(_, length)| *length);
         }
         self.playlists = playlists;
-        self.playlist_grid.clamp(self.playlists.len());
+        self.clamp_playlists();
         self.refresh_collection_home();
         None
     }
@@ -5285,13 +5339,19 @@ impl App {
     /// lit, behind a page or a search too, is still what Enter, `x` or
     /// `!` act on, and on a card just pinned `!` again takes the pin off.
     fn repin(&mut self, change: impl FnOnce(&mut Pins)) {
+        self.keep_lit(|app| change(&mut app.pins));
+    }
+
+    /// Make `change`, each library grid's selection kept on the card it
+    /// was on wherever the change moved it.
+    fn keep_lit(&mut self, change: impl FnOnce(&mut Self)) {
         use sidebar::Section::{Albums, Playlists, Profiles};
         let sections = [Playlists, Albums, Profiles];
         let lit = sections.map(|section| {
             let targets = self.targets_in(section);
             targets.get(self.section_grid(section).selected).cloned()
         });
-        change(&mut self.pins);
+        change(self);
         for (section, lit) in sections.into_iter().zip(lit) {
             let Some(Some(lit)) = lit else { continue };
             let targets = self.targets_in(section);

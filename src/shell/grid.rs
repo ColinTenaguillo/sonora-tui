@@ -134,7 +134,9 @@ pub fn filter<'a>(cards: &'a [Card], needle: &str) -> Vec<&'a Card> {
 /// searching the filtered list.
 pub fn filter_indices(cards: &[Card], needle: &str) -> Vec<usize> {
     super::fuzzy::ranked(cards.iter().enumerate(), needle, |c| {
-        vec![&c.title, &c.subtitle]
+        let mut fields = vec![c.title.as_str(), c.subtitle.as_str()];
+        fields.extend(c.inside.iter().map(String::as_str));
+        fields
     })
     .into_iter()
     .map(|(i, _)| i)
