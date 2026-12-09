@@ -1218,7 +1218,10 @@ fn a_scrobbler_switched_back_on_is_sent_at_once_what_it_was_owed() {
     app.scrobble_outbox
         .finished
         .push(crate::scrobble::Listened {
-            play: listen.scrobbled().cloned().expect("a listen"),
+            play: listen
+                .scrobbled(&app.config.scrobble)
+                .cloned()
+                .expect("a listen"),
             played: std::time::Duration::from_secs(200),
             rule: scrobbling::Threshold::default(),
         });

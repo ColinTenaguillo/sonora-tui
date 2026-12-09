@@ -493,6 +493,7 @@ maloja = { url = "https://maloja.example.org", key = "an API key" }
 tealfm = { handle = "you.bsky.social", password = "an app password" }   # from bsky.app/settings/app-passwords
 percent = 80          # of a track, from 50 to 100, before it counts; half if left out
 four_minutes = false  # whether four minutes count a long track anyway; they do if left out
+skip_providers = ["tidal"]   # as [provider] kind names them: services whose plays stay out, as one that scrobbles to Last.fm itself; local files always go
 ```
 
 Last.fm and Libre.fm approve the account in the browser, once, at the first

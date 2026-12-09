@@ -2679,7 +2679,7 @@ impl App {
         let rule = crate::scrobble::threshold(&self.config.scrobble);
         if listen.play.earned(heard, rule) {
             outbox.tell(&listen, Heard::Played(listen.id.clone(), listen.play.at));
-            if let Some(play) = listen.scrobbled() {
+            if let Some(play) = listen.scrobbled(&self.config.scrobble) {
                 let play = play.clone();
                 outbox.finished.push(crate::scrobble::Listened {
                     play,
@@ -2731,7 +2731,9 @@ impl App {
         let heard_start = self.listening_to_now_playing();
         let playing = self.now_playing.playing && heard_start;
         let listen = self.listen.as_ref().filter(|_| playing);
-        let play = listen.and_then(|l| l.scrobbled()).cloned();
+        let play = listen
+            .and_then(|l| l.scrobbled(&self.config.scrobble))
+            .cloned();
         let at = self.now_playing.position;
         self.scrobble_outbox.show(play.map(|play| (play, at)));
     }

@@ -208,6 +208,20 @@ mod tests {
     }
 
     #[test]
+    fn a_service_is_named_in_the_config_as_sonora_names_it() {
+        for kind in ProviderKind::ALL {
+            let mut config = Config::default();
+            config.provider.kind = kind;
+            let provider: Arc<dyn Provider> = match kind {
+                ProviderKind::Spotify => Arc::new(spotify_away_from_home()),
+                _ => provider_for(&config).unwrap(),
+            };
+            assert_eq!(ProviderKind::of_slug(provider.kind()), Some(kind));
+        }
+        assert_eq!(ProviderKind::of_slug("sample"), None);
+    }
+
+    #[test]
     fn the_service_the_config_names_is_the_one_built() {
         let mut config = Config::default();
         config.provider.kind = ProviderKind::Plex;

@@ -258,6 +258,11 @@ impl Session {
         self.provider.kind()
     }
 
+    /// The service this account is one of, as the config names it.
+    pub fn service(&self) -> Option<crate::config::ProviderKind> {
+        crate::config::ProviderKind::of_slug(self.kind())
+    }
+
     /// The lyrics the service keeps itself, where it has any.
     pub fn lyrics(&self) -> Option<Arc<dyn music::LyricsProvider>> {
         self.lyrics.clone()

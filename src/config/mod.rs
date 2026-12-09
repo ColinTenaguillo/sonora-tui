@@ -100,7 +100,18 @@ pub struct ProviderConfig {
     pub kind: ProviderKind,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum ProviderKind {
     #[default]
@@ -146,16 +157,30 @@ impl ProviderKind {
 
     /// What the service is called on screen.
     pub fn label(self) -> &'static str {
+        self.names()[0]
+    }
+
+    /// What the config calls the service, which is what sonora calls it.
+    pub fn slug(self) -> &'static str {
+        self.names()[1]
+    }
+
+    /// The service sonora calls `slug`, if the config has a name for it.
+    pub fn of_slug(slug: &str) -> Option<ProviderKind> {
+        Self::ALL.into_iter().find(|kind| kind.slug() == slug)
+    }
+
+    fn names(self) -> [&'static str; 2] {
         match self {
-            ProviderKind::Tidal => "TIDAL",
-            ProviderKind::Spotify => "Spotify",
-            ProviderKind::Apple => "Apple Music",
-            ProviderKind::Deezer => "Deezer",
-            ProviderKind::Youtube => "YouTube Music",
-            ProviderKind::Subsonic => "Subsonic server",
-            ProviderKind::Jellyfin => "Jellyfin",
-            ProviderKind::Plex => "Plex",
-            ProviderKind::Local => "Local files",
+            ProviderKind::Tidal => ["TIDAL", "tidal"],
+            ProviderKind::Spotify => ["Spotify", "spotify"],
+            ProviderKind::Apple => ["Apple Music", "apple"],
+            ProviderKind::Deezer => ["Deezer", "deezer"],
+            ProviderKind::Youtube => ["YouTube Music", "youtube"],
+            ProviderKind::Subsonic => ["Subsonic server", "subsonic"],
+            ProviderKind::Jellyfin => ["Jellyfin", "jellyfin"],
+            ProviderKind::Plex => ["Plex", "plex"],
+            ProviderKind::Local => ["Local files", "local"],
         }
     }
 
@@ -383,6 +408,12 @@ pub struct ScrobbleConfig {
     /// teal.fm: the account's handle and an app password, which sonora
     /// signs in to the account's own server with.
     pub tealfm: Option<TealfmConfig>,
+    /// The services whose plays stay out of the scrobblers, by the name
+    /// `provider.kind` takes: one that scrobbles to Last.fm itself would
+    /// count each listen twice. The service still hears what it plays, and
+    /// local files always go.
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub skip_providers: std::collections::BTreeSet<ProviderKind>,
     /// The percent of a track that has to play before it scrobbles, from
     /// 50 to 100. Unset, half. A whole number outside that range is held
     /// within it.
@@ -769,6 +800,33 @@ mod tests {
                 handle: "alice.bsky.social".into(),
                 password: "abcd-efgh-ijkl-mnop".into(),
             })
+        );
+    }
+
+    #[test]
+    fn the_services_kept_out_of_the_scrobblers_are_named_as_the_service_is_picked() {
+        let config: Config = toml::from_str(
+            r#"
+            [scrobble]
+            skip_providers = ["tidal", "youtube"]
+            "#,
+        )
+        .expect("the README's line parses");
+        assert_eq!(
+            config.scrobble.skip_providers,
+            [ProviderKind::Tidal, ProviderKind::Youtube].into()
+        );
+        for kind in ProviderKind::ALL {
+            assert_eq!(
+                toml::Value::try_from(kind).expect("a name"),
+                toml::Value::String(kind.slug().into()),
+                "{kind:?} is written as its slug"
+            );
+        }
+        let none = toml::to_string(&Config::default()).expect("written");
+        assert!(
+            !none.contains("skip_providers"),
+            "none is not written:\n{none}"
         );
     }
 
