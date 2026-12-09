@@ -5,6 +5,7 @@ pub mod carousel;
 pub mod cursor;
 mod draw;
 pub mod drmview;
+pub mod folderedit;
 pub mod fuzzy;
 #[cfg(test)]
 pub mod geometry;
@@ -129,6 +130,15 @@ pub enum Action {
     /// A playlist edit the user confirmed in its prompt: the loop sends
     /// it to the service.
     Edit(playlistedit::Edit),
+    /// A write to the folders playlists are filed in.
+    EditFolders(folderedit::FolderEdit),
+    /// What the service took of a write to the folders: the changes, in
+    /// the order made, and what to say, none when it failed part way.
+    FoldersEdited {
+        from: std::sync::Arc<crate::catalogue::Session>,
+        changes: Vec<crate::library::outline::Change>,
+        said: Option<String>,
+    },
     /// `x` in a playlist of the account's own: the track out of it.
     RemoveFromPlaylist {
         uuid: String,
@@ -672,6 +682,11 @@ enum Dir {
 
 /// How far `.` and `,` move along the track.
 const SEEK_STEP: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long a change to the folders the service took is played over its
+/// readings before they are believed: Apple Music lists one within about
+/// five minutes, Sonora found, and keeps it for fifteen.
+const SETTLING: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 /// A page of stacked sections as the keys see it, for [`App::move_in_stack`].
 struct Stacked<'a> {
@@ -1815,6 +1830,12 @@ pub struct App {
     /// The request reading a folder's playlists for `z`, until they are
     /// played or the listener starts a list of their own, which wins.
     pub gathering: Option<RequestId>,
+    /// Each change to the folders the service took, with when it is let
+    /// go, played over every reading until the reading shows it.
+    pub unlisted: Vec<(std::time::Instant, crate::library::outline::Change)>,
+    /// A write to the folders is with the service: one at a time, as in
+    /// Sonora, since each is made against the folders as they stand.
+    pub folders_writing: bool,
     pub albums: Vec<crate::library::Album>,
     pub artists: Vec<crate::library::Artist>,
     /// One grid state per grid view, so moving around Albums does not disturb
@@ -3001,6 +3022,8 @@ impl App {
         // shuffle, are the account's being left.
         self.outline.clear();
         self.gathering = None;
+        self.unlisted.clear();
+        self.folders_writing = false;
         self.session = Some(session);
         self.favourites.forget();
         self.login_input = None;
@@ -3982,6 +4005,7 @@ impl App {
             a @ (Action::ShuffleFolder { .. } | Action::FolderGathered { .. }) => {
                 self.on_folder_shuffle(a)
             }
+            a @ (Action::EditFolders(..) | Action::FoldersEdited { .. }) => self.on_folder_write(a),
             a @ (Action::FollowChanged { .. }
             | Action::RadioNamed { .. }
             | Action::Edit(..)
@@ -4291,8 +4315,7 @@ impl App {
             Action::PlaylistsLoaded(playlists) => self.on_playlists_loaded(playlists),
             Action::OutlineLoaded { from, outline } => {
                 if self.ours(&from) {
-                    self.keep_lit(|app| app.outline = outline);
-                    self.clamp_playlists();
+                    self.outline_read(outline);
                 }
                 None
             }
@@ -6762,6 +6785,14 @@ impl App {
                 self.repaint = Repaint::Wipe;
                 Some(Action::Edit(edit))
             }
+            // Refused while another write runs, the prompt stays, with
+            // what was typed in it.
+            playlistedit::Outcome::Folders(_) if !self.folders_editable() => None,
+            playlistedit::Outcome::Folders(edit) => {
+                self.prompt = None;
+                self.repaint = Repaint::Wipe;
+                self.ask_folders(edit)
+            }
             playlistedit::Outcome::Export { uuid, title, path } => {
                 self.prompt = None;
                 self.repaint = Repaint::Wipe;
@@ -7455,6 +7486,107 @@ impl App {
         })
     }
 
+    /// A write to the folders asked for, and what the service took of it.
+    fn on_folder_write(&mut self, action: Action) -> Option<Action> {
+        match action {
+            Action::EditFolders(edit) => {
+                self.folders_writing = true;
+                self.say(edit.asking());
+            }
+            Action::FoldersEdited {
+                from,
+                changes,
+                said,
+            } if self.ours(&from) => return self.folders_edited(changes, said),
+            // The account left: its write frees none of the next one's.
+            Action::FoldersEdited { .. } => {}
+            other => unreachable!("{other:?} is routed elsewhere by update"),
+        }
+        None
+    }
+
+    /// What the service took of a write to the folders: shown, and the
+    /// folder open closed once deleted, as a playlist deleted open is.
+    fn folders_edited(
+        &mut self,
+        changes: Vec<crate::library::outline::Change>,
+        said: Option<String>,
+    ) -> Option<Action> {
+        self.folders_writing = false;
+        let open = self.open_folder().map(String::from);
+        let gone = changes.iter().any(|change| {
+            matches!(change, crate::library::outline::Change::Dissolve(id) if open.as_ref() == Some(id))
+        });
+        changes.into_iter().for_each(|change| self.confirm(change));
+        if let Some(said) = said {
+            self.say(said);
+        }
+        gone.then_some(Action::CloseCollection)
+    }
+
+    /// The changes to the folders taken and not listed yet, oldest first.
+    pub(super) fn unlisted_changes(&self) -> Vec<crate::library::outline::Change> {
+        self.unlisted
+            .iter()
+            .map(|(_, change)| change.clone())
+            .collect()
+    }
+
+    /// A change the service took, shown at once and kept for the readings
+    /// that come before the service lists it.
+    fn confirm(&mut self, change: crate::library::outline::Change) {
+        self.keep_lit(|app| crate::library::outline::apply(&mut app.outline, &change));
+        self.clamp_playlists();
+        let until = std::time::Instant::now() + SETTLING;
+        self.unlisted.push((until, change));
+    }
+
+    /// A reading of the folders, with the changes taken that it does not
+    /// show yet played over it. Those it shows are let go, and so is one
+    /// still unlisted after a while: the service has its own say by then.
+    fn outline_read(&mut self, mut outline: Vec<crate::library::Filed>) {
+        let now = std::time::Instant::now();
+        self.unlisted.retain(|(until, _)| *until > now);
+        let shown = crate::library::outline::settle(&mut outline, &self.unlisted_changes());
+        self.unlisted.drain(..shown);
+        self.keep_lit(|app| app.outline = outline);
+        self.clamp_playlists();
+    }
+
+    /// The folder the folder keys act on: the folder card lit, or the
+    /// folder open where it shows none.
+    fn folder_in_hand(&self) -> Option<&crate::library::Folder> {
+        let id = match self.selected_collection() {
+            Some(Collection::Folder(id)) => id,
+            Some(_) => return None,
+            None => self.open_folder()?.to_owned(),
+        };
+        self.folder_path(&id)?.last().copied()
+    }
+
+    /// Whether the folders can take a write now, saying why not.
+    fn folders_editable(&mut self) -> bool {
+        let edits = self.session.as_ref().is_some_and(|s| s.edits_folders());
+        match (edits, self.folders_writing) {
+            (false, _) => self.say(crate::catalogue::NO_FOLDER_EDITS),
+            (true, true) => self.say("another change to the folders is still running"),
+            (true, false) => return true,
+        }
+        false
+    }
+
+    /// The write a prompt decided, unless it changes nothing.
+    fn ask_folders(&self, edit: folderedit::FolderEdit) -> Option<Action> {
+        let unchanged = match &edit {
+            folderedit::FolderEdit::Rename { id, name } => {
+                let folder = self.folder_path(id).and_then(|path| path.last().copied());
+                folder.is_some_and(|folder| folder.name == *name)
+            }
+            _ => false,
+        };
+        (!unchanged).then_some(Action::EditFolders(edit))
+    }
+
     /// `z` in a folder, and the tracks its playlists gave.
     fn on_folder_shuffle(&mut self, action: Action) -> Option<Action> {
         match action {
@@ -7943,6 +8075,16 @@ impl App {
     /// `m` renames the playlist in hand and `D` deletes it, each behind
     /// its question.
     fn playlist_prompt(&mut self, code: KeyCode) -> Option<Action> {
+        if let Some(folder) = self.folder_in_hand() {
+            let (id, name) = (folder.id.clone(), folder.name.clone());
+            if self.folders_editable() {
+                self.prompt = Some(playlistedit::Prompt::Folder(match code {
+                    KeyCode::Char('m') => folderedit::Ask::Rename { id, name },
+                    _ => folderedit::Ask::Delete { id, name },
+                }));
+            }
+            return None;
+        }
         if let Some(p) = self.own_playlist_in_hand() {
             let (uuid, title) = (p.uuid, p.title);
             self.prompt = Some(match code {

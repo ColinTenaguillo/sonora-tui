@@ -882,6 +882,7 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         }
         Action::UseOutput => use_output(app, action_tx),
         Action::Edit(edit) => edit_playlist(app, edit, action_tx),
+        Action::EditFolders(edit) => edit_folders(app, edit.clone(), action_tx),
         Action::RemoveFromPlaylist { uuid, track } => {
             remove_from_playlist(app, uuid, track, action_tx);
         }
@@ -2297,6 +2298,15 @@ async fn read_playlists(
         }
         Err(e) => tracing::warn!("could not load playlists: {e}"),
     }
+    read_outline(client, t).await;
+}
+
+/// The folders the playlists are filed in, where the service keeps any.
+/// A failure is logged and leaves the folders as they were read before.
+async fn read_outline(
+    client: &std::sync::Arc<crate::catalogue::Session>,
+    t: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
     match client.playlist_outline().await {
         Ok(Some(outline)) => {
             let from = std::sync::Arc::clone(client);
@@ -2305,6 +2315,152 @@ async fn read_playlists(
         Ok(None) => {}
         Err(e) => tracing::warn!("could not read the playlist folders: {e}"),
     }
+}
+
+/// One write to the folders. What the service took is sent back as it
+/// went, even when a later step failed: a folder deleted after half its
+/// playlists moved out has those where they went. A failure then reads
+/// the folders again, to show where things ended up.
+fn edit_folders(
+    app: &App,
+    edit: crate::shell::folderedit::FolderEdit,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    let Some(session) = &app.session else {
+        return;
+    };
+    let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
+    let shown = match &edit {
+        crate::shell::folderedit::FolderEdit::Delete { id, .. } => Shown::of(app, id),
+        _ => Shown::default(),
+    };
+    tokio::spawn(async move {
+        let mut changes = Vec::new();
+        let done = write_folders(&client, &edit, shown, &mut changes).await;
+        let said = done.is_ok().then(|| edit.done());
+        let from = std::sync::Arc::clone(&client);
+        let _ = tx.send(Action::FoldersEdited {
+            from,
+            changes,
+            said,
+        });
+        if let Err(e) = done {
+            let expired = matches!(e, crate::catalogue::Error::Unauthorized);
+            let _ = tx.send(Action::Error(e.to_string()));
+            match expired {
+                true => drop(tx.send(Action::SessionExpired)),
+                false => read_outline(&client, &tx).await,
+            }
+        }
+    });
+}
+
+/// A folder to delete as the screen shows it: the folder around it, what
+/// it holds, and the changes taken that the service's own listing, which
+/// may not have caught up with either, does not show yet.
+#[derive(Default)]
+struct Shown {
+    parent: Option<String>,
+    inside: Vec<crate::library::outline::Entry>,
+    unlisted: Vec<crate::library::outline::Change>,
+}
+
+impl Shown {
+    fn of(app: &App, id: &str) -> Self {
+        use crate::library::outline;
+        let entry = outline::Entry::Folder(id.to_owned());
+        Self {
+            parent: outline::parent(&app.outline, &entry).map(String::from),
+            inside: outline::inside(&app.outline, id),
+            unlisted: app.unlisted_changes(),
+        }
+    }
+}
+
+/// The calls one write makes, each change the service took put in
+/// `changes` as it is taken.
+async fn write_folders(
+    client: &crate::catalogue::Session,
+    edit: &crate::shell::folderedit::FolderEdit,
+    shown: Shown,
+    changes: &mut Vec<crate::library::outline::Change>,
+) -> crate::catalogue::Result<()> {
+    use crate::library::outline::Change;
+    use crate::shell::folderedit::FolderEdit;
+    match edit {
+        FolderEdit::Create {
+            name,
+            parent,
+            filing,
+        } => {
+            let id = client.create_folder(name, parent.as_deref()).await?;
+            let (name, parent) = (name.clone(), parent.clone());
+            changes.push(Change::Add {
+                id: id.clone(),
+                name,
+                parent,
+            });
+            match filing {
+                Some(entry) => move_entry(client, entry, Some(id), changes).await,
+                None => Ok(()),
+            }
+        }
+        FolderEdit::Rename { id, name } => {
+            client.rename_folder(id, name).await?;
+            let (id, name) = (id.clone(), name.clone());
+            changes.push(Change::Rename { id, name });
+            Ok(())
+        }
+        FolderEdit::Move { entry, folder, .. } => {
+            move_entry(client, entry, folder.clone(), changes).await
+        }
+        FolderEdit::Delete { id, .. } => delete_folder(client, id, shown, changes).await,
+    }
+}
+
+async fn move_entry(
+    client: &crate::catalogue::Session,
+    entry: &crate::library::outline::Entry,
+    folder: Option<String>,
+    changes: &mut Vec<crate::library::outline::Change>,
+) -> crate::catalogue::Result<()> {
+    client.move_to_folder(entry, folder.as_deref()).await?;
+    let entry = entry.clone();
+    changes.push(crate::library::outline::Change::Place { entry, folder });
+    Ok(())
+}
+
+/// The folder `id` deleted, what it holds moved to the folder around it
+/// first, as the service may delete that with it: what is shown in it,
+/// and what the service lists there, with the changes it does not list
+/// yet played over that.
+async fn delete_folder(
+    client: &crate::catalogue::Session,
+    id: &str,
+    shown: Shown,
+    changes: &mut Vec<crate::library::outline::Change>,
+) -> crate::catalogue::Result<()> {
+    use crate::library::outline;
+    let Shown {
+        parent,
+        mut inside,
+        unlisted,
+    } = shown;
+    if let Some(mut listed) = client.playlist_outline().await? {
+        outline::settle(&mut listed, &unlisted);
+        let more = outline::inside(&listed, id);
+        inside.extend(
+            more.into_iter()
+                .filter(|e| !inside.contains(e))
+                .collect::<Vec<_>>(),
+        );
+    }
+    for entry in inside {
+        move_entry(client, &entry, parent.clone(), changes).await?;
+    }
+    client.delete_folder(id).await?;
+    changes.push(outline::Change::Dissolve(id.to_owned()));
+    Ok(())
 }
 
 async fn load_albums(
@@ -6057,6 +6213,76 @@ mod tests {
             saved_albums: Some(Vec::new().into()),
             ..Default::default()
         }
+    }
+
+    /// The shelf's folder Moods with `entry` filed in it last, as the
+    /// service lists it.
+    fn file_in_moods(looped: &Looped, entry: &str) {
+        let folders = looped.shelf.outline.as_ref().expect("folders");
+        let mut outline = folders.lock().expect("outline");
+        if let Some(music::OutlineEntry::Folder(moods)) = outline.get_mut(1) {
+            let id = music::ItemId::provider(entry);
+            moods.entries.push(music::OutlineEntry::Playlist(id));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_folder_deleted_has_what_it_holds_moved_up_first_even_what_only_the_service_lists() {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(moods(), Section::Playlists).await;
+        // Filed since the folders were read, elsewhere.
+        file_in_moods(&looped, "p5");
+        let delete = crate::shell::folderedit::FolderEdit::Delete {
+            id: "f1".into(),
+            name: "Moods".into(),
+        };
+        looped.carry_out(Action::EditFolders(delete)).await;
+        let written = [
+            "move p2 to the top",
+            "move p4 to the top",
+            "move p5 to the top",
+            "delete folder f1",
+        ];
+        assert_eq!(looped.edits(), written);
+        assert_eq!(looped.app.status.as_deref(), Some("folder deleted"));
+        // Shown at once, though the service's listing has not caught up.
+        let drawn = self::screen(&mut looped);
+        assert!(!drawn.contains("Moods"), "{drawn}");
+        assert!(drawn.contains("Rain") && drawn.contains("Dusk"), "{drawn}");
+    }
+
+    #[tokio::test]
+    async fn a_folder_write_refused_part_way_keeps_what_was_taken_and_reads_the_folders_again() {
+        let looped = Looped::signed_in(moods(), Section::Playlists).await;
+        file_in_moods(&looped, "stuck");
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let delete = crate::shell::folderedit::FolderEdit::Delete {
+            id: "f1".into(),
+            name: "Moods".into(),
+        };
+        super::edit_folders(&looped.app, delete, &tx);
+        let mut sent = Vec::new();
+        while sent.len() < 3 {
+            let next = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv());
+            sent.push(next.await.expect("in time").expect("sent"));
+        }
+        let place = |id: &str| crate::library::outline::Change::Place {
+            entry: crate::library::outline::Entry::Playlist(id.into()),
+            folder: None,
+        };
+        let taken = matches!(
+            &sent[0],
+            Action::FoldersEdited { changes, said: None, .. } if *changes == [place("p2"), place("p4")]
+        );
+        assert!(taken, "{:?}", sent[0]);
+        let refused = matches!(&sent[1], Action::Error(e) if e.contains("refused to move stuck"));
+        assert!(refused, "{:?}", sent[1]);
+        assert!(
+            matches!(sent[2], Action::OutlineLoaded { .. }),
+            "{:?}",
+            sent[2]
+        );
+        assert_eq!(looped.edits(), ["move p2 to the top", "move p4 to the top"]);
     }
 
     #[tokio::test]

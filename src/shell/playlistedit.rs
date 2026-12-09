@@ -25,6 +25,7 @@ use crate::domain::TrackId;
 use crate::library::Playlist;
 
 use super::artwork::{Artwork, Shape};
+use super::folderedit::{Ask, FolderEdit};
 use super::layout::centred;
 use super::theme::Palette;
 use super::Queueable;
@@ -63,6 +64,7 @@ pub enum Prompt {
         uuid: String,
         title: String,
     },
+    Folder(super::folderedit::Ask),
     /// The M3U file or the folder of music a new playlist is made of.
     Import {
         path: String,
@@ -172,6 +174,8 @@ pub enum Outcome {
     Kept,
     Closed,
     Done(Edit),
+    /// A write to the folders, which no playlist edit is.
+    Folders(super::folderedit::FolderEdit),
     /// The playlist written to a file: an edit of nothing the service
     /// keeps.
     Export {
@@ -239,6 +243,7 @@ pub fn on_key(prompt: &mut Prompt, key: KeyCode, takers: &[Playlist]) -> Outcome
         Prompt::Delete { uuid, .. } => {
             yes(key, || Outcome::Done(Edit::Delete { uuid: uuid.clone() }))
         }
+        Prompt::Folder(ask) => folder_key(ask, key),
         Prompt::Cover {
             uuid, path, before, ..
         } => cover_key(uuid, path, before, key),
@@ -501,20 +506,63 @@ fn heading(prompt: &Prompt) -> &'static str {
     match prompt {
         Prompt::DeleteFile { .. } => " File ",
         Prompt::RemoveStation { .. } => " Station ",
+        Prompt::Folder(_) => " Folder ",
         _ => " Playlist ",
+    }
+}
+
+/// A field being typed in, under its label.
+fn field_line(label: &str, text: &str, palette: &Palette) -> Line<'static> {
+    let bold = Style::default().add_modifier(Modifier::BOLD);
+    Line::from(vec![
+        Span::raw(format!("{label}: ")),
+        Span::styled(typing_end(text, FIELD - label.len()), bold),
+        Span::styled("_", palette.subtitle()),
+    ])
+}
+
+/// One key into a question about the folders.
+fn folder_key(ask: &mut Ask, key: KeyCode) -> Outcome {
+    match ask {
+        Ask::Rename { id, name } => field_key(name, key, |name| {
+            Outcome::Folders(FolderEdit::Rename {
+                id: id.clone(),
+                name: name.to_owned(),
+            })
+        }),
+        Ask::Delete { id, name } => yes(key, || {
+            Outcome::Folders(FolderEdit::Delete {
+                id: id.clone(),
+                name: name.clone(),
+            })
+        }),
+    }
+}
+
+/// What a question about the folders asks, line by line.
+fn folder_question(ask: &Ask, palette: &Palette) -> Vec<Line<'static>> {
+    match ask {
+        Ask::Rename { name, .. } => vec![
+            Line::from("Rename the folder"),
+            Line::from(""),
+            field_line("name", name, palette),
+            Line::from(""),
+            Line::styled("Enter to rename, Esc to close.", palette.subtitle()),
+        ],
+        Ask::Delete { name, .. } => vec![
+            Line::from(format!("Delete \"{name}\"?")),
+            Line::from(""),
+            Line::from("The playlists in it stay in your library."),
+            Line::from(""),
+            Line::styled("y to delete, anything else to keep it.", palette.subtitle()),
+        ],
     }
 }
 
 /// What a prompt other than the pick list asks, line by line.
 fn question(prompt: &Prompt, palette: &Palette) -> Vec<Line<'static>> {
     let bold = Style::default().add_modifier(Modifier::BOLD);
-    let field = |label: &str, text: &str| {
-        Line::from(vec![
-            Span::raw(format!("{label}: ")),
-            Span::styled(typing_end(text, FIELD - label.len()), bold),
-            Span::styled("_", palette.subtitle()),
-        ])
-    };
+    let field = |label: &str, text: &str| field_line(label, text, palette);
     match prompt {
         Prompt::AddTo {
             title,
@@ -551,6 +599,7 @@ fn question(prompt: &Prompt, palette: &Palette) -> Vec<Line<'static>> {
             Line::from(""),
             Line::styled("y to delete, anything else to keep it.", palette.subtitle()),
         ],
+        Prompt::Folder(ask) => folder_question(ask, palette),
         Prompt::DeleteFile { title, file, .. } => vec![
             Line::from(format!("Delete \"{title}\" from the disk?")),
             Line::from(""),
