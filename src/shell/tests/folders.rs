@@ -1,7 +1,7 @@
 //! Playlists filed in folders, as Spotify, Apple Music and TIDAL keep them.
 
 use super::*;
-use crate::library::outline::Change;
+use crate::library::outline::{Change, Entry};
 use crate::library::{Filed, Folder};
 use crate::shell::folderedit::{Ask, FolderEdit};
 
@@ -713,4 +713,125 @@ fn tab_in_a_prompt_waiting_for_a_y_keeps_the_folder_as_any_other_key_does() {
     press(&mut app, KeyCode::Char('D'));
     assert!(app.prompt.is_some());
     assert!(key(&mut app, KeyCode::Tab).is_none() && app.prompt.is_none());
+}
+
+fn moved(entry: Entry, title: &str, into: Option<(&str, &str)>) -> FolderEdit {
+    FolderEdit::Move {
+        entry,
+        title: title.into(),
+        folder: into.map(|(id, _)| id.into()),
+        into: into.map(|(_, path)| path.into()),
+    }
+}
+
+#[test]
+fn f_asks_which_folder_a_playlist_goes_in_by_path_and_moves_it_there() {
+    let mut app = with_folders();
+    assert_eq!(lit(&app).as_deref(), Some("Road"));
+    press(&mut app, KeyCode::Char('f'));
+    let text = drawn(&mut app);
+    let rows = ["Move \"Road\" to a folder", "No folder ✓", "New folder"];
+    for row in rows.iter().chain(&["Moods / Calm", "Search a folder"]) {
+        assert!(text.contains(row), "{row}:\n{text}");
+    }
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('j'));
+    let road = || Entry::Playlist("p1".into());
+    let into_moods = moved(road(), "Road", Some(("f1", "Moods")));
+    assert_eq!(written(key(&mut app, KeyCode::Enter)), into_moods);
+
+    // Rain, in Moods, is ticked there; a search finds Calm.
+    press(&mut app, KeyCode::Char('h'));
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('l'));
+    assert_eq!(lit(&app).as_deref(), Some("Rain"));
+    press(&mut app, KeyCode::Char('f'));
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("Moods ✓") && !text.contains("No folder ✓"),
+        "{text}"
+    );
+    press(&mut app, KeyCode::Char('/'));
+    typed(&mut app, "calm");
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("Moods / Calm") && !text.contains("Moods ✓"),
+        "{text}"
+    );
+    assert!(!text.contains("No matches"), "{text}");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    let rain = Entry::Playlist("p2".into());
+    let into_calm = moved(rain, "Rain", Some(("f2", "Moods / Calm")));
+    assert_eq!(written(key(&mut app, KeyCode::Enter)), into_calm);
+
+    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Char('/'));
+    typed(&mut app, "zz");
+    let text = drawn(&mut app);
+    assert!(text.contains("No matches"), "{text}");
+    // Out of the box, then the search; the folder it is in already
+    // writes nothing.
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('j'));
+    assert!(key(&mut app, KeyCode::Enter).is_none() && app.prompt.is_none());
+    press(&mut app, KeyCode::Char('f'));
+    let out = moved(Entry::Playlist("p2".into()), "Rain", None);
+    assert_eq!(written(key(&mut app, KeyCode::Enter)), out);
+}
+
+#[test]
+fn f_on_a_folder_leaves_out_itself_and_those_inside_it_and_new_folder_files_it_in_one() {
+    let mut app = with_folders();
+    press(&mut app, KeyCode::Char('h'));
+    press(&mut app, KeyCode::Char('f'));
+    let text = drawn(&mut app);
+    assert!(text.contains("Move \"Moods\" to a folder"), "{text}");
+    assert!(
+        text.contains("No folder ✓") && !text.contains("Calm"),
+        "{text}"
+    );
+    // At the top already.
+    assert!(key(&mut app, KeyCode::Enter).is_none() && app.prompt.is_none());
+
+    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Enter);
+    let text = drawn(&mut app);
+    assert!(text.contains("Move \"Moods\" to a new folder"), "{text}");
+    // Esc goes back to the list rather than out.
+    press(&mut app, KeyCode::Esc);
+    assert!(drawn(&mut app).contains("No folder ✓"));
+    press(&mut app, KeyCode::Enter);
+    typed(&mut app, "Outer");
+    let filed = FolderEdit::Create {
+        name: "Outer".into(),
+        parent: None,
+        filing: Some(Entry::Folder("f1".into())),
+    };
+    assert_eq!(written(key(&mut app, KeyCode::Enter)), filed);
+}
+
+#[test]
+fn f_says_why_when_what_is_in_hand_cannot_go_in_a_folder() {
+    let mut app = with_folders();
+    let mut playlists: Vec<_> = app.playlists.clone();
+    playlists.push(playlist("mix:7", "Daily"));
+    app.update(Action::PlaylistsLoaded(playlists));
+    while lit(&app).as_deref() != Some("Daily") {
+        press(&mut app, KeyCode::Char('l'));
+    }
+    press(&mut app, KeyCode::Char('f'));
+    assert!(app.prompt.is_none(), "{:?}", app.prompt);
+    let said = app.status.as_deref();
+    assert_eq!(said, Some("this playlist cannot go in a folder"));
+
+    app.session = Some(sample_session());
+    press(&mut app, KeyCode::Char('h'));
+    press(&mut app, KeyCode::Char('f'));
+    assert!(app.prompt.is_none(), "{:?}", app.prompt);
+    let said = app.status.as_deref();
+    assert_eq!(said, Some(crate::catalogue::NO_FOLDER_EDITS));
 }

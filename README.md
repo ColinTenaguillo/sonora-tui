@@ -205,7 +205,9 @@ tracks shuffled, leaving out one the service fails to read; a list you
 start while they are read wins over it. `m` renames the folder under the
 cursor, or the one open when it is empty, and `D` deletes it after a `y`,
 once what it holds is moved to the folder around it: none of its
-playlists goes. `N` then Tab makes a folder, in the one open. A change shows once the service takes it, one at a time,
+playlists goes. `N` then Tab makes a folder, in the one open, and `f`
+moves a playlist or a folder to another, out of its own, or into a new
+one. A change shows once the service takes it, one at a time,
 even while the service's own listing trails it, as Apple Music's does
 for a few minutes.
 
@@ -358,6 +360,7 @@ Press `?` in the app for the full list.
 | `P` | Add the selected track, or every track of the album or playlist card under the cursor, to one of your playlists or one shared with you (Spotify, Apple Music, Jellyfin say which those are) — a list with covers and sizes, `/` to search it — or to a new one named on the spot. A smart playlist, whose tracks the server chooses, is not offered |
 | `N` | New playlist, or, after a Tab where the service keeps folders, a new folder in the one open; on Radio, a new station |
 | `m` / `D` | Rename, or delete after a `y`, the playlist open or under the cursor — yours only — or the folder; on Radio, change or remove the station |
+| `f` | Spotify, Apple Music, TIDAL: move the playlist or folder open or under the cursor to another folder, out of its folder, or into a new one, picked from every folder by its path (`/` searches them) |
 | `V` | Make the playlist open or under the cursor private, or public again — yours only, where the service allows it (Deezer does not); a private one says so beside its maker |
 | `x` | In a playlist of yours or one shared with you: take the highlighted track out |
 | `M` | Local files: make a new playlist of an M3U file, or of a folder of music and every folder inside it, from a path that starts in the music folder; files the library does not hold are left out and counted |

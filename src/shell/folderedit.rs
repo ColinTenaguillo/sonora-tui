@@ -43,6 +43,8 @@ pub enum Ask {
         name: String,
         within: Option<(String, String)>,
     },
+    /// Which folder something goes in.
+    Move(super::folderpick::Pick),
     Rename {
         id: String,
         name: String,

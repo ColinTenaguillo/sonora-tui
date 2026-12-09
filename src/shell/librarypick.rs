@@ -148,6 +148,7 @@ pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, pick: &Pick) {
     let list = ListBox {
         title: " Library ",
         heading,
+        search: None,
         rows: rows.collect(),
         selected: pick.selected,
         hint,

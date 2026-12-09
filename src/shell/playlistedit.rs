@@ -452,7 +452,7 @@ fn field_key(text: &mut String, key: KeyCode, sent: impl FnOnce(&str) -> Outcome
     }
 }
 
-enum Typed {
+pub(super) enum Typed {
     Kept,
     /// Enter on a non-blank name.
     Sent,
@@ -460,7 +460,7 @@ enum Typed {
     Left,
 }
 
-fn typed(text: &mut String, key: KeyCode) -> Typed {
+pub(super) fn typed(text: &mut String, key: KeyCode) -> Typed {
     match key {
         KeyCode::Char(c) => {
             text.push(c);
@@ -531,6 +531,9 @@ pub fn render(
             frame, area, palette, title, *selected, filter, *typing, takers, artwork,
         );
     }
+    if let Prompt::Folder(Ask::Move(pick @ super::folderpick::Pick { naming: None, .. })) = prompt {
+        return super::folderpick::render(frame, area, palette, pick);
+    }
     let lines = question(prompt, palette);
     let modal = centred(area, WIDTH, lines.len() as u16 + 2);
     if modal.width < 4 || modal.height < 3 {
@@ -597,6 +600,7 @@ fn folder_key(ask: &mut Ask, key: KeyCode) -> Outcome {
                 filing: None,
             })
         }),
+        Ask::Move(pick) => super::folderpick::on_key(pick, key),
         Ask::Rename { id, name } => field_key(name, key, |name| {
             Outcome::Folders(FolderEdit::Rename {
                 id: id.clone(),
@@ -625,6 +629,17 @@ fn folder_question(ask: &Ask, palette: &Palette) -> Vec<Line<'static>> {
             Line::from(""),
             Line::styled(
                 "Enter to create, Tab for a playlist, Esc to close.",
+                palette.subtitle(),
+            ),
+        ],
+        // The pick list draws itself: this is the name of a new folder.
+        Ask::Move(pick) => vec![
+            Line::from(format!("Move \"{}\" to a new folder", pick.title)),
+            Line::from(""),
+            field_line("name", pick.naming.as_deref().unwrap_or_default(), palette),
+            Line::from(""),
+            Line::styled(
+                "Enter to create and move, Esc to go back.",
                 palette.subtitle(),
             ),
         ],
