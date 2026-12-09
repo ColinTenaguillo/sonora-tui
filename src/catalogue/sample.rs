@@ -9,8 +9,8 @@ use std::time::{Duration, SystemTime};
 use anyhow::{bail, Result};
 use async_trait::async_trait;
 use music::features::{
-    FileDeletion, NewReleases, Pins, PlaylistCovers, PlaylistFiles, PlaylistFolders, PlaylistOrder,
-    PlaylistVisibility, Qualities, Radio, RadioStations, ServerShares, SkipSegments,
+    FileDeletion, FolderEdits, NewReleases, Pins, PlaylistCovers, PlaylistFiles, PlaylistFolders,
+    PlaylistOrder, PlaylistVisibility, Qualities, Radio, RadioStations, ServerShares, SkipSegments,
     SmartPlaylists, TagEditing,
 };
 use music::{
@@ -141,7 +141,13 @@ pub struct Shelf {
     /// The folders the playlists are filed in, with what sits beside them
     /// at the top: a shelf with some, even none, makes the service one
     /// that keeps folders, as Spotify does. Each reading is written down in
-    /// `listed` as "the outline".
+    /// `listed` as "the outline". Its folders take writes too, written
+    /// down in `edits` ("create folder {name} in {parent}" or "at the top",
+    /// "rename folder {id} to {name}", "delete folder {id}", "move {id}"
+    /// or "move folder {id}", then "into {folder}" or "to the top"), but
+    /// the outline read stays as the shelf holds it, as a listing that
+    /// trails the change. A playlist "stuck" refuses to move, and one
+    /// whose id starts "mix:" is never filed, as a TIDAL mix.
     pub outline: Option<Mutex<Vec<music::OutlineEntry>>>,
 }
 
@@ -235,6 +241,7 @@ impl Sample {
             .with_if::<dyn NewReleases>(releases, || api.clone())
             .with_if::<dyn Pins>(pins, || api.clone())
             .with_if::<dyn PlaylistFolders>(folders, || api.clone())
+            .with_if::<dyn FolderEdits>(folders, || api.clone())
             .with_if::<Qualities>(levels, || Arc::new(Qualities(LEVELS)))
             .with::<dyn PlaylistVisibility>(api.clone());
         ProviderSession {
@@ -748,6 +755,47 @@ fn pin_set_apart(id: &str) -> Option<Result<music::PinOutcome>> {
         _ => return None,
     };
     Some(Ok(answer))
+}
+
+#[async_trait]
+impl FolderEdits for Sample {
+    async fn create_folder(
+        &self,
+        name: &str,
+        parent: Option<&music::ItemId>,
+    ) -> Result<music::ItemId> {
+        let at = parent.map_or("at the top".to_owned(), |p| format!("in {p}"));
+        self.note(format!("create folder {name} {at}"))?;
+        Ok(music::ItemId::provider(name))
+    }
+
+    async fn rename_folder(&self, folder: &music::ItemId, name: &str) -> Result<()> {
+        self.note(format!("rename folder {folder} to {name}"))
+    }
+
+    async fn delete_folder(&self, folder: &music::ItemId) -> Result<()> {
+        self.note(format!("delete folder {folder}"))
+    }
+
+    async fn move_to_folder(
+        &self,
+        entry: &music::Filed,
+        folder: Option<&music::ItemId>,
+    ) -> Result<()> {
+        let moved = match entry {
+            music::Filed::Playlist(id) if id.as_str() == "stuck" => {
+                bail!("the service refused to move stuck")
+            }
+            music::Filed::Playlist(id) => id.to_string(),
+            music::Filed::Folder(id) => format!("folder {id}"),
+        };
+        let to = folder.map_or("to the top".to_owned(), |f| format!("into {f}"));
+        self.note(format!("move {moved} {to}"))
+    }
+
+    fn files(&self, entry: &music::Filed) -> bool {
+        !entry.id().as_str().starts_with("mix:")
+    }
 }
 
 #[async_trait]

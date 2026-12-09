@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use music::features::{
-    CollectionRadio, FileDeletion, NewReleases, Pins, PlaylistCovers, PlaylistFiles,
+    CollectionRadio, FileDeletion, FolderEdits, NewReleases, Pins, PlaylistCovers, PlaylistFiles,
     PlaylistFolders, PlaylistOrder, PlaylistVisibility, Radio, RadioStations, ServerShares,
     SkipSegments, SmartPlaylists, TagEditing,
 };
@@ -20,6 +20,7 @@ use crate::browse::{Home, HomeRow, RowKind};
 use crate::catalogue::{Extras, Favourable, Provider, Result};
 use crate::domain::{Card, Target};
 use crate::domain::{Credit, Track, TrackId};
+use crate::library::outline::Entry;
 use crate::library::{
     Album, Artist, ArtistPage, FavouriteIds, Filed, Folder, Heard, PageKind, Playlist, Release,
 };
@@ -362,6 +363,7 @@ pub const NO_SMART_PLAYLISTS: &str = "this service fills no playlist from rules"
 pub const NO_PLAYLIST_COVERS: &str = "this service keeps no playlist covers";
 pub const NO_RELEASES: &str = "this service lists no new releases";
 pub const NO_PINS: &str = "this service pins nothing";
+pub const NO_FOLDER_EDITS: &str = "this service keeps no playlist folders";
 
 /// How many artists one call asks about, and how many calls are under way
 /// at once: as Sonora asks, which keeps a long list of followed artists
@@ -548,6 +550,14 @@ fn artist(a: music::SavedArtist) -> Artist {
         id: a.id.to_string(),
         name: a.name,
         picture: a.cover,
+    }
+}
+
+/// A playlist or folder of the outline, by the id the service knows.
+fn filed_as(entry: &Entry) -> music::Filed {
+    match entry {
+        Entry::Playlist(id) => music::Filed::Playlist(music::ItemId::read(id)),
+        Entry::Folder(id) => music::Filed::Folder(music::ItemId::read(id)),
     }
 }
 
@@ -1392,6 +1402,51 @@ impl Session {
         Ok(Some(outline.into_iter().map(filed).collect()))
     }
 
+    /// Whether the folders can be made, renamed, deleted and filed into.
+    pub fn edits_folders(&self) -> bool {
+        self.features.has::<dyn FolderEdits>()
+    }
+
+    /// Whether `entry` can go into a folder: most can, but not a TIDAL
+    /// mix, which is listed beside the playlists.
+    pub fn files(&self, entry: &Entry) -> bool {
+        let edits = self.features.get::<dyn FolderEdits>();
+        edits.is_some_and(|edits| edits.files(&filed_as(entry)))
+    }
+
+    /// Makes an empty folder `name` in `parent`, or at the top, and
+    /// answers its id.
+    pub async fn create_folder(&self, name: &str, parent: Option<&str>) -> Result<String> {
+        let parent = parent.map(music::ItemId::read);
+        let edits = self.feature::<dyn FolderEdits>(NO_FOLDER_EDITS)?;
+        let made = edits.create_folder(name, parent.as_ref()).await;
+        Ok(made.map_err(error)?.to_string())
+    }
+
+    pub async fn rename_folder(&self, id: &str, name: &str) -> Result<()> {
+        let edits = self.feature::<dyn FolderEdits>(NO_FOLDER_EDITS)?;
+        let renamed = edits.rename_folder(&music::ItemId::read(id), name).await;
+        renamed.map_err(error)
+    }
+
+    /// Deletes the folder `id`. A service may delete what still sits in
+    /// it along with it, so the caller moves that out first.
+    pub async fn delete_folder(&self, id: &str) -> Result<()> {
+        let edits = self.feature::<dyn FolderEdits>(NO_FOLDER_EDITS)?;
+        let deleted = edits.delete_folder(&music::ItemId::read(id)).await;
+        deleted.map_err(error)
+    }
+
+    /// Moves `entry` to the end of `folder`, or to the top.
+    pub async fn move_to_folder(&self, entry: &Entry, folder: Option<&str>) -> Result<()> {
+        let folder = folder.map(music::ItemId::read);
+        let edits = self.feature::<dyn FolderEdits>(NO_FOLDER_EDITS)?;
+        let moved = edits
+            .move_to_folder(&filed_as(entry), folder.as_ref())
+            .await;
+        moved.map_err(error)
+    }
+
     pub async fn albums(&self) -> Result<Vec<Album>> {
         let albums = match self.whole() {
             true => self.api.all_albums().await,
@@ -2005,6 +2060,47 @@ mod tests {
             none.playlist_outline().await.expect("nothing to read"),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn folder_writes_reach_the_service_by_the_ids_the_outline_is_read_by() {
+        use crate::library::outline::Entry;
+        let shelf = std::sync::Arc::new(super::super::Shelf {
+            outline: Some(std::sync::Mutex::new(Vec::new())),
+            ..Default::default()
+        });
+        let session = super::Session::sample_with(std::sync::Arc::clone(&shelf));
+        assert!(session.edits_folders());
+        let made = session.create_folder("Moods", Some("f1")).await;
+        assert_eq!(made.expect("made").as_str(), "Moods");
+        session.rename_folder("f2", "Calm").await.expect("renamed");
+        let playlist = Entry::Playlist("p1".into());
+        session
+            .move_to_folder(&playlist, Some("f2"))
+            .await
+            .expect("moved");
+        let folder = Entry::Folder("f2".into());
+        session.move_to_folder(&folder, None).await.expect("moved");
+        session.delete_folder("f2").await.expect("deleted");
+        let written = [
+            "create folder Moods in f1",
+            "rename folder f2 to Calm",
+            "move p1 into f2",
+            "move folder f2 to the top",
+            "delete folder f2",
+        ];
+        assert_eq!(*shelf.edits.lock().expect("edits"), written);
+        // A TIDAL mix is listed beside the playlists but never filed.
+        assert!(session.files(&playlist));
+        assert!(!session.files(&Entry::Playlist("mix:1".into())));
+
+        let none = super::Session::sample();
+        assert!(!none.edits_folders() && !none.files(&playlist));
+        let refused = none
+            .rename_folder("f2", "Calm")
+            .await
+            .map_err(|e| e.to_string());
+        assert_eq!(refused, Err(super::NO_FOLDER_EDITS.to_owned()));
     }
 
     #[tokio::test]
