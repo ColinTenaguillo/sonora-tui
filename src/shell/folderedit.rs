@@ -37,15 +37,27 @@ pub enum FolderEdit {
 /// A question about the folders, up over the view until it is answered.
 #[derive(Debug, Clone)]
 pub enum Ask {
-    Rename { id: String, name: String },
-    Delete { id: String, name: String },
+    /// A folder in the folder `within`, by its id and the path drawn, or
+    /// at the top; Tab makes it a playlist again.
+    New {
+        name: String,
+        within: Option<(String, String)>,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    Delete {
+        id: String,
+        name: String,
+    },
 }
 
 impl FolderEdit {
     /// What the status line says while the service is asked.
     pub fn asking(&self) -> String {
         match self {
-            FolderEdit::Create { name, .. } => format!("making the folder {name}…"),
+            FolderEdit::Create { name, .. } => format!("creating the folder {name}…"),
             FolderEdit::Rename { name, .. } => format!("renaming the folder to {name}…"),
             FolderEdit::Delete { name, .. } => format!("deleting the folder {name}…"),
             FolderEdit::Move { title, .. } => format!("moving {title}…"),
@@ -55,7 +67,7 @@ impl FolderEdit {
     /// What it says once the service took it.
     pub fn done(&self) -> String {
         match self {
-            FolderEdit::Create { filing: None, .. } => "folder made".into(),
+            FolderEdit::Create { filing: None, .. } => "folder created".into(),
             FolderEdit::Create { name, .. } => format!("moved to {name}"),
             FolderEdit::Rename { .. } => "folder renamed".into(),
             FolderEdit::Delete { .. } => "folder deleted".into(),
@@ -64,5 +76,54 @@ impl FolderEdit {
             } => format!("moved to {into}"),
             FolderEdit::Move { .. } => "moved out of the folder".into(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_write_says_what_it_asks_and_what_the_service_took() {
+        let entry = || Entry::Playlist("p1".into());
+        let create = |filing| FolderEdit::Create {
+            name: "Moods".into(),
+            parent: None,
+            filing,
+        };
+        let moved = |into: Option<&str>| FolderEdit::Move {
+            entry: entry(),
+            title: "Road".into(),
+            folder: into.map(String::from),
+            into: into.map(String::from),
+        };
+        let rename = FolderEdit::Rename {
+            id: "f1".into(),
+            name: "Calm".into(),
+        };
+        let delete = FolderEdit::Delete {
+            id: "f1".into(),
+            name: "Moods".into(),
+        };
+        let said = [
+            create(None),
+            create(Some(entry())),
+            rename,
+            delete,
+            moved(Some("Calm")),
+            moved(None),
+        ]
+        .map(|edit| format!("{} / {}", edit.asking(), edit.done()));
+        assert_eq!(
+            said,
+            [
+                "creating the folder Moods… / folder created",
+                "creating the folder Moods… / moved to Moods",
+                "renaming the folder to Calm… / folder renamed",
+                "deleting the folder Moods… / folder deleted",
+                "moving Road… / moved to Calm",
+                "moving Road… / moved out of the folder",
+            ]
+        );
     }
 }
