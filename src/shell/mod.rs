@@ -1810,6 +1810,9 @@ pub struct App {
     pub favourites: Favourites,
     pub now_playing: nowplaying::NowPlaying,
     pub home: home::HomeState,
+    /// The home page's rows as the service gave them, before the app adds
+    /// its own among them.
+    pub home_feed: Vec<crate::browse::HomeRow>,
     /// Explore's own rows. The same shape as the home page's, drawn by the
     /// same renderer — it is a page of card rows like any other.
     pub explore: home::HomeState,
@@ -1874,6 +1877,9 @@ pub struct App {
     /// reading is asked for.
     pub releases_asked: u64,
     pub releases_waiting: bool,
+    /// New releases read for the home page's row and not told of yet: they
+    /// are when their entry is gone to.
+    pub releases_untold: bool,
     pub pins: Pins,
     pub palette: theme::Palette,
     /// `None` in tests and until the terminal has been probed.
@@ -4354,8 +4360,9 @@ impl App {
     }
 
     /// The editors' picks read: what was read before stays up when they
-    /// could not be, under the reason. Those of an account since left are
-    /// another country's.
+    /// could not be, the reason said on their page. Those of an account
+    /// since left are another country's. The home page's row of them
+    /// follows, and then its new releases are read.
     fn on_picks(
         &mut self,
         from: &std::sync::Arc<crate::catalogue::Session>,
@@ -4366,11 +4373,75 @@ impl App {
         }
         self.picks_waiting = false;
         let read = read.map(|page| self.picks.replace_rows(home_rows(page.rows)));
-        if let Err(why) = &read {
+        let on_them = self.showing() == Showing::Section(sidebar::Section::Picks);
+        if let (Err(why), true) = (&read, on_them) {
             self.say(format!("could not load the editors' picks: {why}"));
         }
         self.picks_read = Some(read);
-        None
+        self.compose_home();
+        self.home_releases()
+    }
+
+    fn on_home_loaded(&mut self, home: crate::browse::Home) -> Option<Action> {
+        self.home_loaded = true;
+        self.home_from_collection = home.rows.is_empty();
+        self.home_feed = home.rows;
+        self.compose_home();
+        self.refresh_collection_home();
+        self.fill_home()
+    }
+
+    /// The home page's rows: the service's, with the new releases and the
+    /// editors' picks among them. A page the service left empty is drawn
+    /// from the collection, and the rows the app adds wait for the
+    /// service's: replaced by nothing first, its selection went back to the
+    /// top.
+    fn compose_home(&mut self) {
+        if self.home_feed.is_empty() {
+            return;
+        }
+        let releases = (self.releases.listed.iter().take(ADDED_LIMIT))
+            .map(carousel::release_card)
+            .collect();
+        let picks = self.picks.rows.first().map(|row| row.cards.clone());
+        let added = [
+            added_row("New releases", releases, crate::browse::More::Releases),
+            added_row(
+                "Editors' picks",
+                picks.unwrap_or_default(),
+                crate::browse::More::Picks,
+            ),
+        ];
+        let rows = home::compose(self.home_feed.clone(), added);
+        self.home.replace_rows(home_rows(rows));
+    }
+
+    /// What the home page's added rows wait on next: the editors' picks,
+    /// then the new releases.
+    fn fill_home(&mut self) -> Option<Action> {
+        let offered = self.session.as_ref().is_some_and(|s| s.offers_picks());
+        if offered && self.picks_unread() && self.home_lacks(crate::browse::More::Picks) {
+            return self.ask_picks();
+        }
+        self.home_releases()
+    }
+
+    /// The new releases read for the home page's row, where the service
+    /// lists them and they are neither read nor being read.
+    fn home_releases(&mut self) -> Option<Action> {
+        let listed = self.session.as_ref().is_some_and(|s| s.lists_releases());
+        let wanted = listed && self.home_lacks(crate::browse::More::Releases);
+        match wanted && self.releases_unread() {
+            true => self.read_releases(SIX_MONTHS, None),
+            false => None,
+        }
+    }
+
+    /// Whether the service's home rows are in, and none of them opens the
+    /// page `more` does: the app adds a row for it then.
+    fn home_lacks(&self, more: crate::browse::More) -> bool {
+        let feed = &self.home_feed;
+        !feed.is_empty() && !feed.iter().any(|row| row.more.as_ref() == Some(&more))
     }
 
     /// The account's lists and pages arriving.
@@ -4397,7 +4468,11 @@ impl App {
                 months,
                 today,
                 read,
-            } => self.on_releases(&from, asked, (months, today), read),
+            } => {
+                let further = self.on_releases(&from, asked, (months, today), read);
+                self.compose_home();
+                further
+            }
             Action::AlbumsLoaded(albums) => {
                 self.albums = albums;
                 self.album_grid.clamp(self.albums.len());
@@ -4410,17 +4485,7 @@ impl App {
                 self.refresh_collection_home();
                 None
             }
-            Action::HomeLoaded(home) => {
-                self.home_loaded = true;
-                self.home_from_collection = home.rows.is_empty();
-                // An empty page is drawn from the collection: replaced by
-                // nothing first, its selection went back to the top.
-                if !self.home_from_collection {
-                    self.home.replace_rows(home_rows(home.rows));
-                }
-                self.refresh_collection_home();
-                None
-            }
+            Action::HomeLoaded(home) => self.on_home_loaded(*home),
             Action::FavouriteIdsLoaded(ids) => self.on_favourite_ids(ids),
             other => unreachable!("{other:?} is routed elsewhere by update"),
         }
@@ -5020,7 +5085,7 @@ impl App {
     fn read_section_opened(&mut self) -> Option<Action> {
         match self.sidebar.section() {
             sidebar::Section::Radio => Some(Action::LoadStations),
-            sidebar::Section::Releases if !self.releases.read() && !self.releases_waiting => {
+            sidebar::Section::Releases if self.releases_unread() => {
                 self.read_releases(SIX_MONTHS, None)
             }
             sidebar::Section::Picks => self.ask_picks(),
@@ -5674,6 +5739,16 @@ impl App {
         let (heading, cards) = (row.heading.clone(), row.cards.clone());
         // A row the service shows in full holds only its first cards:
         // the rest are asked for.
+        let entry = match &row.more {
+            Some(crate::browse::More::Releases) => Some(sidebar::Section::Releases),
+            Some(crate::browse::More::Picks) => Some(sidebar::Section::Picks),
+            _ => None,
+        };
+        // A row of new releases or editors' picks opens their entry, where
+        // the service lists it.
+        if let Some(entry) = entry.filter(|entry| self.sidebar.shown().contains(entry)) {
+            return Some(Action::GoToSection(entry));
+        }
         let (target, cards) = match &row.more {
             Some(crate::browse::More::Shelf(id)) => {
                 (Some(Collection::Shelf(id.clone())), Vec::new())
@@ -6731,9 +6806,7 @@ impl App {
             }
             sidebar::Section::Albums if self.albums.is_empty() => Some(Action::LoadFavourites),
             sidebar::Section::Radio if self.stations.is_empty() => Some(Action::LoadStations),
-            sidebar::Section::Releases if !self.releases.read() && !self.releases_waiting => {
-                self.read_releases(SIX_MONTHS, None)
-            }
+            sidebar::Section::Releases => self.releases_opened(),
             // Every time: an output plugged in since the last visit is there.
             sidebar::Section::Settings => Some(Action::ListOutputs),
             _ => None,
@@ -6750,6 +6823,23 @@ impl App {
     fn ask_picks(&mut self) -> Option<Action> {
         self.picks_waiting = true;
         Some(Action::LoadPicks)
+    }
+
+    /// New releases gone to: read unless they are or are being read, and
+    /// told of where the home page's row read them.
+    fn releases_opened(&mut self) -> Option<Action> {
+        if std::mem::take(&mut self.releases_untold) {
+            self.say(releases_said(&self.releases));
+        }
+        match self.releases_unread() {
+            true => self.read_releases(SIX_MONTHS, None),
+            false => None,
+        }
+    }
+
+    /// Whether the new releases are neither read nor being read.
+    fn releases_unread(&self) -> bool {
+        !self.releases.read() && !self.releases_waiting
     }
 
     /// The page of rows on screen, whichever it is: one opened from a card,
@@ -8289,6 +8379,12 @@ impl App {
         None
     }
 
+    /// Whether New releases is on screen: the readings it asks for are
+    /// told of there, and those the home page's row asks for are not.
+    fn on_releases_entry(&self) -> bool {
+        self.showing() == Showing::Section(sidebar::Section::Releases)
+    }
+
     /// The releases of `of`, or of every artist followed, `months` back;
     /// every artist's starts the listing over. A reading that fails leaves
     /// a first one unread, which going to New releases again reads, and a
@@ -8303,7 +8399,9 @@ impl App {
         }
         self.releases_asked += 1;
         self.releases_waiting = true;
-        self.say("reading what the artists you follow brought out…");
+        if self.on_releases_entry() {
+            self.say("reading what the artists you follow brought out…");
+        }
         let asked = self.releases_asked;
         Some(Action::LoadReleases { months, of, asked })
     }
@@ -8347,10 +8445,17 @@ impl App {
         self.releases_waiting = false;
         let heard = match read {
             Ok(heard) => heard,
-            Err(message) => return self.on_error(message),
+            Err(message) if self.on_releases_entry() => return self.on_error(message),
+            // Read for the home page's row: their entry reads them again,
+            // and says there why they could not be.
+            Err(_) => return None,
         };
         self.releases.take(heard, months, today);
-        self.say(releases_said(&self.releases));
+        // Read for the home page's row, they are told of on their entry.
+        match self.on_releases_entry() {
+            true => self.say(releases_said(&self.releases)),
+            false => self.releases_untold = true,
+        }
         self.release_grid.clamp(self.releases.listed.len());
         None
     }
@@ -8648,6 +8753,23 @@ fn seek_by(forward: bool) -> Action {
     } else {
         Action::SeekBack
     }
+}
+
+/// How many cards a row the app adds to the home page holds at most.
+const ADDED_LIMIT: usize = 20;
+
+/// A row the app adds to the home page, opening `more`, when it has cards.
+fn added_row(
+    heading: &str,
+    cards: Vec<carousel::Card>,
+    more: crate::browse::More,
+) -> Option<crate::browse::HomeRow> {
+    (!cards.is_empty()).then(|| crate::browse::HomeRow {
+        heading: heading.into(),
+        kind: crate::browse::RowKind::Carousel,
+        cards: cards.into_iter().take(ADDED_LIMIT).collect(),
+        more: Some(more),
+    })
 }
 
 /// A page's rows as the rows view holds them, each scrolled to its start.

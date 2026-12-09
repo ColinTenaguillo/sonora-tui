@@ -5248,6 +5248,135 @@ mod tests {
         assert_eq!(read, 2, "{listed:?}");
     }
 
+    #[tokio::test]
+    async fn home_adds_the_new_releases_and_the_editors_picks_after_its_first_row_and_o_opens_their_entries(
+    ) {
+        let mut shelf = releases(true);
+        let lead = music::Featured {
+            badge: "New album".into(),
+            item: shelf_of("", &["Lead"], None).items.remove(0),
+        };
+        shelf.picks = Some(music::GenreDetail {
+            featured: vec![lead],
+            ..Default::default()
+        });
+        shelf.feed = vec![
+            shelf_of("Mixes", &["Mix"], None),
+            shelf_of("Radio", &["Station"], None),
+        ];
+        // Signing in reads the home page, and what its added rows wait on.
+        let mut looped = Looped::signed_in(shelf, Section::Music).await;
+        (looped.app.sidebar).set_offered(&[Section::Picks, Section::Releases]);
+        let rows = &looped.app.home.rows;
+        let headings: Vec<&str> = rows.iter().map(|row| row.heading.as_str()).collect();
+        assert_eq!(
+            headings,
+            ["Mixes", "New releases", "Editors' picks", "Radio"]
+        );
+        let cards = |at: usize| -> Vec<String> {
+            let row = &looped.app.home.rows[at];
+            row.cards.iter().map(|card| card.title.clone()).collect()
+        };
+        assert_eq!(cards(1), ["Fresh single", "Spring"]);
+        assert_eq!(cards(2), ["Lead"]);
+        // Read for the row, the new releases are told of on their entry.
+        assert_eq!(looped.app.status, None);
+        // Each opens its entry.
+        looped.press('j').await;
+        let text = screen(&mut looped);
+        assert!(
+            text.contains("New releases") && text.contains("Fresh single"),
+            "{text}"
+        );
+        looped.press('o').await;
+        assert_eq!(looped.app.sidebar.section(), Section::Releases);
+        let said = looped.app.status.clone().unwrap_or_default();
+        assert!(said.starts_with("2 releases since"), "{said}");
+        looped.press('1').await;
+        looped.press('j').await;
+        looped.press('o').await;
+        assert_eq!(looped.app.sidebar.section(), Section::Picks);
+        // Nor read again when the home page is.
+        looped.press('1').await;
+        looped.press('u').await;
+        // Told of once.
+        looped.press('8').await;
+        assert_eq!(looped.app.sidebar.section(), Section::Releases);
+        let said = looped.app.status.clone().unwrap_or_default();
+        assert!(!said.contains("releases since"), "{said}");
+        let listed = looped.shelf.listed.lock().expect("listed").clone();
+        let picks = listed.iter().filter(|l| *l == "the editors' picks").count();
+        let releases = listed
+            .iter()
+            .filter(|l| l.starts_with("releases of"))
+            .count();
+        assert_eq!((picks, releases), (1, 1), "{listed:?}");
+    }
+
+    #[tokio::test]
+    async fn o_on_a_service_row_of_new_releases_it_does_not_list_opens_the_row_held() {
+        let shelf = crate::catalogue::Shelf {
+            feed: vec![shelf_of(
+                "Out now",
+                &["Fresh"],
+                Some(music::SectionLink::Releases),
+            )],
+            saved_tracks: Some(Vec::new()),
+            saved_albums: Some(Vec::new().into()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Music).await;
+        looped.press('o').await;
+        assert_eq!(looped.app.sidebar.section(), Section::Music);
+        let held: Vec<&str> = (looped.app.open_cards.iter())
+            .map(|c| c.title.as_str())
+            .collect();
+        assert_eq!(held, ["Fresh"]);
+    }
+
+    #[tokio::test]
+    async fn a_home_page_the_service_leaves_empty_gets_no_added_rows_and_hears_of_no_refusal() {
+        let mut shelf = releases(true);
+        shelf.picks = Some(music::GenreDetail {
+            name: "down".into(),
+            ..Default::default()
+        });
+        shelf.feed = vec![shelf_of("Mixes", &["Mix"], None)];
+        let looped = Looped::signed_in(shelf, Section::Music).await;
+        // Refused for the home page's row, the picks are not told of.
+        assert_eq!(looped.app.status, None);
+        let headings: Vec<&str> = (looped.app.home.rows.iter())
+            .map(|row| row.heading.as_str())
+            .collect();
+        assert_eq!(headings, ["Mixes", "New releases"]);
+        // Read on a service without new releases, the picks have their row
+        // all the same.
+        let picks = crate::catalogue::Shelf {
+            feed: vec![shelf_of("Mixes", &["Mix"], None)],
+            picks: Some(music::GenreDetail {
+                sections: vec![shelf_of("New music", &["Fresh"], None)],
+                ..Default::default()
+            }),
+            saved_tracks: Some(Vec::new()),
+            saved_albums: Some(Vec::new().into()),
+            ..Default::default()
+        };
+        let looped = Looped::signed_in(picks, Section::Music).await;
+        let headings: Vec<&str> = (looped.app.home.rows.iter())
+            .map(|row| row.heading.as_str())
+            .collect();
+        assert_eq!(headings, ["Mixes", "Editors' picks"]);
+        // A page the service leaves empty is drawn from the collection,
+        // and nothing is read for rows it would not show.
+        let looped = Looped::signed_in(releases(true), Section::Music).await;
+        assert!(looped.app.home_from_collection);
+        let listed = looped.shelf.listed.lock().expect("listed").clone();
+        assert!(
+            !listed.iter().any(|l| l.starts_with("releases of")),
+            "{listed:?}"
+        );
+    }
+
     /// The screen as drawn.
     fn screen(looped: &mut Looped) -> String {
         let app = &mut looped.app;

@@ -203,6 +203,10 @@ a Featured row whose cards say how the editors file each pick ("New
 album"), then their shelves. `u` reads it again, and one that could not be
 read says why and is asked for again on the way back to it.
 
+There, the home page also has a row of the newest twenty of New releases
+after its first row, and a row of Editors' picks after it, the featured
+picks or else the first shelf; `o` on either goes to its entry.
+
 On Spotify, Apple Music and TIDAL, Playlists lists the folders the
 account files its playlists into before the playlists outside them, each
 saying what it holds directly ("3 playlists · 1 folder"), and leaves the

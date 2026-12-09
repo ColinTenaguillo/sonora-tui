@@ -8,6 +8,7 @@ use ratatui::Frame;
 
 use super::carousel::{self, Card, CarouselState, CARD_HEIGHT};
 use super::theme::Palette;
+use crate::browse::{HomeRow, More};
 
 /// One titled row of the home page.
 #[derive(Debug)]
@@ -129,6 +130,29 @@ impl HomeState {
     pub fn current_row(&self) -> Option<&Row> {
         self.rows.get(self.row)
     }
+}
+
+/// Where a row the app adds goes when the page has no new releases to
+/// follow: after the service's first row.
+const ADDED_PLACE: usize = 1;
+
+/// The home page's rows: the service's, with the rows the app adds among
+/// them, the new releases and then the editors' picks, each unless the
+/// service has a row of its own that opens the same page. The new
+/// releases go after the service's first row, the picks after the new
+/// releases, or there.
+pub fn compose(mut rows: Vec<HomeRow>, added: [Option<HomeRow>; 2]) -> Vec<HomeRow> {
+    for row in added.into_iter().flatten() {
+        if rows.iter().any(|held| held.more == row.more) {
+            continue;
+        }
+        let releases = rows
+            .iter()
+            .position(|held| held.more == Some(More::Releases));
+        let at = releases.map_or(ADDED_PLACE, |at| at + 1);
+        rows.insert(at.min(rows.len()), row);
+    }
+    rows
 }
 
 /// Up or down a line in a wrapped block of links, to the pill nearest in
@@ -422,15 +446,55 @@ fn row_height_of(row: &Row, width: u16) -> u16 {
 
 #[cfg(test)]
 mod tests {
+    use crate::browse::{HomeRow, More, RowKind};
+
+    fn row(heading: &str, more: Option<More>) -> HomeRow {
+        HomeRow {
+            heading: heading.into(),
+            kind: RowKind::Carousel,
+            cards: vec![super::Card::new(heading, "")],
+            more,
+        }
+    }
+
+    fn headings(rows: &[HomeRow]) -> Vec<&str> {
+        rows.iter().map(|row| row.heading.as_str()).collect()
+    }
+
+    #[test]
+    fn the_rows_the_app_adds_go_after_the_first_the_picks_after_the_new_releases() {
+        let feed = || vec![row("Mixes", None), row("Radio", None)];
+        let releases = || Some(row("New releases", Some(More::Releases)));
+        let picks = || Some(row("Editors' picks", Some(More::Picks)));
+        let both = super::compose(feed(), [releases(), picks()]);
+        assert_eq!(
+            headings(&both),
+            ["Mixes", "New releases", "Editors' picks", "Radio"]
+        );
+        let alone = super::compose(feed(), [None, picks()]);
+        assert_eq!(headings(&alone), ["Mixes", "Editors' picks", "Radio"]);
+        // A row of the service's own for a page stands for it, and the
+        // picks follow the service's new releases.
+        let own = vec![
+            row("Mixes", None),
+            row("Radio", None),
+            row("Out now", Some(More::Releases)),
+        ];
+        let followed = super::compose(own, [releases(), picks()]);
+        assert_eq!(
+            headings(&followed),
+            ["Mixes", "Radio", "Out now", "Editors' picks"]
+        );
+        let short = super::compose(vec![row("Mixes", None)], [None, picks()]);
+        assert_eq!(headings(&short), ["Mixes", "Editors' picks"]);
+        let none = super::compose(Vec::new(), [releases(), picks()]);
+        assert_eq!(headings(&none), ["New releases", "Editors' picks"]);
+    }
+
     #[test]
     fn rows_read_again_keep_the_selection_on_the_row_it_was_on() {
-        let row = |heading: &&str| crate::browse::HomeRow {
-            heading: (*heading).into(),
-            kind: crate::browse::RowKind::Carousel,
-            cards: vec![super::Card::new(*heading, "")],
-            more: None,
-        };
-        let rows = |names: &[&str]| super::super::home_rows(names.iter().map(row).collect());
+        let rows =
+            |names: &[&str]| super::super::home_rows(names.iter().map(|n| row(n, None)).collect());
         let mut state = super::HomeState::default();
         state.replace_rows(rows(&["A", "B", "C"]));
         (state.row, state.scroll) = (2, 1);
