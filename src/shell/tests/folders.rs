@@ -1,7 +1,9 @@
 //! Playlists filed in folders, as Spotify, Apple Music and TIDAL keep them.
 
 use super::*;
+use crate::library::outline::Change;
 use crate::library::{Filed, Folder};
+use crate::shell::folderedit::{Ask, FolderEdit};
 
 fn playlist(uuid: &str, title: &str) -> crate::library::Playlist {
     let mut p = crate::library::Playlist::sample(title, 3);
@@ -29,16 +31,41 @@ fn read_folders(app: &App, outline: Vec<Filed>) -> Action {
 
 /// Road and Noon at the top, around Moods, which holds Rain and Calm,
 /// which holds Dawn and Dusk.
+fn moods() -> Vec<Filed> {
+    let calm = folder("f2", "Calm", vec![filed("p3"), filed("p4")]);
+    let moods = folder("f1", "Moods", vec![calm, filed("p2")]);
+    vec![filed("p1"), moods, filed("p5")]
+}
+
+/// Playlists on a service whose folders take writes, filed as `moods`.
 fn with_folders() -> App {
     let mut app = signed_in(sidebar::Section::Playlists);
+    let shelf = crate::catalogue::Shelf {
+        outline: Some(std::sync::Mutex::new(Vec::new())),
+        ..Default::default()
+    };
+    let session = crate::catalogue::Session::sample_with(std::sync::Arc::new(shelf));
+    app.session = Some(session);
     let titles = [("p1", "Road"), ("p2", "Rain"), ("p3", "Dawn")];
     let more = [("p4", "Dusk"), ("p5", "Noon")];
     let playlists = titles.iter().chain(&more).map(|(u, t)| playlist(u, t));
     app.update(Action::PlaylistsLoaded(playlists.collect()));
-    let calm = folder("f2", "Calm", vec![filed("p3"), filed("p4")]);
-    let moods = folder("f1", "Moods", vec![calm, filed("p2")]);
-    app.update(read_folders(&app, vec![filed("p1"), moods, filed("p5")]));
+    app.update(read_folders(&app, moods()));
     app
+}
+
+fn typed(app: &mut App, text: &str) {
+    for c in text.chars() {
+        key(app, KeyCode::Char(c));
+    }
+}
+
+/// The write the key sent to the folders.
+fn written(asked: Option<Action>) -> FolderEdit {
+    match asked {
+        Some(Action::EditFolders(edit)) => edit,
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
@@ -216,12 +243,9 @@ fn a_folder_s_page_follows_the_folders_as_they_are_read_again_and_says_when_it_i
 }
 
 #[test]
-fn a_playlist_in_a_folder_is_the_one_the_playlist_keys_act_on_and_a_folder_none() {
+fn a_playlist_in_a_folder_is_the_one_the_playlist_keys_act_on() {
     let mut app = with_folders();
     press(&mut app, KeyCode::Char('h'));
-    // A folder has no link, nothing to rename and nothing to delete.
-    press(&mut app, KeyCode::Char('D'));
-    assert!(app.prompt.is_none(), "{:?}", app.prompt);
     press(&mut app, KeyCode::Enter);
     press(&mut app, KeyCode::Char('l'));
     assert_eq!(lit(&app).as_deref(), Some("Rain"));
@@ -374,4 +398,238 @@ fn a_folder_whose_playlists_give_no_track_says_there_is_nothing_to_play() {
         })
         .is_none());
     assert_eq!(app.status.as_deref(), Some("nothing in Moods to play"));
+}
+
+#[test]
+fn m_on_a_folder_asks_for_its_new_name_and_d_for_a_yes_and_each_sends_its_write() {
+    let mut app = with_folders();
+    press(&mut app, KeyCode::Char('h'));
+    press(&mut app, KeyCode::Char('m'));
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("Rename the folder") && text.contains("Moods"),
+        "{text}"
+    );
+    // The name it has already: nothing to write.
+    assert!(key(&mut app, KeyCode::Enter).is_none() && app.prompt.is_none());
+    press(&mut app, KeyCode::Char('m'));
+    for _ in "Moods".chars() {
+        key(&mut app, KeyCode::Backspace);
+    }
+    typed(&mut app, "Sounds");
+    let renamed = FolderEdit::Rename {
+        id: "f1".into(),
+        name: "Sounds".into(),
+    };
+    assert_eq!(written(key(&mut app, KeyCode::Enter)), renamed);
+
+    press(&mut app, KeyCode::Char('D'));
+    let text = drawn(&mut app);
+    assert!(text.contains("Delete \"Moods\"?"), "{text}");
+    assert!(
+        text.contains("The playlists in it stay in your library."),
+        "{text}"
+    );
+    assert!(key(&mut app, KeyCode::Char('n')).is_none() && app.prompt.is_none());
+    press(&mut app, KeyCode::Char('D'));
+    let deleted = FolderEdit::Delete {
+        id: "f1".into(),
+        name: "Moods".into(),
+    };
+    assert_eq!(written(key(&mut app, KeyCode::Char('y'))), deleted);
+}
+
+#[test]
+fn the_folder_keys_act_on_an_empty_folder_open_and_say_when_the_service_keeps_no_folders() {
+    let mut app = with_folders();
+    let mut outline = moods();
+    outline.insert(2, folder("f3", "Spare", Vec::new()));
+    app.update(read_folders(&app, outline));
+    press(&mut app, KeyCode::Char('h'));
+    assert_eq!(lit(&app).as_deref(), Some("Spare"));
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('m'));
+    let asked = matches!(
+        &app.prompt,
+        Some(playlistedit::Prompt::Folder(Ask::Rename { id, .. })) if id == "f3"
+    );
+    assert!(asked, "{:?}", app.prompt);
+    press(&mut app, KeyCode::Esc);
+
+    app.session = Some(sample_session());
+    press(&mut app, KeyCode::Char('D'));
+    assert!(app.prompt.is_none(), "{:?}", app.prompt);
+    let said = app.status.as_deref();
+    assert_eq!(said, Some(crate::catalogue::NO_FOLDER_EDITS));
+}
+
+#[test]
+fn a_folder_change_shows_once_taken_and_over_readings_that_trail_it_one_change_at_a_time() {
+    let mut app = with_folders();
+    let renamed = FolderEdit::Rename {
+        id: "f1".into(),
+        name: "Sounds".into(),
+    };
+    app.update(Action::EditFolders(renamed));
+    let said = app.status.as_deref();
+    assert_eq!(said, Some("renaming the folder to Sounds…"));
+    press(&mut app, KeyCode::Char('h'));
+    press(&mut app, KeyCode::Char('m'));
+    assert!(app.prompt.is_none(), "{:?}", app.prompt);
+    let said = app.status.as_deref();
+    assert_eq!(said, Some("another change to the folders is still running"));
+
+    let taken = |app: &App| Action::FoldersEdited {
+        from: app.session.clone().expect("signed in"),
+        changes: vec![Change::Rename {
+            id: "f1".into(),
+            name: "Sounds".into(),
+        }],
+        said: Some("folder renamed".into()),
+    };
+    app.update(taken(&app));
+    let shown = |app: &mut App, name: &str| {
+        let text = drawn(app);
+        assert!(text.contains(name), "{name}:\n{text}");
+    };
+    shown(&mut app, "Sounds");
+    assert_eq!(app.status.as_deref(), Some("folder renamed"));
+    // A listing that trails the change, as Apple Music's does.
+    app.update(read_folders(&app, moods()));
+    shown(&mut app, "Sounds");
+    // Once one lists it, the change is let go: a reading after that is
+    // what the service says.
+    let mut listed = moods();
+    let changed = Change::Rename {
+        id: "f1".into(),
+        name: "Sounds".into(),
+    };
+    crate::library::outline::apply(&mut listed, &changed);
+    app.update(read_folders(&app, listed));
+    app.update(read_folders(&app, moods()));
+    shown(&mut app, "Moods");
+    // And one the service never lists is let go after a while.
+    app.update(taken(&app));
+    for (until, _) in &mut app.unlisted {
+        *until = std::time::Instant::now();
+    }
+    app.update(read_folders(&app, moods()));
+    shown(&mut app, "Moods");
+    // The write done, the next one is taken.
+    press(&mut app, KeyCode::Char('m'));
+    assert!(app.prompt.is_some(), "{:?}", app.status);
+}
+
+#[test]
+fn another_account_gets_none_of_the_folder_changes_of_the_one_left_nor_waits_on_its_write() {
+    let mut app = with_folders();
+    let renamed = Change::Rename {
+        id: "f1".into(),
+        name: "Sounds".into(),
+    };
+    let from = app.session.clone().expect("signed in");
+    let said = None;
+    app.update(Action::FoldersEdited {
+        from,
+        changes: vec![renamed],
+        said,
+    });
+    let deleted = FolderEdit::Delete {
+        id: "f2".into(),
+        name: "Calm".into(),
+    };
+    app.update(Action::EditFolders(deleted));
+    // The same folders on the next account, which edits them too.
+    let session = app.session.clone().expect("signed in");
+    app.update(Action::SessionOpened(session));
+    app.update(read_folders(&app, moods()));
+    press(&mut app, KeyCode::Char('h'));
+    assert_eq!(lit(&app).as_deref(), Some("Moods"));
+    press(&mut app, KeyCode::Char('m'));
+    assert!(app.prompt.is_some(), "{:?}", app.status);
+}
+
+#[test]
+fn a_folder_prompt_refused_while_a_write_runs_keeps_what_was_typed() {
+    let mut app = with_folders();
+    press(&mut app, KeyCode::Char('h'));
+    press(&mut app, KeyCode::Char('m'));
+    typed(&mut app, "s");
+    let elsewhere = FolderEdit::Rename {
+        id: "f2".into(),
+        name: "Quiet".into(),
+    };
+    app.update(Action::EditFolders(elsewhere));
+    assert!(key(&mut app, KeyCode::Enter).is_none());
+    let kept = matches!(
+        &app.prompt,
+        Some(playlistedit::Prompt::Folder(Ask::Rename { name, .. })) if name == "Moodss"
+    );
+    assert!(kept, "{:?}", app.prompt);
+    let said = app.status.as_deref();
+    assert_eq!(said, Some("another change to the folders is still running"));
+    let from = app.session.clone().expect("signed in");
+    app.update(Action::FoldersEdited {
+        from,
+        changes: Vec::new(),
+        said: None,
+    });
+    let renamed = FolderEdit::Rename {
+        id: "f1".into(),
+        name: "Moodss".into(),
+    };
+    assert_eq!(written(key(&mut app, KeyCode::Enter)), renamed);
+}
+
+#[test]
+fn a_write_answered_for_the_account_left_frees_none_of_the_next_ones_folders() {
+    let mut app = with_folders();
+    let left = app.session.clone().expect("signed in");
+    let rename = |id: &str| {
+        Action::EditFolders(FolderEdit::Rename {
+            id: id.into(),
+            name: "Quiet".into(),
+        })
+    };
+    app.update(rename("f1"));
+    let shelf = crate::catalogue::Shelf {
+        outline: Some(std::sync::Mutex::new(Vec::new())),
+        ..Default::default()
+    };
+    let next = crate::catalogue::Session::sample_with(std::sync::Arc::new(shelf));
+    app.update(Action::SessionOpened(next));
+    app.update(read_folders(&app, moods()));
+    app.update(rename("f2"));
+    app.update(Action::FoldersEdited {
+        from: left,
+        changes: Vec::new(),
+        said: None,
+    });
+    press(&mut app, KeyCode::Char('h'));
+    press(&mut app, KeyCode::Char('m'));
+    assert!(app.prompt.is_none(), "{:?}", app.prompt);
+    let said = app.status.as_deref();
+    assert_eq!(said, Some("another change to the folders is still running"));
+}
+
+#[test]
+fn the_folder_open_closes_once_the_service_deleted_it() {
+    let mut app = with_folders();
+    let mut outline = moods();
+    outline.insert(2, folder("f3", "Spare", Vec::new()));
+    app.update(read_folders(&app, outline));
+    press(&mut app, KeyCode::Char('h'));
+    press(&mut app, KeyCode::Enter);
+    let deleted = |app: &App, id: &str| Action::FoldersEdited {
+        from: app.session.clone().expect("signed in"),
+        changes: vec![Change::Dissolve(id.into())],
+        said: Some("folder deleted".into()),
+    };
+    // Another folder: Spare stays open.
+    assert!(app.update(deleted(&app, "f2")).is_none());
+    let closed = app.update(deleted(&app, "f3"));
+    assert!(
+        matches!(closed, Some(Action::CloseCollection)),
+        "{closed:?}"
+    );
 }

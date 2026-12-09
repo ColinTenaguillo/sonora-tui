@@ -87,6 +87,13 @@ pub enum Entry {
 }
 
 impl Entry {
+    pub fn of(filed: &Filed) -> Self {
+        match filed {
+            Filed::Playlist(id) => Entry::Playlist(id.clone()),
+            Filed::Folder(folder) => Entry::Folder(folder.id.clone()),
+        }
+    }
+
     fn is(&self, filed: &Filed) -> bool {
         match (self, filed) {
             (Entry::Playlist(id), Filed::Playlist(other)) => id == other,
@@ -213,6 +220,14 @@ pub fn parent<'a>(outline: &'a [Filed], entry: &Entry) -> Option<&'a str> {
         true => Some(folder.id.as_str()),
         false => parent(&folder.entries, entry),
     })
+}
+
+/// What sits directly in the folder `id`, by id; nothing for a folder the
+/// outline does not know.
+pub fn inside(outline: &[Filed], id: &str) -> Vec<Entry> {
+    let folder = path(outline, id).and_then(|path| path.last().copied());
+    let entries = folder.map(|folder| folder.entries.iter().map(Entry::of));
+    entries.into_iter().flatten().collect()
 }
 
 /// Whether `entry` can go into `folder`: a folder the outline knows, and
