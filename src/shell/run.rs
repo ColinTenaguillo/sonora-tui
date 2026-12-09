@@ -158,6 +158,8 @@ async fn opened(
             let album = matches!(target, Collection::TrackAlbum(_));
             client.track(id).await.map(|t| named_by(&t, album, request))
         }
+        // Drawn from the folders already read: there is nothing to ask.
+        Collection::Folder(_) => Ok(Vec::new()),
     };
     replies.unwrap_or_else(|error| vec![failed(request, error)])
 }

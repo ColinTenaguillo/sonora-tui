@@ -46,7 +46,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "enter",
-        what: "open a playlist or album, or play a track",
+        what: "open a playlist, folder or album, or play a track",
     },
     Binding {
         keys: "esc [",

@@ -1230,7 +1230,8 @@ impl Favourable {
             | Collection::Page { .. }
             | Collection::ArtistTracks(_)
             | Collection::TrackAlbum(_)
-            | Collection::TrackArtist(_) => None,
+            | Collection::TrackArtist(_)
+            | Collection::Folder(_) => None,
         }
     }
 }
@@ -1301,6 +1302,9 @@ pub enum Collection {
     /// and what it names comes back as `OpenTarget` and takes the view.
     TrackAlbum(crate::domain::TrackId),
     TrackArtist(crate::domain::TrackId),
+    /// A folder of the account's playlists, by its id: drawn from the
+    /// folders in hand, so it waits on no request.
+    Folder(String),
 }
 
 /// Which request an opened view is waiting on.
@@ -1912,10 +1916,65 @@ impl App {
     /// the lists are small, and a cache would be one more thing to keep in
     /// step with the data behind it.
     pub fn grid_cards(&self, section: sidebar::Section) -> Vec<carousel::Card> {
-        if self.open.is_some() && !self.open_cards.is_empty() {
+        if let Some(id) = self.open_folder() {
+            return self.in_folder(id);
+        }
+        if self.opened_grid() {
             return self.open_cards.clone();
         }
         self.section_cards(section)
+    }
+
+    /// Whether what is open over the section is drawn as a grid: a row of
+    /// covers opened whole, or a folder, which is one even while empty.
+    fn opened_grid(&self) -> bool {
+        self.open.is_some() && (!self.open_cards.is_empty() || self.open_folder().is_some())
+    }
+
+    /// The folder open in the pane, by its id.
+    pub fn open_folder(&self) -> Option<&str> {
+        match self.open.as_ref()?.target.as_ref()? {
+            Collection::Folder(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The folders around the folder `id` and the folder itself, outermost
+    /// first, as the service last listed them; none once it is gone.
+    pub fn folder_path(&self, id: &str) -> Option<Vec<&crate::library::Folder>> {
+        crate::library::outline::path(&self.outline, id)
+    }
+
+    /// What heads the view open over the section: its title, but for a
+    /// folder, the folders around it and its own name, as "Moods / Calm".
+    /// A folder gone from the library keeps the name it was opened under.
+    fn opened_heading(&self) -> String {
+        let title = self
+            .open
+            .as_ref()
+            .map(|o| o.title.clone())
+            .unwrap_or_default();
+        let Some(path) = self.open_folder().and_then(|id| self.folder_path(id)) else {
+            return title;
+        };
+        let names: Vec<&str> = path.iter().map(|folder| folder.name.as_str()).collect();
+        names.join(" / ")
+    }
+
+    /// What the folder `id` holds, as its page shows it: its folders, then
+    /// its playlists, each in the service's order.
+    fn in_folder(&self, id: &str) -> Vec<carousel::Card> {
+        let Some(folder) = self.folder_path(id).and_then(|path| path.last().copied()) else {
+            return Vec::new();
+        };
+        let mut cards = self.folder_cards(&folder.entries);
+        let playlist = |entry: &crate::library::Filed| match entry {
+            crate::library::Filed::Playlist(id) => self.playlists.iter().find(|p| p.uuid == *id),
+            crate::library::Filed::Folder(_) => None,
+        };
+        let playlists = folder.entries.iter().filter_map(playlist);
+        cards.extend(playlists.map(carousel::playlist_card));
+        cards
     }
 
     /// The cards the grid of `section` lists, whatever is open over it.
@@ -1972,10 +2031,15 @@ impl App {
             .collect()
     }
 
-    /// Playlists' selection kept within its cards.
+    /// Playlists' selection kept within its cards, and that of the folder
+    /// open over it within the folder's.
     fn clamp_playlists(&mut self) {
         let cards = self.section_cards(sidebar::Section::Playlists).len();
         self.playlist_grid.clamp(cards);
+        if let Some(id) = self.open_folder() {
+            let cards = self.in_folder(id).len();
+            self.open_grid.clamp(cards);
+        }
     }
 
     /// The albums as Albums lists them, likewise.
@@ -2051,7 +2115,7 @@ impl App {
     pub fn grid_state(&self, section: sidebar::Section) -> &grid::GridState {
         // An opened row has its own selection: routing by section would move
         // the cursor in the collection view behind it instead.
-        if self.open.is_some() && !self.open_cards.is_empty() {
+        if self.opened_grid() {
             return &self.open_grid;
         }
         match section {
@@ -2064,7 +2128,7 @@ impl App {
     }
 
     pub fn grid_state_mut(&mut self, section: sidebar::Section) -> &mut grid::GridState {
-        if self.open.is_some() && !self.open_cards.is_empty() {
+        if self.opened_grid() {
             return &mut self.open_grid;
         }
         self.section_grid(section)
@@ -2095,7 +2159,7 @@ impl App {
             // A track plays rather than opening, and a shortcut into one
             // of the app's own views has nothing to fetch.
             carousel::Target::Track(_) | carousel::Target::Section(_) => None,
-            carousel::Target::Folder(_) => None,
+            carousel::Target::Folder(id) => Some(Collection::Folder(id)),
         }
     }
 
@@ -2300,11 +2364,12 @@ impl App {
     fn playlist_in_hand(&self) -> Option<&crate::library::Playlist> {
         let uuid = match self.open.as_ref().and_then(|o| o.target.clone()) {
             Some(Collection::Playlist(uuid)) => uuid,
-            Some(_) => return None,
-            None => match self.selected_collection()? {
+            // A folder is no playlist: what is in hand there is the card.
+            Some(Collection::Folder(_)) | None => match self.selected_collection()? {
                 Collection::Playlist(uuid) => uuid,
                 _ => return None,
             },
+            Some(_) => return None,
         };
         self.playlists.iter().find(|p| p.uuid == uuid)
     }
@@ -3659,7 +3724,7 @@ impl App {
             section,
             sidebar::Section::Playlists | sidebar::Section::Albums
         );
-        let opened = self.open.is_some() && !self.open_cards.is_empty();
+        let opened = self.opened_grid();
         match self.config.ui.list_view && listable && !opened {
             true => grid::Shape::List,
             false => grid::Shape::Cards(self.grid_lines(section)),
@@ -3670,7 +3735,7 @@ impl App {
     /// card is. One place, so the renderer and the keys cannot disagree.
     fn grid_lines(&self, section: sidebar::Section) -> u16 {
         // The rail under an opened album is records too.
-        if self.open.is_some() && !self.open_cards.is_empty() {
+        if self.opened_grid() {
             return 3;
         }
         match section {
@@ -3736,15 +3801,15 @@ impl App {
             // one.
             // Cards already in hand are the content, whatever the flag
             // says: a view that has something to draw is not waiting.
-            if self.awaiting && self.open_cards.is_empty() && self.tracks.is_empty() {
+            if self.awaiting && !self.opened_grid() && self.tracks.is_empty() {
                 return Showing::Loading;
             }
             // An opened collection is a list of tracks, or a grid when it
             // carries covers.
-            return if self.open_cards.is_empty() {
-                Showing::Tracks
-            } else {
+            return if self.opened_grid() {
                 Showing::Cards
+            } else {
+                Showing::Tracks
             };
         }
         Showing::Section(self.sidebar.section())
