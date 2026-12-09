@@ -22,7 +22,8 @@ cargo clippy --locked --all-targets -- -D warnings
 
 **Build from the committed `Cargo.lock`.** Dependabot's weekly PR moves the
 crates.io dependencies in one step, and CI building it on the three systems is
-the check. `apple-cf`, which the macOS media keys run their loop with, is kept
+the check. A new sonora pin moves only the crates.io ones it needs a newer
+release of (`scripts/pin-sonora.sh`, weekly through `update-music.yml`). `apple-cf`, which the macOS media keys run their loop with, is kept
 on the minor version `mediaplayer` asks for (0.11 today), so the lockfile holds
 one of each: Dependabot leaves its minor version alone, and a `mediaplayer`
 bump that asks for another moves it in `Cargo.toml` too.

@@ -3,8 +3,9 @@ name: Update music
 # `music`, `storage` and the crates beside them are git dependencies pinned
 # to a commit of sonorahq/sonora, which Dependabot does not move, and
 # `[patch.crates-io]` is a copy of that commit's own table.
-# Weekly: move the pins to sonora's main and copy its table
-# (scripts/pin-sonora.sh), build and test, and open a PR with the result.
+# Weekly: move the pins to sonora's main, copy its table and let the
+# lockfile follow (scripts/pin-sonora.sh), build and test, and open a PR
+# with the result.
 # Nothing is opened when the pin is already current or when the build
 # fails; the failed run is the signal.
 on:
@@ -26,6 +27,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Before the pin, which settles Cargo.lock: the cargo that writes the
+      # lockfile is the one that builds from it.
+      - uses: dtolnay/rust-toolchain@stable
+
       - name: Re-pin to sonora's main
         id: pin
         # The commit subject it prints is the changelog line, and the PR
@@ -38,20 +43,16 @@ jobs:
         if: steps.pin.outputs.changed == 'true'
         run: sudo apt-get update && sudo apt-get install -y cmake pkg-config libasound2-dev
 
-      - uses: dtolnay/rust-toolchain@stable
-        if: steps.pin.outputs.changed == 'true'
-
       - uses: Swatinem/rust-cache@v2
         if: steps.pin.outputs.changed == 'true'
 
-      # A build without --locked moves only what the changed pins need and
-      # leaves every other locked version, mediaplayer's included, alone;
-      # `cargo update` would not (CONTRIBUTING). Same gate as CI, run here
-      # because a PR opened with GITHUB_TOKEN does not trigger CI on its own.
-      - name: Update the lockfile, build and test
+      # The lockfile already holds what the pins need, so the build is held
+      # to it. Same gate as CI, run here because a PR opened with
+      # GITHUB_TOKEN does not trigger CI on its own.
+      - name: Build and test
         if: steps.pin.outputs.changed == 'true'
         run: |
-          cargo build --all-targets
+          cargo build --locked --all-targets
           cargo test --locked
 
       - uses: peter-evans/create-pull-request@v8
