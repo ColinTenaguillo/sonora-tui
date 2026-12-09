@@ -526,6 +526,7 @@ fn with_explore(app: &mut App) {
         "pages/genre_hip_hop".into(),
     ));
     app.explore.rows.push(sonora_tui::shell::home::Row {
+        more: None,
         heading: "Genres".into(),
         kind: sonora_tui::browse::RowKind::Carousel,
         cards: vec![card],
@@ -704,6 +705,7 @@ fn back_leaves_a_row_opened_with_see_all() {
     // there was no way out of it but the nav.
     let mut app = app();
     app.home.rows.push(sonora_tui::shell::home::Row {
+        more: None,
         heading: "New Tracks".into(),
         kind: sonora_tui::browse::RowKind::Carousel,
         cards: (0..9)
@@ -998,6 +1000,7 @@ fn see_all_on_a_row_of_links_draws_pills_not_empty_covers() {
         })
         .collect();
     app.explore.rows.push(sonora_tui::shell::home::Row {
+        more: None,
         heading: "Genres".into(),
         kind: sonora_tui::browse::RowKind::Links,
         cards: cards.clone(),
@@ -1530,6 +1533,7 @@ fn r_on_a_home_track_card_opens_its_radio() {
     let mut card = sonora_tui::shell::carousel::Card::new("A Track", "Someone");
     card.target = Some(sonora_tui::shell::carousel::Target::Track(Box::new(track)));
     app.home.rows.push(sonora_tui::shell::home::Row {
+        more: None,
         heading: "New Tracks".into(),
         kind: sonora_tui::browse::RowKind::Carousel,
         cards: vec![card],

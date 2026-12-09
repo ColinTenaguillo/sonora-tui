@@ -121,6 +121,7 @@ async fn written_tags_put_the_track_as_read_again_in_every_list_and_card_held_an
         ..Default::default()
     });
     app.home.rows = vec![home::Row {
+        more: None,
         heading: "Quick picks".into(),
         kind: crate::browse::RowKind::Carousel,
         state: carousel::CarouselState::default(),

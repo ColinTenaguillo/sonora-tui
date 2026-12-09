@@ -80,6 +80,7 @@ fn a_status_message_sits_in_the_corner() {
     // for as long as the message stood. It sits in the corner instead.
     let mut app = signed_in(sidebar::Section::Music);
     app.home.rows = vec![home::Row {
+        more: None,
         kind: crate::browse::RowKind::Carousel,
         heading: "The Hits".into(),
         cards: vec![carousel::Card::new("A Card", "An Artist")],

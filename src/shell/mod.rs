@@ -1257,6 +1257,7 @@ impl Favourable {
             Collection::Radio(_)
             | Collection::CollectionRadio { .. }
             | Collection::Page { .. }
+            | Collection::Shelf(_)
             | Collection::ArtistTracks(_)
             | Collection::TrackAlbum(_)
             | Collection::TrackArtist(_)
@@ -1326,6 +1327,8 @@ pub enum Collection {
         title: String,
         path: String,
     },
+    /// A home row in full, by the service's id of it.
+    Shelf(String),
     /// The album a track is on, or the artist who made it, when the row
     /// carries the track's id but not theirs: the track is fetched first,
     /// and what it names comes back as `OpenTarget` and takes the view.
@@ -2405,6 +2408,7 @@ impl App {
             .into_iter()
             .filter(|(_, cards)| !cards.is_empty())
             .map(|(heading, cards)| home::Row {
+                more: None,
                 heading: heading.into(),
                 kind: crate::browse::RowKind::Carousel,
                 cards,
@@ -5623,8 +5627,19 @@ impl App {
     fn see_all_of_row(&mut self) -> Option<Action> {
         let row = self.rows_on_screen().current_row()?;
         let (heading, cards) = (row.heading.clone(), row.cards.clone());
+        // A row the service shows in full holds only its first cards:
+        // the rest are asked for.
+        let (target, cards) = match &row.more {
+            Some(crate::browse::More::Shelf(id)) => {
+                (Some(Collection::Shelf(id.clone())), Vec::new())
+            }
+            _ => (None, cards),
+        };
         let identity = self.heading_only(heading);
-        self.open_view(identity, cards);
+        self.open_view(
+            identity.map(|open| OpenCollection { target, ..open }),
+            cards,
+        );
         None
     }
 
@@ -8582,6 +8597,7 @@ fn home_rows(rows: Vec<crate::browse::HomeRow>) -> Vec<home::Row> {
             kind: row.kind,
             cards: row.cards,
             state: carousel::CarouselState::default(),
+            more: row.more,
         })
         .collect()
 }

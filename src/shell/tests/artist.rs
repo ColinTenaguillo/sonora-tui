@@ -508,6 +508,7 @@ fn a_track_card_without_ids_still_opens_its_album_and_artist() {
     app.last_main_width = 120;
     let card = track_card("Song", "Someone", "42");
     app.home.rows = vec![home::Row {
+        more: None,
         heading: "Songs".into(),
         kind: crate::browse::RowKind::Carousel,
         cards: vec![card],
@@ -1029,6 +1030,7 @@ fn a_track_card_credited_to_several_artists_asks_once_the_track_names_them() {
     let mut app = signed_in(sidebar::Section::Music);
     let card = track_card("Get Lucky", "Daft Punk, Pharrell Williams", "42");
     app.home.rows = vec![home::Row {
+        more: None,
         heading: "Songs".into(),
         kind: crate::browse::RowKind::Carousel,
         cards: vec![card],
@@ -1083,6 +1085,7 @@ fn waiting_on_a_collaborations_artists() -> App {
     let mut app = signed_in(sidebar::Section::Music);
     let card = track_card("Get Lucky", "Daft Punk, Pharrell Williams", "42");
     app.home.rows = vec![home::Row {
+        more: None,
         heading: "Songs".into(),
         kind: crate::browse::RowKind::Carousel,
         cards: vec![card],

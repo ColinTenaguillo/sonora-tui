@@ -182,6 +182,7 @@ fn the_keys_and_the_pane_agree_about_what_is_on_screen() {
     app.opened_page = Some(home::HomeState {
         heading: Some("Hip-Hop".into()),
         rows: vec![home::Row {
+            more: None,
             heading: "Playlists".into(),
             kind: crate::browse::RowKind::Carousel,
             cards: vec![carousel::Card::new("A Playlist", "TIDAL")],
@@ -237,6 +238,7 @@ fn the_keys_act_on_what_is_drawn_not_on_the_hidden_track_list() {
     }];
     let card = track_card("Song", "Someone", "42");
     app.home.rows = vec![home::Row {
+        more: None,
         heading: "Songs".into(),
         kind: crate::browse::RowKind::Carousel,
         cards: vec![card],
