@@ -87,6 +87,24 @@ impl HomeState {
     /// again kept a row or a card past its end selected, and enter opened
     /// nothing.
     pub fn replace_rows(&mut self, mut rows: Vec<Row>) {
+        // The selection stays on the row it was on, wherever that is now,
+        // and the rows scrolled past move with it: a row arriving above it
+        // does not slide the page under it. Of two rows of one heading, it
+        // stays on the same one.
+        if let Some(lit) = self.rows.get(self.row).map(|row| row.heading.clone()) {
+            let nth = self.rows[..self.row]
+                .iter()
+                .filter(|r| r.heading == lit)
+                .count();
+            let mut same = rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| row.heading == lit);
+            if let Some((at, _)) = same.nth(nth) {
+                self.scroll = (self.scroll + at).saturating_sub(self.row);
+                self.row = at;
+            }
+        }
         let mut old = std::mem::take(&mut self.rows);
         for row in &mut rows {
             // Taken out as it is matched, so two rows of one heading each
@@ -404,6 +422,31 @@ fn row_height_of(row: &Row, width: u16) -> u16 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rows_read_again_keep_the_selection_on_the_row_it_was_on() {
+        let row = |heading: &&str| crate::browse::HomeRow {
+            heading: (*heading).into(),
+            kind: crate::browse::RowKind::Carousel,
+            cards: vec![super::Card::new(*heading, "")],
+            more: None,
+        };
+        let rows = |names: &[&str]| super::super::home_rows(names.iter().map(row).collect());
+        let mut state = super::HomeState::default();
+        state.replace_rows(rows(&["A", "B", "C"]));
+        (state.row, state.scroll) = (2, 1);
+        // A row arriving above it moves it down, and the rows scrolled past
+        // with it, so the pane shows what it showed.
+        state.replace_rows(rows(&["A", "New", "B", "C"]));
+        assert_eq!((state.row, state.scroll), (3, 2));
+        // Gone, its place is kept, within the rows left.
+        state.replace_rows(rows(&["A", "B"]));
+        assert_eq!((state.row, state.scroll), (1, 1));
+        // Of two rows of one heading, the one it was on.
+        state.replace_rows(rows(&["A", "B", "A"]));
+        (state.row, state.scroll) = (2, 0);
+        state.replace_rows(rows(&["New", "A", "B", "A"]));
+        assert_eq!(state.row, 3);
+    }
 
     /// No favourites, nothing playing — what most of these tests want.
     #[test]
