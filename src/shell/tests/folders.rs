@@ -835,3 +835,51 @@ fn f_says_why_when_what_is_in_hand_cannot_go_in_a_folder() {
     let said = app.status.as_deref();
     assert_eq!(said, Some(crate::catalogue::NO_FOLDER_EDITS));
 }
+
+#[test]
+fn a_playlist_deleted_or_unfollowed_leaves_its_folder_though_a_reading_still_files_it() {
+    let mut app = with_folders();
+    app.config.ui.list_view = true;
+    // In no folder: nothing to keep for the readings, which never file it.
+    app.update(Action::PlaylistEdited {
+        message: "Road deleted".into(),
+        uuid: "p1".into(),
+        deleted: true,
+        count_delta: 0,
+    });
+    assert!(app.unlisted.is_empty(), "{:?}", app.unlisted);
+    app.update(Action::PlaylistEdited {
+        message: "Rain deleted".into(),
+        uuid: "p2".into(),
+        deleted: true,
+        count_delta: 0,
+    });
+    app.update(Action::FollowChanged {
+        what: crate::catalogue::Favourable::Playlist("p3".into()),
+        name: "Dawn".into(),
+        following: false,
+    });
+    // Followed again, Dusk stays where it is.
+    app.update(Action::FollowChanged {
+        what: crate::catalogue::Favourable::Playlist("p4".into()),
+        name: "Dusk".into(),
+        following: true,
+    });
+    // A listing that trails both, as Apple Music's does.
+    app.update(read_folders(&app, moods()));
+    // Out of the status line, which names them.
+    app.status = None;
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("1 folder") && !text.contains("1 playlist"),
+        "{text}"
+    );
+    // Nor at the top, though the playlists read before still list them.
+    assert!(!text.contains("Rain") && !text.contains("Dawn"), "{text}");
+    press(&mut app, KeyCode::Char('h'));
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.opened_heading(), "Moods / Calm");
+    let text = drawn(&mut app);
+    assert!(text.contains("Dusk") && !text.contains("Dawn"), "{text}");
+}
