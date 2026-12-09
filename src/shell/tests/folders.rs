@@ -150,3 +150,97 @@ fn a_folder_has_the_cover_of_its_first_playlist_with_one_in_its_own_order_not_th
     let card = app.selected_card().expect("Moods");
     assert_eq!(card.cover_url.as_deref(), Some("dawn.jpg"));
 }
+
+/// The title of the card lit.
+fn lit(app: &App) -> Option<String> {
+    app.selected_card().map(|c| c.title)
+}
+
+#[test]
+fn enter_on_a_folder_opens_its_folders_then_its_playlists_under_the_folders_above_it() {
+    let mut app = with_folders();
+    press(&mut app, KeyCode::Char('h'));
+    assert_eq!(lit(&app).as_deref(), Some("Moods"));
+    press(&mut app, KeyCode::Enter);
+    let text = drawn(&mut app);
+    let heading = text.lines().next().unwrap_or_default();
+    assert!(heading.contains("Moods"), "{text}");
+    assert!(text.find("Calm") < text.find("Rain"), "{text}");
+    assert!(text.contains("2 playlists"), "{text}");
+    for outside in ["Road", "Noon", "Dawn"] {
+        assert!(
+            !text.contains(outside),
+            "{outside} is not in Moods:\n{text}"
+        );
+    }
+
+    press(&mut app, KeyCode::Enter);
+    let text = drawn(&mut app);
+    let heading = text.lines().next().unwrap_or_default();
+    assert!(heading.contains("Moods / Calm"), "{text}");
+    assert!(text.find("Dawn") < text.find("Dusk"), "{text}");
+    assert!(!text.contains("Rain"), "{text}");
+
+    // Back out, one folder at a time, to the card each was opened from.
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(lit(&app).as_deref(), Some("Calm"));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(lit(&app).as_deref(), Some("Moods"));
+    assert!(drawn(&mut app).contains("Road"));
+}
+
+#[test]
+fn a_folder_s_page_follows_the_folders_as_they_are_read_again_and_says_when_it_is_empty_or_gone() {
+    let mut app = signed_in(sidebar::Section::Playlists);
+    app.update(Action::PlaylistsLoaded(vec![playlist("p1", "Road")]));
+    let moods = |entries| vec![folder("f1", "Moods", entries)];
+    app.update(read_folders(&app, moods(vec![filed("p1")])));
+    press(&mut app, KeyCode::Enter);
+    assert!(drawn(&mut app).contains("Road"));
+
+    app.update(read_folders(&app, moods(Vec::new())));
+    let text = drawn(&mut app);
+    assert!(text.contains("This folder is empty"), "{text}");
+    assert!(!text.contains("Road"), "{text}");
+
+    app.update(read_folders(&app, vec![filed("p1")]));
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("This folder is no longer in your library"),
+        "{text}"
+    );
+    assert!(
+        text.lines().next().unwrap_or_default().contains("Moods"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_playlist_in_a_folder_is_the_one_the_playlist_keys_act_on_and_a_folder_none() {
+    let mut app = with_folders();
+    press(&mut app, KeyCode::Char('h'));
+    // A folder has no link, nothing to rename and nothing to delete.
+    press(&mut app, KeyCode::Char('D'));
+    assert!(app.prompt.is_none(), "{:?}", app.prompt);
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('l'));
+    assert_eq!(lit(&app).as_deref(), Some("Rain"));
+    press(&mut app, KeyCode::Char('D'));
+    let asked = matches!(
+        &app.prompt,
+        Some(playlistedit::Prompt::Delete { uuid, .. }) if uuid == "p2"
+    );
+    assert!(asked, "{:?}", app.prompt);
+}
+
+#[test]
+fn a_folder_open_keeps_a_card_lit_when_a_reading_leaves_it_fewer() {
+    let mut app = with_folders();
+    press(&mut app, KeyCode::Char('h'));
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('l'));
+    assert_eq!(lit(&app).as_deref(), Some("Rain"));
+    let moods = folder("f1", "Moods", vec![filed("p3")]);
+    app.update(read_folders(&app, vec![moods]));
+    assert_eq!(lit(&app).as_deref(), Some("Dawn"));
+}

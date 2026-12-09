@@ -51,8 +51,9 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
 
 - **TIDAL, Spotify, Apple Music, Deezer, YouTube Music, Subsonic/Navidrome, Jellyfin, Plex**
   and local files — one service at a time, switched from Settings
-- The home page, Explore, search, album and artist pages, your playlists,
-  albums, artists and favourites, each in its own view
+- The home page, Explore, search, album and artist pages, your playlists
+  (in their folders on Spotify, Apple Music and TIDAL), albums, artists
+  and favourites, each in its own view
 - Playback up to **24-bit hi-res** where the service delivers it, gapless,
   normalised from the service's own loudness measure, an equaliser with
   presets, a sleep timer
@@ -193,6 +194,13 @@ older ones, asking the service again only about those, and about any it
 could not answer for, which the status line names with the others'
 releases still listed.
 
+On Spotify, Apple Music and TIDAL, Playlists lists the folders the
+account files its playlists into before the playlists outside them, each
+saying what it holds directly ("3 playlists · 1 folder"), and leaves the
+playlists filed in a folder to it; the filter still finds one by name,
+keeping its folder. Enter opens a folder: the folders in it, then its
+playlists, under the names of the folders around it ("Moods / Calm").
+
 On Spotify and Apple Music, what you pin comes first in Playlists,
 Albums and Profiles, in the order the service keeps the pins, with ↥
 before its name (a thumb tack with a Nerd Font), as a list too. `!` pins
@@ -321,7 +329,7 @@ Press `?` in the app for the full list.
 | `h` / `l`, `←` / `→` | Left / right along a row |
 | `J` / `K` | Move through the sidebar |
 | `1` – `9` | Straight to a nav entry, by the number beside it — `1` is Music, the last is Settings |
-| `Enter` | Open a playlist, album or artist, or play a track |
+| `Enter` | Open a playlist, folder, album or artist, or play a track |
 | `Esc`, `[` | Back one view, or out of the filter or the bio; on the sign-in screen, out of the sign-in under way |
 | `]` | Forward again, through views and sections |
 | `/` | Filter the current view: case and accents ignored, words in any order, letters in order will do ("kdl" finds Kendrick Lamar, below exact hits) |

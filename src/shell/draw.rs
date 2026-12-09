@@ -348,17 +348,11 @@ fn draw_grid(
 ) {
     // An opened row brings its own cards and its own heading; the
     // sidebar's section only says which renderer draws them.
-    let opened = app.open.as_ref().filter(|_| !app.open_cards.is_empty());
-    let cards = match opened {
-        Some(_) => app.open_cards.clone(),
-        None => app.grid_cards(section),
-    };
+    let opened = app.opened_grid();
+    let cards = app.grid_cards(section);
     // Cloned rather than borrowed: `artwork` is taken out below and
     // a live borrow of `app` here would hold across it.
-    let state = match opened {
-        Some(_) => app.open_grid.clone(),
-        None => app.grid_state(section).clone(),
-    };
+    let state = app.grid_state(section).clone();
     let visible = grid::filter(&cards, &state.filter);
     // `lines` comes from the same place the movement keys read it,
     // so the two cannot drift: they disagreed by a whole row of
@@ -369,9 +363,10 @@ fn draw_grid(
         draw_records(frame, app, section, area, &state, &kept);
         return;
     };
+    let opened_heading = app.opened_heading();
     let (heading, hint) = match opened {
-        Some(open) => (open.title.as_str(), "Filter"),
-        None => section_heading(section),
+        true => (opened_heading.as_str(), "Filter"),
+        false => section_heading(section),
     };
     let liked = liked(&app.favourites);
     let mut art = app.artwork.take();
@@ -394,6 +389,14 @@ fn draw_grid(
         cover_drawer(&mut art),
     );
     app.artwork = art;
+    if let Some(said) = app.open_folder().filter(|_| cards.is_empty()) {
+        let said = match app.folder_path(said) {
+            Some(_) => "This folder is empty",
+            None => "This folder is no longer in your library",
+        };
+        let palette = app.palette;
+        notice(frame, area, &palette, vec![said.into()]);
+    }
 }
 
 /// The rows of the records `listed`, those pinned marked.
