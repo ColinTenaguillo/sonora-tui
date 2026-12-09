@@ -9,9 +9,9 @@ use std::time::{Duration, SystemTime};
 use anyhow::{bail, Result};
 use async_trait::async_trait;
 use music::features::{
-    FileDeletion, FolderEdits, NewReleases, Pins, PlaylistCovers, PlaylistFiles, PlaylistFolders,
-    PlaylistOrder, PlaylistVisibility, Qualities, Radio, RadioStations, ServerShares, SkipSegments,
-    SmartPlaylists, TagEditing,
+    EditorsPicks, FileDeletion, FolderEdits, NewReleases, Pins, PlaylistCovers, PlaylistFiles,
+    PlaylistFolders, PlaylistOrder, PlaylistVisibility, Qualities, Radio, RadioStations,
+    ServerShares, ShelfPages, SkipSegments, SmartPlaylists, TagEditing,
 };
 use music::{
     Album, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, Catalog, Features, InputSource,
@@ -149,6 +149,17 @@ pub struct Shelf {
     /// trails the change. A playlist "stuck" refuses to move, and one
     /// whose id starts "mix:" is never filed, as a TIDAL mix.
     pub outline: Option<Mutex<Vec<music::OutlineEntry>>>,
+    /// The page of the editors' picks: a shelf with one makes the service
+    /// one whose editors keep it, as Apple Music's do. Each reading is
+    /// written down in `listed` as "the editors' picks"; a page named
+    /// "down" fails.
+    pub picks: Option<music::GenreDetail>,
+    /// The home rows in full, by the id the home page links each by: a
+    /// shelf with some, even none, makes the service one that shows them,
+    /// as Apple Music does. Each reading is written down in `listed` as
+    /// "shelf {id}"; an id it lacks fails, as one the service no longer
+    /// knows.
+    pub shelves: Option<HashMap<String, music::GenreDetail>>,
 }
 
 /// What `held` holds now.
@@ -223,6 +234,8 @@ impl Sample {
         let releases = shelf.as_ref().is_some_and(|s| s.releases.is_some());
         let pins = shelf.as_ref().is_some_and(|s| s.pins.is_some());
         let folders = shelf.as_ref().is_some_and(|s| s.outline.is_some());
+        let picks = shelf.as_ref().is_some_and(|s| s.picks.is_some());
+        let shelves = shelf.as_ref().is_some_and(|s| s.shelves.is_some());
         let api = Arc::new(Sample {
             shelf,
             links: false,
@@ -242,6 +255,8 @@ impl Sample {
             .with_if::<dyn Pins>(pins, || api.clone())
             .with_if::<dyn PlaylistFolders>(folders, || api.clone())
             .with_if::<dyn FolderEdits>(folders, || api.clone())
+            .with_if::<dyn EditorsPicks>(picks, || api.clone())
+            .with_if::<dyn ShelfPages>(shelves, || api.clone())
             .with_if::<Qualities>(levels, || Arc::new(Qualities(LEVELS)))
             .with::<dyn PlaylistVisibility>(api.clone());
         ProviderSession {
@@ -602,6 +617,29 @@ impl MusicApi for Sample {
             quick_picks: all,
             ..Default::default()
         })
+    }
+}
+
+#[async_trait]
+impl EditorsPicks for Sample {
+    async fn editors_picks(&self) -> Result<music::GenreDetail> {
+        self.listed("the editors' picks");
+        match self.shelf.as_ref().and_then(|s| s.picks.clone()) {
+            Some(page) if page.name != "down" => Ok(page),
+            _ => bail!("the editors' picks are down"),
+        }
+    }
+}
+
+#[async_trait]
+impl ShelfPages for Sample {
+    async fn shelf_page(&self, shelf: &str) -> Result<music::GenreDetail> {
+        self.listed(&format!("shelf {shelf}"));
+        let shelves = self.shelf.as_ref().and_then(|s| s.shelves.as_ref());
+        match shelves.and_then(|pages| pages.get(shelf)) {
+            Some(page) => Ok(page.clone()),
+            None => bail!("the service has no page for this shelf"),
+        }
     }
 }
 

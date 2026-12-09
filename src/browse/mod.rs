@@ -26,12 +26,19 @@ pub struct HomeRow {
     pub heading: String,
     pub kind: RowKind,
     pub cards: Vec<Card>,
-    /// Where to ask for more of this row's items.
-    ///
-    /// A TRACK_LIST module returns five whatever `limit` the page is asked
-    /// for — the count is fixed on the server — but it carries a path that
-    /// takes one. Without it a grid of six always has a hole in it.
-    pub more: Option<String>,
+    /// The page the row is the first of, where the service links one.
+    pub more: Option<More>,
+}
+
+/// A page a row is the first of, which the row opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum More {
+    /// The new releases of the artists followed.
+    Releases,
+    /// The page of what the service's editors picked as new.
+    Picks,
+    /// The row itself in full, by the service's id of it.
+    Shelf(String),
 }
 
 /// What the home page turned out to contain.
