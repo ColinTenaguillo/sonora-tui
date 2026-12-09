@@ -151,6 +151,16 @@ async fn opened(
                 home: Box::new(home),
             }]
         }),
+        // A home row in full is a page of rows too, under the name the
+        // service gives it.
+        Collection::Shelf(id) => client.shelf_page(id).await.map(|(title, home)| {
+            let home = Box::new(home);
+            vec![Action::PageLoaded {
+                request,
+                title,
+                home,
+            }]
+        }),
         // The row knew the track and not its album or artist: the track
         // names them, and what it names takes the view as `OpenTarget`,
         // which is fetched in its turn.
@@ -5097,6 +5107,73 @@ mod tests {
         let listed = looped.shelf.listed.lock().expect("listed").clone();
         assert!(
             !listed.iter().any(|l| l.starts_with("radio of")),
+            "{listed:?}"
+        );
+    }
+
+    /// A shelf of albums, each named and known by its name.
+    fn shelf_of(
+        title: &str,
+        names: &[&str],
+        more: Option<music::SectionLink>,
+    ) -> music::GenreSection {
+        let album = |name: &&str| {
+            music::GenreItem::Album(music::Album {
+                id: music::ItemId::provider(*name),
+                name: (*name).into(),
+                ..Default::default()
+            })
+        };
+        music::GenreSection {
+            title: title.into(),
+            items: names.iter().map(album).collect(),
+            more,
+        }
+    }
+
+    #[tokio::test]
+    async fn o_on_a_home_row_the_service_shows_in_full_reads_it_whole_from_the_service() {
+        let link = Some(music::SectionLink::Shelf("s1".into()));
+        let whole = music::GenreDetail {
+            name: "Made for You".into(),
+            featured: Vec::new(),
+            sections: vec![shelf_of("shelf-earlier", &["One", "Two", "Three"], None)],
+        };
+        let shelf = crate::catalogue::Shelf {
+            feed: vec![
+                shelf_of("Made for you", &["One"], link),
+                shelf_of("Mixes", &["Mix"], None),
+            ],
+            shelves: Some(std::collections::HashMap::from([("s1".to_owned(), whole)])),
+            saved_tracks: Some(Vec::new()),
+            saved_albums: Some(Vec::new().into()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Music).await;
+        looped.carry_out(Action::LoadHome).await;
+        looped.press('o').await;
+        let text = screen(&mut looped);
+        assert!(
+            ["Made for You", "Earlier", "Two", "Three"]
+                .iter()
+                .all(|t| text.contains(t)),
+            "{text}"
+        );
+        // Any other row opens the cards it holds, asking for nothing.
+        looped.press_code(KeyCode::Esc).await;
+        looped.press('j').await;
+        looped.press('o').await;
+        let held: Vec<&str> = looped
+            .app
+            .open_cards
+            .iter()
+            .map(|c| c.title.as_str())
+            .collect();
+        assert_eq!(held, ["Mix"]);
+        let listed = looped.shelf.listed.lock().expect("listed").clone();
+        assert_eq!(
+            listed.iter().filter(|l| l.starts_with("shelf")).count(),
+            1,
             "{listed:?}"
         );
     }

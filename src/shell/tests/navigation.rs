@@ -105,6 +105,7 @@ fn enter_on_a_my_tracks_shortcut_goes_to_the_tracks_view() {
     let mut card = carousel::Card::new("My Tracks", "");
     card.target = Some(carousel::Target::Section(sidebar::Section::Tracks));
     app.home.rows.push(home::Row {
+        more: None,
         heading: "Shortcuts".into(),
         kind: crate::browse::RowKind::Carousel,
         cards: vec![card],
@@ -128,6 +129,7 @@ fn enter_on_an_explore_link_opens_its_page() {
     let mut card = carousel::Card::new("Hip-Hop", "");
     card.target = Some(carousel::Target::Page("pages/genre_hip_hop".into()));
     app.explore.rows.push(home::Row {
+        more: None,
         heading: "Genres".into(),
         kind: crate::browse::RowKind::Carousel,
         cards: vec![card],
@@ -193,6 +195,7 @@ fn back_after_forward_to_a_genre_finds_explore_s_list_as_it_was() {
         card
     };
     app.explore.rows.push(home::Row {
+        more: None,
         heading: "Genres".into(),
         kind: crate::browse::RowKind::Carousel,
         cards: vec![genre("Pop"), genre("Hip-Hop")],
@@ -238,6 +241,7 @@ fn a_genre_on_the_home_page_opens_there_and_its_number_comes_back_to_the_list() 
     let mut card = carousel::Card::new("Chill", "");
     card.target = Some(carousel::Target::Page("pages/chill".into()));
     app.home.rows.push(home::Row {
+        more: None,
         heading: "Moods".into(),
         kind: crate::browse::RowKind::Carousel,
         cards: vec![card],
@@ -394,6 +398,7 @@ fn an_album_card_on_the_home_page_opens_too() {
     // work only in the Albums grid.
     let mut app = signed_in(sidebar::Section::Music);
     app.home.rows = vec![home::Row {
+        more: None,
         kind: crate::browse::RowKind::Carousel,
         heading: "New Albums".into(),
         cards: vec![carousel::Card {
@@ -424,6 +429,7 @@ fn an_album_opened_from_the_home_page_is_not_still_the_home_page() {
     // `on_home` true, so j and k moved the carousel rows underneath.
     let mut app = signed_in(sidebar::Section::Music);
     app.home.rows = vec![home::Row {
+        more: None,
         kind: crate::browse::RowKind::Carousel,
         heading: "New Albums".into(),
         cards: vec![carousel::Card {
@@ -478,6 +484,7 @@ fn the_selected_home_row_is_never_the_cut_one() {
     let mut home = home::HomeState::default();
     for i in 0..8 {
         home.rows.push(home::Row {
+            more: None,
             heading: format!("Row {i}"),
             kind: crate::browse::RowKind::Carousel,
             cards: (0..6)

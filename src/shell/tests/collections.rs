@@ -506,6 +506,7 @@ fn a_track_card_is_not_a_collection() {
     // A track plays; it has no track list to open.
     let mut app = signed_in(sidebar::Section::Music);
     app.home.rows = vec![home::Row {
+        more: None,
         kind: crate::browse::RowKind::Carousel,
         heading: "New Tracks".into(),
         cards: vec![track_card("Bass Persuades", "", "9")],
@@ -528,6 +529,7 @@ fn a_card_with_no_identifier_does_nothing() {
     // not open an empty view.
     let mut app = signed_in(sidebar::Section::Music);
     app.home.rows = vec![home::Row {
+        more: None,
         kind: crate::browse::RowKind::Carousel,
         heading: "My Mixes".into(),
         cards: vec![carousel::Card {
@@ -701,6 +703,7 @@ fn every_way_of_opening_a_view_leaves_the_same_state_behind() {
     for (what, action) in opens {
         let mut app = with_albums(3);
         app.home.rows.push(home::Row {
+            more: None,
             heading: "A row".into(),
             kind: crate::browse::RowKind::Carousel,
             cards: vec![carousel::Card::new("A card", "artist")],
@@ -745,6 +748,7 @@ fn a_row_that_fits_offers_nothing_but_still_opens() {
     // works on some rows and not others.
     let mut app = signed_in(sidebar::Section::Music);
     app.home.rows.push(home::Row {
+        more: None,
         heading: "A short row".into(),
         kind: crate::browse::RowKind::Carousel,
         cards: vec![carousel::Card::new("The only card", "artist")],

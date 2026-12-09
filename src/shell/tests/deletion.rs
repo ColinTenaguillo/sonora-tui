@@ -168,6 +168,7 @@ fn a_deleted_file_leaves_the_search_results_and_the_artist_page_held() {
 fn a_deleted_file_leaves_the_cards_of_the_home_page_and_of_a_page_gone_back_from() {
     let mut app = on_files(0);
     let row = |tracks: Vec<crate::domain::Track>| home::Row {
+        more: None,
         heading: "Quick picks".into(),
         kind: crate::browse::RowKind::Carousel,
         state: carousel::CarouselState {

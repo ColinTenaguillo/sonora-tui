@@ -17,6 +17,8 @@ pub struct Row {
     pub kind: crate::browse::RowKind,
     pub cards: Vec<Card>,
     pub state: CarouselState,
+    /// The page the row is the first of, where the service links one.
+    pub more: Option<crate::browse::More>,
 }
 
 #[derive(Debug, Default)]
@@ -424,6 +426,7 @@ mod tests {
         let mut state = HomeState::default();
         state.rows = (0..8)
             .map(|i| Row {
+                more: None,
                 heading: format!("Row {i}"),
                 kind: crate::browse::RowKind::Carousel,
                 cards: cards.clone(),
@@ -466,6 +469,7 @@ mod tests {
         HomeState {
             rows: (0..n)
                 .map(|i| Row {
+                    more: None,
                     kind: crate::browse::RowKind::Carousel,
                     heading: format!("Row {i}"),
                     cards: vec![carousel::Card::new("Card", "Artist")],
@@ -677,6 +681,7 @@ mod tests {
             let mut state = HomeState::default();
             for (i, kind) in kinds.iter().enumerate() {
                 state.rows.push(Row {
+                    more: None,
                     heading: format!("Row {i}"),
                     kind: *kind,
                     cards: (0..9)
@@ -879,6 +884,7 @@ mod tests {
                 ("From our editors", crate::browse::RowKind::Carousel),
             ] {
                 state.rows.push(Row {
+                    more: None,
                     heading: heading.into(),
                     kind,
                     cards: (0..9)
@@ -1043,6 +1049,7 @@ mod tests {
             heading: None,
             rows: vec![
                 Row {
+                    more: None,
                     kind: crate::browse::RowKind::Carousel,
                     heading: "New albums for you".into(),
                     cards: (0..8)
@@ -1051,6 +1058,7 @@ mod tests {
                     state: CarouselState::default(),
                 },
                 Row {
+                    more: None,
                     kind: crate::browse::RowKind::Carousel,
                     heading: "Mixes made for you".into(),
                     cards: (0..6)

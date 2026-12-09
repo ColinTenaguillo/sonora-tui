@@ -304,6 +304,7 @@ fn track_card(title: &str, subtitle: &str, id: &str) -> carousel::Card {
 fn home_with_a_track_row() -> App {
     let mut app = signed_in(sidebar::Section::Music);
     app.home.rows = vec![home::Row {
+        more: None,
         kind: crate::browse::RowKind::Carousel,
         heading: "New Tracks".into(),
         cards: (0..6)
@@ -317,6 +318,7 @@ fn home_with_a_track_row() -> App {
 fn home_with_a_carousel_row() -> App {
     let mut app = signed_in(sidebar::Section::Music);
     app.home.rows = vec![home::Row {
+        more: None,
         kind: crate::browse::RowKind::Carousel,
         heading: "New Albums".into(),
         cards: (0..3)
@@ -335,6 +337,7 @@ fn home_with_a_carousel_row() -> App {
 fn home_with_a_long_row() -> App {
     let mut app = signed_in(sidebar::Section::Music);
     app.home.rows = vec![home::Row {
+        more: None,
         kind: crate::browse::RowKind::Carousel,
         heading: "New releases".into(),
         cards: (0..12)

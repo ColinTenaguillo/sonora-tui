@@ -160,6 +160,8 @@ pub struct Shelf {
     /// "shelf {id}"; an id it lacks fails, as one the service no longer
     /// knows.
     pub shelves: Option<HashMap<String, music::GenreDetail>>,
+    /// The rows of the home page, after the tracks played lately.
+    pub feed: Vec<music::GenreSection>,
 }
 
 /// What `held` holds now.
@@ -615,6 +617,11 @@ impl MusicApi for Sample {
         let all = self.shelf.as_ref().and_then(|s| s.all_tracks.clone());
         Ok(music::HomeFeed {
             quick_picks: all,
+            sections: self
+                .shelf
+                .as_ref()
+                .map(|s| s.feed.clone())
+                .unwrap_or_default(),
             ..Default::default()
         })
     }

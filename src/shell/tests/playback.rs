@@ -1047,6 +1047,7 @@ fn playing_from_a_row_of_track_cards_queues_the_row() {
     album.target = Some(carousel::Target::Album("9".into()));
     cards.insert(2, album);
     app.home.rows = vec![home::Row {
+        more: None,
         heading: "New Tracks".into(),
         kind: crate::browse::RowKind::Carousel,
         cards,
@@ -1090,6 +1091,7 @@ fn a_track_played_from_a_card_is_the_whole_track_the_page_gave() {
         ..carousel::Card::new("So What", "Miles Davis")
     };
     app.home.rows = vec![home::Row {
+        more: None,
         heading: "Songs".into(),
         kind: crate::browse::RowKind::Carousel,
         cards: vec![card],
