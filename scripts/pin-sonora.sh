@@ -2,7 +2,8 @@
 # Moves every git dependency on sonorahq/sonora to one commit, by default the
 # head of its main, and makes Cargo.toml's [patch.crates-io] table a copy of
 # sonora's own at that commit: a dependency's patches are not applied to the
-# crates that use it, and `music` only builds against them.
+# crates that use it, and `music` only builds against them. Cargo.lock
+# follows, moving no more than the new pins need.
 #
 # Prints changed=, old=, new= and subject= lines, for $GITHUB_OUTPUT.
 set -euo pipefail
@@ -44,6 +45,25 @@ if grep -q "$old" Cargo.toml.new || [ "$(patches Cargo.toml.new)" != "$wanted" ]
   exit 1
 fi
 mv Cargo.toml.new Cargo.toml
+
+# A pin can need a newer release of a crate from crates.io than the one
+# locked, which cargo will not move unasked: it names the locked one as
+# "previously selected package `flate2 v1.1.10`". That one is let move,
+# by its version, as the lockfile can hold two of a crate; then each next
+# one cargo names, and nothing else, where a plain `cargo update` would
+# move every crate, apple-cf included (CONTRIBUTING). A failure here
+# leaves Cargo.toml on the new pins, for the lockfile to be settled by
+# hand. Cargo's words go to stderr, stdout being $GITHUB_OUTPUT's.
+moving=()
+until said=$(cargo update --color never --workspace ${moving[@]+"${moving[@]}"} 2>&1); do
+  crate=$(sed -nE 's/.*previously selected package `([^ `]+) v([^ `]+)`.*/\1@\2/p' <<<"$said" | head -n1)
+  if [ -z "$crate" ] || [[ " ${moving[*]-} " == *" $crate "* ]]; then
+    echo "$said" >&2
+    exit 1
+  fi
+  moving+=(-p "$crate")
+done
+echo "$said" >&2
 
 echo "changed=true"
 echo "old=${old:0:7}"

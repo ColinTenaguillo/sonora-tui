@@ -21,7 +21,8 @@ before committing; the tree is rustfmt's and CI checks it.
   `cargo update`, and keep `apple-cf` on the minor version `mediaplayer`
   asks for (see CONTRIBUTING).
 - `music`, `storage`, `webview` and one crate per service are git pins to
-  sonorahq/sonora, moved weekly by `update-music.yml`. What they lack is proposed upstream first;
+  sonorahq/sonora, moved weekly by `update-music.yml` with the crates.io
+  crates the new pin needs, and those alone. What they lack is proposed upstream first;
   when Sonora declines it, as it did for playlist lengths, it is done here.
 - No `unwrap` outside tests and `main`, and no component reaching into
   another's internals: `tests/architecture.rs` fails the build on either.
