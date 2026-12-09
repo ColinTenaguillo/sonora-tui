@@ -6,6 +6,9 @@
 pub enum Section {
     Music,
     Explore,
+    /// The page of what the service's editors picked as new, listed only
+    /// on a service that keeps one.
+    Picks,
     Playlists,
     Albums,
     Tracks,
@@ -20,9 +23,10 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 9] = [
+    pub const ALL: [Section; 10] = [
         Section::Music,
         Section::Explore,
+        Section::Picks,
         Section::Playlists,
         Section::Albums,
         Section::Tracks,

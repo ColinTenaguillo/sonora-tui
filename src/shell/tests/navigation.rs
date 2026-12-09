@@ -299,6 +299,144 @@ fn the_numbers_reach_every_nav_entry() {
 }
 
 #[test]
+fn a_session_opened_over_editors_picks_reads_them_once_it_is_ready() {
+    let mut app = signed_in(sidebar::Section::Picks);
+    let read = app.update(Action::SessionReady);
+    assert!(matches!(read, Some(Action::LoadPicks)), "{read:?}");
+}
+
+/// A page of editors' picks with one record, "Lead".
+/// The editors' picks read by the session signed in now, as the loop
+/// sends them.
+fn picks_read(app: &App, read: Result<Box<crate::browse::Home>, String>) -> Action {
+    let from = app.session.clone().expect("signed in");
+    Action::PicksLoaded { from, read }
+}
+
+#[test]
+fn the_picks_are_asked_for_once_at_a_time_and_those_of_an_account_left_are_dropped() {
+    let mut app = signed_in(sidebar::Section::Music);
+    app.sidebar.set_offered(&[sidebar::Section::Picks]);
+    let go = |app: &mut App, digit| {
+        let moved = key(app, KeyCode::Char(digit)).expect("bound");
+        app.update(moved)
+    };
+    assert!(matches!(go(&mut app, '3'), Some(Action::LoadPicks)));
+    go(&mut app, '1');
+    let again = go(&mut app, '3');
+    assert!(again.is_none(), "already on its way: {again:?}");
+    // Another account, signed in to while they were on their way, has
+    // its own read when they are gone to.
+    go(&mut app, '1');
+    let left = app.session.clone().expect("signed in");
+    let other =
+        crate::catalogue::Session::sample_with(std::sync::Arc::new(crate::catalogue::Shelf {
+            picks: Some(music::GenreDetail::default()),
+            ..Default::default()
+        }));
+    let ready = app.update(Action::SessionOpened(other)).expect("ready");
+    app.update(ready);
+    let asked = go(&mut app, '3');
+    assert!(matches!(asked, Some(Action::LoadPicks)), "{asked:?}");
+    // The first account's, arriving late, are not taken for its.
+    app.update(Action::PicksLoaded {
+        from: left,
+        read: Ok(Box::new(picks_of_one())),
+    });
+    let text = drawn(&mut app);
+    assert!(text.contains("Loading") && !text.contains("Lead"), "{text}");
+    app.update(picks_read(&app, Err("down".into())));
+    // Read again with u, they are not asked for a second time meanwhile.
+    let asked = key(&mut app, KeyCode::Char('u'));
+    assert!(matches!(asked, Some(Action::LoadPicks)), "{asked:?}");
+    go(&mut app, '1');
+    let again = go(&mut app, '3');
+    assert!(again.is_none(), "already on its way: {again:?}");
+    app.update(picks_read(&app, Ok(Box::new(picks_of_one()))));
+    assert!(drawn(&mut app).contains("Lead"));
+}
+
+fn picks_of_one() -> crate::browse::Home {
+    let mut lead = carousel::Card::new("Lead", "Someone");
+    lead.target = Some(carousel::Target::Page("pages/lead".into()));
+    crate::browse::Home {
+        rows: vec![crate::browse::HomeRow {
+            heading: "Featured".into(),
+            kind: crate::browse::RowKind::Carousel,
+            cards: vec![lead],
+            more: None,
+        }],
+    }
+}
+
+#[test]
+fn editors_picks_that_fail_say_why_and_are_asked_for_again_on_the_way_back() {
+    let mut app = signed_in(sidebar::Section::Music);
+    app.sidebar.set_offered(&[sidebar::Section::Picks]);
+    let go = |app: &mut App, digit| {
+        let moved = key(app, KeyCode::Char(digit)).expect("bound");
+        app.update(moved)
+    };
+    let asked = go(&mut app, '3');
+    assert!(matches!(asked, Some(Action::LoadPicks)), "{asked:?}");
+    assert!(drawn(&mut app).contains("Loading"));
+    app.update(picks_read(&app, Err("the editors' picks are down".into())));
+    let said = app.status.clone().unwrap_or_default();
+    assert!(said.contains("could not load the editors' picks"), "{said}");
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("Could not load the editors' picks")
+            && text.contains("the editors' picks are down")
+            && text.contains("u tries again"),
+        "{text}"
+    );
+    go(&mut app, '1');
+    assert!(matches!(go(&mut app, '3'), Some(Action::LoadPicks)));
+    // An empty page says so, and is not asked for again on the way back.
+    app.update(picks_read(&app, Ok(Box::default())));
+    assert!(drawn(&mut app).contains("has nothing to show here yet"));
+    go(&mut app, '1');
+    assert!(go(&mut app, '3').is_none());
+    // Another account's picks are its own.
+    app.update(picks_read(&app, Ok(Box::new(picks_of_one()))));
+    assert!(drawn(&mut app).contains("Lead"));
+    // Read again and refused, they stay up.
+    app.update(picks_read(&app, Err("down".into())));
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("Lead") && !text.contains("Could not"),
+        "{text}"
+    );
+    // A page opened from them and found empty says so, not that they
+    // could not be read.
+    app.update(Action::ActivateSelection);
+    app.update(Action::PageLoaded {
+        request: open_request(&app),
+        title: "Lead".into(),
+        home: Box::default(),
+    });
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("has nothing to show here yet") && !text.contains("Could not"),
+        "{text}"
+    );
+    let other =
+        crate::catalogue::Session::sample_with(std::sync::Arc::new(crate::catalogue::Shelf {
+            picks: Some(music::GenreDetail::default()),
+            ..Default::default()
+        }));
+    app.update(Action::SessionOpened(other));
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("Editors' picks") && text.contains("Loading") && !text.contains("Lead"),
+        "{text}"
+    );
+    // A service without them does not list them.
+    app.update(Action::SessionOpened(sample_session()));
+    assert!(!drawn(&mut app).contains("Editors' picks"));
+}
+
+#[test]
 fn a_number_leaves_an_opened_view_and_can_be_come_back_from() {
     // The same as J and K: what was on screen goes on the history.
     let mut app = with_albums(3);
@@ -1082,12 +1220,20 @@ fn an_empty_home_says_loading_until_the_reply_and_nothing_after() {
 }
 
 #[test]
-fn an_empty_explore_is_remembered_as_such() {
+fn an_empty_explore_says_the_service_has_none_and_leaves_the_home_page_to_its_rows() {
     let mut app = signed_in(sidebar::Section::Explore);
     app.update(Action::ExploreLoaded(Box::new(crate::browse::Home {
         rows: Vec::new(),
     })));
-    assert!(app.explore_empty);
+    assert!(drawn(&mut app).contains("has no Explore page"));
+    app.update(Action::HomeLoaded(Box::new(picks_of_one())));
+    let moved = key(&mut app, KeyCode::Char('1')).expect("bound");
+    app.update(moved);
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("Lead") && !text.contains("no Explore page"),
+        "{text}"
+    );
 }
 
 #[test]

@@ -253,9 +253,9 @@ fn draw_section(
     match section {
         // Explore is a page of card rows like the home one, so it is drawn
         // by the same renderer on its own state.
-        section @ (sidebar::Section::Music | sidebar::Section::Explore) => {
-            draw_rows(frame, app, section, area)
-        }
+        section @ (sidebar::Section::Music
+        | sidebar::Section::Explore
+        | sidebar::Section::Picks) => draw_rows(frame, app, section, area),
         sidebar::Section::Settings => {
             let linked: Vec<(String, String, bool)> = app
                 .scrobblers
@@ -286,6 +286,37 @@ fn draw_section(
     }
 }
 
+/// What a page of rows says rather than staying blank: no such page on
+/// this service, a reading refused, the reply still on its way, or nothing
+/// in it. None when it has rows to draw.
+fn rows_notice(
+    app: &App,
+    section: sidebar::Section,
+    state: &home::HomeState,
+    loaded: bool,
+) -> Option<Vec<String>> {
+    let opened = app.opened_page.is_some();
+    if section == sidebar::Section::Explore && !opened && app.explore_empty {
+        let none = format!("{} has no Explore page.", app.service_name());
+        return Some(vec![none, "Search (s) still covers its catalogue.".into()]);
+    }
+    if !state.rows.is_empty() {
+        return None;
+    }
+    if let (sidebar::Section::Picks, false, Some(Err(why))) = (section, opened, &app.picks_read) {
+        let why = why.clone();
+        return Some(vec![
+            "Could not load the editors' picks:".into(),
+            why,
+            "u tries again.".into(),
+        ]);
+    }
+    Some(vec![match loaded {
+        false => waiting::animated("Loading…").into_owned(),
+        true => format!("{} has nothing to show here yet.", app.service_name()),
+    }])
+}
+
 fn draw_rows(
     frame: &mut ratatui::Frame,
     app: &mut App,
@@ -293,38 +324,21 @@ fn draw_rows(
     area: ratatui::layout::Rect,
 ) {
     let palette = app.palette;
-    // `artwork` needs &mut to cache what it decodes, and the closure
-    // is handed to a renderer that also borrows `app` — so take it out
-    // for the duration and put it back.
-    let explore = section == sidebar::Section::Explore;
-    let (state, loaded) = match explore {
-        true => (&app.explore, app.explore_loaded),
-        false => (&app.home, app.home_loaded),
+    let (state, loaded) = match section {
+        sidebar::Section::Explore => (&app.explore, app.explore_loaded),
+        sidebar::Section::Picks => (&app.picks, app.picks_read.is_some()),
+        _ => (&app.home, app.home_loaded),
     };
     // A page opened from one of the section's cards is drawn in its place.
-    let page = app.opened_page.as_ref();
-    let state = page.unwrap_or(state);
-    // An empty page says why rather than staying blank: no such
-    // page on this service, the reply still on its way, or
-    // nothing in it. No early return: the bar below is drawn
-    // after this match.
-    if explore && page.is_none() && app.explore_empty {
-        notice(
-            frame,
-            area,
-            &palette,
-            vec![
-                ratatui::text::Line::from(format!("{} has no Explore page.", app.service_name())),
-                ratatui::text::Line::from("Search (s) still covers its catalogue."),
-            ],
-        );
-    } else if state.rows.is_empty() {
-        let line = match loaded {
-            false => waiting::animated("Loading…").into_owned(),
-            true => format!("{} has nothing to show here yet.", app.service_name()),
-        };
-        notice(frame, area, &palette, vec![ratatui::text::Line::from(line)]);
+    let state = app.opened_page.as_ref().unwrap_or(state);
+    // No early return: the bar below is drawn after this.
+    if let Some(lines) = rows_notice(app, section, state, loaded) {
+        let lines = lines.into_iter().map(ratatui::text::Line::from).collect();
+        notice(frame, area, &palette, lines);
     } else {
+        // `artwork` needs &mut to cache what it decodes, and the closure
+        // is handed to a renderer that also borrows `app` — so take it
+        // out for the duration and put it back.
         let liked = liked(&app.favourites);
         let mut art = app.artwork.take();
         home::render(

@@ -925,6 +925,7 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
             }
         }
         Action::LoadExplore => load_explore(app, action_tx),
+        Action::LoadPicks => load_picks(app, action_tx),
         Action::LoadStations => load_stations(app, action_tx),
         Action::LoadPins => {
             if let Some(session) = &app.session {
@@ -1889,6 +1890,20 @@ fn load_home(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) 
                     let _ = t.send(Action::Error(e.to_string()));
                 }
             }
+        });
+    }
+}
+
+fn load_picks(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
+    if let Some(session) = &app.session {
+        let (client, t) = (std::sync::Arc::clone(session), action_tx.clone());
+        tokio::spawn(async move {
+            let read = client.editors_picks().await.map(Box::new);
+            if let Err(e) = &read {
+                tracing::warn!("could not load the editors' picks: {e}");
+            }
+            let read = read.map_err(|e| e.to_string());
+            let _ = t.send(Action::PicksLoaded { from: client, read });
         });
     }
 }
@@ -5176,6 +5191,61 @@ mod tests {
             1,
             "{listed:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn editors_picks_is_listed_where_the_service_keeps_them_and_leads_with_what_they_feature()
+    {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let lead = music::Featured {
+            badge: "New album".into(),
+            item: shelf_of("", &["Lead"], None).items.remove(0),
+        };
+        let shelf = crate::catalogue::Shelf {
+            picks: Some(music::GenreDetail {
+                name: String::new(),
+                featured: vec![lead],
+                sections: vec![shelf_of("New music", &["Fresh"], None)],
+            }),
+            saved_tracks: Some(Vec::new()),
+            saved_albums: Some(Vec::new().into()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Music).await;
+        let session = looped.app.session.clone().expect("signed in");
+        looped.app.update(Action::SessionOpened(session));
+        let nav = nav(&mut looped);
+        assert!(
+            nav.starts_with("♫ Music 1 · ⊕ Explore 2 · ✧ Editors' picks 3 · ≣ Playlists 4"),
+            "{nav}"
+        );
+        looped.press('3').await;
+        let text = screen(&mut looped);
+        // Among the service's pages, above the account's collection.
+        let at = |name| text.find(name).unwrap_or(usize::MAX);
+        assert!(at("Editors' picks") < at("Collection"), "{text}");
+        let drawn = ["Featured", "Lead", "New album", "New music"];
+        assert!(drawn.iter().all(|t| text.contains(t)), "{text}");
+        // The shelf under them, its cards in view once it is reached.
+        looped.press('j').await;
+        let text = screen(&mut looped);
+        assert!(text.contains("Fresh"), "{text}");
+        looped.press('o').await;
+        let held: Vec<&str> = looped
+            .app
+            .open_cards
+            .iter()
+            .map(|c| c.title.as_str())
+            .collect();
+        assert_eq!(held, ["Fresh"]);
+        looped.press_code(KeyCode::Esc).await;
+        // `u` reads them again.
+        looped.press('u').await;
+        let said = looped.app.status.clone().unwrap_or_default();
+        assert_eq!(said, "refreshing the editors' picks…");
+        let listed = looped.shelf.listed.lock().expect("listed").clone();
+        let read = listed.iter().filter(|l| *l == "the editors' picks").count();
+        assert_eq!(read, 2, "{listed:?}");
     }
 
     /// The screen as drawn.
