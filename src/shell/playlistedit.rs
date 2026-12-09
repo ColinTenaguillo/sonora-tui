@@ -53,8 +53,10 @@ pub enum Prompt {
         /// Whether keys go into the search box rather than the list.
         typing: bool,
     },
+    /// Where the service keeps folders, Tab makes it an `Ask::New`.
     NewPlaylist {
         name: String,
+        folders: bool,
     },
     Rename {
         uuid: String,
@@ -217,7 +219,7 @@ pub fn on_key(prompt: &mut Prompt, key: KeyCode, takers: &[Playlist]) -> Outcome
             ..
         } => on_list_key(key, takers, what, selected, naming, filter, typing),
         Prompt::AddTo { what, naming, .. } => naming_key(what, naming, key),
-        Prompt::NewPlaylist { name } => field_key(name, key, |name| {
+        Prompt::NewPlaylist { name, .. } => field_key(name, key, |name| {
             Outcome::Done(Edit::Create {
                 name: name.to_owned(),
                 then_add: None,
@@ -501,6 +503,28 @@ pub fn render(
     );
 }
 
+/// Tab in a new playlist's prompt, where the service keeps folders, makes
+/// it one for a folder in `within`, keeping the name typed, and back.
+/// Whether it did.
+pub fn swap_kind(prompt: &mut Prompt, within: Option<(String, String)>) -> bool {
+    let swapped = match prompt {
+        Prompt::NewPlaylist {
+            name,
+            folders: true,
+        } => Prompt::Folder(Ask::New {
+            name: std::mem::take(name),
+            within,
+        }),
+        Prompt::Folder(Ask::New { name, .. }) => Prompt::NewPlaylist {
+            name: std::mem::take(name),
+            folders: true,
+        },
+        _ => return false,
+    };
+    *prompt = swapped;
+    true
+}
+
 /// What heads a prompt's frame: what it is about.
 fn heading(prompt: &Prompt) -> &'static str {
     match prompt {
@@ -524,6 +548,13 @@ fn field_line(label: &str, text: &str, palette: &Palette) -> Line<'static> {
 /// One key into a question about the folders.
 fn folder_key(ask: &mut Ask, key: KeyCode) -> Outcome {
     match ask {
+        Ask::New { name, within } => field_key(name, key, |name| {
+            Outcome::Folders(FolderEdit::Create {
+                name: name.to_owned(),
+                parent: within.as_ref().map(|(id, _)| id.clone()),
+                filing: None,
+            })
+        }),
         Ask::Rename { id, name } => field_key(name, key, |name| {
             Outcome::Folders(FolderEdit::Rename {
                 id: id.clone(),
@@ -542,6 +573,19 @@ fn folder_key(ask: &mut Ask, key: KeyCode) -> Outcome {
 /// What a question about the folders asks, line by line.
 fn folder_question(ask: &Ask, palette: &Palette) -> Vec<Line<'static>> {
     match ask {
+        Ask::New { name, within } => vec![
+            Line::from(match within {
+                Some((_, path)) => format!("New folder in {path}"),
+                None => "New folder".into(),
+            }),
+            Line::from(""),
+            field_line("name", name, palette),
+            Line::from(""),
+            Line::styled(
+                "Enter to create, Tab for a playlist, Esc to close.",
+                palette.subtitle(),
+            ),
+        ],
         Ask::Rename { name, .. } => vec![
             Line::from("Rename the folder"),
             Line::from(""),
@@ -578,12 +622,18 @@ fn question(prompt: &Prompt, palette: &Palette) -> Vec<Line<'static>> {
                 palette.subtitle(),
             ),
         ],
-        Prompt::NewPlaylist { name } => vec![
+        Prompt::NewPlaylist { name, folders } => vec![
             Line::from("New playlist"),
             Line::from(""),
             field("name", name),
             Line::from(""),
-            Line::styled("Enter to create, Esc to close.", palette.subtitle()),
+            Line::styled(
+                match folders {
+                    true => "Enter to create, Tab for a folder, Esc to close.",
+                    false => "Enter to create, Esc to close.",
+                },
+                palette.subtitle(),
+            ),
         ],
         Prompt::Rename { name, .. } => vec![
             Line::from("Rename the playlist"),
@@ -983,7 +1033,10 @@ mod tests {
 
     #[test]
     fn a_blank_name_is_not_sent_and_a_deletion_needs_a_plain_y() {
-        let mut p = Prompt::NewPlaylist { name: "  ".into() };
+        let mut p = Prompt::NewPlaylist {
+            name: "  ".into(),
+            folders: false,
+        };
         assert!(matches!(on_key(&mut p, KeyCode::Enter, &[]), Outcome::Kept));
         on_key(&mut p, KeyCode::Char('R'), &[]);
         assert!(matches!(
@@ -1099,7 +1152,10 @@ mod tests {
             title: "Mine".into(),
         });
         assert!(text.contains("Delete \"Mine\"?"), "{text}");
-        let text = draw(&Prompt::NewPlaylist { name: "Mi".into() });
+        let text = draw(&Prompt::NewPlaylist {
+            name: "Mi".into(),
+            folders: false,
+        });
         assert!(
             text.contains("New playlist") && text.contains("name: Mi_"),
             "{text}"

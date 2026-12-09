@@ -6252,6 +6252,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_folder_made_shows_at_once_though_the_service_does_not_list_it_yet() {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(moods(), Section::Playlists).await;
+        let create = crate::shell::folderedit::FolderEdit::Create {
+            name: "Spare".into(),
+            parent: None,
+            filing: None,
+        };
+        looped.carry_out(Action::EditFolders(create)).await;
+        assert_eq!(looped.edits(), ["create folder Spare at the top"]);
+        assert_eq!(looped.app.status.as_deref(), Some("folder created"));
+        let drawn = self::screen(&mut looped);
+        assert!(drawn.contains("Spare"), "{drawn}");
+    }
+
+    #[tokio::test]
     async fn a_folder_write_refused_part_way_keeps_what_was_taken_and_reads_the_folders_again() {
         let looped = Looped::signed_in(moods(), Section::Playlists).await;
         file_in_moods(&looped, "stuck");

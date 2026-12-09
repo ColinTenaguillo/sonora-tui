@@ -1991,9 +1991,16 @@ impl App {
             .as_ref()
             .map(|o| o.title.clone())
             .unwrap_or_default();
-        let Some(path) = self.open_folder().and_then(|id| self.folder_path(id)) else {
-            return title;
-        };
+        match self.open_folder() {
+            Some(id) if self.folder_path(id).is_some() => self.folder_label(id),
+            _ => title,
+        }
+    }
+
+    /// The folder `id` by the names of the folders around it and its own,
+    /// as "Moods / Calm"; nothing for one gone from the library.
+    fn folder_label(&self, id: &str) -> String {
+        let path = self.folder_path(id).unwrap_or_default();
         let names: Vec<&str> = path.iter().map(|folder| folder.name.as_str()).collect();
         names.join(" / ")
     }
@@ -6771,44 +6778,50 @@ impl App {
     }
 
     fn on_prompt_key(&mut self, code: KeyCode) -> Option<Action> {
+        if code == KeyCode::Tab && self.swap_new_kind() {
+            return None;
+        }
         let takers = self.playlists_taking_tracks();
         let outcome = playlistedit::on_key(self.prompt.as_mut()?, code, &takers);
+        // A write to the folders refused while another runs keeps the
+        // prompt, with what was typed in it.
+        let refused =
+            matches!(outcome, playlistedit::Outcome::Folders(_)) && !self.folders_editable();
+        if matches!(outcome, playlistedit::Outcome::Kept) || refused {
+            return None;
+        }
+        self.prompt = None;
+        self.repaint = Repaint::Wipe;
+        self.prompt_answered(outcome)
+    }
+
+    /// What a prompt that closed asks for.
+    fn prompt_answered(&mut self, outcome: playlistedit::Outcome) -> Option<Action> {
         match outcome {
-            playlistedit::Outcome::Kept => None,
-            playlistedit::Outcome::Closed => {
-                self.prompt = None;
-                self.repaint = Repaint::Wipe;
-                None
-            }
-            playlistedit::Outcome::Done(edit) => {
-                self.prompt = None;
-                self.repaint = Repaint::Wipe;
-                Some(Action::Edit(edit))
-            }
-            // Refused while another write runs, the prompt stays, with
-            // what was typed in it.
-            playlistedit::Outcome::Folders(_) if !self.folders_editable() => None,
-            playlistedit::Outcome::Folders(edit) => {
-                self.prompt = None;
-                self.repaint = Repaint::Wipe;
-                self.ask_folders(edit)
-            }
+            playlistedit::Outcome::Kept | playlistedit::Outcome::Closed => None,
+            playlistedit::Outcome::Done(edit) => Some(Action::Edit(edit)),
+            playlistedit::Outcome::Folders(edit) => self.ask_folders(edit),
             playlistedit::Outcome::Export { uuid, title, path } => {
-                self.prompt = None;
-                self.repaint = Repaint::Wipe;
                 Some(Action::ExportPlaylist { uuid, title, path })
             }
             playlistedit::Outcome::DeleteFile { id, title } => {
-                self.prompt = None;
-                self.repaint = Repaint::Wipe;
                 Some(Action::DeleteFile { id, title })
             }
             playlistedit::Outcome::RemoveStation { id, name } => {
-                self.prompt = None;
-                self.repaint = Repaint::Wipe;
                 Some(Action::EditStation(StationEdit::Remove { id, name }))
             }
         }
+    }
+
+    /// Tab in the prompt for a new playlist or folder: the other kind, a
+    /// folder going in the one open. Whether it was that prompt.
+    fn swap_new_kind(&mut self) -> bool {
+        // At the top once the folder open is gone from the library.
+        let within = (self.open_folder())
+            .filter(|id| self.folder_path(id).is_some())
+            .map(|id| (id.to_owned(), self.folder_label(id)));
+        let prompt = self.prompt.as_mut();
+        prompt.is_some_and(|prompt| playlistedit::swap_kind(prompt, within))
     }
 
     fn on_library_pick_key(&mut self, pressed: KeyCode) -> Option<Action> {
@@ -8012,8 +8025,10 @@ impl App {
                 self.station_key(code)
             }
             KeyCode::Char('N') => {
+                let folders = self.session.as_ref().is_some_and(|s| s.edits_folders());
                 self.prompt = Some(playlistedit::Prompt::NewPlaylist {
                     name: String::new(),
+                    folders,
                 });
                 None
             }

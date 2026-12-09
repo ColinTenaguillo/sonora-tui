@@ -633,3 +633,84 @@ fn the_folder_open_closes_once_the_service_deleted_it() {
         "{closed:?}"
     );
 }
+
+#[test]
+fn tab_in_the_new_playlist_prompt_makes_it_a_folder_in_the_folder_open_and_back() {
+    let mut app = with_folders();
+    press(&mut app, KeyCode::Char('N'));
+    let text = drawn(&mut app);
+    assert!(text.contains("Tab for a folder"), "{text}");
+    press(&mut app, KeyCode::Tab);
+    typed(&mut app, "Spare");
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("New folder") && text.contains("Spare"),
+        "{text}"
+    );
+    let made = |name: &str, parent: Option<&str>| FolderEdit::Create {
+        name: name.into(),
+        parent: parent.map(String::from),
+        filing: None,
+    };
+    assert_eq!(written(key(&mut app, KeyCode::Enter)), made("Spare", None));
+
+    press(&mut app, KeyCode::Char('h'));
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('N'));
+    typed(&mut app, "Deep");
+    press(&mut app, KeyCode::Tab);
+    let text = drawn(&mut app);
+    assert!(text.contains("New folder in Moods"), "{text}");
+    press(&mut app, KeyCode::Tab);
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("New playlist") && text.contains("Deep"),
+        "{text}"
+    );
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(
+        written(key(&mut app, KeyCode::Enter)),
+        made("Deep", Some("f1"))
+    );
+
+    // A service without folders has the prompt make a playlist only.
+    app.session = Some(sample_session());
+    press(&mut app, KeyCode::Char('N'));
+    press(&mut app, KeyCode::Tab);
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("New playlist") && !text.contains("Tab for"),
+        "{text}"
+    );
+}
+
+#[test]
+fn tab_in_a_folder_gone_from_the_library_makes_the_new_folder_at_the_top() {
+    let mut app = with_folders();
+    press(&mut app, KeyCode::Char('h'));
+    press(&mut app, KeyCode::Enter);
+    app.update(read_folders(&app, vec![filed("p1"), filed("p5")]));
+    press(&mut app, KeyCode::Char('N'));
+    typed(&mut app, "Deep");
+    press(&mut app, KeyCode::Tab);
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("New folder") && !text.contains("New folder in"),
+        "{text}"
+    );
+    let made = FolderEdit::Create {
+        name: "Deep".into(),
+        parent: None,
+        filing: None,
+    };
+    assert_eq!(written(key(&mut app, KeyCode::Enter)), made);
+}
+
+#[test]
+fn tab_in_a_prompt_waiting_for_a_y_keeps_the_folder_as_any_other_key_does() {
+    let mut app = with_folders();
+    press(&mut app, KeyCode::Char('h'));
+    press(&mut app, KeyCode::Char('D'));
+    assert!(app.prompt.is_some());
+    assert!(key(&mut app, KeyCode::Tab).is_none() && app.prompt.is_none());
+}
