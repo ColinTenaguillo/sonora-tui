@@ -9,14 +9,14 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use music::features::{
-    CollectionRadio, FileDeletion, FolderEdits, NewReleases, Pins, PlaylistCovers, PlaylistFiles,
-    PlaylistFolders, PlaylistOrder, PlaylistVisibility, Radio, RadioStations, ServerShares,
-    SkipSegments, SmartPlaylists, TagEditing,
+    CollectionRadio, EditorsPicks, FileDeletion, FolderEdits, NewReleases, Pins, PlaylistCovers,
+    PlaylistFiles, PlaylistFolders, PlaylistOrder, PlaylistVisibility, Radio, RadioStations,
+    ServerShares, ShelfPages, SkipSegments, SmartPlaylists, TagEditing,
 };
 use music::{GenreItem, GenreSection, MusicApi, ProviderSession, ReleaseType};
 
 use super::Error;
-use crate::browse::{Home, HomeRow, RowKind};
+use crate::browse::{Home, HomeRow, More, RowKind};
 use crate::catalogue::{Extras, Favourable, Provider, Result};
 use crate::domain::{Card, Target};
 use crate::domain::{Credit, Track, TrackId};
@@ -364,6 +364,8 @@ pub const NO_PLAYLIST_COVERS: &str = "this service keeps no playlist covers";
 pub const NO_RELEASES: &str = "this service lists no new releases";
 pub const NO_PINS: &str = "this service pins nothing";
 pub const NO_FOLDER_EDITS: &str = "this service keeps no playlist folders";
+const NO_PICKS: &str = "this service keeps no page of editors' picks";
+const NO_SHELF_PAGES: &str = "this service shows no shelf in full";
 
 /// How many artists one call asks about, and how many calls are under way
 /// at once: as Sonora asks, which keeps a long list of followed artists
@@ -814,6 +816,8 @@ fn heading(title: String) -> String {
         "nav-playlists" => "Playlists".into(),
         "nav-albums" => "Albums".into(),
         "nav-songs" => "Songs".into(),
+        // The untitled part of an Apple Music shelf opened in full.
+        "shelf-earlier" => "Earlier".into(),
         _ => title,
     }
 }
@@ -908,7 +912,11 @@ fn rows(sections: Vec<GenreSection>) -> Home {
                     heading: heading(section.title),
                     kind,
                     cards,
-                    more: None,
+                    more: section.more.map(|more| match more {
+                        music::SectionLink::Releases => More::Releases,
+                        music::SectionLink::Picks => More::Picks,
+                        music::SectionLink::Shelf(id) => More::Shelf(id),
+                    }),
                 }
             })
             .filter(|row| !row.cards.is_empty())
@@ -1740,7 +1748,52 @@ impl Session {
     /// of the genre, which on TIDAL may be one of the service's own pages.
     pub async fn page_of_rows(&self, path: &str) -> Result<Home> {
         let genre = self.api.genre(path).await.map_err(error)?;
-        Ok(rows(self.with_portraits(genre.sections).await))
+        Ok(self.page_of(genre).await)
+    }
+
+    /// Whether the service's editors keep a page of what is new.
+    pub fn offers_picks(&self) -> bool {
+        self.features.has::<dyn EditorsPicks>()
+    }
+
+    /// The page of what the service's editors picked as new.
+    pub async fn editors_picks(&self) -> Result<Home> {
+        let picks = self.feature::<dyn EditorsPicks>(NO_PICKS)?;
+        let page = picks.editors_picks().await.map_err(error)?;
+        Ok(self.page_of(page).await)
+    }
+
+    /// The home row the service links by `id`, in full, and its name.
+    pub async fn shelf_page(&self, id: &str) -> Result<(String, Home)> {
+        let shelves = self.feature::<dyn ShelfPages>(NO_SHELF_PAGES)?;
+        let page = shelves.shelf_page(id).await.map_err(error)?;
+        Ok((page.name.clone(), self.page_of(page).await))
+    }
+
+    /// A page of rows as the service gave it: what its editors lead it
+    /// with first, under "Featured", each card saying how they file it
+    /// where the others say their year, then its shelves.
+    async fn page_of(&self, page: music::GenreDetail) -> Home {
+        let (badges, items): (Vec<String>, Vec<GenreItem>) = (page.featured.into_iter())
+            .map(|f| (f.badge, f.item))
+            .unzip();
+        let featured = GenreSection {
+            title: "Featured".into(),
+            items,
+            more: None,
+        };
+        let sections = std::iter::once(featured).chain(page.sections).collect();
+        let mut home = rows(self.with_portraits(sections).await);
+        // With none featured, there are no badges to put on the first row;
+        // a pick filed under none keeps its year.
+        if let Some(row) = home.rows.first_mut() {
+            for (card, badge) in row.cards.iter_mut().zip(badges) {
+                if !badge.is_empty() {
+                    card.detail = badge;
+                }
+            }
+        }
+        home
     }
 
     /// Explore: sonora's genres, which on TIDAL carry the moods and decades
@@ -3124,6 +3177,152 @@ mod tests {
             album(2013, ReleaseType::Single).detail,
             "2013",
             "a year wins"
+        );
+    }
+
+    /// An album card's three lines on a page: title, artists and the line
+    /// under them.
+    fn lines(home: &Home) -> Vec<(String, Vec<[String; 3]>)> {
+        let card =
+            |c: &crate::domain::Card| [c.title.clone(), c.subtitle.clone(), c.detail.clone()];
+        (home.rows.iter())
+            .map(|row| (row.heading.clone(), row.cards.iter().map(card).collect()))
+            .collect()
+    }
+
+    fn record(name: &str) -> GenreItem {
+        GenreItem::Album(music::Album {
+            id: music::ItemId::provider(name),
+            name: name.into(),
+            artists: "Someone".into(),
+            year: 2026,
+            ..Default::default()
+        })
+    }
+
+    fn shelf(title: &str, items: Vec<GenreItem>) -> GenreSection {
+        GenreSection {
+            title: title.into(),
+            items,
+            more: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_editors_picks_lead_with_what_they_feature_each_saying_how_it_is_filed() {
+        let picks = |featured| music::GenreDetail {
+            name: String::new(),
+            featured,
+            sections: vec![
+                shelf("New music", vec![record("Fresh")]),
+                shelf("Empty", vec![]),
+            ],
+        };
+        let lead = music::Featured {
+            badge: "New album".into(),
+            item: record("Lead"),
+        };
+        let session = |picks| {
+            super::Session::sample_with(std::sync::Arc::new(super::super::Shelf {
+                picks: Some(picks),
+                ..Default::default()
+            }))
+        };
+        let unfiled = music::Featured {
+            badge: String::new(),
+            item: record("Second"),
+        };
+        let led = session(picks(vec![lead, unfiled]));
+        assert!(led.offers_picks());
+        let line = |a: &str, b: &str, c: &str| [a.to_owned(), b.to_owned(), c.to_owned()];
+        assert_eq!(
+            lines(&led.editors_picks().await.unwrap()),
+            [
+                (
+                    "Featured".into(),
+                    vec![
+                        line("Lead", "Someone", "New album"),
+                        line("Second", "Someone", "2026")
+                    ]
+                ),
+                ("New music".into(), vec![line("Fresh", "Someone", "2026")]),
+            ]
+        );
+        // A page that leads with nothing starts with its shelves, which
+        // keep their own lines.
+        let unled = session(picks(Vec::new()));
+        assert_eq!(
+            lines(&unled.editors_picks().await.unwrap()),
+            [("New music".into(), vec![line("Fresh", "Someone", "2026")])]
+        );
+        // A service without them says so.
+        assert!(!super::Session::sample().offers_picks());
+        let none = super::Session::sample().editors_picks().await;
+        assert_eq!(
+            none.err().map(|e| e.to_string()).as_deref(),
+            Some(super::NO_PICKS)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_home_shelf_opens_in_full_named_as_the_service_names_it() {
+        let page = music::GenreDetail {
+            name: "Made for you".into(),
+            featured: Vec::new(),
+            sections: vec![shelf("shelf-earlier", vec![record("Old")])],
+        };
+        let shelves = std::collections::HashMap::from([("s1".to_owned(), page)]);
+        let session = super::Session::sample_with(std::sync::Arc::new(super::super::Shelf {
+            shelves: Some(shelves),
+            ..Default::default()
+        }));
+        let (name, page) = session.shelf_page("s1").await.unwrap();
+        assert_eq!(name, "Made for you");
+        let line = ["Old".to_owned(), "Someone".to_owned(), "2026".to_owned()];
+        assert_eq!(lines(&page), [("Earlier".into(), vec![line])]);
+        // One the service no longer knows fails as it says.
+        let gone = session
+            .shelf_page("gone")
+            .await
+            .err()
+            .map(|e| e.to_string());
+        assert_eq!(
+            gone.as_deref(),
+            Some("the service has no page for this shelf")
+        );
+        // A service that shows none in full says so.
+        let none = super::Session::sample().shelf_page("s1").await;
+        assert_eq!(
+            none.err().map(|e| e.to_string()).as_deref(),
+            Some(super::NO_SHELF_PAGES)
+        );
+    }
+
+    #[test]
+    fn a_shelf_keeps_the_page_it_opens() {
+        use crate::browse::More;
+        use music::SectionLink;
+        let linked = |title: &str, more| GenreSection {
+            more,
+            ..shelf(title, vec![record("Any")])
+        };
+        let home = rows(vec![
+            linked("Out now", Some(SectionLink::Releases)),
+            linked("Picked", Some(SectionLink::Picks)),
+            linked("Made for you", Some(SectionLink::Shelf("s1".into()))),
+            linked("Mixes", None),
+        ]);
+        let read: Vec<(&str, Option<More>)> = (home.rows.iter())
+            .map(|row| (row.heading.as_str(), row.more.clone()))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("Out now", Some(More::Releases)),
+                ("Picked", Some(More::Picks)),
+                ("Made for you", Some(More::Shelf("s1".into()))),
+                ("Mixes", None),
+            ]
         );
     }
 
