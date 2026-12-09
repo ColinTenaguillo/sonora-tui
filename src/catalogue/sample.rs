@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use anyhow::{bail, Result};
 use async_trait::async_trait;
 use music::features::{
-    FileDeletion, NewReleases, Pins, PlaylistCovers, PlaylistFiles, PlaylistOrder,
+    FileDeletion, NewReleases, Pins, PlaylistCovers, PlaylistFiles, PlaylistFolders, PlaylistOrder,
     PlaylistVisibility, Qualities, Radio, RadioStations, ServerShares, SkipSegments,
     SmartPlaylists, TagEditing,
 };
@@ -138,6 +138,11 @@ pub struct Shelf {
     /// says it took but lists only later, and "refused" a sign-in it no
     /// longer takes.
     pub pins: Option<Mutex<Vec<music::PinTarget>>>,
+    /// The folders the playlists are filed in, with what sits beside them
+    /// at the top: a shelf with some, even none, makes the service one
+    /// that keeps folders, as Spotify does. Each reading is written down in
+    /// `listed` as "the outline".
+    pub outline: Option<Mutex<Vec<music::OutlineEntry>>>,
 }
 
 /// What `held` holds now.
@@ -211,6 +216,7 @@ impl Sample {
         let smart = shelf.as_ref().is_some_and(|s| s.rules.is_some());
         let releases = shelf.as_ref().is_some_and(|s| s.releases.is_some());
         let pins = shelf.as_ref().is_some_and(|s| s.pins.is_some());
+        let folders = shelf.as_ref().is_some_and(|s| s.outline.is_some());
         let api = Arc::new(Sample {
             shelf,
             links: false,
@@ -228,6 +234,7 @@ impl Sample {
             .with_if::<dyn SmartPlaylists>(smart, || api.clone())
             .with_if::<dyn NewReleases>(releases, || api.clone())
             .with_if::<dyn Pins>(pins, || api.clone())
+            .with_if::<dyn PlaylistFolders>(folders, || api.clone())
             .with_if::<Qualities>(levels, || Arc::new(Qualities(LEVELS)))
             .with::<dyn PlaylistVisibility>(api.clone());
         ProviderSession {
@@ -741,6 +748,13 @@ fn pin_set_apart(id: &str) -> Option<Result<music::PinOutcome>> {
         _ => return None,
     };
     Some(Ok(answer))
+}
+
+#[async_trait]
+impl PlaylistFolders for Sample {
+    async fn playlist_outline(&self) -> Result<Vec<music::OutlineEntry>> {
+        self.held("the outline", |shelf| shelf.outline.as_ref())
+    }
 }
 
 #[async_trait]
