@@ -299,6 +299,81 @@ fn the_numbers_reach_every_nav_entry() {
 }
 
 #[test]
+fn a_home_page_drawn_from_the_collection_takes_no_row_of_the_picks_read_meanwhile() {
+    let mut app = signed_in(sidebar::Section::Music);
+    app.update(Action::HomeLoaded(Box::default()));
+    app.update(picks_read(&app, Ok(Box::new(picks_of_one()))));
+    assert!(app
+        .home
+        .rows
+        .iter()
+        .all(|row| row.heading != "Editors' picks"));
+}
+
+#[test]
+fn the_picks_the_home_page_asked_for_are_not_asked_for_again_on_their_entry_meanwhile() {
+    let mut app = signed_in(sidebar::Section::Music);
+    app.session = Some(crate::catalogue::Session::sample_with(std::sync::Arc::new(
+        crate::catalogue::Shelf {
+            picks: Some(music::GenreDetail::default()),
+            ..Default::default()
+        },
+    )));
+    app.sidebar.set_offered(&[sidebar::Section::Picks]);
+    let home = crate::browse::Home {
+        rows: picks_of_one().rows,
+    };
+    let asked = app.update(Action::HomeLoaded(Box::new(home)));
+    assert!(matches!(asked, Some(Action::LoadPicks)), "{asked:?}");
+    let moved = key(&mut app, KeyCode::Char('3')).expect("bound");
+    let again = app.update(moved);
+    assert!(again.is_none(), "already on its way: {again:?}");
+}
+
+#[test]
+fn new_releases_the_home_page_could_not_read_say_why_on_their_entry_only() {
+    let mut app = signed_in(sidebar::Section::Music);
+    let session =
+        crate::catalogue::Session::sample_with(std::sync::Arc::new(crate::catalogue::Shelf {
+            releases: Some(Default::default()),
+            ..Default::default()
+        }));
+    app.session = Some(std::sync::Arc::clone(&session));
+    app.sidebar.set_offered(&[sidebar::Section::Releases]);
+    let refused = |asked: Option<Action>| match asked {
+        Some(Action::LoadReleases { asked, months, .. }) => Action::ReleasesLoaded {
+            from: std::sync::Arc::clone(&session),
+            asked,
+            months,
+            today: jiff::ZonedDateTime::now().date(),
+            read: Err("the service is down".into()),
+        },
+        other => panic!("{other:?}"),
+    };
+    let home = crate::browse::Home {
+        rows: picks_of_one().rows,
+    };
+    let asked = app.update(Action::HomeLoaded(Box::new(home)));
+    app.update(refused(asked));
+    assert_eq!(app.status, None);
+    let moved = key(&mut app, KeyCode::Char('7')).expect("bound");
+    let asked = app.update(moved);
+    app.update(refused(asked));
+    let said = app.status.clone().unwrap_or_default();
+    assert!(said.contains("the service is down"), "{said}");
+}
+
+#[test]
+fn a_home_page_on_a_service_without_picks_or_new_releases_asks_for_neither() {
+    let mut app = signed_in(sidebar::Section::Music);
+    let home = crate::browse::Home {
+        rows: picks_of_one().rows,
+    };
+    let asked = app.update(Action::HomeLoaded(Box::new(home)));
+    assert!(asked.is_none(), "{asked:?}");
+}
+
+#[test]
 fn a_session_opened_over_editors_picks_reads_them_once_it_is_ready() {
     let mut app = signed_in(sidebar::Section::Picks);
     let read = app.update(Action::SessionReady);
