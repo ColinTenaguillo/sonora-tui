@@ -44,6 +44,8 @@ pub enum Setting {
     MalojaKey,
     TealfmHandle,
     TealfmPassword,
+    /// Whether the plays of the service picked go to the scrobblers.
+    ScrobbleService,
     Discord,
     /// Where a server of the listener's own is, and who signs in to it.
     ServerAddress(crate::config::Server),
@@ -70,7 +72,7 @@ pub enum Kind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 33] = [
+    pub const ALL: [Setting; 34] = [
         Setting::Service,
         Setting::Quality,
         Setting::Volume,
@@ -97,6 +99,7 @@ impl Setting {
         Setting::MalojaKey,
         Setting::TealfmHandle,
         Setting::TealfmPassword,
+        Setting::ScrobbleService,
         Setting::Discord,
         Setting::ServerAddress(crate::config::Server::Subsonic),
         Setting::ServerUser(crate::config::Server::Subsonic),
@@ -123,7 +126,8 @@ impl Setting {
             | Setting::SponsorBlock
             | Setting::Notifications
             | Setting::NerdFont
-            | Setting::Librefm => Kind::Toggle,
+            | Setting::Librefm
+            | Setting::ScrobbleService => Kind::Toggle,
             Setting::LastfmKey
             | Setting::ListenbrainzServer
             | Setting::MalojaUrl
@@ -168,7 +172,8 @@ impl Setting {
             | Setting::MalojaUrl
             | Setting::MalojaKey
             | Setting::TealfmHandle
-            | Setting::TealfmPassword => "Scrobbling",
+            | Setting::TealfmPassword
+            | Setting::ScrobbleService => "Scrobbling",
             Setting::Discord => "Discord",
             Setting::ServerAddress(server) | Setting::ServerUser(server) => server.name(),
             Setting::Library => crate::config::Server::Subsonic.name(),
@@ -176,10 +181,10 @@ impl Setting {
         }
     }
 
-    /// Whether changing this row touches the scrobblers, which are linked
-    /// again when it does.
+    /// Whether changing this row touches a scrobbler's account, which is
+    /// linked again when it does.
     pub fn is_scrobbling(&self) -> bool {
-        self.group() == "Scrobbling"
+        self.scrobbler().is_some()
     }
 
     /// The scrobbling service a row is about, by its id in the `music`
@@ -223,6 +228,7 @@ impl Setting {
             Setting::MalojaKey => "Maloja API key",
             Setting::TealfmHandle => "teal.fm handle",
             Setting::TealfmPassword => "teal.fm app password",
+            Setting::ScrobbleService => "Scrobble service plays",
             Setting::Discord => "Discord application id",
             Setting::ServerAddress(server) => server.address_label(),
             Setting::ServerUser(server) => server.user_label(),
@@ -262,6 +268,9 @@ impl Setting {
             Setting::MalojaKey => "Its API key. Enter to type it; shown as dots.",
             Setting::TealfmHandle => "Your Bluesky or other atproto handle, or its DID. Enter to type it.",
             Setting::TealfmPassword => "An app password from bsky.app/settings/app-passwords, not your own. Enter to type it; shown as dots.",
+            Setting::ScrobbleService => {
+                "Off if the service scrobbles to Last.fm itself, so no listen counts twice."
+            }
             Setting::Discord => "From discord.com/developers; empty turns the presence off. Enter to type it.",
             Setting::ServerAddress(_) => "Used at the next sign-in. Enter to type it.",
             Setting::ServerUser(_) => "The password is asked on the sign-in screen. Enter to type it.",
@@ -543,9 +552,10 @@ pub fn cycle(config: &mut crate::config::Config, setting: Setting, forward: bool
             let next = if forward { at + 1 } else { at + n - 1 };
             config.audio.equalizer = EQUALIZERS[next % n].to_string();
         }
-        // The output is stepped by the app, which holds the list of them;
-        // the libraries are picked from the list Enter opens.
-        Setting::Output | Setting::Library => {}
+        // The output is stepped by the app, which holds the list of them,
+        // and the scrobble row by the app, which knows the service signed
+        // in to; the libraries are picked from the list Enter opens.
+        Setting::Output | Setting::Library | Setting::ScrobbleService => {}
         Setting::MatchRate => config.audio.match_rate = !config.audio.match_rate,
         Setting::Autoplay => config.playback.autoplay = !config.playback.autoplay,
         Setting::Explicit => config.playback.explicit = !config.playback.explicit,
@@ -585,6 +595,41 @@ pub fn cycle(config: &mut crate::config::Config, setting: Setting, forward: bool
         | Setting::ServerAddress(_)
         | Setting::ServerUser(_)
         | Setting::LocalFolders => {}
+    }
+}
+
+/// `service`, the one signed in to, into or out of the services whose
+/// plays stay out of the scrobblers: the one playing, as Sonora switches
+/// the active provider, not the one the Service row has picked. A file
+/// always goes: there is nothing to switch.
+pub fn switch_scrobbled(
+    config: &mut crate::config::Config,
+    service: Option<crate::config::ProviderKind>,
+) {
+    let skipped = &mut config.scrobble.skip_providers;
+    match service {
+        Some(crate::config::ProviderKind::Local) | None => {}
+        Some(kind) => {
+            if !skipped.remove(&kind) {
+                skipped.insert(kind);
+            }
+        }
+    }
+}
+
+/// How the scrobble row reads: whether the plays of `service`, the one
+/// signed in to, go, named after it.
+fn scrobbled_value(
+    config: &crate::config::Config,
+    service: Option<crate::config::ProviderKind>,
+) -> String {
+    match service {
+        None => "not signed in".to_string(),
+        Some(crate::config::ProviderKind::Local) => "Always for local files".to_string(),
+        Some(kind) => {
+            let on = !config.scrobble.skip_providers.contains(&kind);
+            format!("{} for {}", on_off(on), kind.label())
+        }
     }
 }
 
@@ -641,13 +686,14 @@ fn set_or_not(text: &str) -> String {
 }
 
 /// What the rows show that the config does not hold: each scrobbler
-/// linked now, as (service id, label, whether it is on), and the outputs
-/// the system offers.
+/// linked now, as (service id, label, whether it is on), the outputs the
+/// system offers, and the service signed in to.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Live<'a> {
     pub linked: &'a [(String, String, bool)],
     pub outputs: &'a [Output],
     pub libraries: Option<&'a Libraries>,
+    pub service: Option<crate::config::ProviderKind>,
 }
 
 /// The libraries of the server signed in to, for the Library row: those
@@ -816,6 +862,7 @@ fn value_of(
         Setting::Ai => on_off(config.playback.ai),
         Setting::SponsorBlock => on_off(config.playback.sponsorblock),
         Setting::Notifications => on_off(config.ui.notifications),
+        Setting::ScrobbleService => scrobbled_value(config, None),
         // Drawn with the icons themselves: a terminal cannot be asked what
         // font it has, so the row shows the glyphs and lets the user see.
         // The trailing space lets kitty draw the last one full size.
@@ -906,6 +953,7 @@ pub fn render(
         linked,
         outputs,
         libraries,
+        service,
     } = live;
     if area.width == 0 || area.height == 0 {
         return;
@@ -981,6 +1029,7 @@ pub fn render(
                     match setting {
                         Setting::Output => output_label(&config.audio.output, outputs),
                         Setting::Library => library_label(libraries),
+                        Setting::ScrobbleService => scrobbled_value(config, service),
                         _ => value_of(config, *setting, linked),
                     },
                     palette.accent_text(),
@@ -1246,9 +1295,9 @@ mod tests {
     fn every_scrobbling_row_relinks_a_service_sonora_offers_and_no_other_row_does() {
         let offered: Vec<&str> = scrobbling::services().iter().map(|s| s.id()).collect();
         for setting in Setting::ALL {
-            match (setting.is_scrobbling(), setting.scrobbler()) {
+            match (setting.group() == "Scrobbling", setting.scrobbler()) {
                 (true, Some(id)) => assert!(offered.contains(&id), "{setting:?} names {id}"),
-                (true, None) => panic!("{setting:?} relinks nothing"),
+                (true, None) => assert_eq!(setting, Setting::ScrobbleService, "relinks nothing"),
                 (false, Some(id)) => panic!("{setting:?} is not a scrobbling row but names {id}"),
                 (false, None) => {}
             }
@@ -1378,6 +1427,28 @@ mod tests {
         assert_eq!(value_of(&config, Setting::SponsorBlock, &[]), "On");
         cycle(&mut config, Setting::SponsorBlock, false);
         assert!(!config.playback.sponsorblock);
+    }
+
+    #[test]
+    fn the_scrobble_row_switches_the_service_signed_in_to_but_never_local_files() {
+        use crate::config::ProviderKind::{Local, Spotify, Tidal};
+        let mut config = crate::config::Config::default();
+        let skipped = |config: &crate::config::Config| config.scrobble.skip_providers.clone();
+        assert_eq!(scrobbled_value(&config, Some(Tidal)), "On for TIDAL");
+        switch_scrobbled(&mut config, Some(Tidal));
+        assert_eq!(scrobbled_value(&config, Some(Tidal)), "Off for TIDAL");
+        let spotify = scrobbled_value(&config, Some(Spotify));
+        assert_eq!(spotify, "On for Spotify", "each its own");
+        switch_scrobbled(&mut config, Some(Spotify));
+        assert_eq!(skipped(&config), [Tidal, Spotify].into());
+        switch_scrobbled(&mut config, Some(Tidal));
+        assert_eq!(skipped(&config), [Spotify].into(), "and back on");
+        let local = scrobbled_value(&config, Some(Local));
+        assert_eq!(local, "Always for local files");
+        assert_eq!(scrobbled_value(&config, None), "not signed in");
+        switch_scrobbled(&mut config, Some(Local));
+        switch_scrobbled(&mut config, None);
+        assert_eq!(skipped(&config), [Spotify].into(), "nothing to switch");
     }
 
     #[test]

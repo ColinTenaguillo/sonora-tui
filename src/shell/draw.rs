@@ -271,6 +271,7 @@ fn draw_section(
                     linked: &linked,
                     outputs: &app.outputs,
                     libraries: app.libraries.as_ref(),
+                    service: app.session.as_ref().and_then(|s| s.service()),
                 },
             );
         }

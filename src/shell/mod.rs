@@ -2332,6 +2332,10 @@ impl App {
                 self.config.audio.output =
                     settings::step_output(&self.outputs, &self.config.audio.output, forward);
             }
+            settings::Setting::ScrobbleService => {
+                let service = self.session.as_ref().and_then(|s| s.service());
+                settings::switch_scrobbled(&mut self.config, service);
+            }
             _ => settings::cycle(&mut self.config, which, forward),
         }
     }
@@ -2389,6 +2393,11 @@ impl App {
             // plays, that track is announced at once, which shows it works.
             | settings::Setting::Notifications
             | settings::Setting::NerdFont => None,
+            // Read as a listen ends; what the scrobblers show follows now.
+            settings::Setting::ScrobbleService => {
+                self.show_now_playing();
+                None
+            }
             settings::Setting::Theme | settings::Setting::Librefm => {
                 Some(Action::SettingChanged(which))
             }

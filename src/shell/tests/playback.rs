@@ -2463,6 +2463,59 @@ fn a_file_with_no_tags_played_to_the_end_counts_on_its_server_and_nowhere_else()
 }
 
 #[test]
+fn a_service_switched_off_in_settings_still_hears_its_plays_and_the_scrobblers_none() {
+    use crate::scrobble::Heard;
+    let mut app = on_setting(settings::Setting::ScrobbleService);
+    let tidal = std::sync::Arc::new(tidal::TidalProvider::new());
+    app.session = Some(crate::catalogue::Session::sample_on(tidal));
+    // Spotify picked on the Service row, and not switched to: TIDAL plays.
+    app.config.provider.kind = crate::config::ProviderKind::Spotify;
+    assert!(drawn(&mut app).contains("On for TIDAL"));
+    press(&mut app, KeyCode::Char('l'));
+    assert!(drawn(&mut app).contains("Off for TIDAL"));
+    let play_through = |app: &mut App| {
+        app.scrobble_outbox.heard.clear();
+        app.now_playing.track = Some(crate::domain::Track::sample(
+            "Song",
+            "Someone",
+            std::time::Duration::from_secs(200),
+        ));
+        app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+            bit_depth: None,
+            sample_rate: 44_100,
+            delivered: crate::domain::Quality::Lossless,
+        }));
+        let shown = shown(app);
+        hear(app, 0, 199);
+        app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+        shown
+    };
+    assert_eq!(play_through(&mut app), None, "nothing shown");
+    assert!(
+        heard(&app).iter().any(|h| matches!(h, Heard::Played(..))),
+        "TIDAL counts it"
+    );
+    assert!(
+        app.scrobble_outbox.finished.is_empty(),
+        "the scrobblers do not"
+    );
+
+    press(&mut app, KeyCode::Char('l'));
+    assert_eq!(play_through(&mut app).as_deref(), Some("Song at 0s"));
+    assert_eq!(app.scrobble_outbox.finished.len(), 1, "switched back on");
+
+    // Switched off while a track plays, the scrobblers stop showing it.
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+        bit_depth: None,
+        sample_rate: 44_100,
+        delivered: crate::domain::Quality::Lossless,
+    }));
+    assert_eq!(shown(&mut app).as_deref(), Some("Song at 0s"));
+    press(&mut app, KeyCode::Char('l'));
+    assert_eq!(shown(&mut app).as_deref(), Some("nothing"));
+}
+
+#[test]
 fn a_track_ends_on_the_session_it_started_on_after_an_expiry_or_a_sign_in() {
     use crate::scrobble::Heard;
     let started = |app: &mut App| {
