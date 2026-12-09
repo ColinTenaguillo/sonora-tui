@@ -75,12 +75,10 @@ async fn finish_edit(
 }
 
 async fn read_playlists_again(
-    client: &crate::catalogue::Session,
+    client: &std::sync::Arc<crate::catalogue::Session>,
     tx: &tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
-    if let Ok(p) = client.playlists().await {
-        let _ = tx.send(Action::PlaylistsLoaded(p));
-    }
+    read_playlists(client, tx).await;
     // The hearts too: a new playlist of the account's own is among its
     // favourites on TIDAL, and the grid draws it from this list, which was
     // still the one from sign-in.
@@ -1205,7 +1203,7 @@ fn toggle_follow(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Actio
 /// rather than the last launch; and the hearts with it, which a change
 /// made elsewhere since sign-in may have moved too.
 async fn reload_followed(
-    client: &crate::catalogue::Session,
+    client: &std::sync::Arc<crate::catalogue::Session>,
     tx: &tokio::sync::mpsc::UnboundedSender<Action>,
     what: Favourable,
 ) {
@@ -1220,11 +1218,7 @@ async fn reload_followed(
                 let _ = tx.send(Action::AlbumsLoaded(a));
             }
         }
-        Favourable::Playlist(_) => {
-            if let Ok(p) = client.playlists().await {
-                let _ = tx.send(Action::PlaylistsLoaded(p));
-            }
-        }
+        Favourable::Playlist(_) => read_playlists(client, tx).await,
     }
     let _ = tx.send(Action::FavouriteIdsLoaded(client.favourite_ids().await));
 }
@@ -2195,7 +2189,8 @@ fn load_collection(
 ) {
     use std::sync::Arc;
     tokio::spawn(load_tracks(Arc::clone(&catalogue), tx.clone()));
-    tokio::spawn(load_playlists(Arc::clone(&catalogue), tx.clone()));
+    let (client, t) = (Arc::clone(&catalogue), tx.clone());
+    tokio::spawn(async move { read_playlists(&client, &t).await });
     tokio::spawn(load_albums(Arc::clone(&catalogue), tx.clone()));
     tokio::spawn(load_artists(Arc::clone(&catalogue), tx.clone()));
     // One reply with every favourited id, for the key that toggles them:
@@ -2233,18 +2228,28 @@ async fn load_tracks(
     }
 }
 
-async fn load_playlists(
-    client: std::sync::Arc<crate::catalogue::Session>,
-    t: tokio::sync::mpsc::UnboundedSender<Action>,
+/// The playlists, then the folders they are filed in where the service
+/// keeps any. A failure costs that list, not the session: it is logged
+/// rather than throwing the user back to the login screen, and what was
+/// read before stays.
+async fn read_playlists(
+    client: &std::sync::Arc<crate::catalogue::Session>,
+    t: &tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
     match client.playlists().await {
         Ok(playlists) => {
             tracing::info!("loaded {} playlists", playlists.len());
             let _ = t.send(Action::PlaylistsLoaded(playlists));
         }
-        // A failure here costs the sidebar list, not the session — log it
-        // rather than throwing the user back to the login screen.
         Err(e) => tracing::warn!("could not load playlists: {e}"),
+    }
+    match client.playlist_outline().await {
+        Ok(Some(outline)) => {
+            let from = std::sync::Arc::clone(client);
+            let _ = t.send(Action::OutlineLoaded { from, outline });
+        }
+        Ok(None) => {}
+        Err(e) => tracing::warn!("could not read the playlist folders: {e}"),
     }
 }
 
@@ -5922,6 +5927,43 @@ mod tests {
         };
         looped.carry_out(Action::FavouriteIdsLoaded(listed)).await;
         assert_eq!(looped.hearts(&["Mine"]), [hearted("Mine", false)]);
+    }
+
+    #[tokio::test]
+    async fn the_folders_are_read_with_the_playlists_at_sign_in_and_again_after_an_edit() {
+        use music::OutlineEntry::{Folder, Playlist};
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let id = |text: &str| music::ItemId::provider(text);
+        let playlist = |text: &str, name: &str| music::Playlist {
+            id: id(text),
+            name: name.into(),
+            ..Default::default()
+        };
+        let moods = music::PlaylistFolder {
+            id: id("f1"),
+            name: "Moods".into(),
+            entries: vec![Playlist(id("p2"))],
+        };
+        let shelf = crate::catalogue::Shelf {
+            playlists: vec![playlist("p1", "Road"), playlist("p2", "Rain")],
+            outline: Some(vec![Playlist(id("p1")), Folder(moods)].into()),
+            saved_tracks: Some(Vec::new()),
+            saved_albums: Some(Vec::new().into()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Playlists).await;
+        let read = |looped: &Looped| {
+            let listed = looped.shelf.listed.lock().expect("listed");
+            listed.iter().filter(|l| *l == "the outline").count()
+        };
+        assert_eq!(read(&looped), 1);
+        let drawn = self::screen(&mut looped);
+        assert!(drawn.find("Moods") < drawn.find("Road"), "{drawn}");
+        assert!(!drawn.contains("Rain"), "{drawn}");
+
+        let delete = crate::shell::playlistedit::Edit::Delete { uuid: "p1".into() };
+        looped.carry_out(Action::Edit(delete)).await;
+        assert_eq!(read(&looped), 2);
     }
 
     #[tokio::test]

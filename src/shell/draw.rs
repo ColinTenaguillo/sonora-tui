@@ -15,7 +15,9 @@ fn liked_in(
         carousel::Target::Album(id) => albums.contains(id),
         carousel::Target::Playlist(uuid) => playlists.contains(uuid),
         carousel::Target::Track(track) => tracks.contains(&track.id),
-        carousel::Target::Page(_) | carousel::Target::Section(_) => false,
+        carousel::Target::Page(_) | carousel::Target::Section(_) | carousel::Target::Folder(_) => {
+            false
+        }
     }
 }
 
@@ -394,19 +396,31 @@ fn draw_grid(
     app.artwork = art;
 }
 
-/// The rows of the records `kept` of those `listed`, those pinned marked.
+/// The rows of the records `listed`, those pinned marked.
 fn pinned_rows<T>(
     listed: &[(&T, bool)],
-    kept: &[usize],
     row: fn(&T) -> crate::domain::Track,
 ) -> Vec<crate::domain::Track> {
-    let marked = |&i: &usize| {
-        let (record, pinned) = listed[i];
+    let marked = |&(record, pinned): &(&T, bool)| {
         let row = row(record);
         let title = carousel::pinned_title(&row.title, pinned);
         crate::domain::Track { title, ..row }
     };
-    kept.iter().map(marked).collect()
+    listed.iter().map(marked).collect()
+}
+
+/// Playlists' rows, in the order of its cards: the folders, then the
+/// playlists outside them.
+fn playlist_rows(app: &App) -> Vec<crate::domain::Track> {
+    let folders = app.folder_cards(&app.outline);
+    let mut rows: Vec<_> = folders.iter().map(carousel::folder_row).collect();
+    rows.extend(pinned_rows(&app.listed_playlists(), carousel::playlist_row));
+    rows
+}
+
+/// The rows `kept` of `rows`.
+fn kept_rows(rows: Vec<crate::domain::Track>, kept: &[usize]) -> Vec<crate::domain::Track> {
+    kept.iter().map(|&i| rows[i].clone()).collect()
 }
 
 /// A collection section's heading and its filter box's hint.
@@ -434,7 +448,7 @@ fn draw_records(
     let (heading, hint) = section_heading(section);
     let (rows, labels, liked): (Vec<_>, _, &std::collections::HashSet<String>) = match section {
         sidebar::Section::Albums => (
-            pinned_rows(&app.listed_albums(), kept, carousel::album_row),
+            kept_rows(pinned_rows(&app.listed_albums(), carousel::album_row), kept),
             tracklist::Labels {
                 artist: "ARTIST",
                 album: "YEAR",
@@ -442,7 +456,7 @@ fn draw_records(
             &app.favourites.albums,
         ),
         _ => (
-            pinned_rows(&app.listed_playlists(), kept, carousel::playlist_row),
+            kept_rows(playlist_rows(app), kept),
             tracklist::Labels {
                 artist: "BY",
                 album: "TRACKS",

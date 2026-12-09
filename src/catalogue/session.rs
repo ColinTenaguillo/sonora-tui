@@ -986,6 +986,9 @@ impl Session {
             Target::Page(_) | Target::Section(_) => {
                 return Err(Error::Other("a page has no link to share".to_owned()));
             }
+            Target::Folder(_) => {
+                return Err(Error::Other("a folder has no link to share".to_owned()));
+            }
         };
         if let Some(url) = self.api.share_url(kind, id) {
             return Ok(url);
@@ -2238,6 +2241,11 @@ mod tests {
             Target::Page("x".into()),
         );
         assert_eq!(page.await, None);
+        // Nor a folder, which has no page on the service.
+        let session = super::Session::sample_sharing(true, true);
+        let folder = session.share_link(&Target::Folder("f1".into())).await;
+        let said = folder.map_err(|e| e.to_string()).err();
+        assert_eq!(said.as_deref(), Some("a folder has no link to share"));
     }
 
     #[test]
