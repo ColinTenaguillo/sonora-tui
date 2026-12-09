@@ -414,9 +414,9 @@ delivers them rather than the terminal.
 ## Settings
 
 Settings, the last nav entry, edits `config.toml` in place, row by row: the service, the
-sound, the content filters, the look, the proxy, the scrobbling accounts, the Discord
-application, the Subsonic and Jellyfin servers and the music folders. `h`/`l` step a
-value, Enter opens a box on a text row and
+sound, the content filters, the look, the proxy, the scrobbling accounts and whether the
+service's plays go to them, the Discord application, the Subsonic and Jellyfin servers
+and the music folders. `h`/`l` step a value, Enter opens a box on a text row and
 saves on Enter, `x` drops the last music folder. A secret is drawn as dots
 and never shown back. What something reads live follows at once: the
 colours, the scrobblers (linked again, through the browser where needed),
