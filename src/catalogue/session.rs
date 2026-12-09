@@ -9,9 +9,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use music::features::{
-    CollectionRadio, FileDeletion, NewReleases, Pins, PlaylistCovers, PlaylistFiles, PlaylistOrder,
-    PlaylistVisibility, Radio, RadioStations, ServerShares, SkipSegments, SmartPlaylists,
-    TagEditing,
+    CollectionRadio, FileDeletion, NewReleases, Pins, PlaylistCovers, PlaylistFiles,
+    PlaylistFolders, PlaylistOrder, PlaylistVisibility, Radio, RadioStations, ServerShares,
+    SkipSegments, SmartPlaylists, TagEditing,
 };
 use music::{GenreItem, GenreSection, MusicApi, ProviderSession, ReleaseType};
 
@@ -20,7 +20,9 @@ use crate::browse::{Home, HomeRow, RowKind};
 use crate::catalogue::{Extras, Favourable, Provider, Result};
 use crate::domain::{Card, Target};
 use crate::domain::{Credit, Track, TrackId};
-use crate::library::{Album, Artist, ArtistPage, FavouriteIds, Heard, PageKind, Playlist, Release};
+use crate::library::{
+    Album, Artist, ArtistPage, FavouriteIds, Filed, Folder, Heard, PageKind, Playlist, Release,
+};
 use crate::search::Results;
 
 /// One track's stretch of playback, from its start until it was left. A
@@ -546,6 +548,18 @@ fn artist(a: music::SavedArtist) -> Artist {
         id: a.id.to_string(),
         name: a.name,
         picture: a.cover,
+    }
+}
+
+/// An entry of sonora's outline, by the ids the playlist list uses.
+fn filed(entry: music::OutlineEntry) -> Filed {
+    match entry {
+        music::OutlineEntry::Playlist(id) => Filed::Playlist(id.to_string()),
+        music::OutlineEntry::Folder(folder) => Filed::Folder(Folder {
+            id: folder.id.to_string(),
+            name: folder.name,
+            entries: folder.entries.into_iter().map(filed).collect(),
+        }),
     }
 }
 
@@ -1363,6 +1377,18 @@ impl Session {
         Ok(lists.into_iter().map(playlist).collect())
     }
 
+    /// The folders the account files its playlists into, with what sits
+    /// beside them at the top, in the service's order; none where the
+    /// service keeps no folders. A playlist the list holds and this leaves
+    /// out sits at the top.
+    pub async fn playlist_outline(&self) -> Result<Option<Vec<Filed>>> {
+        let Some(folders) = self.features.get::<dyn PlaylistFolders>() else {
+            return Ok(None);
+        };
+        let outline = folders.playlist_outline().await.map_err(error)?;
+        Ok(Some(outline.into_iter().map(filed).collect()))
+    }
+
     pub async fn albums(&self) -> Result<Vec<Album>> {
         let albums = match self.whole() {
             true => self.api.all_albums().await,
@@ -1924,6 +1950,58 @@ mod tests {
         );
         let set = none.set_pinned(&album("al1"), true).await;
         assert_eq!(set.map_err(said).err().as_deref(), Some(super::NO_PINS));
+    }
+
+    #[tokio::test]
+    async fn the_folders_come_with_what_they_hold_by_the_ids_the_playlists_are_listed_by() {
+        use music::OutlineEntry::{Folder, Playlist};
+        let id = |text: &str| music::ItemId::provider(text);
+        let shelf = std::sync::Arc::new(super::super::Shelf {
+            outline: Some(std::sync::Mutex::new(vec![
+                Playlist(id("p1")),
+                Folder(music::PlaylistFolder {
+                    id: id("f1"),
+                    name: "Moods".into(),
+                    entries: vec![
+                        Folder(music::PlaylistFolder {
+                            id: id("f2"),
+                            name: "Calm".into(),
+                            entries: vec![Playlist(id("p2"))],
+                        }),
+                        Playlist(id("p3")),
+                    ],
+                }),
+            ])),
+            ..Default::default()
+        });
+        let session = super::Session::sample_with(std::sync::Arc::clone(&shelf));
+        let outline = session.playlist_outline().await.expect("read");
+        let calm = super::Folder {
+            id: "f2".into(),
+            name: "Calm".into(),
+            entries: vec![super::Filed::Playlist("p2".into())],
+        };
+        let moods = super::Folder {
+            id: "f1".into(),
+            name: "Moods".into(),
+            entries: vec![
+                super::Filed::Folder(calm),
+                super::Filed::Playlist("p3".into()),
+            ],
+        };
+        let read = vec![
+            super::Filed::Playlist("p1".into()),
+            super::Filed::Folder(moods),
+        ];
+        assert_eq!(outline, Some(read));
+        assert_eq!(*shelf.listed.lock().expect("listed"), ["the outline"]);
+
+        // A service without folders is not asked.
+        let none = super::Session::sample();
+        assert_eq!(
+            none.playlist_outline().await.expect("nothing to read"),
+            None
+        );
     }
 
     #[tokio::test]

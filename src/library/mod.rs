@@ -3,7 +3,9 @@
 
 use crate::domain::Track;
 
+pub mod outline;
 mod releases;
+pub use outline::{Filed, Folder};
 pub use releases::{months_before, Heard, Release, Releases};
 
 #[derive(Debug, Clone)]
