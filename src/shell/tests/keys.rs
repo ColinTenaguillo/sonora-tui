@@ -252,14 +252,64 @@ fn the_keys_act_on_what_is_drawn_not_on_the_hidden_track_list() {
         "the card under the cursor, not the hidden favourite"
     );
 
-    // A card that is not a track is nothing to act on -- not the
-    // favourite either.
+    // A card that is not a track is no track to act on -- not the
+    // favourite either: `c` on an album's card opens that album.
     app.home.rows[0].cards[0].target = Some(carousel::Target::Album("9".into()));
     assert!(app.selected_track().is_none());
     assert!(
-        key(&mut app, KeyCode::Char('c')).is_none(),
-        "nothing to open"
+        matches!(
+            key(&mut app, KeyCode::Char('c')),
+            Some(Action::ActivateSelection)
+        ),
+        "the album under the cursor"
     );
+    assert_eq!(app.what_enter_opens(), Some(Collection::Album("9".into())));
+}
+
+#[test]
+fn c_and_a_on_a_new_release_on_the_home_page_open_the_album_and_its_artist() {
+    // Reported with the albums of a search: a new release's card is an
+    // album's too, and both keys did nothing on it either.
+    let mut app = signed_in(sidebar::Section::Music);
+    app.last_main_width = 120;
+    let release = crate::library::Release {
+        album: crate::library::Album {
+            id: "9".into(),
+            title: "Random Access Memories".into(),
+            artist: "Daft Punk".into(),
+            artists: credits(&[("ar-1", "Daft Punk")]),
+            year: None,
+            cover: None,
+            track_count: 13,
+            duration: None,
+        },
+        day: jiff::civil::date(2026, 12, 4),
+        kind: "Album",
+    };
+    app.home.rows = vec![home::Row {
+        more: None,
+        heading: "New releases".into(),
+        kind: crate::browse::RowKind::Carousel,
+        cards: vec![carousel::release_card(&release)],
+        state: Default::default(),
+    }];
+    app.home.row = 0;
+    let home = app.showing();
+    press(&mut app, KeyCode::Char('c'));
+    assert_eq!(
+        app.open.as_ref().and_then(|o| o.target.clone()),
+        Some(Collection::Album("9".into()))
+    );
+    assert!(drawn(&mut app).contains("Random Access Memories"));
+
+    app.update(Action::GoBack);
+    assert_eq!(app.showing(), home, "back on the home page");
+    press(&mut app, KeyCode::Char('a'));
+    assert_eq!(
+        app.open.as_ref().and_then(|o| o.target.clone()),
+        Some(Collection::Artist("ar-1".into()))
+    );
+    assert!(drawn(&mut app).contains("Daft Punk"));
 }
 
 #[test]

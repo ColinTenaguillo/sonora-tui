@@ -217,7 +217,7 @@ fn a_and_c_open_the_artist_and_the_album_of_the_selected_track() {
     );
     let artist = app.on_key(crossterm::event::KeyEvent::from(KeyCode::Char('a')));
     assert!(
-        matches!(artist, Some(sonora_tui::shell::Action::OpenTrackArtist)),
+        matches!(artist, Some(sonora_tui::shell::Action::OpenArtist)),
         "a opens the artist, got {artist:?}"
     );
 }

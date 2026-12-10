@@ -1351,3 +1351,90 @@ fn a_kind_a_search_failed_for_is_said_beside_the_results_it_still_shows() {
         "and the failure is said:\n{screen}"
     );
 }
+
+/// The Albums tab of a search for "daft punk", the first album crediting
+/// `artists`.
+fn on_albums_found(artists: Vec<crate::domain::Credit>) -> App {
+    let mut app = signed_in(sidebar::Section::Music);
+    app.update(Action::BeginSearch);
+    for c in "daft punk".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    let mut results = some_results();
+    results.albums[0].artists = artists;
+    app.update(Action::SearchLoaded(Box::new(results)));
+    app.search.as_mut().unwrap().typing = false;
+    app.last_main_width = 100;
+    app.last_main_height = 30;
+    for _ in 0..2 {
+        app.update(Action::NextSearchTab);
+    }
+    assert_eq!(app.showing(), Showing::Search(searchview::Tab::Albums));
+    app
+}
+
+#[test]
+fn c_and_a_on_an_album_found_open_the_album_and_its_artist() {
+    // Reported: both keys did nothing on the albums of a search. They
+    // read the selected track, and an album's card is none.
+    let mut app = on_albums_found(credits(&[("ar-1", "Daft Punk")]));
+    let open = key(&mut app, KeyCode::Char('c')).expect("c on the album");
+    app.update(open);
+    assert_eq!(
+        app.open.as_ref().and_then(|o| o.target.clone()),
+        Some(Collection::Album("0".into())),
+        "the album, as enter opens it"
+    );
+    assert!(drawn(&mut app).contains("Album 0"));
+
+    app.update(Action::CloseCollection);
+    assert_eq!(app.showing(), Showing::Search(searchview::Tab::Albums));
+    let open = key(&mut app, KeyCode::Char('a')).expect("a on the album");
+    app.update(open);
+    let open = app.open.as_ref().expect("an artist is open");
+    assert_eq!(open.target, Some(Collection::Artist("ar-1".into())));
+    assert!(open.round_cover, "an artist's picture is round");
+    assert!(drawn(&mut app).contains("Daft Punk"));
+}
+
+#[test]
+fn a_on_an_album_crediting_several_artists_asks_which() {
+    let mut app = on_albums_found(credits(&[
+        ("ar-1", "Daft Punk"),
+        ("ar-2", "Pharrell Williams"),
+    ]));
+    let open = key(&mut app, KeyCode::Char('a')).expect("a on the album");
+    app.update(open);
+    assert!(app.open.is_none(), "nothing opened yet");
+    let screen = drawn(&mut app);
+    assert!(
+        screen.contains("Pharrell Williams"),
+        "the list of both is up:\n{screen}"
+    );
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        app.open.as_ref().and_then(|o| o.target.clone()),
+        Some(Collection::Artist("ar-2".into())),
+        "the one picked"
+    );
+}
+
+#[test]
+fn a_on_an_album_whose_artists_have_no_page_does_nothing() {
+    let mut app = on_albums_found(Vec::new());
+    assert!(key(&mut app, KeyCode::Char('a')).is_none());
+    assert!(app.artist_pick.is_none());
+}
+
+#[test]
+fn c_on_an_artist_or_a_playlist_found_does_nothing() {
+    // `c` opens an album: on a card that is none, it is not enter.
+    let mut app = on_albums_found(Vec::new());
+    for tab in [searchview::Tab::Artists, searchview::Tab::Playlists] {
+        app.update(Action::NextSearchTab);
+        assert_eq!(app.showing(), Showing::Search(tab));
+        assert!(app.what_enter_opens().is_some(), "enter would open it");
+        assert!(key(&mut app, KeyCode::Char('c')).is_none(), "on {tab:?}");
+    }
+}

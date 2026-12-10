@@ -337,8 +337,8 @@ pub enum Action {
     JumpInQueue(usize),
     /// Open the album of the selected track.
     OpenTrackAlbum,
-    /// Open the artist of the selected track.
-    OpenTrackArtist,
+    /// Open the artist of the selected track or album card, or ask which.
+    OpenArtist,
     /// The radio built around the track that is playing.
     PlayTrackRadio,
     /// The radio of the album, playlist or artist under the selection.
@@ -3344,19 +3344,6 @@ impl App {
         self.selected_collection()
     }
 
-    /// The album of the selected track, and what to head it with.
-    ///
-    /// The track list is where this matters: a grid of covers is already
-    /// showing albums, but a list of tracks names one it cannot open.
-    pub fn selected_track_album(&self) -> Option<(Collection, String)> {
-        self.selected_track().and_then(|t| album_of(&t))
-    }
-
-    /// The artist of the selected track, the same way.
-    pub fn selected_track_artist(&self) -> Option<(Collection, String)> {
-        self.selected_track().and_then(|t| artist_of(&t))
-    }
-
     /// How many home rows the selection may land in without scrolling.
     ///
     /// The count the renderer draws, less the last one when it is cut off
@@ -4036,7 +4023,7 @@ impl App {
             | Action::SearchRight
             | Action::SearchLeft) => self.on_sideways_action(a),
             a @ Action::SeeAll => self.on_see_all_action(a),
-            a @ (Action::ActivateSelection | Action::OpenTrackAlbum | Action::OpenTrackArtist) => {
+            a @ (Action::ActivateSelection | Action::OpenTrackAlbum | Action::OpenArtist) => {
                 self.on_open_action(a)
             }
             a @ (Action::FetchTrackAlbum(..)
@@ -4613,7 +4600,7 @@ impl App {
             // came back and was dropped as "no longer open". The loop reads
             // the target before this runs, so it sees the same selection.
             Action::OpenTrackAlbum => self.open_track_album(),
-            Action::OpenTrackArtist => self.open_track_artist(),
+            Action::OpenArtist => self.open_selected_artist(),
             other => unreachable!("{other:?} is routed elsewhere by update"),
         }
     }
@@ -6476,8 +6463,11 @@ impl App {
         None
     }
 
-    fn open_track_artist(&mut self) -> Option<Action> {
-        let mut artists = self.selected_track()?.artists;
+    fn open_selected_artist(&mut self) -> Option<Action> {
+        let mut artists = match self.selected_track() {
+            Some(track) => track.artists,
+            None => self.selected_card()?.artists,
+        };
         if artists.len() > 1 {
             self.artist_pick = Some(artistpick::Pick::new(artists));
         } else if let Some(artist) = artists.pop() {
@@ -7654,7 +7644,12 @@ impl App {
     /// says "album" was already spoken for, so this names the thing
     /// on screen rather than a word nobody would guess.
     fn album_key(&self) -> Option<Action> {
-        if let Some((target, title)) = self.selected_track_album() {
+        // On an album's card, the album itself: what enter opens there.
+        let Some(track) = self.selected_track() else {
+            let album = matches!(self.what_enter_opens(), Some(Collection::Album(_)));
+            return album.then_some(Action::ActivateSelection);
+        };
+        if let Some((target, title)) = album_of(&track) {
             return (!self.already_showing(&target, &title)).then_some(Action::OpenTrackAlbum);
         }
         // The row names an album and an artist but carries the id of
@@ -7665,25 +7660,38 @@ impl App {
         // most people start from.
         // The same guard as above: the wait is headed by what the row
         // knows, and names the track it looks up.
-        let track = self.selected_track()?;
         let target = Collection::TrackAlbum(track.id.clone());
         (!self.already_showing(&target, &album_heading(&track)))
             .then_some(Action::FetchTrackAlbum(track.id))
     }
 
     fn artist_key(&self) -> Option<Action> {
+        let Some(track) = self.selected_track() else {
+            return self.card_artist_key();
+        };
         // Which of several is asked once the key is carried out; until
         // then none of them is the one to look for on screen.
-        if self.selected_track()?.artists.len() > 1 {
-            return Some(Action::OpenTrackArtist);
+        if track.artists.len() > 1 {
+            return Some(Action::OpenArtist);
         }
-        if let Some((target, name)) = self.selected_track_artist() {
-            return (!self.already_showing(&target, &name)).then_some(Action::OpenTrackArtist);
+        if let Some((target, name)) = artist_of(&track) {
+            return (!self.already_showing(&target, &name)).then_some(Action::OpenArtist);
         }
-        let track = self.selected_track()?;
         let target = Collection::TrackArtist(track.id.clone());
         (!self.already_showing(&target, &first_artist(&track.artist)))
             .then_some(Action::FetchTrackArtist(track.id))
+    }
+
+    /// `a` on an album's card: the artist it is credited to, or which of
+    /// several, as on a track's row. An album whose artists have no page,
+    /// and any other card, has none to open.
+    fn card_artist_key(&self) -> Option<Action> {
+        let open = match self.selected_card()?.artists.as_slice() {
+            [] => false,
+            [one] => !self.already_showing(&Collection::Artist(one.id.clone()), &one.name),
+            _several => true,
+        };
+        open.then_some(Action::OpenArtist)
     }
 
     /// `e` and `E` on an album or a playlist card: all its tracks, which a

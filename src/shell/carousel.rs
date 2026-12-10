@@ -118,6 +118,7 @@ pub fn album_card(a: &crate::library::Album) -> Card {
         detail: a.year.clone().unwrap_or_default(),
         cover_url: a.cover.clone(),
         target: Some(Target::Album(a.id.clone())),
+        artists: a.artists.clone(),
         ..Default::default()
     }
 }

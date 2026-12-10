@@ -87,7 +87,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "a",
-        what: "open the selected track's artist, or pick one of several",
+        what: "open the selected track's or album's artist, or pick one of several",
     },
     Binding {
         keys: "c",
