@@ -58,7 +58,7 @@ open = "5"
 # `unstable-rendered-line-info` is for Paragraph::line_count, which is how
 # far an open biography can scroll. Unstable in name; pinned here.
 ratatui = { version = "0.30.2", features = ["unstable-rendered-line-info"] }
-ratatui-image = { version = "11", default-features = false, features = ["crossterm"] }
+ratatui-image = { version = "12", default-features = false, features = ["crossterm"] }
 # `rustls-no-provider`: the TLS crypto provider is chosen once for the
 # process, by `config::install_tls_provider`, for sonora's clients and
 # ours alike. sonora's crates bring ring and this one aws-lc-rs, so
