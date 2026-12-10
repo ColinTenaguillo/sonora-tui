@@ -660,10 +660,25 @@ impl ShelfPages for Sample {
 
 #[async_trait]
 impl Radio for Sample {
-    /// Written down in `listed` as "radio of {track}", and refused.
-    async fn track_radio(&self, id: &str, _: Option<&str>) -> Result<(Vec<Track>, Option<String>)> {
-        self.write_down(|shelf| &shelf.listed, format!("radio of {id}"))?;
-        nothing!()
+    /// The shelf's tracks under "radio of {track}", then "radio of {track}
+    /// {n}" from the second stretch on, each answering with the next where
+    /// the shelf has one. Each is written down in `listed` under that
+    /// name; a station with no stretch on the shelf is refused.
+    async fn track_radio(
+        &self,
+        id: &str,
+        from: Option<&str>,
+    ) -> Result<(Vec<Track>, Option<String>)> {
+        let stretch = |n: usize| match n {
+            1 => format!("radio of {id}"),
+            n => format!("radio of {id} {n}"),
+        };
+        let n = from.and_then(|from| from.parse().ok()).unwrap_or(1);
+        self.write_down(|shelf| &shelf.listed, stretch(n))?;
+        let tracks = self.tracks_under(&stretch(n))?;
+        let shelf = self.shelf.as_ref();
+        let more = shelf.is_some_and(|s| s.tracks.contains_key(&stretch(n + 1)));
+        Ok((tracks, more.then(|| (n + 1).to_string())))
     }
 }
 

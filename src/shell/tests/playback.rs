@@ -3508,3 +3508,24 @@ fn a_track_still_starting_jumps_nowhere_from_the_position_of_the_one_before() {
         "{jump:?}"
     );
 }
+
+#[test]
+fn turning_the_ai_setting_lets_autoplay_try_again_after_a_radio_that_left_nothing() {
+    let mut app = signed_in(sidebar::Section::Settings);
+    for _ in 0..60 {
+        if app.settings.current() == settings::Setting::Ai {
+            break;
+        }
+        app.settings.next();
+    }
+    assert_eq!(app.settings.current(), settings::Setting::Ai);
+    app.config.playback.ai = false;
+    let seed = crate::domain::TrackId::from(1);
+    app.queue.mark_dead_end(seed.clone());
+    app.update(Action::CarouselNext);
+    assert!(app.config.playback.ai);
+    assert!(
+        !app.queue.leads_nowhere(&seed),
+        "its radio may hold more now"
+    );
+}

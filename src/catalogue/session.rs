@@ -277,40 +277,68 @@ impl Session {
     }
 
     /// The tracks a station built on `seed` plays, for the radio key and
-    /// autoplay. A service without radio answers with an error naming it.
-    pub async fn track_radio(&self, seed: &TrackId) -> Result<Vec<Track>> {
+    /// autoplay, without the songs the service marks as made by AI where
+    /// `skip_ai` asks for that. A service without radio answers with an
+    /// error naming it.
+    pub async fn track_radio(&self, seed: &TrackId, skip_ai: bool) -> Result<Vec<Track>> {
         let radio = self.feature::<dyn Radio>(NO_RADIO)?;
-        let (tracks, _) = radio.track_radio(&seed.0, None).await.map_err(error)?;
+        let radio = radio.as_ref();
+        let stretch =
+            |from: Option<String>| async move { radio.track_radio(&seed.0, from.as_deref()).await };
+        let marks = self.marks(skip_ai);
+        let (tracks, _) = sifted(marks.as_deref(), None, stretch)
+            .await
+            .map_err(error)?;
         Ok(tracks.into_iter().map(track).collect())
     }
 
     /// The radio `R` opens on `seed`: its tracks and, where the service
     /// keeps the station as a playlist, that playlist. Named, it is listed
     /// as the playlist is, so what `F` saves is what is on screen; a name
-    /// that fails, or names nothing playable, leaves the plain station.
-    pub async fn radio(&self, seed: &TrackId) -> Result<(Vec<Track>, Option<String>)> {
-        match self.named_radio(seed).await {
+    /// that fails, or names nothing left to play, leaves the plain station.
+    /// Either is without the songs made by AI where `skip_ai` asks for it,
+    /// though `F` still saves the service's playlist with them: played
+    /// again, the queue leaves them out.
+    pub async fn radio(
+        &self,
+        seed: &TrackId,
+        skip_ai: bool,
+    ) -> Result<(Vec<Track>, Option<String>)> {
+        match self.named_radio(seed, skip_ai).await {
             Ok(Some((tracks, playlist))) => return Ok((tracks, Some(playlist))),
             Ok(None) => {}
             Err(error) => tracing::warn!("the radio has no playlist to save: {error:#}"),
         }
-        Ok((self.track_radio(seed).await?, None))
+        Ok((self.track_radio(seed, skip_ai).await?, None))
+    }
+
+    /// The service's marks of songs made by AI, where `skip_ai` asks for
+    /// what they mark to be left out.
+    fn marks(&self, skip_ai: bool) -> Option<Arc<dyn AiMarks>> {
+        skip_ai
+            .then(|| self.features.get::<dyn AiMarks>())
+            .flatten()
     }
 
     /// The radio `R` opens on a whole album, playlist or artist: the
     /// service's own where it builds one, else blended from the radios of
     /// a few of its songs, as Sonora does.
-    pub async fn collection_radio(&self, seed: music::RadioSeed, id: &str) -> Result<Vec<Track>> {
+    pub async fn collection_radio(
+        &self,
+        seed: music::RadioSeed,
+        id: &str,
+        skip_ai: bool,
+    ) -> Result<Vec<Track>> {
         let radio = self.feature::<dyn Radio>(NO_RADIO)?;
         let native = self.features.get::<dyn CollectionRadio>();
         let (api, radio, native) = (self.api.as_ref(), radio.as_ref(), native.as_deref());
-        let (tracks, next) = logic::station::collection_radio(api, radio, native, seed, id, None)
-            .await
-            .map_err(error)?;
-        let tracks = topped_up(tracks, next, |from| async move {
-            logic::station::collection_radio(api, radio, native, seed, id, Some(&from)).await
-        })
-        .await;
+        let stretch = |from: Option<logic::station::Next>| async move {
+            logic::station::collection_radio(api, radio, native, seed, id, from.as_ref()).await
+        };
+        let marks = self.marks(skip_ai);
+        let marks = marks.as_deref();
+        let (tracks, next) = sifted(marks, None, &stretch).await.map_err(error)?;
+        let tracks = topped_up(tracks, next, |from| sifted(marks, Some(from), &stretch)).await;
         Ok(tracks.into_iter().map(track).collect())
     }
 }
@@ -320,6 +348,47 @@ const NO_RADIO: &str = "the service has no radio";
 
 /// What asking a service that marks no songs made by AI fails with.
 const NO_AI_MARKS: &str = "the service marks no songs made by AI";
+
+/// How many more stretches a radio reads past one the marks of AI music
+/// left empty, as Sonora's station does, before it gives up.
+const MARKED_STRETCHES: usize = 3;
+
+/// The stretch of a station that `stretch` reads from `from`, without the
+/// songs `marks`, where given, says are made by AI. A stretch left empty
+/// moves on to the next, `MARKED_STRETCHES` more at most.
+async fn sifted<N, F, Fut>(
+    marks: Option<&dyn AiMarks>,
+    from: Option<N>,
+    stretch: F,
+) -> anyhow::Result<(Vec<music::Track>, Option<N>)>
+where
+    F: Fn(Option<N>) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<(Vec<music::Track>, Option<N>)>>,
+{
+    let (mut tracks, mut next) = stretch(from).await?;
+    let Some(marks) = marks else {
+        return Ok((tracks, next));
+    };
+    drop_marked(marks, &mut tracks).await;
+    for _ in 0..MARKED_STRETCHES {
+        let Some(from) = next.take_if(|_| tracks.is_empty()) else {
+            break;
+        };
+        (tracks, next) = stretch(Some(from)).await?;
+        drop_marked(marks, &mut tracks).await;
+    }
+    Ok((tracks, next))
+}
+
+/// Leaves out of `tracks` the ones `marks` says are made by AI. A service
+/// that cannot answer leaves them all, since a failed ask is no reason to
+/// stop the music.
+async fn drop_marked(marks: &dyn AiMarks, tracks: &mut Vec<music::Track>) {
+    match ask(marks, tracks).await {
+        Ok(marked) => tracks.retain(|t| t.id.as_ref().is_none_or(|id| !marked.contains(id))),
+        Err(e) => tracing::warn!("the service did not say which songs are made by AI: {e:#}"),
+    }
+}
 
 /// How long the service may take to say which songs are made by AI, as
 /// Sonora waits: a stalled lookup gives up and the music plays unsifted.
@@ -1793,11 +1862,18 @@ impl Session {
 
     /// The station as the playlist the service keeps it as, when it keeps
     /// one and it has tracks.
-    async fn named_radio(&self, seed: &TrackId) -> anyhow::Result<Option<(Vec<Track>, String)>> {
+    async fn named_radio(
+        &self,
+        seed: &TrackId,
+        skip_ai: bool,
+    ) -> anyhow::Result<Option<(Vec<Track>, String)>> {
         let Some(playlist) = self.extras.radio_playlist(&seed.0).await? else {
             return Ok(None);
         };
-        let tracks = self.api.playlist_tracks(&playlist).await?;
+        let mut tracks = self.api.playlist_tracks(&playlist).await?;
+        if let Some(marks) = self.marks(skip_ai) {
+            drop_marked(&*marks, &mut tracks).await;
+        }
         let tracks: Vec<Track> = tracks.into_iter().map(track).collect();
         Ok((!tracks.is_empty()).then_some((tracks, playlist)))
     }
@@ -2728,7 +2804,7 @@ mod tests {
         // name is dropped with the list it could not give, and what comes
         // back is the station's own answer, here its failure.
         let seed = crate::domain::TrackId::from(1);
-        let named = wait(session_with(Radio).radio(&seed));
+        let named = wait(session_with(Radio).radio(&seed, false));
         assert!(matches!(named, Err(super::Error::Other(_))), "{named:?}");
     }
 
@@ -3168,6 +3244,126 @@ mod tests {
         assert_eq!(*shelf.listed.lock().unwrap(), ["marks of tr-1, tr-2"]);
         let unmarked = super::Session::sample_with(Arc::new(super::super::Shelf::default()));
         assert!(!unmarked.marks_ai(), "a server of one's own marks nothing");
+    }
+
+    fn songs(ids: &[&str]) -> Vec<music::Track> {
+        ids.iter().map(|id| a_track(id)).collect()
+    }
+
+    fn ids(tracks: Vec<Track>) -> Vec<String> {
+        tracks.into_iter().map(|t| t.id.0).collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_radio_leaves_out_the_songs_made_by_ai_reading_on_past_stretches_of_nothing_else() {
+        let stretches = [
+            ("radio of s", &["m1", "m2"][..]),
+            ("radio of s 2", &["m3"]),
+            ("radio of s 3", &["a", "m1"]),
+            ("radio of s 4", &["d"]),
+            ("radio of t", &["m1"]),
+            ("radio of t 2", &["m2"]),
+            ("radio of t 3", &["m3"]),
+            ("radio of t 4", &["m4"]),
+            ("radio of t 5", &["b"]),
+            ("radio of u", &["stalled", "m1"]),
+        ];
+        let shelf = Arc::new(super::super::Shelf {
+            tracks: stretches
+                .map(|(name, on)| (name.to_owned(), songs(on)))
+                .into(),
+            marked: Some(["m1", "m2", "m3", "m4"].map(String::from).to_vec()),
+            ..Default::default()
+        });
+        let session = super::Session::sample_with(Arc::clone(&shelf));
+        let heard = || std::mem::take(&mut *shelf.listed.lock().unwrap());
+        let s = TrackId("s".into());
+        let radio = session.track_radio(&s, true).await.expect("the radio");
+        assert_eq!(ids(radio), ["a"]);
+        let asked = [
+            "marks of m1, m2",
+            "radio of s 2",
+            "marks of m3",
+            "radio of s 3",
+        ];
+        assert_eq!(
+            heard(),
+            [&["radio of s"][..], &asked, &["marks of a, m1"]].concat()
+        );
+        let radio = session.track_radio(&s, false).await.expect("the radio");
+        assert_eq!(
+            ids(radio),
+            ["m1", "m2"],
+            "AI music allowed, nothing is asked"
+        );
+        assert_eq!(heard(), ["radio of s"]);
+
+        let t = TrackId("t".into());
+        assert!(session
+            .track_radio(&t, true)
+            .await
+            .expect("the radio")
+            .is_empty());
+        assert_eq!(
+            heard().len(),
+            8,
+            "three stretches more at most, each asked about"
+        );
+        let u = TrackId("u".into());
+        let radio = session.track_radio(&u, true).await.expect("the radio");
+        assert_eq!(
+            ids(radio),
+            ["stalled", "m1"],
+            "a service that does not say stops nothing"
+        );
+
+        let (tracks, named) = session.radio(&s, true).await.expect("R's radio");
+        assert_eq!((ids(tracks), named), (vec!["a".to_owned()], None));
+    }
+
+    #[tokio::test]
+    async fn a_radio_kept_as_a_playlist_leaves_out_its_songs_made_by_ai() {
+        let shelf = Arc::new(super::super::Shelf {
+            tracks: [("mix:1".to_owned(), songs(&["m1", "a"]))].into(),
+            marked: Some(vec!["m1".into()]),
+            ..Default::default()
+        });
+        let mut session = super::Session::sample_with(shelf);
+        Arc::get_mut(&mut session).expect("alone").extras = Arc::new(Radio);
+        let s = TrackId("s".into());
+        let (tracks, named) = session.radio(&s, true).await.expect("the radio");
+        let named = named.as_deref();
+        assert_eq!((ids(tracks), named), (vec!["a".to_owned()], Some("mix:1")));
+        let (tracks, _) = session.radio(&s, false).await.expect("the radio");
+        assert_eq!(ids(tracks), ["m1", "a"]);
+    }
+
+    #[tokio::test]
+    async fn a_collection_s_radio_leaves_out_its_songs_made_by_ai() {
+        let shelf = Arc::new(super::super::Shelf {
+            tracks: [
+                ("pl".to_owned(), songs(&["m1"])),
+                ("radio of m1".to_owned(), songs(&["m2", "a"])),
+                ("pl 2".to_owned(), songs(&["x"])),
+                ("radio of x".to_owned(), songs(&["m2", "b"])),
+            ]
+            .into(),
+            marked: Some(vec!["m1".into(), "m2".into()]),
+            ..Default::default()
+        });
+        let session = super::Session::sample_with(shelf);
+        let radio = |id, skip_ai| session.collection_radio(music::RadioSeed::Playlist, id, skip_ai);
+        // The one song it opens with is made by AI: the blend after it plays.
+        assert_eq!(ids(radio("pl", true).await.expect("the radio")), ["a"]);
+        assert_eq!(
+            ids(radio("pl", false).await.expect("the radio")),
+            ["m1", "m2", "a"]
+        );
+        // The stretch that tops a short one up is sifted too.
+        assert_eq!(
+            ids(radio("pl 2", true).await.expect("the radio")),
+            ["x", "b"]
+        );
     }
 
     #[tokio::test(start_paused = true)]

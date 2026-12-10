@@ -306,6 +306,11 @@ impl Queue {
         self.dead_end = Some(seed);
     }
 
+    /// Autoplay may find something after the last seed after all.
+    pub fn forget_dead_end(&mut self) {
+        self.dead_end = None;
+    }
+
     /// Whether autoplay already found nothing to add after `id`.
     pub fn leads_nowhere(&self, id: &TrackId) -> bool {
         self.dead_end.as_ref() == Some(id)
