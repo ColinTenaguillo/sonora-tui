@@ -59,10 +59,11 @@ open = "5"
 # far an open biography can scroll. Unstable in name; pinned here.
 ratatui = { version = "0.30.2", features = ["unstable-rendered-line-info"] }
 ratatui-image = { version = "11", default-features = false, features = ["crossterm"] }
-# `rustls-no-provider` rather than `rustls`: the latter pins aws-lc-rs, and
-# sonora's crates pin ring. With both in the tree rustls cannot pick a
-# process default and the first TLS handshake that asks for one panics.
-# `main` installs ring before anything, and `config::http` for a test.
+# `rustls-no-provider`: the TLS crypto provider is chosen once for the
+# process, by `config::install_tls_provider`, for sonora's clients and
+# ours alike. sonora's crates bring ring and this one aws-lc-rs, so
+# rustls cannot pick one itself, and a client built before `main` chose
+# panics.
 # The covers, the lyrics, and the few pages `catalogue::tidal_extras` asks
 # TIDAL for itself; every other request to a service is sonora's.
 #
@@ -74,7 +75,11 @@ ratatui-image = { version = "11", default-features = false, features = ["crosste
 # the day that client asks for `socks` itself.
 reqwest = { version = "0.13.4", default-features = false, features = ["rustls-no-provider"] }
 reqwest_012 = { package = "reqwest", version = "0.12", default-features = false, features = ["socks"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+# aws-lc-rs rather than ring, through `prefer-post-quantum`: rustls offers
+# post-quantum key exchange (X25519MLKEM768) with it alone, and deprecates
+# ring for that. The feature puts it first before rustls 0.23.48, which
+# does so by default.
+rustls = { version = "0.23", default-features = false, features = ["prefer-post-quantum", "std"] }
 # Not used from here: the engine is sonora's. Named for its `tracing`
 # feature alone, without which rodio reports with eprintln!, which lands in
 # the middle of the TUI. Kept on the version sonora's patch below reports.
