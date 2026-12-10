@@ -7014,7 +7014,7 @@ impl App {
     }
 
     fn on_prompt_key(&mut self, code: KeyCode) -> Option<Action> {
-        if code == KeyCode::Tab && self.swap_new_kind() {
+        if code == KeyCode::Tab && self.prompt.as_mut().is_some_and(playlistedit::swap_kind) {
             return None;
         }
         let takers = self.playlists_taking_tracks();
@@ -7049,15 +7049,13 @@ impl App {
         }
     }
 
-    /// Tab in the prompt for a new playlist or folder: the other kind, a
-    /// folder going in the one open. Whether it was that prompt.
-    fn swap_new_kind(&mut self) -> bool {
-        // At the top once the folder open is gone from the library.
-        let within = (self.open_folder())
+    /// The folder open, by its id and the path drawn, where `N` makes a
+    /// playlist or a folder: none at the top, or once the folder open is
+    /// gone from the library.
+    fn new_within(&self) -> Option<(String, String)> {
+        (self.open_folder())
             .filter(|id| self.folder_path(id).is_some())
-            .map(|id| (id.to_owned(), self.folder_label(id)));
-        let prompt = self.prompt.as_mut();
-        prompt.is_some_and(|prompt| playlistedit::swap_kind(prompt, within))
+            .map(|id| (id.to_owned(), self.folder_label(id)))
     }
 
     fn on_library_pick_key(&mut self, pressed: KeyCode) -> Option<Action> {
@@ -7766,11 +7764,28 @@ impl App {
         let gone = changes.iter().any(|change| {
             matches!(change, crate::library::outline::Change::Dissolve(id) if open.as_ref() == Some(id))
         });
+        self.mark_filed(&changes);
         changes.into_iter().for_each(|change| self.confirm(change));
         if let Some(said) = said {
             self.say(said);
         }
         gone.then_some(Action::CloseCollection)
+    }
+
+    /// A playlist filed is one the library lists, and every one it lists
+    /// is among the favourites: one made in a folder is marked so at once,
+    /// as one made at the top is, over hearts that do not show it yet.
+    fn mark_filed(&mut self, changes: &[crate::library::outline::Change]) {
+        use crate::library::outline::{Change, Entry};
+        for change in changes {
+            if let Change::Place {
+                entry: Entry::Playlist(uuid),
+                ..
+            } = change
+            {
+                self.favourites.playlists.mark(uuid.clone(), true);
+            }
+        }
     }
 
     /// The changes to the folders taken and not listed yet, oldest first.
@@ -7855,8 +7870,28 @@ impl App {
         false
     }
 
-    /// The write a prompt decided, unless it changes nothing.
+    /// The write a prompt decided, unless it changes nothing. What goes in
+    /// the folder open goes at the top once that folder is gone from the
+    /// library, as the prompt may have outlived it.
     fn ask_folders(&self, edit: folderedit::FolderEdit) -> Option<Action> {
+        use folderedit::FolderEdit;
+        let gone = |id: &String| self.folder_path(id).is_none();
+        let edit = match edit {
+            FolderEdit::NewPlaylist { name, folder, .. } if gone(&folder) => {
+                let then_add = None;
+                return Some(Action::Edit(playlistedit::Edit::Create { name, then_add }));
+            }
+            FolderEdit::Create {
+                name,
+                parent: Some(parent),
+                filing,
+            } if gone(&parent) => FolderEdit::Create {
+                name,
+                parent: None,
+                filing,
+            },
+            edit => edit,
+        };
         let unchanged = match &edit {
             folderedit::FolderEdit::Rename { id, name } => {
                 let folder = self.folder_path(id).and_then(|path| path.last().copied());
@@ -8294,6 +8329,7 @@ impl App {
                 self.prompt = Some(playlistedit::Prompt::NewPlaylist {
                     name: String::new(),
                     folders,
+                    within: self.new_within().filter(|_| folders),
                 });
                 None
             }

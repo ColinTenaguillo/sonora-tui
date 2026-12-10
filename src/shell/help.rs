@@ -149,7 +149,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "N",
-        what: "new playlist, or with Tab a folder; on Radio, a new station",
+        what: "new playlist, or with Tab a folder, in the folder open; on Radio, a new station",
     },
     Binding {
         keys: "m",

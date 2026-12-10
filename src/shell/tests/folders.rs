@@ -673,7 +673,8 @@ fn tab_in_the_new_playlist_prompt_makes_it_a_folder_in_the_folder_open_and_back(
         made("Deep", Some("f1"))
     );
 
-    // A service without folders has the prompt make a playlist only.
+    // A service without folders has the prompt make a playlist only,
+    // and at the top: the folder still open is none of its own.
     app.session = Some(sample_session());
     press(&mut app, KeyCode::Char('N'));
     press(&mut app, KeyCode::Tab);
@@ -682,6 +683,7 @@ fn tab_in_the_new_playlist_prompt_makes_it_a_folder_in_the_folder_open_and_back(
         text.contains("New playlist") && !text.contains("Tab for"),
         "{text}"
     );
+    assert!(!text.contains("New playlist in"), "{text}");
 }
 
 #[test]
@@ -704,6 +706,88 @@ fn tab_in_a_folder_gone_from_the_library_makes_the_new_folder_at_the_top() {
         filing: None,
     };
     assert_eq!(written(key(&mut app, KeyCode::Enter)), made);
+}
+
+#[test]
+fn n_in_a_folder_makes_the_new_playlist_there_and_at_the_top_outside_one() {
+    let mut app = with_folders();
+    press(&mut app, KeyCode::Char('N'));
+    typed(&mut app, "Top");
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("New playlist") && !text.contains("New playlist in"),
+        "{text}"
+    );
+    let at_top = key(&mut app, KeyCode::Enter);
+    let made = matches!(
+        &at_top,
+        Some(Action::Edit(playlistedit::Edit::Create { name, then_add: None })) if name == "Top"
+    );
+    assert!(made, "{at_top:?}");
+
+    press(&mut app, KeyCode::Char('h'));
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('N'));
+    typed(&mut app, "Deep");
+    let text = drawn(&mut app);
+    assert!(text.contains("New playlist in Moods"), "{text}");
+    // Tab and back keeps the folder, as a new folder goes in it too.
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("New playlist in Moods") && text.contains("Deep"),
+        "{text}"
+    );
+    let in_moods = FolderEdit::NewPlaylist {
+        name: "Deep".into(),
+        folder: "f1".into(),
+        into: "Moods".into(),
+    };
+    let asked = key(&mut app, KeyCode::Enter);
+    assert_eq!(written(asked.clone()), in_moods);
+
+    // Filing it is a write to the folders: one at a time.
+    app.update(asked.expect("asked"));
+    press(&mut app, KeyCode::Char('N'));
+    typed(&mut app, "Late");
+    assert!(key(&mut app, KeyCode::Enter).is_none());
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("New playlist in Moods") && text.contains("Late"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_folder_gone_before_enter_has_the_new_playlist_or_folder_made_at_the_top() {
+    let mut app = with_folders();
+    press(&mut app, KeyCode::Char('h'));
+    press(&mut app, KeyCode::Enter);
+    let gone = |app: &mut App| app.update(read_folders(app, vec![filed("p1"), filed("p5")]));
+    press(&mut app, KeyCode::Char('N'));
+    typed(&mut app, "Deep");
+    gone(&mut app);
+    let asked = key(&mut app, KeyCode::Enter);
+    let made = matches!(
+        &asked,
+        Some(Action::Edit(playlistedit::Edit::Create { name, then_add: None })) if name == "Deep"
+    );
+    assert!(made, "{asked:?}");
+
+    let mut app = with_folders();
+    press(&mut app, KeyCode::Char('h'));
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('N'));
+    press(&mut app, KeyCode::Tab);
+    typed(&mut app, "Deep");
+    gone(&mut app);
+    let at_top = FolderEdit::Create {
+        name: "Deep".into(),
+        parent: None,
+        filing: None,
+    };
+    assert_eq!(written(key(&mut app, KeyCode::Enter)), at_top);
 }
 
 #[test]

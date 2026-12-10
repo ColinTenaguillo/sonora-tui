@@ -218,8 +218,8 @@ tracks shuffled, leaving out one the service fails to read; a list you
 start while they are read wins over it. `m` renames the folder under the
 cursor, or the one open when it is empty, and `D` deletes it after a `y`,
 once what it holds is moved to the folder around it: none of its
-playlists goes. `N` then Tab makes a folder, in the one open, and `f`
-moves a playlist or a folder to another, out of its own, or into a new
+playlists goes. `N` makes a playlist in the folder open, or after a Tab
+a folder, and `f` moves a playlist or a folder to another, out of its own, or into a new
 one. A change shows once the service takes it, one at a time,
 even while the service's own listing trails it, as Apple Music's does
 for a few minutes.
@@ -371,7 +371,7 @@ Press `?` in the app for the full list.
 | `!` | Spotify, Apple Music: pin the artist, album or playlist under the cursor, or the one whose view is open, to the top of its list; again to unpin it |
 | `y` | Copy a link to the selected track, album, playlist or artist; a Navidrome server makes a share for it. It is shown in the status bar, and sent to the clipboard through the terminal (OSC 52), which most pass on; in tmux, with `set -g set-clipboard on` |
 | `P` | Add the selected track, or every track of the album or playlist card under the cursor, to one of your playlists or one shared with you (Spotify, Apple Music, Jellyfin say which those are) — a list with covers and sizes, `/` to search it — or to a new one named on the spot. A smart playlist, whose tracks the server chooses, is not offered |
-| `N` | New playlist, or, after a Tab where the service keeps folders, a new folder in the one open; on Radio, a new station |
+| `N` | New playlist, or, after a Tab where the service keeps folders, a new folder; either goes in the folder open; on Radio, a new station |
 | `m` / `D` | Rename, or delete after a `y`, the playlist open or under the cursor — yours only — or the folder; on Radio, change or remove the station |
 | `f` | Spotify, Apple Music, TIDAL: move the playlist or folder open or under the cursor to another folder, out of its folder, or into a new one, picked from every folder by its path (`/` searches them) |
 | `V` | Make the playlist open or under the cursor private, or public again — yours only, where the service allows it (Deezer does not); a private one says so beside its maker |
