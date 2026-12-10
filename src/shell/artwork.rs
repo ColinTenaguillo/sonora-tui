@@ -207,10 +207,8 @@ impl Artwork {
         }
         // Under tmux the query reaches the terminal only with
         // `allow-passthrough` on. Off, tmux drops it, nothing answers, and
-        // the thread the library left reading stdin for the reply stays
-        // there for the rest of the run -- taking every other keystroke
-        // with it. Half blocks, rather than a keyboard that works one key
-        // in two.
+        // the library waits out its two seconds before settling on half
+        // blocks: they are taken at once instead.
         if std::env::var_os("TMUX").is_some() && !tmux_passes_through() {
             tracing::info!("tmux without allow-passthrough; covers will render as half blocks");
             return Picker::halfblocks();
@@ -221,11 +219,13 @@ impl Artwork {
                 p
             }
             Err(e) => {
-                // Not a failure. Most terminals answer nothing — Alacritty
-                // among them — and half blocks are the normal case rather
-                // than a degraded one: each cell carries two pixels through
-                // its foreground and background colour, which is coarse but
-                // is a picture rather than a grey rectangle.
+                // The query itself failed: a terminal that answers nothing
+                // is no error, and gets half blocks from the library. They
+                // are the normal case rather than a degraded one -- most
+                // terminals, Alacritty among them, draw no images -- each
+                // cell carrying two pixels through its foreground and
+                // background colour: coarse, but a picture rather than a
+                // grey rectangle.
                 tracing::info!("no image protocol ({e}); covers will render as half blocks");
                 Picker::halfblocks()
             }
