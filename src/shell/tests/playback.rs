@@ -1864,17 +1864,17 @@ fn the_playlist_keys_open_their_prompts_and_x_takes_a_track_out() {
 
 #[test]
 fn the_queue_moves_past_a_blocked_track_when_the_one_before_ends() {
-    // AI-generated content turned off, and such a track in the middle of
+    // Explicit content turned off, and such a track in the middle of
     // the queue: the queue used to stop dead on it, since the refused
     // start never finished and so never moved the queue on.
     let mut app = signed_in(sidebar::Section::Tracks);
-    app.config.playback.ai = false;
+    app.config.playback.explicit = false;
     let secs = |n| std::time::Duration::from_secs(n);
     let mut a = crate::domain::Track::sample("Before", "A", secs(1));
     a.id = crate::domain::TrackId::from(1);
-    let mut b = crate::domain::Track::sample("Generated", "B", secs(1));
+    let mut b = crate::domain::Track::sample("Explicit", "B", secs(1));
     b.id = crate::domain::TrackId::from(2);
-    b.ai = true;
+    b.explicit = true;
     let mut c = crate::domain::Track::sample("After", "C", secs(1));
     c.id = crate::domain::TrackId::from(3);
     app.queue
@@ -1889,9 +1889,7 @@ fn the_queue_moves_past_a_blocked_track_when_the_one_before_ends() {
         "the blocked track is passed over"
     );
     assert!(
-        app.status
-            .as_ref()
-            .is_some_and(|n| n.contains("AI-generated")),
+        app.status.as_ref().is_some_and(|n| n.contains("explicit")),
         "and the user is told why: {:?}",
         app.status
     );
@@ -1899,9 +1897,9 @@ fn the_queue_moves_past_a_blocked_track_when_the_one_before_ends() {
     // Nothing allowed is left: the queue ends, as it would without them.
     // Without autoplay, which would otherwise follow the end of it.
     app.config.playback.autoplay = false;
-    let mut d = crate::domain::Track::sample("Also generated", "D", secs(1));
+    let mut d = crate::domain::Track::sample("Also explicit", "D", secs(1));
     d.id = crate::domain::TrackId::from(4);
-    d.ai = true;
+    d.explicit = true;
     app.queue.start_context(vec![b, d], 0, None, None);
     let next = app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
     assert!(next.is_none(), "got {next:?}");
@@ -2968,11 +2966,11 @@ fn sleep_at_the_end_of_the_track_pauses_there_and_preloads_nothing() {
     assert_eq!(shown, Some("Two"), "the next waits in the bar, not loaded");
     assert_eq!(app.queue.current().unwrap().title, "Two");
 
-    // The one waiting is one the user allows: a generated track is passed
+    // The one waiting is one the user allows: an explicit track is passed
     // over, as the queue passes it over when it plays on.
-    app.config.playback.ai = false;
-    let mut tracks = some_tracks(&["One", "Generated", "Three"]);
-    tracks[1].ai = true;
+    app.config.playback.explicit = false;
+    let mut tracks = some_tracks(&["One", "Explicit", "Three"]);
+    tracks[1].explicit = true;
     app.queue = crate::playback::Queue::new(tracks, 0);
     app.now_playing.track = app.queue.current().cloned();
     app.now_playing.playing = true;
@@ -2984,15 +2982,15 @@ fn sleep_at_the_end_of_the_track_pauses_there_and_preloads_nothing() {
 
 #[test]
 fn at_the_end_of_the_queue_the_last_track_waits_and_play_starts_it_again() {
-    // What is left is a generated track the user does not allow, so the
+    // What is left is an explicit track the user does not allow, so the
     // queue is out: the bar keeps the track that ended, and the queue goes
     // back to it rather than sit on one never shown.
     let _plain = icons::Fixed::at(false);
-    let mut tracks = some_tracks(&["One", "Generated"]);
-    tracks[1].ai = true;
+    let mut tracks = some_tracks(&["One", "Explicit"]);
+    tracks[1].explicit = true;
     for asleep in [false, true] {
         let mut app = signed_in(sidebar::Section::Tracks);
-        app.config.playback.ai = false;
+        app.config.playback.explicit = false;
         app.queue = crate::playback::Queue::new(tracks.clone(), 0);
         app.now_playing.track = app.queue.current().cloned();
         app.now_playing.playing = true;
@@ -3024,10 +3022,10 @@ fn at_the_end_of_the_queue_the_last_track_waits_and_play_starts_it_again() {
 fn a_radio_landing_once_the_music_started_again_waits_behind_the_track_playing() {
     // The queue ran out, then a track started again before the radio for
     // its end landed: the radio goes behind it, not over it.
-    let mut tracks = some_tracks(&["One", "Generated"]);
-    tracks[1].ai = true;
+    let mut tracks = some_tracks(&["One", "Explicit"]);
+    tracks[1].explicit = true;
     let mut app = signed_in(sidebar::Section::Tracks);
-    app.config.playback.ai = false;
+    app.config.playback.explicit = false;
     app.queue = crate::playback::Queue::new(tracks.clone(), 0);
     app.now_playing.track = app.queue.current().cloned();
     app.now_playing.playing = true;

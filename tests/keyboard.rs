@@ -1103,10 +1103,14 @@ fn a_blocked_track_refuses_to_play_and_says_why() {
         "an unflagged track still plays"
     );
 
+    // A song made by AI is taken out of what is still to come in the
+    // queue, as Sonora has it: one started by hand plays.
     app.config.playback.explicit = true;
     app.config.playback.ai = false;
-    let why = app.why_blocked(&track(false, true)).expect("blocked");
-    assert!(why.contains("AI"), "and names the other one: {why:?}");
+    assert!(
+        app.why_blocked(&track(false, true)).is_none(),
+        "AI music started by hand plays"
+    );
     assert!(
         app.why_blocked(&track(true, false)).is_none(),
         "explicit is allowed again"

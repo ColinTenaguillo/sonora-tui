@@ -413,6 +413,39 @@ impl Queue {
         self.at = self.at.min(self.order.len().saturating_sub(1));
     }
 
+    /// What is still to come, in play order: the track playing left out,
+    /// and those already played in when the whole queue repeats.
+    pub fn coming(&self) -> impl Iterator<Item = &Track> {
+        self.to_come().filter_map(|i| self.tracks.get(*i))
+    }
+
+    fn to_come(&self) -> impl Iterator<Item = &usize> {
+        let again = if self.repeat == Repeat::All {
+            self.at
+        } else {
+            0
+        };
+        let after = self.order.iter().skip(self.at + 1);
+        after.chain(self.order.iter().take(again))
+    }
+
+    /// Take out of what is still to come every track `ids` names, the
+    /// track playing kept, and answer where the list's `row` now is: on
+    /// its track, or on the one that took its place.
+    pub fn leave_out(&mut self, ids: &std::collections::HashSet<TrackId>, row: usize) -> usize {
+        let named = |i: &&usize| self.tracks.get(**i).is_some_and(|t| ids.contains(&t.id));
+        let gone: std::collections::HashSet<usize> =
+            self.to_come().filter(named).copied().collect();
+        let above = self
+            .order
+            .iter()
+            .take(row)
+            .filter(|i| gone.contains(i))
+            .count();
+        self.drop_tracks(|i, _| gone.contains(&i));
+        (row - above).min(self.order.len().saturating_sub(1))
+    }
+
     /// The last track in play order: what autoplay follows on from.
     pub fn last_track(&self) -> Option<&Track> {
         self.tracks.get(*self.order.last()?)
@@ -786,6 +819,59 @@ mod tests {
         let mut t = Track::sample(title, "Someone", Duration::from_secs(100));
         t.id = TrackId::from(id);
         t
+    }
+
+    #[test]
+    fn songs_left_out_go_from_what_is_still_to_come_and_not_from_what_played() {
+        let mut q = Queue::new(tracks(5), 2);
+        q.play_next(named("By hand", 1));
+        let gone = [1, 2, 3].map(TrackId::from).into();
+        q.leave_out(&gone, 0);
+        let titles: Vec<&str> = q.entries().iter().map(|(t, _)| t.title.as_str()).collect();
+        assert_eq!(titles, ["Track 0", "Track 1", "Track 2", "Track 4"]);
+        assert_eq!(
+            q.current().map(|t| &*t.title),
+            Some("Track 2"),
+            "still playing"
+        );
+        let coming: Vec<&str> = q.coming().map(|t| t.title.as_str()).collect();
+        assert_eq!(coming, ["Track 4"]);
+    }
+
+    #[test]
+    fn under_repeat_all_what_played_is_still_to_come_and_leaves_with_the_rest() {
+        let mut q = Queue::new(tracks(4), 2);
+        q.repeat = Repeat::All;
+        let coming: Vec<&str> = q.coming().map(|t| t.title.as_str()).collect();
+        assert_eq!(coming, ["Track 3", "Track 0", "Track 1"]);
+        q.leave_out(&[0, 3].map(TrackId::from).into(), 0);
+        let titles: Vec<&str> = q.entries().iter().map(|(t, _)| t.title.as_str()).collect();
+        assert_eq!(titles, ["Track 1", "Track 2"]);
+        assert_eq!(q.current().map(|t| &*t.title), Some("Track 2"));
+    }
+
+    #[test]
+    fn the_row_the_list_is_on_stays_on_its_song_as_songs_above_it_leave() {
+        let gone: std::collections::HashSet<TrackId> = [1, 2, 4].map(TrackId::from).into();
+        let row_after = |row| Queue::new(tracks(6), 0).leave_out(&gone, row);
+        // Track 0, Track 3 and Track 5 are left; a row whose song went
+        // lands on the one that took its place.
+        assert_eq!([0, 1, 3, 4, 5, 9].map(row_after), [0, 1, 1, 2, 2, 2]);
+    }
+
+    #[test]
+    fn a_song_left_out_under_shuffle_does_not_come_back_with_the_order() {
+        let mut q = Queue::new(tracks(4), 0);
+        q.set_shuffled(true, &mut fixed(vec![2, 1, 0]));
+        let coming: std::collections::HashSet<TrackId> = q.coming().map(|t| t.id.clone()).collect();
+        assert!(!coming.is_empty());
+        q.leave_out(&coming, 0);
+        assert_eq!(q.coming().count(), 0);
+        q.set_shuffled(false, &mut fixed(Vec::new()));
+        let left: Vec<TrackId> = q.entries().iter().map(|(t, _)| t.id.clone()).collect();
+        let all = tracks(4).into_iter().map(|t| t.id);
+        let kept: Vec<TrackId> = all.filter(|id| !coming.contains(id)).collect();
+        assert_eq!(left, kept);
     }
 
     #[test]

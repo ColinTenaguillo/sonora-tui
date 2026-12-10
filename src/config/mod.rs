@@ -487,8 +487,9 @@ pub struct PlaybackConfig {
     /// Whether tracks marked explicit can be played. On, as TIDAL has it --
     /// turning it off is a choice, not a default.
     pub explicit: bool,
-    /// Whether tracks marked AI-generated can be played. On, as TIDAL has
-    /// it -- turning it off is a choice, not a default.
+    /// Whether songs the service marks as made by AI may come up in the
+    /// queue, the radios and autoplay. On, as Sonora has it -- turning it
+    /// off is a choice, not a default; a song started by hand plays.
     pub ai: bool,
     /// Whether the sections SponsorBlock's listeners marked as sponsors,
     /// self-promotion or talk are jumped over, on YouTube Music. Off, as

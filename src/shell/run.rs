@@ -930,6 +930,7 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         }
         Action::LoadExplore => load_explore(app, action_tx),
         Action::LoadPicks => load_picks(app, action_tx),
+        Action::AskAiMarks(tracks) => ask_ai_marks(app, tracks, action_tx),
         Action::LoadStations => load_stations(app, action_tx),
         Action::LoadPins => {
             if let Some(session) = &app.session {
@@ -1894,6 +1895,23 @@ fn load_home(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) 
                     let _ = t.send(Action::Error(e.to_string()));
                 }
             }
+        });
+    }
+}
+
+/// The service asked which of `tracks`, coming up in the queue, are made
+/// by AI; the answer names the account it came from.
+fn ask_ai_marks(
+    app: &App,
+    tracks: &[crate::domain::Track],
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    if let Some(session) = &app.session {
+        let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
+        let tracks = tracks.to_vec();
+        tokio::spawn(async move {
+            let read = client.made_by_ai(&tracks).await.map_err(|e| e.to_string());
+            let _ = tx.send(Action::AiMarked { from: client, read });
         });
     }
 }
@@ -6923,6 +6941,134 @@ mod tests {
         }
     }
 
+    /// Which of `songs` the queue shows, in the order it draws them.
+    async fn queue_drawn(looped: &mut Looped, songs: &[&'static str]) -> Vec<&'static str> {
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        if let Some(shown) = looped.app.on_key(key(KeyCode::Char('Q'))) {
+            looped.carry_out(shown).await;
+        }
+        let drawn = screen(looped);
+        assert!(drawn.contains("Queue"), "the queue is drawn:\n{drawn}");
+        if let Some(closed) = looped.app.on_key(key(KeyCode::Esc)) {
+            looped.carry_out(closed).await;
+        }
+        let mut shown: Vec<(usize, &str)> = songs
+            .iter()
+            .filter_map(|song| Some((drawn.find(song)?, *song)))
+            .collect();
+        shown.sort();
+        shown.into_iter().map(|(_, song)| song).collect()
+    }
+
+    #[tokio::test]
+    async fn songs_made_by_ai_leave_what_is_to_come_once_not_allowed_and_one_started_by_hand_plays()
+    {
+        let song = |id: &str| music::Track {
+            id: Some(id.into()),
+            name: format!("Song {id}"),
+            playable: true,
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(["a", "m1", "b", "m2"].map(song).to_vec()),
+            marked: Some(vec!["m1".into(), "m2".into()]),
+            ..Default::default()
+        };
+        let songs = ["Song a", "Song m1", "Song b", "Song m2"];
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        looped.press_code(KeyCode::Enter).await;
+        looped.all_fetched().await;
+        assert_eq!(looped.line_up(), ["preload m1"], "AI music allowed");
+        assert_eq!(queue_drawn(&mut looped, &songs).await, songs);
+
+        // Turned off: what is to come is asked about, and the song lined up
+        // behind is taken back.
+        looped.app.config.playback.ai = false;
+        looped.carry_out(Action::Tick).await;
+        assert_eq!(looped.line_up(), ["unline", "preload b"]);
+        assert_eq!(queue_drawn(&mut looped, &songs).await, ["Song a", "Song b"]);
+        let listed = looped.shelf.listed.lock().expect("listed").clone();
+        let asked: Vec<&String> = listed.iter().filter(|l| l.starts_with("marks")).collect();
+        assert_eq!(asked, ["marks of m1, b, m2"], "once");
+
+        // Turned on again, nothing comes back.
+        looped.app.config.playback.ai = true;
+        looped.carry_out(Action::Tick).await;
+        assert_eq!(queue_drawn(&mut looped, &songs).await, ["Song a", "Song b"]);
+
+        // Started by hand, a song made by AI plays, and the one after it
+        // that is too is left out.
+        looped.app.config.playback.ai = false;
+        let down = KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE);
+        if let Some(moved) = looped.app.on_key(down) {
+            looped.carry_out(moved).await;
+        }
+        looped.press_code(KeyCode::Enter).await;
+        let playing = looped.app.now_playing.track.as_ref().map(|t| &*t.title);
+        assert_eq!(playing, Some("Song m1"));
+        assert_eq!(
+            queue_drawn(&mut looped, &songs).await,
+            ["Song a", "Song m1", "Song b"]
+        );
+    }
+
+    #[test]
+    fn songs_made_by_ai_are_asked_about_once_at_a_time_and_an_account_left_answers_for_nothing() {
+        let marking = || {
+            crate::catalogue::Session::sample_with(std::sync::Arc::new(crate::catalogue::Shelf {
+                marked: Some(Vec::new()),
+                ..Default::default()
+            }))
+        };
+        let song = |n: u64| crate::domain::Track {
+            id: crate::domain::TrackId::from(n),
+            ..crate::domain::Track::sample(&format!("Song {n}"), "Someone", Duration::from_secs(9))
+        };
+        let mut app = App {
+            session: Some(crate::catalogue::Session::sample()),
+            ..App::default()
+        };
+        app.config.playback.ai = false;
+        app.queue = crate::playback::Queue::new((1..=3).map(song).collect(), 0);
+        assert!(
+            app.update(Action::Tick).is_none(),
+            "a service that marks none"
+        );
+        app.session = Some(marking());
+        let asked = app.update(Action::Tick);
+        assert!(
+            matches!(&asked, Some(Action::AskAiMarks(t)) if t.len() == 2),
+            "{asked:?}"
+        );
+        assert!(app.update(Action::Tick).is_none(), "one ask at a time");
+
+        let left = marking();
+        let marked = vec![crate::domain::TrackId::from(2)];
+        let late = Action::AiMarked {
+            from: left,
+            read: Ok(marked.clone()),
+        };
+        app.update(late);
+        assert_eq!(app.queue.len(), 3, "an account left says nothing of these");
+
+        // A new account asks again, the answer the last one waited on
+        // never coming.
+        app.update(Action::SessionOpened(marking()));
+        app.queue = crate::playback::Queue::new((1..=3).map(song).collect(), 0);
+        let asked = app.update(Action::Tick);
+        assert!(matches!(asked, Some(Action::AskAiMarks(_))), "{asked:?}");
+        let ours = app.session.clone().expect("signed in");
+        app.queue_list.selected = 2;
+        app.update(Action::AiMarked {
+            from: ours,
+            read: Ok(marked),
+        });
+        let titles: Vec<String> = app.queue.coming().map(|t| t.title.clone()).collect();
+        assert_eq!(titles, ["Song 3"]);
+        assert_eq!(app.queue_list.selected, 1, "the highlight stays on Song 3");
+    }
+
     #[tokio::test]
     async fn autoplay_queues_no_song_made_by_ai_once_they_are_not_allowed() {
         for (ai, queued) in [
@@ -6933,16 +7079,9 @@ mod tests {
             looped.press_code(KeyCode::Enter).await;
             let at = crate::playback::PlaybackEvent::Position(Duration::from_secs(1));
             looped.carry_out(Action::Playback(at)).await;
-            let queue = KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::NONE);
-            assert!(looped.app.on_key(queue).is_none(), "Q only shows the queue");
-            let drawn = screen(&mut looped);
-            let mut shown: Vec<(usize, &str)> = ["Song a", "Song m1", "Song b", "Song m2"]
-                .into_iter()
-                .filter_map(|song| Some((drawn.find(song)?, song)))
-                .collect();
-            shown.sort();
-            let shown: Vec<&str> = shown.into_iter().map(|(_, song)| song).collect();
-            assert_eq!(shown, queued, "AI allowed: {ai}\n{drawn}");
+            let songs = ["Song a", "Song m1", "Song b", "Song m2"];
+            let shown = queue_drawn(&mut looped, &songs).await;
+            assert_eq!(shown, queued, "AI allowed: {ai}");
         }
     }
 
