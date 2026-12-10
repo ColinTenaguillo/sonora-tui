@@ -3005,8 +3005,8 @@ fn at_the_end_of_the_queue_the_last_track_waits_and_play_starts_it_again() {
 
         // A radio landing later goes on by itself, unless the timer
         // stopped the music.
-        // Asked for by the queue's last track.
-        let seed = tracks[1].id.clone();
+        // Asked for by the last track in the queue that plays.
+        let seed = tracks[0].id.clone();
         let mut radio = some_tracks(&["Radio"]);
         radio[0].id = crate::domain::TrackId::from(9);
         let next = app.update(Action::QueueRadio {
@@ -3041,13 +3041,111 @@ fn a_radio_landing_once_the_music_started_again_waits_behind_the_track_playing()
     let mut radio = some_tracks(&["Radio"]);
     radio[0].id = crate::domain::TrackId::from(9);
     let next = app.update(Action::QueueRadio {
-        seed: tracks[1].id.clone(),
+        seed: tracks[0].id.clone(),
         tracks: radio,
     });
     assert!(next.is_none(), "{next:?}");
     assert!(
         app.queue.contains(crate::domain::TrackId::from(9)),
         "queued"
+    );
+}
+
+/// A queue of `titles` resting on `at`, the ones named in `pulled` songs
+/// the service will not stream, the one at `at` playing.
+fn queue_with_pulled(titles: &[&str], pulled: &[&str], at: usize) -> App {
+    let mut tracks = some_tracks(titles);
+    for (i, track) in tracks.iter_mut().enumerate() {
+        track.id = crate::domain::TrackId::from(i as u64 + 1);
+        track.unavailable = pulled.contains(&track.title.as_str());
+    }
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.queue = crate::playback::Queue::new(tracks, at);
+    app.now_playing.track = app.queue.current().cloned();
+    app.now_playing.playing = true;
+    app
+}
+
+#[test]
+fn next_and_previous_stay_on_the_song_playing_when_only_songs_the_service_will_not_stream_lie_that_way(
+) {
+    let mut app = queue_with_pulled(&["Pulled", "Two", "Gone"], &["Pulled", "Gone"], 1);
+    assert!(app.update(Action::QueuePrevious).is_none());
+    assert_eq!(app.queue.current().map(|t| &*t.title), Some("Two"));
+    assert_eq!(
+        app.status.as_deref(),
+        Some("Pulled — not available to stream")
+    );
+    assert!(app.update(Action::QueueNext).is_none());
+    assert_eq!(app.queue.current().map(|t| &*t.title), Some("Two"));
+    assert_eq!(
+        app.status.as_deref(),
+        Some("Gone — not available to stream")
+    );
+    assert!(
+        app.now_playing.playing,
+        "Two still plays, and the bar says so"
+    );
+}
+
+#[test]
+fn autoplay_asks_for_more_once_few_songs_that_can_play_are_left() {
+    let titles = ["One", "Two", "Three", "Four", "Five", "Six"];
+    let asked = |pulled: &[&str]| {
+        let mut app = queue_with_pulled(&titles, pulled, 0);
+        app.config.playback.autoplay = true;
+        let at = std::time::Duration::from_secs(1);
+        match app.update(Action::Playback(crate::playback::PlaybackEvent::Position(
+            at,
+        ))) {
+            Some(Action::Autoplay { seed }) => Some(seed),
+            _ => None,
+        }
+    };
+    assert_eq!(asked(&[]), None, "five to play after the one playing");
+    assert_eq!(asked(&["Five", "Six"]), None, "three");
+    // Two left to play, however many pulled songs follow them, and the
+    // radio follows the last of the two.
+    let three = crate::domain::TrackId::from(3);
+    assert_eq!(asked(&["Four", "Five", "Six"]), Some(three));
+}
+
+#[test]
+fn a_radio_of_songs_the_service_will_not_stream_landing_on_a_queue_run_out_leaves_it_on_the_last_track(
+) {
+    let mut app = queue_with_pulled(&["One"], &[], 0);
+    app.config.playback.autoplay = true;
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    let mut radio = some_tracks(&["Pulled"]);
+    radio[0].id = crate::domain::TrackId::from(9);
+    radio[0].unavailable = true;
+    let seed = crate::domain::TrackId::from(1);
+    let next = app.update(Action::QueueRadio {
+        seed,
+        tracks: radio,
+    });
+    assert!(next.is_none(), "{next:?}");
+    assert_eq!(app.queue.current().map(|t| &*t.title), Some("One"));
+    // Nothing it brought can play: it is not asked for again.
+    app.update(Action::TogglePause);
+    let at = std::time::Duration::from_secs(1);
+    let asked = app.update(Action::Playback(crate::playback::PlaybackEvent::Position(
+        at,
+    )));
+    assert!(!matches!(asked, Some(Action::Autoplay { .. })), "{asked:?}");
+}
+
+#[test]
+fn a_song_the_service_will_not_stream_seeds_no_radio() {
+    let mut app = queue_with_pulled(&["Playing", "Pulled"], &["Pulled"], 0);
+    app.last_main_height = 40;
+    key(&mut app, KeyCode::Char('Q'));
+    app.queue_list.selected = 1;
+    app.update(Action::PlayTrackRadio);
+    assert!(app.open.is_none(), "no radio opens");
+    assert_eq!(
+        app.status.as_deref(),
+        Some("Pulled — not available to stream")
     );
 }
 

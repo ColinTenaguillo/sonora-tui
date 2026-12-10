@@ -759,6 +759,9 @@ fn render_row<F>(
         let speaker = super::icons::playing().to_string();
         let lit = (palette.playing_row(tier), palette.playing_detail());
         (speaker, palette.playing_mark(tier), lit.0, lit.1)
+    } else if track.unavailable {
+        let faded = palette.faded();
+        (number.to_string(), faded, faded, faded)
     } else {
         let plain = (palette.title(), palette.subtitle());
         (number.to_string(), palette.subtitle(), plain.0, plain.1)
@@ -1020,6 +1023,54 @@ mod tests {
             title.row,
             crate::shell::geometry::text(&buf)
         );
+    }
+
+    #[test]
+    fn a_song_the_service_will_not_stream_draws_faded() {
+        let mut all = tracks(2);
+        all[1].unavailable = true;
+        all[1].artist = "Someone Else".into();
+        let favourites = std::collections::HashSet::new();
+        let state = TrackListState::default();
+        let buf = crate::shell::geometry::draw(80, 12, |f, area, palette| {
+            let refs: Vec<&Track> = all.iter().collect();
+            render(
+                f,
+                area,
+                palette,
+                TrackList {
+                    labels: Labels::TRACKS,
+                    filtering: false,
+                    favourites: &favourites,
+                    tracks: &refs,
+                    state: &state,
+                    focused: false,
+                    playing: None,
+                    tier: super::super::nowplaying::Tier::Low,
+                    banner: None,
+                    chrome: Chrome::Bare,
+                },
+                |_, _, _, _| true,
+            )
+        });
+        let faded = |text: &str| {
+            let found = crate::shell::geometry::find(&buf, text).expect(text);
+            buf[(found.start, found.row)]
+                .modifier
+                .contains(ratatui::style::Modifier::DIM)
+        };
+        assert!(faded("Track 1"), "its title");
+        let row = crate::shell::geometry::find(&buf, "Track 1")
+            .expect("its row")
+            .row;
+        let number = (0..buf.area.width)
+            .find(|&x| buf[(x, row)].symbol() == "2")
+            .expect("its number");
+        let dim = ratatui::style::Modifier::DIM;
+        assert!(buf[(number, row)].modifier.contains(dim), "its number");
+        assert!(faded("Someone Else"), "and its artist");
+        assert!(!faded("Track 0"), "a song it streams is drawn as ever");
+        assert!(!faded("An Artist"));
     }
 
     #[test]

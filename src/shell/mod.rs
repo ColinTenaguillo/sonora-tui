@@ -3152,19 +3152,32 @@ impl App {
         if !self.config.playback.autoplay
             || self.autoplay_fetching
             || self.queue.repeat == crate::playback::Repeat::All
-            || self.queue.remaining() > LOOK_AHEAD
+            || self
+                .queue
+                .coming()
+                .filter(|t| self.why_blocked(t).is_none())
+                .count()
+                > LOOK_AHEAD
         {
             return None;
         }
-        let last = self.queue.last_track()?;
+        let seed = self.queue_end()?.id.clone();
         // A station never runs out, and no service makes a radio of one.
-        if self.queue.leads_nowhere(&last.id) || crate::catalogue::Session::is_station(&last.id) {
+        if self.queue.leads_nowhere(&seed) || crate::catalogue::Session::is_station(&seed) {
             return None;
         }
         self.autoplay_fetching = true;
-        Some(Action::Autoplay {
-            seed: last.id.clone(),
-        })
+        Some(Action::Autoplay { seed })
+    }
+
+    /// The last track queued that may play: what autoplay follows on from,
+    /// and what a radio it asked for has to still end the queue on to be
+    /// taken. Those after it that may not play are passed over, so they
+    /// end nothing, and a radio that brings nothing else leaves it the end.
+    fn queue_end(&self) -> Option<&crate::domain::Track> {
+        let allowed = |t: &&crate::domain::Track| self.why_blocked(t).is_none();
+        let last = self.queue.coming().filter(allowed).last();
+        last.or_else(|| self.queue.current())
     }
 
     /// Why this track will not play, or `None` when it will.
@@ -3172,8 +3185,40 @@ impl App {
     /// Read rather than acted on, so a test can ask the question the player
     /// asks without a session or a network.
     pub fn why_blocked(&self, track: &crate::domain::Track) -> Option<&'static str> {
+        if track.unavailable {
+            return Some("not available to stream");
+        }
         let allowed = track.allowed(self.config.playback.explicit);
         (!allowed).then_some("explicit content is turned off in Settings")
+    }
+
+    /// Says why `track` will not play, when it will not: what a key that
+    /// would start it answers instead. Whether it said so.
+    fn refused(&mut self, track: &crate::domain::Track) -> bool {
+        let Some(why) = self.why_blocked(track) else {
+            return false;
+        };
+        tracing::info!("not playing {:?}: {why}", track.title);
+        self.say(format!("{} — {why}", track.title));
+        true
+    }
+
+    /// The queue moved by `step`, then on past what may not play in the
+    /// direction it went, as `skip_blocked` walks. True when it rests on a
+    /// track that may play; otherwise it is put back where it was, on the
+    /// track the bar still shows, rather than left on one that never
+    /// started.
+    fn move_to_playable(
+        &mut self,
+        forward: bool,
+        step: impl FnOnce(&mut crate::playback::Queue) -> bool,
+    ) -> bool {
+        let from = self.queue.position();
+        let rests = step(&mut self.queue) && self.skip_blocked(forward);
+        if !rests {
+            self.queue.jump_to(from);
+        }
+        rests
     }
 
     /// Move the queue on past tracks the user does not allow, saying why
@@ -3189,12 +3234,10 @@ impl App {
             let Some(track) = self.queue.current() else {
                 return false;
             };
-            let Some(why) = self.why_blocked(track) else {
+            let track = track.clone();
+            if !self.refused(&track) {
                 return true;
-            };
-            let said = format!("{} — {why}", track.title);
-            tracing::info!("skipping {:?}: {why}", track.title);
-            self.say(said);
+            }
             let moved = if forward {
                 self.queue.next()
             } else {
@@ -5375,15 +5418,19 @@ impl App {
     }
 
     fn queue_next(&mut self) -> Option<Action> {
-        if self.queue.next().is_some() && self.skip_blocked(true) {
+        if self.move_to_playable(true, |queue| queue.next().is_some()) {
             return Some(Action::PlayQueued);
         }
-        self.now_playing.playing = false;
+        // An empty queue has nothing playing, whatever the bar said; one
+        // that stayed where it was goes on playing what it holds.
+        if self.queue.current().is_none() {
+            self.now_playing.playing = false;
+        }
         None
     }
 
     fn queue_previous(&mut self) -> Option<Action> {
-        if self.queue.previous().is_some() && self.skip_blocked(false) {
+        if self.move_to_playable(false, |queue| queue.previous().is_some()) {
             return Some(Action::PlayQueued);
         }
         None
@@ -5515,7 +5562,7 @@ impl App {
         // An answer for an end the queue no longer has (a track added,
         // another album started) belongs behind nothing now; the new end
         // is asked about in its turn.
-        if !self.queue.ends_on(&seed) {
+        if self.queue_end().is_none_or(|end| end.id != seed) {
             return None;
         }
         // Marked as autoplay, which is what it is: what TIDAL
@@ -5529,12 +5576,12 @@ impl App {
         // before this landed -- then nothing is playing, and the
         // first of these has to be started by hand.
         self.queue.append_autoplay(tracks);
-        if self.queue.ends_on(&seed) {
+        if self.queue_end().is_some_and(|end| end.id == seed) {
             // A station of what was already heard leaves the end of the
             // queue where it was: asked again, it answers the same.
             self.queue.mark_dead_end(seed);
         }
-        if self.ran_dry && self.queue.next().is_some() && self.skip_blocked(true) {
+        if self.ran_dry && self.move_to_playable(true, |queue| queue.next().is_some()) {
             self.ran_dry = false;
             return Some(Action::PlayQueued);
         }
@@ -6309,8 +6356,7 @@ impl App {
         // is what makes an album play through. `advance`
         // rather than `next`: repeat-one applies to a track
         // that ends, not to the skip button.
-        let ended = self.queue.position();
-        let next = self.queue.advance().is_some() && self.skip_blocked(true);
+        let next = self.move_to_playable(true, |queue| queue.advance().is_some());
         let goes_on = next && !asleep;
         // Where the audio stopped is where it got to, not how much there
         // was: a stream that broke ends as one that played out does. Near
@@ -6340,9 +6386,8 @@ impl App {
             self.now_playing.tier = nowplaying::Tier::default();
             return None;
         }
-        // Nothing playable follows: the queue goes back to the
+        // Nothing playable follows: the queue is back on the
         // track that ended, which the bar still shows.
-        self.queue.jump_to(ended);
         if asleep {
             return None;
         }
@@ -6590,6 +6635,11 @@ impl App {
     }
 
     fn play_track_radio(&mut self) -> Option<Action> {
+        // A song the service will not stream seeds no radio, as in Sonora.
+        if let Some(track) = self.selected_track().filter(|t| t.unavailable) {
+            self.refused(&track);
+            return None;
+        }
         // The same step opening anything else takes: what is on
         // screen goes on the history, and the radio takes the pane.
         let seed = self.track_radio()?;
@@ -7946,10 +7996,21 @@ impl App {
             self.say(format!("nothing in {name} to play"));
             return None;
         }
+        // What the service will not stream is left out, as a station's is:
+        // a shuffle landing on one would play nothing.
+        let tracks: Vec<_> = tracks.into_iter().filter(|t| !t.unavailable).collect();
+        if tracks.is_empty() {
+            self.say(format!(
+                "none of the songs in {name} are available to stream"
+            ));
+            return None;
+        }
         self.say(format!("{name}, shuffled"));
         let rng = &mut crate::playback::clock_rng();
         self.queue.start_shuffled(tracks, Some(name), rng);
-        Some(Action::PlayQueued)
+        // Whatever the shuffle put first, the list opens on what may play.
+        self.move_to_playable(true, |_| true)
+            .then_some(Action::PlayQueued)
     }
 
     /// The album or playlist card selected, which has tracks of its own; an
