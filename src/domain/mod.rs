@@ -115,6 +115,13 @@ pub struct Track {
     /// TIDAL's own mark of a track made by AI, which its marks of AI music
     /// read. No other service sets it.
     pub ai: bool,
+    /// The service lists it and will not stream it: a song pulled in this
+    /// country, or an upload its owner keeps from being played. Its row
+    /// draws faded and nothing starts it: choosing it says so, and the
+    /// queue passes over it, as Sonora does. A history, which keeps what
+    /// started, has none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unavailable: bool,
     /// The year the service says the track came out: Apple Music's
     /// community list of AI music only counts songs from the years it has
     /// been made in. A history saved before it was kept has none.
@@ -191,6 +198,7 @@ impl Track {
             added: None,
             explicit: false,
             ai: false,
+            unavailable: false,
             year: None,
             radio: None,
             album_id: None,
