@@ -406,8 +406,8 @@ async fn ask(marks: &dyn AiMarks, tracks: &[music::Track]) -> anyhow::Result<Vec
 /// short to open as a list: a blended radio opens with one song alone, for
 /// a queue that asks for more as it plays, where `R` opens a page of it.
 /// A next stretch that fails leaves the first to play. Only what plays is
-/// kept, as Sonora keeps it: the shell's tracks carry no mark of a song the
-/// service will not stream, and a service's own radio can list some.
+/// kept, as Sonora keeps it: a service's own radio can list songs it will
+/// not stream, and a station is what plays.
 async fn topped_up<F, Fut>(
     mut tracks: Vec<music::Track>,
     next: Option<logic::station::Next>,
@@ -528,6 +528,7 @@ fn track(t: music::Track) -> Track {
         added: t.added_at.map(iso_date),
         explicit: t.explicit,
         ai: t.meta.ai,
+        unavailable: !t.playable,
         year: t.release_date.map(music::ReleaseDate::year),
         radio: None,
         album_id: t.album_id.as_ref().map(ToString::to_string),
@@ -3535,6 +3536,20 @@ mod tests {
             card(GenreItem::Album(listed)).artists,
             davis,
             "and so does its card on a page of rows"
+        );
+    }
+
+    #[test]
+    fn a_song_the_service_lists_and_will_not_stream_is_marked_unavailable() {
+        let listed = |playable| music::Track {
+            id: Some("1".into()),
+            playable,
+            ..Default::default()
+        };
+        assert!(track(listed(false)).unavailable);
+        assert!(
+            !track(listed(true)).unavailable,
+            "and one it streams is not"
         );
     }
 
