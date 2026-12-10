@@ -606,6 +606,7 @@ mod tests {
                     id: (i).to_string(),
                     title: format!("Album {i}"),
                     artist: "Daft Punk".into(),
+                    artists: Vec::new(),
                     year: Some("2001".into()),
                     cover: None,
                     track_count: 10,

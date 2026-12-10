@@ -40,6 +40,9 @@ pub struct Card {
     pub round: bool,
     /// What enter opens or plays. `None` on a card the API gave no id for.
     pub target: Option<Target>,
+    /// Those of an album's artists who have a page: what `a` opens from its
+    /// card. A track's card has them in its track.
+    pub artists: Vec<super::Credit>,
     /// Pinned to the top of the library, and drawn with a pin.
     pub pinned: bool,
     /// The names of the playlists a folder holds, however deep: the filter

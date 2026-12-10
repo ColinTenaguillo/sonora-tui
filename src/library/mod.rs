@@ -1,7 +1,7 @@
 //! The library's records as the shell draws them: playlists, albums,
 //! artists, and the page an artist or an album opens.
 
-use crate::domain::Track;
+use crate::domain::{Credit, Track};
 
 pub mod outline;
 mod releases;
@@ -54,6 +54,9 @@ pub struct Album {
     pub id: String,
     pub title: String,
     pub artist: String,
+    /// Those of the artists it is credited to who have a page, in the order
+    /// credited: what `a` opens from its card. `artist` names them all.
+    pub artists: Vec<Credit>,
     /// Release year. Absent rather than guessed when the date is missing or
     /// malformed — a wrong year is worse than none.
     pub year: Option<String>,

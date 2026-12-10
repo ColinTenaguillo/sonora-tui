@@ -68,6 +68,7 @@ fn no_key_moves_the_selection_off_the_main_pane() {
             id: (i).to_string(),
             title: format!("A{i}"),
             artist: "An Artist".into(),
+            artists: Vec::new(),
             year: None,
             cover: None,
             track_count: 1,

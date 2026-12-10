@@ -500,12 +500,11 @@ fn tracks(found: anyhow::Result<Vec<music::Track>>) -> Result<Vec<Track>> {
     Ok(found.map_err(error)?.into_iter().map(track).collect())
 }
 
-fn track(t: music::Track) -> Track {
-    // A credit with no id names someone without a page to open, and so
-    // does a video channel's, as YouTube credits a fan upload.
-    let artists = t
-        .artist_refs
-        .iter()
+/// The credited artists who have a page to open: a credit with no id
+/// names someone without one, and so does a video channel's, as YouTube
+/// credits a fan upload.
+fn credits(refs: &[music::ArtistRef]) -> Vec<Credit> {
+    refs.iter()
         .filter(|a| !a.channel)
         .filter_map(|a| {
             Some(Credit {
@@ -513,7 +512,11 @@ fn track(t: music::Track) -> Track {
                 name: a.name.clone(),
             })
         })
-        .collect();
+        .collect()
+}
+
+fn track(t: music::Track) -> Track {
+    let artists = credits(&t.artist_refs);
     Track {
         id: track_id(t.id.unwrap_or_default()),
         title: t.name,
@@ -580,6 +583,7 @@ fn track_id(id: music::TrackId) -> TrackId {
 fn album(a: music::Album) -> Album {
     Album {
         id: a.id.to_string(),
+        artists: credits(&a.artist_refs),
         title: a.name,
         artist: a.artists,
         year: (a.year != 0).then(|| a.year.to_string()),
@@ -624,8 +628,8 @@ fn answered(
 }
 
 /// What an artist's answer holds: each record with a full day, credited
-/// to the artist when the service names no one, as its own listing of an
-/// artist leaves them out.
+/// to the artist, page included, when the service names no one, as its
+/// own listing of an artist leaves them out.
 fn heard(artist_answer: (Artist, Answer)) -> Heard {
     let (artist, answer) = artist_answer;
     let (catalogue, older) = match answer {
@@ -643,6 +647,7 @@ fn heard(artist_answer: (Artist, Answer)) -> Heard {
     };
     let credit = music::ArtistRef {
         name: artist.name.clone(),
+        id: Some(music::ItemId::read(&artist.id)),
         ..Default::default()
     };
     let releases = (catalogue.albums.into_iter())
@@ -959,6 +964,7 @@ fn card(item: GenreItem) -> Card {
         GenreItem::Album(a) => Card {
             // Before the fields that move out of `a`.
             detail: released(&a),
+            artists: credits(&a.artist_refs),
             title: a.name,
             subtitle: a.artists,
             cover_url: a.cover,
@@ -2082,6 +2088,13 @@ mod tests {
             .map(|(id, releases, older, trouble)| (id, releases.to_string(), older, trouble))
             .collect();
         assert_eq!(heard, expected);
+        // The record credited to no one is the listed artist's, page and
+        // all: `a` opens it from its card.
+        let wave = &read[1].releases[0].album;
+        assert_eq!(wave.title, "Wave");
+        let page = music::ItemId::provider("a2").to_string();
+        let credited: Vec<_> = wave.artists.iter().map(|a| (&*a.id, &*a.name)).collect();
+        assert_eq!(credited, [(&*page, "Artist 2")]);
         let ids = |n: std::ops::RangeInclusive<u8>| {
             n.map(|n| format!("a{n}")).collect::<Vec<_>>().join(",")
         };
@@ -3485,6 +3498,43 @@ mod tests {
         assert_eq!(p.subtitle, "TIDAL");
         assert_eq!(p.target, Some(Target::Playlist("pl-1".into())));
         assert_eq!(playlist(0).detail, "", "no count is no line, as a mix has");
+    }
+
+    #[test]
+    fn an_album_and_its_card_open_each_credited_artist_that_has_a_page() {
+        let listed = music::Album {
+            id: music::ItemId::provider("al-1"),
+            name: "Kind of Blue".into(),
+            artists: "Miles Davis, A Session Player, Fan Uploads".into(),
+            artist_refs: vec![
+                music::ArtistRef {
+                    name: "Miles Davis".into(),
+                    id: Some(music::ItemId::provider("ar-1")),
+                    ..Default::default()
+                },
+                music::ArtistRef {
+                    name: "A Session Player".into(),
+                    id: None,
+                    ..Default::default()
+                },
+                music::ArtistRef {
+                    name: "Fan Uploads".into(),
+                    id: Some(music::ItemId::provider("UC-1")),
+                    channel: true,
+                },
+            ],
+            ..Default::default()
+        };
+        let davis = [Credit {
+            id: music::ItemId::provider("ar-1").to_string(),
+            name: "Miles Davis".into(),
+        }];
+        assert_eq!(album(listed.clone()).artists, davis);
+        assert_eq!(
+            card(GenreItem::Album(listed)).artists,
+            davis,
+            "and so does its card on a page of rows"
+        );
     }
 
     #[test]

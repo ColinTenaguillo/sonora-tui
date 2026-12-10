@@ -191,6 +191,7 @@ fn the_settings_keys_do_not_reach_the_view_behind_it() {
         id: (1).to_string(),
         title: "An Album".into(),
         artist: "An Artist".into(),
+        artists: Vec::new(),
         year: None,
         cover: None,
         track_count: 1,
