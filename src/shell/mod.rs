@@ -2576,7 +2576,6 @@ impl App {
             | settings::Setting::Library
             | settings::Setting::Autoplay
             | settings::Setting::Explicit
-            | settings::Setting::Ai
             // Read at each position the engine reports.
             | settings::Setting::SponsorBlock
             // Read by the loop after each action: turned on while a track
@@ -2590,6 +2589,11 @@ impl App {
             }
             settings::Setting::Theme | settings::Setting::Librefm => {
                 Some(Action::SettingChanged(which))
+            }
+            // A seed whose radio was all AI music may lead somewhere now.
+            settings::Setting::Ai => {
+                self.queue.forget_dead_end();
+                None
             }
             // Typed into or acted on with Enter: h and l did nothing.
             settings::Setting::LastfmKey

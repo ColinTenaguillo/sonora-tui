@@ -104,8 +104,9 @@ fn open_collection(
         return;
     };
     let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
+    let skip_ai = !app.config.playback.ai;
     tokio::spawn(async move {
-        for action in opened(&client, &target, &title, request).await {
+        for action in opened(&client, &target, &title, request, skip_ai).await {
             let _ = tx.send(action);
         }
     });
@@ -113,11 +114,13 @@ fn open_collection(
 
 /// What the loop is told once `target` is fetched for the view waiting on
 /// `request`: its tracks, or the page it is, or the error it failed with.
+/// A radio leaves out the songs made by AI where `skip_ai` asks for it.
 async fn opened(
     client: &crate::catalogue::Session,
     target: &Collection,
     title: &str,
     request: RequestId,
+    skip_ai: bool,
 ) -> Vec<Action> {
     let tracks = |tracks| vec![Action::CollectionLoaded { request, tracks }];
     let page = |page| {
@@ -127,9 +130,10 @@ async fn opened(
     let replies = match target {
         Collection::Playlist(uuid) => client.playlist_tracks(uuid).await.map(tracks),
         Collection::ArtistTracks(id) => client.artist_tracks(id).await.map(tracks),
-        Collection::CollectionRadio { seed, id } => {
-            client.collection_radio(*seed, id).await.map(tracks)
-        }
+        Collection::CollectionRadio { seed, id } => client
+            .collection_radio(*seed, id, skip_ai)
+            .await
+            .map(tracks),
         // An album is a page of its own, the artist's shape: its tracks
         // and, under them, the rows the web draws -- more by the
         // artist, other versions, related records.
@@ -138,7 +142,7 @@ async fn opened(
         // one list — so it comes back as its own reply.
         Collection::Artist(id) => client.artist_page(id).await.map(page),
         Collection::Radio(seed) => client
-            .radio(seed)
+            .radio(seed, skip_ai)
             .await
             .map(|radio| tuned(seed, request, radio)),
         // A genre, a mood or a decade is a page of rows, not a list of
@@ -1830,9 +1834,9 @@ fn autoplay(
 ) {
     if let Some(session) = &app.session {
         let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
-        let seed = seed.clone();
+        let (seed, skip_ai) = (seed.clone(), !app.config.playback.ai);
         tokio::spawn(async move {
-            match client.track_radio(&seed).await {
+            match client.track_radio(&seed, skip_ai).await {
                 Ok(tracks) if !tracks.is_empty() => {
                     tracing::info!("autoplay: {} tracks", tracks.len());
                     let _ = tx.send(Action::QueueRadio { seed, tracks });
@@ -2971,7 +2975,10 @@ mod tests {
         let titles = |target| {
             let client = &client;
             async move {
-                match super::opened(client, &target, "", asked).await.as_slice() {
+                match super::opened(client, &target, "", asked, false)
+                    .await
+                    .as_slice()
+                {
                     [Action::CollectionLoaded { request, tracks }] if *request == asked => {
                         tracks.iter().map(|t| t.title.clone()).collect::<Vec<_>>()
                     }
@@ -2996,7 +3003,10 @@ mod tests {
         let opens = |target| {
             let client = &client;
             async move {
-                match super::opened(client, &target, "", asked).await.as_slice() {
+                match super::opened(client, &target, "", asked, false)
+                    .await
+                    .as_slice()
+                {
                     [Action::OpenTarget {
                         request, target, ..
                     }] if *request == asked => target.clone(),
@@ -3020,20 +3030,20 @@ mod tests {
             path: "pages/hip-hop".into(),
         };
         assert!(matches!(
-            super::opened(&client, &genre, "", asked).await.as_slice(),
+            super::opened(&client, &genre, "", asked, false).await.as_slice(),
             [Action::PageLoaded { request, title, .. }] if *request == asked && title == "Hip-Hop"
         ));
         // An album is a page too, named as the card that opened it was.
         let album = Collection::Album("mix".into());
         assert!(matches!(
-            super::opened(&client, &album, "Discovery", asked).await.as_slice(),
+            super::opened(&client, &album, "Discovery", asked, false).await.as_slice(),
             [Action::ArtistLoaded { request, page }]
                 if *request == asked && page.name == "Discovery" && page.top_tracks.len() == 2
         ));
         // An artist is one, its top tracks the ones the sample keeps under it.
         let artist = Collection::Artist("8847".into());
         assert!(matches!(
-            super::opened(&client, &artist, "", asked).await.as_slice(),
+            super::opened(&client, &artist, "", asked, false).await.as_slice(),
             [Action::ArtistLoaded { request, page }]
                 if *request == asked && page.top_tracks.len() == 1
         ));
@@ -3049,7 +3059,7 @@ mod tests {
             Collection::TrackAlbum(crate::domain::TrackId::from(404)),
         ];
         for target in unanswered {
-            let said = super::opened(&client, &target, "", asked).await;
+            let said = super::opened(&client, &target, "", asked, false).await;
             assert!(
                 matches!(said.as_slice(), [Action::OpenFailed { request, .. }] if *request == asked),
                 "{target:?}: {said:?}"
@@ -6843,6 +6853,97 @@ mod tests {
             _ => None,
         })
         .collect()
+    }
+
+    /// A service that marks m1 and m2 as made by AI, with the song "a"
+    /// saved, the radio of "a", and the songs of the playlist "pl" and of
+    /// the radio of its one song, m1.
+    async fn marking(ai: bool) -> Looped {
+        let song = |id: &str| music::Track {
+            id: Some(id.into()),
+            name: format!("Song {id}"),
+            playable: true,
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(vec![song("a")]),
+            tracks: [
+                (
+                    "radio of a".to_owned(),
+                    vec![song("m1"), song("b"), song("m2")],
+                ),
+                ("pl".to_owned(), vec![song("m1")]),
+                ("radio of m1".to_owned(), vec![song("c")]),
+            ]
+            .into(),
+            marked: Some(vec!["m1".into(), "m2".into()]),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        looped.app.config.playback.ai = ai;
+        looped
+    }
+
+    #[tokio::test]
+    async fn the_radios_opened_leave_out_the_songs_made_by_ai_where_they_are_not_allowed() {
+        let looped = marking(true).await;
+        let listed = |said: Vec<Action>| match said.as_slice() {
+            [Action::CollectionLoaded { tracks, .. }] => {
+                tracks.iter().map(|t| t.id.0.clone()).collect::<Vec<_>>()
+            }
+            other => panic!("not the tracks: {other:?}"),
+        };
+        let client = looped.app.session.clone().expect("signed in");
+        let radio = crate::shell::Collection::Radio(crate::domain::TrackId("a".into()));
+        let blend = crate::shell::Collection::CollectionRadio {
+            seed: music::RadioSeed::Playlist,
+            id: "pl".into(),
+        };
+        for (skip_ai, of_a, of_pl) in [
+            (true, &["b"][..], &["c"][..]),
+            (false, &["m1", "b", "m2"], &["m1", "c"]),
+        ] {
+            let said =
+                super::opened(&client, &radio, "", crate::shell::RequestId(7), skip_ai).await;
+            assert_eq!(listed(said), of_a, "skipping AI: {skip_ai}");
+            let said =
+                super::opened(&client, &blend, "", crate::shell::RequestId(7), skip_ai).await;
+            assert_eq!(listed(said), of_pl, "skipping AI: {skip_ai}");
+        }
+    }
+
+    #[tokio::test]
+    async fn r_opens_a_radio_without_the_songs_made_by_ai_once_they_are_not_allowed() {
+        for (ai, shown, left) in [(false, "Song b", "Song m1"), (true, "Song m1", "nothing")] {
+            let mut looped = marking(ai).await;
+            looped.press('R').await;
+            let drawn = screen(&mut looped);
+            assert!(drawn.contains(shown) && !drawn.contains(left), "{drawn}");
+        }
+    }
+
+    #[tokio::test]
+    async fn autoplay_queues_no_song_made_by_ai_once_they_are_not_allowed() {
+        for (ai, queued) in [
+            (false, vec!["Song a", "Song b"]),
+            (true, vec!["Song a", "Song m1", "Song b", "Song m2"]),
+        ] {
+            let mut looped = marking(ai).await;
+            looped.press_code(KeyCode::Enter).await;
+            let at = crate::playback::PlaybackEvent::Position(Duration::from_secs(1));
+            looped.carry_out(Action::Playback(at)).await;
+            let queue = KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::NONE);
+            assert!(looped.app.on_key(queue).is_none(), "Q only shows the queue");
+            let drawn = screen(&mut looped);
+            let mut shown: Vec<(usize, &str)> = ["Song a", "Song m1", "Song b", "Song m2"]
+                .into_iter()
+                .filter_map(|song| Some((drawn.find(song)?, song)))
+                .collect();
+            shown.sort();
+            let shown: Vec<&str> = shown.into_iter().map(|(_, song)| song).collect();
+            assert_eq!(shown, queued, "AI allowed: {ai}\n{drawn}");
+        }
     }
 
     /// A video of 200 s on a service that marks sections in it, playing.
