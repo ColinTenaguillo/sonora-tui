@@ -204,13 +204,16 @@ impl Track {
         }
     }
 
-    /// Whether this track may be played, given what the user allows.
+    /// Whether this track may be played, given whether the user allows
+    /// explicit content.
     ///
-    /// TIDAL's own settings, and its own wording: a blocked track is not
-    /// hidden, it is shown greyed out and refuses to start. Hiding it would
-    /// leave holes in an album with no way to tell why.
-    pub fn allowed(&self, allow_explicit: bool, allow_ai: bool) -> bool {
-        (allow_explicit || !self.explicit) && (allow_ai || !self.ai)
+    /// TIDAL's own setting, and its own wording: a blocked track is not
+    /// hidden, it refuses to start. Hiding it would leave holes in an
+    /// album with no way to tell why. A song made by AI is another matter:
+    /// it is left out of what is still to come, and one started by hand
+    /// plays, as in Sonora.
+    pub fn allowed(&self, allow_explicit: bool) -> bool {
+        allow_explicit || !self.explicit
     }
 
     pub fn is_hires(&self) -> bool {
@@ -242,36 +245,18 @@ mod tests {
         assert!("NONSENSE".parse::<Quality>().is_err());
     }
     #[test]
-    fn a_track_is_blocked_only_by_a_flag_the_user_turned_off() {
+    fn a_track_is_blocked_only_when_explicit_and_explicit_is_off() {
         let flagged = |explicit, ai| Track {
             explicit,
             ai,
             ..Track::sample("A Track", "Someone", std::time::Duration::from_secs(200))
         };
-
-        // Everything allowed: nothing is blocked, whatever it carries.
-        assert!(flagged(true, true).allowed(true, true));
-        assert!(flagged(false, false).allowed(true, true));
-
-        // Each flag blocks only its own kind.
-        assert!(
-            !flagged(true, false).allowed(false, true),
-            "explicit is off"
-        );
-        assert!(
-            flagged(false, true).allowed(false, true),
-            "but this is not explicit"
-        );
-        assert!(!flagged(false, true).allowed(true, false), "AI is off");
-        assert!(
-            flagged(true, false).allowed(true, false),
-            "but this is not AI"
-        );
-
-        // A track carrying both needs both allowed.
-        assert!(!flagged(true, true).allowed(true, false));
-        assert!(!flagged(true, true).allowed(false, true));
-        assert!(flagged(true, true).allowed(true, true));
+        assert!(flagged(true, false).allowed(true), "explicit allowed");
+        assert!(!flagged(true, false).allowed(false), "explicit is off");
+        assert!(flagged(false, false).allowed(false), "this is not explicit");
+        // A song made by AI is left out of what is to come, not refused:
+        // started by hand, it plays.
+        assert!(flagged(false, true).allowed(false));
     }
 
     #[test]

@@ -253,7 +253,7 @@ impl Setting {
             Setting::MatchRate => "On a direct output, the device follows each track's sample rate, so nothing resamples it.",
             Setting::Autoplay => "Keep playing something similar when the queue runs out.",
             Setting::Explicit => "Off, tracks marked E will not play.",
-            Setting::Ai => "Off, tracks marked AI will not play.",
+            Setting::Ai => "Off, songs marked as made by AI leave the queue and radios; one you start still plays.",
             Setting::SponsorBlock => "On YouTube Music, jump over the sponsors, self-promotion and talk listeners marked. Each video is looked up on sponsor.ajay.app.",
             Setting::Notifications => "A desktop notification, with the cover, when a track starts.",
             Setting::NerdFont => "Needs a nerd font. Empty boxes mean you have none: turn it off.",

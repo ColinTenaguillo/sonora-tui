@@ -459,7 +459,7 @@ the Discord presence, the library of local files.
 ```toml
 [playback]
 explicit = true   # false: tracks marked explicit do not play
-ai = true         # false: tracks marked AI-generated do not play
+ai = true         # false: songs marked as made by AI leave the queue, radios and autoplay
 sponsorblock = false  # true: on YouTube Music, jump over what SponsorBlock marks
 ```
 
@@ -469,6 +469,14 @@ self-promotion or talk between the music, and the status line says where it
 landed. Each video played is looked up there, by the first four digits of
 its id's hash; off, nothing is sent. A section marked on a cut of another
 length is left alone.
+
+With `ai` off, the songs the service marks as made by AI leave what is still
+to come in the queue, a hundred songs ahead at a time, and the radios and
+autoplay leave them out, reading on past a stretch of nothing else. TIDAL,
+Spotify and Deezer mark them themselves; on Apple Music and YouTube Music
+they are the artists and channels community lists name, downloaded from
+GitHub. A song you start yourself still plays, and turning `ai` back on
+brings nothing back. Servers of your own and local files mark nothing.
 
 ## Sound
 

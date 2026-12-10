@@ -1,3 +1,4 @@
+pub mod aimarks;
 pub mod artistpick;
 pub mod artistview;
 pub mod artwork;
@@ -384,6 +385,15 @@ pub enum Action {
     },
     /// Nothing came back for this seed, so it is not asked about again.
     AutoplayFailed(crate::domain::TrackId),
+    /// Ask the service which of these songs, coming up in the queue, are
+    /// made by AI.
+    AskAiMarks(Vec<crate::domain::Track>),
+    /// What the account `from` said of the songs asked about: the ones it
+    /// marks as made by AI, or why it could not say.
+    AiMarked {
+        from: std::sync::Arc<crate::catalogue::Session>,
+        read: Result<Vec<crate::domain::TrackId>, String>,
+    },
     /// Turn autoplay on or off and save it, from the queue view.
     ToggleAutoplay,
     /// Half a screen down or up, as vim's ctrl-d and ctrl-u: the same
@@ -1724,6 +1734,9 @@ pub struct App {
     pub unloaded: bool,
     /// The sections marked in the track playing, once it was asked about.
     pub skips: Option<skips::Skips>,
+    /// What the service said of the songs to come, where AI music is not
+    /// allowed.
+    pub ai_marks: aimarks::AiFilter,
     /// The track in the bar was chosen and has not said it started: the
     /// position is still the one of the track before it.
     pub starting: bool,
@@ -3063,6 +3076,9 @@ impl App {
             .collect();
         self.sidebar.set_offered(&offered);
         self.stations.clear();
+        // What one account was told is asked of the next again, and an ask
+        // the last one left waiting is never answered.
+        self.ai_marks = Default::default();
         // Each account's picks are its country's.
         self.picks = Default::default();
         self.picks_read = None;
@@ -3156,21 +3172,15 @@ impl App {
     /// Read rather than acted on, so a test can ask the question the player
     /// asks without a session or a network.
     pub fn why_blocked(&self, track: &crate::domain::Track) -> Option<&'static str> {
-        if track.allowed(self.config.playback.explicit, self.config.playback.ai) {
-            return None;
-        }
-        Some(if track.explicit && !self.config.playback.explicit {
-            "explicit content is turned off in Settings"
-        } else {
-            "AI-generated content is turned off in Settings"
-        })
+        let allowed = track.allowed(self.config.playback.explicit);
+        (!allowed).then_some("explicit content is turned off in Settings")
     }
 
     /// Move the queue on past tracks the user does not allow, saying why
     /// each was passed over. True when it rests on a track that may play.
     ///
     /// A refused start never finishes, so nothing moved the queue on from
-    /// it: one AI-generated track in a radio stopped the whole evening.
+    /// it: one blocked track in a radio stopped the whole evening.
     /// Every path that lands the cursor somewhere steps through here. The
     /// walk is bounded by the queue's length, since with repeat on and
     /// nothing allowed `next` never runs out.
@@ -3953,7 +3963,9 @@ impl App {
     /// once the chain settles, the engine is told of any change to what
     /// follows the track playing.
     pub fn update(&mut self, action: Action) -> Option<Action> {
-        self.route(action).or_else(|| self.reline())
+        self.route(action)
+            .or_else(|| self.sift_queue())
+            .or_else(|| self.reline())
     }
 
     /// Only routes: each action goes to the handler for its concern, below,
@@ -4000,6 +4012,7 @@ impl App {
             | Action::LyricsLoaded { .. }) => self.on_reply_action(a),
             a @ (Action::ExploreLoaded(..)
             | Action::PicksLoaded { .. }
+            | Action::AiMarked { .. }
             | Action::StationsLoaded { .. }
             | Action::StationEdited { .. }
             | Action::ReleasesLoaded { .. }
@@ -4151,6 +4164,7 @@ impl App {
             | Action::LoadHome
             | Action::LoadExplore
             | Action::LoadPicks
+            | Action::AskAiMarks(_)
             | Action::LoadStations
             | Action::LoadPins
             | Action::LoadReleases { .. }
@@ -4453,6 +4467,7 @@ impl App {
         match action {
             Action::ExploreLoaded(home) => self.on_explore_loaded(*home),
             Action::PicksLoaded { from, read } => self.on_picks(&from, read),
+            Action::AiMarked { from, read } => self.on_ai_marked(&from, read),
             Action::PlaylistsLoaded(playlists) => self.on_playlists_loaded(playlists),
             Action::OutlineLoaded { from, outline } => {
                 if self.ours(&from) {
@@ -6241,6 +6256,38 @@ impl App {
         }
         let next = self.queue.upcoming()?;
         self.why_blocked(next).is_none().then(|| next.id.clone())
+    }
+
+    /// Takes the songs the service marks as made by AI out of what is still
+    /// to come while AI music is not allowed, and asks it about the next
+    /// ones it has not answered for. Allowing them again brings nothing
+    /// back, as in Sonora. The song playing stays: one started by hand
+    /// plays.
+    fn sift_queue(&mut self) -> Option<Action> {
+        let marks = self.session.as_ref().is_some_and(|s| s.marks_ai());
+        if self.config.playback.ai || !marks {
+            return None;
+        }
+        let (known, ask) = self.ai_marks.sift(self.queue.coming());
+        if !known.is_empty() {
+            tracing::info!("taking {} songs made by AI out of the queue", known.len());
+            let row = self.queue_list.selected;
+            self.queue_list.selected = self.queue.leave_out(&known, row);
+        }
+        ask.map(Action::AskAiMarks)
+    }
+
+    /// The service's answer about the songs to come, where it is this
+    /// account's: one signed out of answers for nothing.
+    fn on_ai_marked(
+        &mut self,
+        from: &std::sync::Arc<crate::catalogue::Session>,
+        read: Result<Vec<crate::domain::TrackId>, String>,
+    ) -> Option<Action> {
+        if self.ours(from) {
+            self.ai_marks.answered(read);
+        }
+        None
     }
 
     /// Brings what the engine has lined up in step with what follows,
