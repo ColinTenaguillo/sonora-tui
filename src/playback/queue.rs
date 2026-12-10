@@ -296,11 +296,6 @@ impl Queue {
         }
     }
 
-    /// Whether the queue ends on `id`, the track autoplay follows.
-    pub fn ends_on(&self, id: &TrackId) -> bool {
-        self.last_track().is_some_and(|t| &t.id == id)
-    }
-
     /// Autoplay found nothing to add after `seed`.
     pub fn mark_dead_end(&mut self, seed: TrackId) {
         self.dead_end = Some(seed);
@@ -444,11 +439,6 @@ impl Queue {
             .count();
         self.drop_tracks(|i, _| gone.contains(&i));
         (row - above).min(self.order.len().saturating_sub(1))
-    }
-
-    /// The last track in play order: what autoplay follows on from.
-    pub fn last_track(&self) -> Option<&Track> {
-        self.tracks.get(*self.order.last()?)
     }
 
     /// What the context is called, for the heading over it.
@@ -1045,10 +1035,7 @@ mod tests {
         assert!(q.shuffled(), "still shuffled");
         assert_eq!(&after[..4], &before[..], "the order was not touched");
         assert_eq!(after[4], TrackId::from(50), "the radio is last");
-        assert_eq!(
-            q.last_track().map(|t| t.id.clone()),
-            Some(TrackId::from(50))
-        );
+        assert_eq!(after.len(), 5, "and nothing after it");
     }
 
     #[test]
@@ -1594,8 +1581,8 @@ mod tests {
                     3 => {
                         // A radio: some new, some the queue already holds.
                         let mut tracks = fresh((rng() % 4) as usize, &mut next_id);
-                        if let Some(t) = q.last_track() {
-                            tracks.push(t.clone());
+                        if let Some((t, _)) = q.entries().last() {
+                            tracks.push((*t).clone());
                         }
                         q.append_autoplay(tracks);
                     }

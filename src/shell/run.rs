@@ -365,9 +365,7 @@ fn start_track(
     // What the user allows. Both paths into playback come through here, so a
     // blocked track cannot be reached by starting one by hand and then
     // letting the queue run on past it.
-    if let Some(why) = app.why_blocked(&track) {
-        tracing::info!("not playing {:?}: {why}", track.title);
-        app.say(format!("{} — {why}", track.title));
+    if app.refused(&track) {
         return;
     }
     // Remembered as it starts rather than as it ends: a track skipped half
@@ -1162,9 +1160,9 @@ fn remove_queued(app: &mut App, at: usize, cmd_tx: &std::sync::mpsc::Sender<crat
         .selected
         .min(app.queue.len().saturating_sub(1));
     if was_playing {
-        match app.queue.current().cloned() {
-            Some(next) => start_track(app, Some(next), cmd_tx),
-            None => stop_playing(app, cmd_tx),
+        match app.move_to_playable(true, |_| true) {
+            true => start_track(app, app.queue.current().cloned(), cmd_tx),
+            false => stop_playing(app, cmd_tx),
         }
     }
 }
@@ -1218,6 +1216,7 @@ fn forget_track(
     if let Some(path) = &app.history_file {
         crate::playback::save_history(path, app.queue.history());
     }
+    let follows = follows && app.move_to_playable(true, |_| true);
     match (playing, follows) {
         (true, true) if app.now_playing.playing => {
             start_track(app, app.queue.current().cloned(), cmd_tx);
@@ -1242,10 +1241,17 @@ fn step_past(queue: &mut crate::playback::Queue, id: &crate::domain::TrackId) ->
 }
 
 fn jump_in_queue(app: &mut App, at: usize, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>) {
-    if let Some(track) = app.queue.jump_to(at).cloned() {
-        app.queue_list.selected = at;
-        start_track(app, Some(track), cmd_tx);
+    let from = app.queue.position();
+    let Some(track) = app.queue.jump_to(at).cloned() else {
+        return;
+    };
+    // A row that cannot play takes no press, here as in a list.
+    if app.refused(&track) {
+        app.queue.jump_to(from);
+        return;
     }
+    app.queue_list.selected = at;
+    start_track(app, Some(track), cmd_tx);
 }
 
 fn toggle_follow(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
@@ -1795,6 +1801,14 @@ fn toggle_favourite(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Ac
 }
 
 fn activate_selection(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>) {
+    // A row that cannot play takes no press, as in Sonora: the queue stays
+    // as it was, and the status line says why.
+    if app
+        .selected_track()
+        .is_some_and(|track| app.refused(&track))
+    {
+        return;
+    }
     // Playing from a list queues the whole list, so what
     // follows this track is already decided.
     let (list, at, named) = app.selected_list();
@@ -3409,6 +3423,7 @@ mod tests {
         let song = |id: &&str| music::Track {
             id: Some((*id).into()),
             name: format!("Song {id}"),
+            playable: true,
             ..Default::default()
         };
         let shelf = crate::catalogue::Shelf {
@@ -3424,6 +3439,52 @@ mod tests {
         looped.all_fetched().await;
         assert_eq!(looped.line_up(), ["preload 2"]);
         looped
+    }
+
+    #[tokio::test]
+    async fn a_song_the_service_will_not_stream_takes_no_press_and_the_queue_passes_over_it() {
+        let song = |id: &str, playable| music::Track {
+            id: Some(id.into()),
+            name: format!("Song {id}"),
+            playable,
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(vec![
+                song("1", false),
+                song("2", true),
+                song("3", false),
+                song("4", true),
+            ]),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        let playing = |looped: &Looped| looped.app.now_playing.track.clone().map(|t| t.title);
+        let said = |looped: &Looped| looped.app.status.clone();
+
+        // Chosen, it plays nothing and leaves the queue as it was.
+        looped.press_code(KeyCode::Enter).await;
+        assert_eq!(playing(&looped), None);
+        assert!(looped.app.queue.is_empty(), "the queue is left as it was");
+        assert_eq!(
+            said(&looped).as_deref(),
+            Some("Song 1 — not available to stream")
+        );
+
+        // The next one down plays, nothing lines up the third behind it,
+        // and skipping on passes over it, saying why.
+        looped.press('j').await;
+        looped.press_code(KeyCode::Enter).await;
+        assert_eq!(playing(&looped).as_deref(), Some("Song 2"));
+        looped.all_fetched().await;
+        assert!(looped.line_up().is_empty(), "the third is not lined up");
+        looped.press('n').await;
+        assert_eq!(playing(&looped).as_deref(), Some("Song 4"));
+        assert_eq!(
+            said(&looped).as_deref(),
+            Some("Song 3 — not available to stream")
+        );
     }
 
     #[tokio::test]
@@ -3624,6 +3685,57 @@ mod tests {
         assert!(looped.line_up().is_empty(), "not before it is all here");
         looped.all_fetched().await;
         assert_eq!(looped.line_up(), ["preload 2"]);
+    }
+
+    #[test]
+    fn the_queue_never_rests_on_a_song_the_service_will_not_stream() {
+        use crate::domain::{Track, TrackId};
+        let mut app = App {
+            session: Some(crate::catalogue::Session::sample()),
+            ..App::default()
+        };
+        let (cmd_tx, commands) = std::sync::mpsc::channel();
+        let song = |id: u64, unavailable| Track {
+            id: TrackId::from(id),
+            unavailable,
+            ..Track::sample(&format!("Song {id}"), "Someone", Duration::from_secs(200))
+        };
+        let songs = [(1, false), (2, true), (3, false), (4, true), (5, false)];
+        let songs = songs.map(|(id, unavailable)| song(id, unavailable));
+        app.queue.start_context(songs.to_vec(), 0, None, None);
+        let first = app.queue.current().cloned();
+        super::start_track(&mut app, first, &cmd_tx);
+        let played = |app: &App| app.now_playing.track.as_ref().map(|t| t.title.clone());
+        let told = || {
+            let sent = commands.try_iter().filter_map(|c| match c {
+                crate::playback::Cmd::Play(id) => Some(id.0),
+                _ => None,
+            });
+            sent.collect::<Vec<_>>()
+        };
+        assert_eq!(told(), ["1"]);
+
+        // Enter on it in the queue: nothing moves, and the bar says why.
+        super::jump_in_queue(&mut app, 1, &cmd_tx);
+        assert_eq!(
+            app.queue.position(),
+            0,
+            "the queue stays on the one playing"
+        );
+        assert!(told().is_empty());
+        let said = app.status.clone();
+        assert_eq!(said.as_deref(), Some("Song 2 — not available to stream"));
+
+        // The file of the one playing deleted: the next that plays starts.
+        super::forget_track(&mut app, &TrackId::from(1), &cmd_tx);
+        assert_eq!(told(), ["3"]);
+        assert_eq!(played(&app).as_deref(), Some("Song 3"));
+
+        // Taken out of the queue as it plays: the same.
+        let at = app.queue.position();
+        super::remove_queued(&mut app, at, &cmd_tx);
+        assert_eq!(told(), ["5"]);
+        assert_eq!(played(&app).as_deref(), Some("Song 5"));
     }
 
     #[test]

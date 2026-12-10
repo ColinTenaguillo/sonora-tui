@@ -289,7 +289,9 @@ impl Session {
         let (tracks, _) = sifted(marks.as_deref(), None, stretch)
             .await
             .map_err(error)?;
-        Ok(tracks.into_iter().map(track).collect())
+        // A station is what plays, as Sonora keeps it.
+        let playable = tracks.into_iter().filter(|t| t.playable);
+        Ok(playable.map(track).collect())
     }
 
     /// The radio `R` opens on `seed`: its tracks and, where the service
@@ -3267,6 +3269,22 @@ mod tests {
 
     fn ids(tracks: Vec<Track>) -> Vec<String> {
         tracks.into_iter().map(|t| t.id.0).collect()
+    }
+
+    #[tokio::test]
+    async fn a_radio_leaves_out_the_songs_the_service_will_not_stream() {
+        let pulled = music::Track {
+            playable: false,
+            ..a_track("pulled")
+        };
+        let shelf = Arc::new(super::super::Shelf {
+            tracks: [("radio of p".to_owned(), vec![pulled, a_track("a")])].into(),
+            ..Default::default()
+        });
+        let session = super::Session::sample_with(shelf);
+        let p = TrackId("p".into());
+        let radio = session.track_radio(&p, false).await.expect("the radio");
+        assert_eq!(ids(radio), ["a"]);
     }
 
     #[tokio::test(start_paused = true)]

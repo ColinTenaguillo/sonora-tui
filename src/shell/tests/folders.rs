@@ -350,6 +350,61 @@ fn the_tracks_read_play_shuffled_with_every_one_ahead_and_an_answer_not_awaited_
 }
 
 #[test]
+fn a_folder_shuffled_leaves_out_what_the_service_will_not_stream_and_says_when_that_is_all() {
+    let gathered = |app: &mut App, titles: &[&str], playable: &[&str]| {
+        let asked = key(app, KeyCode::Char('z')).expect("asked");
+        let Action::ShuffleFolder { request, .. } = asked else {
+            panic!("{asked:?}");
+        };
+        app.update(asked);
+        let mut tracks = some_tracks(titles);
+        for track in &mut tracks {
+            track.unavailable = !playable.contains(&track.title.as_str());
+        }
+        app.update(Action::FolderGathered {
+            request,
+            name: "Moods".into(),
+            tracks,
+        })
+    };
+    let mut app = in_moods();
+    let play = gathered(&mut app, &["Gone", "Kept", "Pulled"], &["Kept"]);
+    assert!(matches!(play, Some(Action::PlayQueued)), "{play:?}");
+    assert_eq!(app.queue.len(), 1, "the one it streams, alone");
+    assert_eq!(app.queue.current().map(|t| &*t.title), Some("Kept"));
+
+    // One the user does not allow is stepped over, wherever the shuffle
+    // put it: thirty of them and one plain song.
+    let mut app = in_moods();
+    app.config.playback.explicit = false;
+    let asked = key(&mut app, KeyCode::Char('z')).expect("asked");
+    let Action::ShuffleFolder { request, .. } = asked else {
+        panic!("{asked:?}");
+    };
+    app.update(asked);
+    let titles: Vec<String> = (0..31).map(|n| format!("T{n}")).collect();
+    let mut tracks = some_tracks(&titles.iter().map(String::as_str).collect::<Vec<_>>());
+    for track in &mut tracks[1..] {
+        track.explicit = true;
+    }
+    let play = app.update(Action::FolderGathered {
+        request,
+        name: "Moods".into(),
+        tracks,
+    });
+    assert!(matches!(play, Some(Action::PlayQueued)), "{play:?}");
+    assert_eq!(app.queue.current().map(|t| &*t.title), Some("T0"));
+
+    let mut app = in_moods();
+    assert!(gathered(&mut app, &["Gone", "Pulled"], &[]).is_none());
+    assert!(app.queue.is_empty());
+    assert_eq!(
+        app.status.as_deref(),
+        Some("none of the songs in Moods are available to stream")
+    );
+}
+
+#[test]
 fn a_folder_with_nothing_the_library_lists_says_so_and_asks_for_nothing() {
     let mut app = signed_in(sidebar::Section::Playlists);
     app.update(read_folders(

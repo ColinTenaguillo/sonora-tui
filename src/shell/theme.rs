@@ -95,6 +95,12 @@ impl Palette {
         Style::default().fg(self.dim)
     }
 
+    /// A row that cannot play, a song the service will not stream: Sonora
+    /// draws it at half its muted colour, a terminal dims it.
+    pub fn faded(&self) -> Style {
+        self.subtitle().add_modifier(Modifier::DIM)
+    }
+
     /// The name at the top of an artist's page.
     ///
     /// White rather than the grey a section heading gets: it is the subject
