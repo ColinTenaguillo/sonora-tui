@@ -1464,7 +1464,7 @@ impl Session {
     /// was read: see `rescanned`.
     pub async fn set_track_tags(&self, id: &TrackId, tags: music::TrackTags) -> Result<()> {
         self.feature::<dyn TagEditing>(NO_TAG_EDITING)?
-            .set_track_tags(&id.0, tags)
+            .set_track_tags(&id.0, tags, false)
             .await
             .map_err(error)
     }
@@ -2936,6 +2936,7 @@ mod tests {
             albums: Err(anyhow::anyhow!("rate limited")),
             playlists: Ok(Vec::new()),
             artists,
+            mixed: None,
         }
     }
 

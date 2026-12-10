@@ -101,34 +101,34 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # It compiles a small C++ shim, so a build from source wants a C++
 # compiler; the module itself is never shipped, only fetched on the
 # machine that uses it, with Google's terms shown first.
-music = { git = "https://github.com/sonorahq/sonora", rev = "8a5a31cd96d689b6f44bf05d23a8c8410aed33f1", features = ["widevine"] }
+music = { git = "https://github.com/sonorahq/sonora", rev = "63b7a6701d4a0daedf10b5952494a64d4d1a41bb", features = ["widevine"] }
 # One crate per service on top of `music`, and the lyrics and scrobbling
 # ones. The same workspace, so the same commit. `scrobble` is renamed: this
 # crate has a module of that name.
-apple = { git = "https://github.com/sonorahq/sonora", rev = "8a5a31cd96d689b6f44bf05d23a8c8410aed33f1" }
-deezer = { git = "https://github.com/sonorahq/sonora", rev = "8a5a31cd96d689b6f44bf05d23a8c8410aed33f1" }
-jellyfin = { git = "https://github.com/sonorahq/sonora", rev = "8a5a31cd96d689b6f44bf05d23a8c8410aed33f1" }
-local = { git = "https://github.com/sonorahq/sonora", rev = "8a5a31cd96d689b6f44bf05d23a8c8410aed33f1" }
+apple = { git = "https://github.com/sonorahq/sonora", rev = "63b7a6701d4a0daedf10b5952494a64d4d1a41bb" }
+deezer = { git = "https://github.com/sonorahq/sonora", rev = "63b7a6701d4a0daedf10b5952494a64d4d1a41bb" }
+jellyfin = { git = "https://github.com/sonorahq/sonora", rev = "63b7a6701d4a0daedf10b5952494a64d4d1a41bb" }
+local = { git = "https://github.com/sonorahq/sonora", rev = "63b7a6701d4a0daedf10b5952494a64d4d1a41bb" }
 # How Sonora runs a station, with no UI underneath: a collection's radio,
 # the service's own or blended from its songs' radios. The same workspace,
 # so the same commit.
-logic = { git = "https://github.com/sonorahq/sonora", rev = "8a5a31cd96d689b6f44bf05d23a8c8410aed33f1" }
-lyric-sources = { git = "https://github.com/sonorahq/sonora", rev = "8a5a31cd96d689b6f44bf05d23a8c8410aed33f1" }
-lyrics = { git = "https://github.com/sonorahq/sonora", rev = "8a5a31cd96d689b6f44bf05d23a8c8410aed33f1" }
-plex = { git = "https://github.com/sonorahq/sonora", rev = "8a5a31cd96d689b6f44bf05d23a8c8410aed33f1" }
-scrobbling = { package = "scrobble", git = "https://github.com/sonorahq/sonora", rev = "8a5a31cd96d689b6f44bf05d23a8c8410aed33f1" }
-spotify = { git = "https://github.com/sonorahq/sonora", rev = "8a5a31cd96d689b6f44bf05d23a8c8410aed33f1" }
-subsonic = { git = "https://github.com/sonorahq/sonora", rev = "8a5a31cd96d689b6f44bf05d23a8c8410aed33f1" }
-tidal = { git = "https://github.com/sonorahq/sonora", rev = "8a5a31cd96d689b6f44bf05d23a8c8410aed33f1" }
-youtube = { git = "https://github.com/sonorahq/sonora", rev = "8a5a31cd96d689b6f44bf05d23a8c8410aed33f1" }
+logic = { git = "https://github.com/sonorahq/sonora", rev = "63b7a6701d4a0daedf10b5952494a64d4d1a41bb" }
+lyric-sources = { git = "https://github.com/sonorahq/sonora", rev = "63b7a6701d4a0daedf10b5952494a64d4d1a41bb" }
+lyrics = { git = "https://github.com/sonorahq/sonora", rev = "63b7a6701d4a0daedf10b5952494a64d4d1a41bb" }
+plex = { git = "https://github.com/sonorahq/sonora", rev = "63b7a6701d4a0daedf10b5952494a64d4d1a41bb" }
+scrobbling = { package = "scrobble", git = "https://github.com/sonorahq/sonora", rev = "63b7a6701d4a0daedf10b5952494a64d4d1a41bb" }
+spotify = { git = "https://github.com/sonorahq/sonora", rev = "63b7a6701d4a0daedf10b5952494a64d4d1a41bb" }
+subsonic = { git = "https://github.com/sonorahq/sonora", rev = "63b7a6701d4a0daedf10b5952494a64d4d1a41bb" }
+tidal = { git = "https://github.com/sonorahq/sonora", rev = "63b7a6701d4a0daedf10b5952494a64d4d1a41bb" }
+youtube = { git = "https://github.com/sonorahq/sonora", rev = "63b7a6701d4a0daedf10b5952494a64d4d1a41bb" }
 # The SQLite files the local-files provider keeps its index in. The same
 # workspace, so the same commit.
-storage = { git = "https://github.com/sonorahq/sonora", rev = "8a5a31cd96d689b6f44bf05d23a8c8410aed33f1" }
+storage = { git = "https://github.com/sonorahq/sonora", rev = "63b7a6701d4a0daedf10b5952494a64d4d1a41bb" }
 # The service's own sign-in page in a window, for the cookie sign-ins
 # (Apple Music, Deezer, YouTube Music), over a throwaway data store:
 # WKWebView on macOS, WebKitGTK on Linux, opened at runtime so a system
 # without it still starts. The same workspace, so the same commit.
-webview = { git = "https://github.com/sonorahq/sonora", rev = "8a5a31cd96d689b6f44bf05d23a8c8410aed33f1" }
+webview = { git = "https://github.com/sonorahq/sonora", rev = "63b7a6701d4a0daedf10b5952494a64d4d1a41bb" }
 
 # The track notifications. Not on macOS, which shows none from a program
 # that is not an application bundle: `notify` goes through AppleScript there.
