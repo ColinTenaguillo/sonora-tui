@@ -5318,6 +5318,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_home_row_sonora_names_by_a_translation_key_is_headed_in_english() {
+        // As Navidrome's newest releases and Jellyfin's most played come.
+        let shelf = crate::catalogue::Shelf {
+            feed: vec![
+                shelf_of("home-newest-releases", &["One"], None),
+                shelf_of("home-most-played", &["Two"], None),
+            ],
+            saved_tracks: Some(Vec::new()),
+            saved_albums: Some(Vec::new().into()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Music).await;
+        looped.carry_out(Action::LoadHome).await;
+        let text = screen(&mut looped);
+        assert!(text.contains("Newest releases"), "{text}");
+        assert!(text.contains("Most played"), "{text}");
+        assert!(!text.contains("home-"), "{text}");
+    }
+
+    #[tokio::test]
     async fn o_on_a_home_row_the_service_shows_in_full_reads_it_whole_from_the_service() {
         let link = Some(music::SectionLink::Shelf("s1".into()));
         let whole = music::GenreDetail {

@@ -923,21 +923,26 @@ fn same_tracks(again: &[GenreItem], picks: &[GenreItem]) -> bool {
             .all(|(a, p)| id(a).is_some() && id(a) == id(p))
 }
 
-/// A shelf's title as text. The local provider names its shelves by the
-/// translation key sonora's own screens look up, and TIDAL the shelves of
-/// a genre; this is the English of each, and any other title is already
-/// text.
+/// A shelf's title as text. Several of sonora's providers name a shelf by
+/// the translation key sonora's own screens look up; this is the English
+/// Sonora gives each, and any other title is already text.
 fn heading(title: String) -> String {
     match title.as_str() {
         "home-recently-added" => "Recently added".into(),
-        "home-playlists" => "Playlists".into(),
+        "home-newest-releases" => "Newest releases".into(),
+        "home-most-played" => "Most played".into(),
+        "home-quick-picks" => "Quick picks".into(),
         "home-favorite-albums" => "Favorite albums".into(),
         "home-artists" => "Artists".into(),
         "home-collection-albums" => "Albums from your collection".into(),
         "home-recently-played" => "Recently played".into(),
         "nav-playlists" => "Playlists".into(),
         "nav-albums" => "Albums".into(),
+        "nav-artists" => "Artists".into(),
         "nav-songs" => "Songs".into(),
+        // Sonora's own strings have no "search-songs", only
+        // "search-songs-stations": this one is the app's.
+        "search-songs" => "Songs".into(),
         // The untitled part of an Apple Music shelf opened in full.
         "shelf-earlier" => "Earlier".into(),
         _ => title,
@@ -3053,18 +3058,24 @@ mod tests {
         );
         assert_eq!(super::heading("nav-songs".into()), "Songs");
         assert_eq!(super::heading("Quick picks".into()), "Quick picks");
-        // Every key sonora's providers title a shelf with: a new one shows
-        // on screen as the key itself until it is given its English here.
+        // Every key sonora's providers title a shelf with, as of the pinned
+        // revision: a new one shows on screen as the key itself until it is
+        // given its English here.
         for key in [
             "home-recently-added",
+            "home-newest-releases",
+            "home-most-played",
+            "home-quick-picks",
             "home-recently-played",
-            "home-playlists",
             "home-favorite-albums",
             "home-artists",
             "home-collection-albums",
             "nav-playlists",
             "nav-albums",
+            "nav-artists",
             "nav-songs",
+            "search-songs",
+            "shelf-earlier",
         ] {
             assert_ne!(super::heading(key.into()), key, "{key} has no English");
         }
