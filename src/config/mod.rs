@@ -340,14 +340,21 @@ impl NetworkConfig {
 /// lyrics. It checks certificates with sonora's one shared verifier, so the
 /// system's roots are read once rather than by each client built, and it
 /// is built afresh, since reqwest reads the proxy settings as a client is
-/// built. reqwest is built without a TLS provider of its own, so that
-/// sonora's crates and this one agree on ring, and it panics when none is
-/// installed: this installs ring first, which `main` has already done and
-/// a test has not.
+/// built. reqwest is built without a TLS provider of its own and panics
+/// when none is installed: this installs the app's first, which `main`
+/// has already done and a test has not.
 pub fn http() -> reqwest::Client {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    install_tls_provider();
     let builder = music::tls::preconfigure(reqwest::Client::builder());
     builder.build().unwrap_or_default()
+}
+
+/// Chooses the TLS crypto provider every connection of the process goes
+/// through, sonora's included: aws-lc-rs, which offers post-quantum key
+/// exchange first. Done once, before any client is built; a second call
+/// changes nothing.
+pub fn install_tls_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 /// The folders the local-files provider reads.
@@ -993,5 +1000,13 @@ mod tests {
         );
         // The account names its servers on plex.tv: none is typed in.
         assert_eq!(ProviderKind::Plex.server(), None);
+    }
+
+    #[test]
+    fn the_tls_provider_every_client_is_built_on_offers_post_quantum_key_exchange_first() {
+        let _client = http();
+        let provider = rustls::crypto::CryptoProvider::get_default().expect("installed");
+        let first = provider.kx_groups.first().map(|group| group.name());
+        assert_eq!(first, Some(rustls::NamedGroup::X25519MLKEM768));
     }
 }

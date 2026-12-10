@@ -77,10 +77,9 @@ fn host_cdm() -> bool {
 }
 
 fn app() -> anyhow::Result<()> {
-    // The one TLS crypto provider for the process, before any client is
-    // built: reqwest leaves the choice to this, in sonora's crates as in
-    // this one, and panics building a client if nothing chose.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Before any client is built: reqwest leaves the choice to this, in
+    // sonora's crates as in this one, and panics if nothing chose.
+    sonora_tui::config::install_tls_provider();
     // File logging: a TUI cannot be debugged with println!.
     if let Some(dir) = sonora_tui::config::paths::cache_dir() {
         std::fs::create_dir_all(&dir)?;
