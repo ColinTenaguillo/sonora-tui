@@ -112,10 +112,14 @@ pub struct Track {
     pub added: Option<String>,
     /// TIDAL's explicit-content flag, shown as the E badge.
     pub explicit: bool,
-    /// TIDAL's AI-generated flag. The API sends `ai` on every track; it was
-    /// false on all 159 in the captured responses, so the filter that reads
-    /// it has never been seen to fire against real content.
+    /// TIDAL's own mark of a track made by AI, which its marks of AI music
+    /// read. No other service sets it.
     pub ai: bool,
+    /// The year the service says the track came out: Apple Music's
+    /// community list of AI music only counts songs from the years it has
+    /// been made in. A history saved before it was kept has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub year: Option<u32>,
     /// The radio that continues from this track, when the API named one.
     /// What autoplay follows when the queue runs out.
     pub radio: Option<String>,
@@ -133,6 +137,11 @@ pub struct Track {
     /// none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub credited: Vec<String>,
+    /// The ids of the plain video channels credited, as YouTube credits a
+    /// fan upload: no page to open, but what a list of channels known for
+    /// AI music is matched against.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<String>,
     /// The recording's ISRC, when the service gives one: what a scrobbler
     /// looks the listen up on MusicBrainz by before its artist and title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -182,10 +191,12 @@ impl Track {
             added: None,
             explicit: false,
             ai: false,
+            year: None,
             radio: None,
             album_id: None,
             artists: Vec::new(),
             credited: Vec::new(),
+            channels: Vec::new(),
             isrc: None,
             track_number: None,
             disc_number: None,

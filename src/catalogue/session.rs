@@ -9,9 +9,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use music::features::{
-    CollectionRadio, EditorsPicks, FileDeletion, FolderEdits, NewReleases, Pins, PlaylistCovers,
-    PlaylistFiles, PlaylistFolders, PlaylistOrder, PlaylistVisibility, Radio, RadioStations,
-    ServerShares, ShelfPages, SkipSegments, SmartPlaylists, TagEditing,
+    AiMarks, CollectionRadio, EditorsPicks, FileDeletion, FolderEdits, NewReleases, Pins,
+    PlaylistCovers, PlaylistFiles, PlaylistFolders, PlaylistOrder, PlaylistVisibility, Radio,
+    RadioStations, ServerShares, ShelfPages, SkipSegments, SmartPlaylists, TagEditing,
 };
 use music::{GenreItem, GenreSection, MusicApi, ProviderSession, ReleaseType};
 
@@ -318,6 +318,21 @@ impl Session {
 /// What a radio asked of a service without one fails with.
 const NO_RADIO: &str = "the service has no radio";
 
+/// What asking a service that marks no songs made by AI fails with.
+const NO_AI_MARKS: &str = "the service marks no songs made by AI";
+
+/// How long the service may take to say which songs are made by AI, as
+/// Sonora waits: a stalled lookup gives up and the music plays unsifted.
+const ASK_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The ids of those `tracks` that `marks` says are made by AI, failing
+/// when the service takes longer than `ASK_TIMEOUT` to answer.
+async fn ask(marks: &dyn AiMarks, tracks: &[music::Track]) -> anyhow::Result<Vec<music::TrackId>> {
+    tokio::time::timeout(ASK_TIMEOUT, marks.made_by_ai(tracks))
+        .await
+        .map_err(|_| anyhow::anyhow!("the service took too long to mark songs made by AI"))?
+}
+
 /// A station's first stretch, with the next one after it when it is too
 /// short to open as a list: a blended radio opens with one song alone, for
 /// a queue that asks for more as it plays, where `R` opens a page of it.
@@ -440,7 +455,8 @@ fn track(t: music::Track) -> Track {
         tags: t.meta.tags.clone(),
         added: t.added_at.map(iso_date),
         explicit: t.explicit,
-        ai: false,
+        ai: t.meta.ai,
+        year: t.release_date.map(music::ReleaseDate::year),
         radio: None,
         album_id: t.album_id.as_ref().map(ToString::to_string),
         artists,
@@ -450,11 +466,40 @@ fn track(t: music::Track) -> Track {
             .map(|a| a.name.clone())
             .filter(|name| !name.is_empty())
             .collect(),
+        channels: t
+            .artist_refs
+            .iter()
+            .filter(|a| a.channel)
+            .filter_map(|a| Some(a.id.as_ref()?.to_string()))
+            .collect(),
         isrc: t.meta.isrc.clone(),
         track_number: (t.track_number > 0).then_some(t.track_number),
         disc_number: (t.disc_number > 0).then_some(t.disc_number),
         plays: t.meta.playcount,
     }
+}
+
+/// The track as sonora's marks of AI music read it: the service's id, the
+/// album, the year it came out, TIDAL's own mark and every credit, artist,
+/// channel or name alone, as the listing gave them.
+fn asked(track: &Track) -> music::Track {
+    let credit = |name: &str, id: Option<&str>| music::ArtistRef {
+        name: name.to_owned(),
+        id: id.map(music::ItemId::provider),
+        ..Default::default()
+    };
+    let artists = track.artists.iter().map(|a| credit(&a.name, Some(&a.id)));
+    let channels = track.channels.iter().map(|id| credit("", Some(id)));
+    let names = track.credited.iter().map(|name| credit(name, None));
+    let mut asked = music::Track {
+        id: Some(music::TrackId::from(track.id.0.as_str())),
+        album_id: track.album_id.as_deref().map(music::ItemId::provider),
+        release_date: track.year.map(music::ReleaseDate::Year),
+        artist_refs: artists.chain(channels).chain(names).collect(),
+        ..Default::default()
+    };
+    asked.meta.edit(|meta| meta.ai = track.ai);
+    asked
 }
 
 /// sonora's id as the shell keeps it: its text form, which is also what
@@ -1113,6 +1158,27 @@ impl Session {
     /// Whether the service marks sections of its tracks as no music.
     pub fn marks_skips(&self) -> bool {
         self.features.has::<dyn SkipSegments>()
+    }
+
+    /// Whether the service, or a community list it goes by, marks songs
+    /// made by AI: where the AI switch has anything to leave out.
+    pub fn marks_ai(&self) -> bool {
+        self.features.has::<dyn AiMarks>()
+    }
+
+    /// Which of `tracks` the service, or the community list it goes by,
+    /// marks as made by AI. A file or an internet station is no song of
+    /// the service's and is not asked about. A service with no marks
+    /// fails, and so does one slower than `ASK_TIMEOUT`.
+    pub async fn made_by_ai(&self, tracks: &[Track]) -> Result<Vec<TrackId>> {
+        let marks = self.feature::<dyn AiMarks>(NO_AI_MARKS)?;
+        let asked: Vec<music::Track> = tracks
+            .iter()
+            .map(asked)
+            .filter(|t| t.id.as_ref().is_some_and(|id| id.provider().is_some()))
+            .collect();
+        let marked = ask(&*marks, &asked).await.map_err(error)?;
+        Ok(marked.into_iter().map(track_id).collect())
     }
 
     /// The sections of the track `id` its service marked as no music,
@@ -2905,6 +2971,7 @@ mod tests {
         }
     }
 
+    use std::collections::HashSet;
     use std::time::Duration;
 
     use super::*;
@@ -3040,6 +3107,79 @@ mod tests {
             ],
             "a scrobbler lists every one that has a name"
         );
+    }
+
+    #[test]
+    fn the_marks_of_ai_music_read_a_track_as_the_service_listed_it() {
+        let mut listed = a_track("tr-9");
+        listed.release_date = music::ReleaseDate::parse("2024-03-01");
+        listed.meta.edit(|meta| meta.ai = true);
+        listed.artist_refs = Arc::from([
+            music::ArtistRef {
+                name: "Miles Davis".into(),
+                id: Some(music::ItemId::provider("ar-1")),
+                ..Default::default()
+            },
+            music::ArtistRef {
+                name: "A Session Player".into(),
+                id: None,
+                ..Default::default()
+            },
+            music::ArtistRef {
+                name: "Fan Uploads".into(),
+                id: Some(music::ItemId::provider("UC-1")),
+                channel: true,
+            },
+        ]);
+        let read = asked(&track(listed.clone()));
+        assert_eq!((&read.id, &read.album_id), (&listed.id, &listed.album_id));
+        assert_eq!(
+            read.release_date.map(music::ReleaseDate::year),
+            Some(2024),
+            "Apple Music's list counts songs from 2023 on"
+        );
+        assert!(read.meta.ai, "TIDAL's own mark");
+        let ids: HashSet<String> = read
+            .artist_refs
+            .iter()
+            .filter_map(|r| Some(r.id.as_ref()?.to_string()))
+            .collect();
+        let both = ["ar-1".to_owned(), "UC-1".to_owned()];
+        assert_eq!(ids, HashSet::from(both), "artists and channels, by id");
+        let names: HashSet<&str> = read.artist_refs.iter().map(|r| &*r.name).collect();
+        for name in ["Miles Davis", "A Session Player", "Fan Uploads"] {
+            assert!(names.contains(name), "AiSList names {name} by handle");
+        }
+        let plain = asked(&track(a_track("tr-1")));
+        assert_eq!((plain.release_date, plain.meta.ai), (None, false));
+    }
+
+    #[tokio::test]
+    async fn the_service_is_asked_which_of_its_songs_are_made_by_ai_and_a_file_is_not() {
+        let shelf = Arc::new(super::super::Shelf {
+            marked: Some(vec!["tr-2".into()]),
+            ..Default::default()
+        });
+        let session = super::Session::sample_with(Arc::clone(&shelf));
+        assert!(session.marks_ai());
+        let tracks = ["tr-1", "tr-2", "local:/music/a.flac"].map(|id| track(a_track(id)));
+        let marked = session.made_by_ai(&tracks).await.expect("an answer");
+        assert_eq!(marked, [super::TrackId("tr-2".into())]);
+        assert_eq!(*shelf.listed.lock().unwrap(), ["marks of tr-1, tr-2"]);
+        let unmarked = super::Session::sample_with(Arc::new(super::super::Shelf::default()));
+        assert!(!unmarked.marks_ai(), "a server of one's own marks nothing");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_service_that_has_not_answered_in_thirty_seconds_fails_the_ask() {
+        let session = super::Session::sample_with(Arc::new(super::super::Shelf {
+            marked: Some(Vec::new()),
+            ..Default::default()
+        }));
+        let started = tokio::time::Instant::now();
+        let stalled = session.made_by_ai(&[track(a_track("stalled"))]).await;
+        assert!(stalled.is_err(), "the music plays unsifted");
+        assert_eq!(started.elapsed(), Duration::from_secs(30));
     }
 
     #[test]
