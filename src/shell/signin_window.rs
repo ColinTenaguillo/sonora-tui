@@ -35,6 +35,9 @@ fn target(sign_in: &music::WebSignIn, service: &str) -> webview::Target {
         title: format!("Sign in to {service}"),
         agent: sign_in.agent.map(str::to_owned),
         script: None,
+        style: sign_in.style.map(str::to_owned),
+        shown: true,
+        sign_in: true,
     }
 }
 
@@ -305,16 +308,19 @@ mod tests {
             domain: "deezer.com",
             proof: &["arl"],
             agent: None,
+            style: Some("form { width: 100% }"),
         };
         let target = target(&sign_in, "Deezer");
         assert_eq!(target.url, "https://www.deezer.com/login");
         assert_eq!(target.domain, "deezer.com");
         assert_eq!(target.proof, ["arl"]);
         assert_eq!(target.title, "Sign in to Deezer");
-        assert_eq!(
-            target.script, None,
-            "a sign-in window is shown, never scripted"
+        assert_eq!(target.style.as_deref(), Some("form { width: 100% }"));
+        assert!(
+            target.shown && target.sign_in,
+            "a sign-in window is put on the screen, and loaded again if its hand-off skips the proof"
         );
+        assert_eq!(target.script, None, "a sign-in window is never scripted");
     }
 
     #[test]
