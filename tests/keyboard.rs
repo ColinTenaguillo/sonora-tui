@@ -96,6 +96,7 @@ fn an_artist() -> sonora_tui::library::ArtistPage {
                 added: None,
                 explicit: false,
                 ai: false,
+                year: None,
                 radio: None,
                 album_id: None,
                 artists: Vec::new(),
@@ -103,6 +104,7 @@ fn an_artist() -> sonora_tui::library::ArtistPage {
                 track_number: None,
                 disc_number: None,
                 credited: Vec::new(),
+                channels: Vec::new(),
                 plays: None,
             })
             .collect(),
@@ -187,6 +189,7 @@ fn a_and_c_open_the_artist_and_the_album_of_the_selected_track() {
         added: None,
         explicit: false,
         ai: false,
+        year: None,
         radio: None,
         album_id: Some("9".into()),
         artists: vec![sonora_tui::domain::Credit {
@@ -197,6 +200,7 @@ fn a_and_c_open_the_artist_and_the_album_of_the_selected_track() {
         track_number: None,
         disc_number: None,
         credited: Vec::new(),
+        channels: Vec::new(),
         plays: None,
     }];
     // On the Tracks section, where `app.tracks` is what the keys act on:
@@ -233,6 +237,7 @@ fn the_keys_are_dead_on_a_track_the_api_gave_no_ids_for() {
         added: None,
         explicit: false,
         ai: false,
+        year: None,
         radio: None,
         album_id: None,
         artists: Vec::new(),
@@ -240,6 +245,7 @@ fn the_keys_are_dead_on_a_track_the_api_gave_no_ids_for() {
         track_number: None,
         disc_number: None,
         credited: Vec::new(),
+        channels: Vec::new(),
         plays: None,
     }];
 
@@ -271,6 +277,7 @@ fn shift_q_shows_the_queue_and_any_key_closes_it() {
         added: None,
         explicit: false,
         ai: false,
+        year: None,
         radio: None,
         album_id: None,
         artists: Vec::new(),
@@ -278,6 +285,7 @@ fn shift_q_shows_the_queue_and_any_key_closes_it() {
         track_number: None,
         disc_number: None,
         credited: Vec::new(),
+        channels: Vec::new(),
         plays: None,
     }];
     // Queued the way the loop does it when a track is played.
@@ -318,6 +326,7 @@ fn queued(app: &mut sonora_tui::shell::App, titles: &[&str]) {
             added: None,
             explicit: false,
             ai: false,
+            year: None,
             radio: None,
             album_id: None,
             artists: Vec::new(),
@@ -325,6 +334,7 @@ fn queued(app: &mut sonora_tui::shell::App, titles: &[&str]) {
             track_number: None,
             disc_number: None,
             credited: Vec::new(),
+            channels: Vec::new(),
             plays: None,
         })
         .collect();
@@ -836,6 +846,7 @@ fn see_all_on_top_tracks_opens_the_list() {
                 added: None,
                 explicit: false,
                 ai: false,
+                year: None,
                 radio: None,
                 album_id: None,
                 artists: Vec::new(),
@@ -843,6 +854,7 @@ fn see_all_on_top_tracks_opens_the_list() {
                 track_number: None,
                 disc_number: None,
                 credited: Vec::new(),
+                channels: Vec::new(),
                 plays: None,
             })
             .collect(),
@@ -873,6 +885,7 @@ fn the_tracks_section_keeps_its_favourites_when_the_nav_is_used() {
         added: None,
         explicit: false,
         ai: false,
+        year: None,
         radio: None,
         album_id: None,
         artists: Vec::new(),
@@ -880,6 +893,7 @@ fn the_tracks_section_keeps_its_favourites_when_the_nav_is_used() {
         track_number: None,
         disc_number: None,
         credited: Vec::new(),
+        channels: Vec::new(),
         plays: None,
     };
     app.update(sonora_tui::shell::Action::TracksLoaded {
@@ -936,6 +950,7 @@ fn an_opened_collection_still_carries_its_tracks_onto_the_history() {
         added: None,
         explicit: false,
         ai: false,
+        year: None,
         radio: None,
         album_id: None,
         artists: Vec::new(),
@@ -943,6 +958,7 @@ fn an_opened_collection_still_carries_its_tracks_onto_the_history() {
         track_number: None,
         disc_number: None,
         credited: Vec::new(),
+        channels: Vec::new(),
         plays: None,
     }];
 
@@ -1056,6 +1072,7 @@ fn a_blocked_track_refuses_to_play_and_says_why() {
         added: None,
         explicit,
         ai,
+        year: None,
         radio: None,
         album_id: None,
         artists: Vec::new(),
@@ -1063,6 +1080,7 @@ fn a_blocked_track_refuses_to_play_and_says_why() {
         track_number: None,
         disc_number: None,
         credited: Vec::new(),
+        channels: Vec::new(),
         plays: None,
     };
 
@@ -1107,6 +1125,7 @@ fn radio_track(id: u64, title: &str, radio: Option<&str>) -> sonora_tui::domain:
         added: None,
         explicit: false,
         ai: false,
+        year: None,
         radio: radio.map(str::to_string),
         album_id: None,
         artists: Vec::new(),
@@ -1114,6 +1133,7 @@ fn radio_track(id: u64, title: &str, radio: Option<&str>) -> sonora_tui::domain:
         track_number: None,
         disc_number: None,
         credited: Vec::new(),
+        channels: Vec::new(),
         plays: None,
     }
 }
@@ -1374,6 +1394,7 @@ fn r_starts_the_radio_of_the_selected_track() {
         added: None,
         explicit: false,
         ai: false,
+        year: None,
         radio: Some(radio.into()),
         album_id: None,
         artists: Vec::new(),
@@ -1381,6 +1402,7 @@ fn r_starts_the_radio_of_the_selected_track() {
         track_number: None,
         disc_number: None,
         credited: Vec::new(),
+        channels: Vec::new(),
         plays: None,
     };
 
@@ -1448,6 +1470,7 @@ fn r_falls_back_to_what_is_playing_when_nothing_is_selected() {
         added: None,
         explicit: false,
         ai: false,
+        year: None,
         radio: Some("mix-playing".into()),
         album_id: None,
         artists: Vec::new(),
@@ -1455,6 +1478,7 @@ fn r_falls_back_to_what_is_playing_when_nothing_is_selected() {
         track_number: None,
         disc_number: None,
         credited: Vec::new(),
+        channels: Vec::new(),
         plays: None,
     });
     assert_eq!(
@@ -1583,6 +1607,7 @@ fn a_radio_opened_by_a_key_carries_artwork() {
         added: None,
         explicit: false,
         ai: false,
+        year: None,
         radio: Some("mix-1".into()),
         album_id: None,
         artists: Vec::new(),
@@ -1590,6 +1615,7 @@ fn a_radio_opened_by_a_key_carries_artwork() {
         track_number: None,
         disc_number: None,
         credited: Vec::new(),
+        channels: Vec::new(),
         plays: None,
     });
 

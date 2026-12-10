@@ -161,6 +161,8 @@ objc2-web-kit = { version = "0.3", default-features = false, features = ["std", 
 [dev-dependencies]
 ctor = "1"
 insta = "1"
+# A clock a test can let run on: a thirty-second wait passes at once.
+tokio = { version = "1", features = ["test-util"] }
 
 # Debug info is most of what a test build spends its time writing and
 # linking: six binaries at 28k lines of it. Line tables alone still name

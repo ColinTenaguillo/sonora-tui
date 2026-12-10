@@ -9,9 +9,9 @@ use std::time::{Duration, SystemTime};
 use anyhow::{bail, Result};
 use async_trait::async_trait;
 use music::features::{
-    EditorsPicks, FileDeletion, FolderEdits, NewReleases, Pins, PlaylistCovers, PlaylistFiles,
-    PlaylistFolders, PlaylistOrder, PlaylistVisibility, Qualities, Radio, RadioStations,
-    ServerShares, ShelfPages, SkipSegments, SmartPlaylists, TagEditing,
+    AiMarks, EditorsPicks, FileDeletion, FolderEdits, NewReleases, Pins, PlaylistCovers,
+    PlaylistFiles, PlaylistFolders, PlaylistOrder, PlaylistVisibility, Qualities, Radio,
+    RadioStations, ServerShares, ShelfPages, SkipSegments, SmartPlaylists, TagEditing,
 };
 use music::{
     Album, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, Catalog, Features, InputSource,
@@ -100,6 +100,12 @@ pub struct Shelf {
     /// does. Each lookup is written down in `listed` as "sections of
     /// {track}".
     pub segments: HashMap<String, Vec<SkipSegment>>,
+    /// The tracks the service marks as made by AI, by id: a shelf with
+    /// some, even none, makes the service one that marks them, as TIDAL's
+    /// does. Each ask is written down in `listed` as "marks of {ids}", the
+    /// ids asked about joined by ", ". An ask about the track "stalled"
+    /// never answers, as a service that hangs.
+    pub marked: Option<Vec<String>>,
     /// The internet radio stations the server keeps, in its order: a shelf
     /// with some, even none, makes the service one that keeps them, as a
     /// Subsonic server does. Each listing is written down in `listed` as
@@ -232,6 +238,7 @@ impl Sample {
         let files = shelf.as_ref().is_some_and(|s| s.files);
         let marks = shelf.as_ref().is_some_and(|s| !s.segments.is_empty());
         let stations = shelf.as_ref().is_some_and(|s| s.stations.is_some());
+        let ai = shelf.as_ref().is_some_and(|s| s.marked.is_some());
         let smart = shelf.as_ref().is_some_and(|s| s.rules.is_some());
         let releases = shelf.as_ref().is_some_and(|s| s.releases.is_some());
         let pins = shelf.as_ref().is_some_and(|s| s.pins.is_some());
@@ -252,6 +259,7 @@ impl Sample {
             .with_if::<dyn PlaylistCovers>(files, || api.clone())
             .with_if::<dyn SkipSegments>(marks, || api.clone())
             .with_if::<dyn RadioStations>(stations, || api.clone())
+            .with_if::<dyn AiMarks>(ai, || api.clone())
             .with_if::<dyn SmartPlaylists>(smart, || api.clone())
             .with_if::<dyn NewReleases>(releases, || api.clone())
             .with_if::<dyn Pins>(pins, || api.clone())
@@ -946,6 +954,22 @@ impl SkipSegments for Sample {
         self.write_down(|shelf| &shelf.listed, format!("sections of {id}"))?;
         let marked = self.shelf.as_ref().and_then(|s| s.segments.get(id));
         Ok(marked.cloned().unwrap_or_default())
+    }
+}
+
+#[async_trait]
+impl AiMarks for Sample {
+    async fn made_by_ai(&self, tracks: &[Track]) -> Result<Vec<TrackId>> {
+        let ids: Vec<&TrackId> = tracks.iter().filter_map(|t| t.id.as_ref()).collect();
+        let asked: Vec<String> = ids.iter().map(ToString::to_string).collect();
+        let line = format!("marks of {}", asked.join(", "));
+        self.write_down(|shelf| &shelf.listed, line)?;
+        if asked.iter().any(|id| id == "stalled") {
+            std::future::pending::<()>().await;
+        }
+        let marked = self.shelf.as_ref().and_then(|s| s.marked.as_ref());
+        let marked = |id: &TrackId| marked.is_some_and(|m| m.iter().any(|m| *id == *m.as_str()));
+        Ok(ids.into_iter().filter(|id| marked(id)).cloned().collect())
     }
 }
 
