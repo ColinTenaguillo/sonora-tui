@@ -516,7 +516,7 @@ fn a_track_card_without_ids_still_opens_its_album_and_artist() {
     }];
     app.home.row = 0;
     assert!(
-        app.selected_track_album().is_none(),
+        app.selected_track().and_then(|t| album_of(&t)).is_none(),
         "the card carries no album id"
     );
 
@@ -548,6 +548,33 @@ fn a_track_card_without_ids_still_opens_its_album_and_artist() {
 }
 
 #[test]
+fn a_on_an_artists_own_album_does_not_open_their_page_again() {
+    // The same as their tracks: the albums on the page are credited to
+    // the artist whose page it is.
+    let mut app = with_artist_open();
+    let page = app.artist.page.as_mut().expect("open");
+    let me = crate::domain::Credit {
+        id: page.id.clone(),
+        name: page.name.clone(),
+    };
+    for album in &mut page.albums {
+        album.artists = vec![me.clone()];
+    }
+    app.artist.section = artistview::Section::Albums.index();
+    assert_eq!(
+        app.selected_card().map(|card| card.artists),
+        Some(vec![me]),
+        "an album of theirs is highlighted"
+    );
+    let depth = app.back.len();
+    assert!(
+        key(&mut app, KeyCode::Char('a')).is_none(),
+        "already looking at them"
+    );
+    assert_eq!(app.back.len(), depth);
+}
+
+#[test]
 fn a_on_an_artists_own_track_does_not_open_their_page_again() {
     // The page is up and its top tracks name the artist whose page it
     // is; `a` on one of them reopened the page, by id as by name.
@@ -562,7 +589,7 @@ fn a_on_an_artists_own_track_does_not_open_their_page_again() {
         ..crate::domain::Track::sample("Hit", "x", std::time::Duration::from_secs(1))
     }];
     assert!(
-        app.selected_track_artist().is_some(),
+        app.selected_track().and_then(|t| artist_of(&t)).is_some(),
         "the row names the artist"
     );
     let depth = app.back.len();
@@ -898,17 +925,6 @@ fn the_filter_narrows_an_album_page_and_o_walks_only_its_columns() {
     assert_eq!(app.artist.tracks.sort, Some(tracklist::Column::Duration));
     key(&mut app, KeyCode::Char('O'));
     assert_eq!(app.artist.tracks.sort, None);
-}
-
-/// The artists a track is credited to, each with a page: `(id, name)`.
-fn credits(artists: &[(&str, &str)]) -> Vec<crate::domain::Credit> {
-    artists
-        .iter()
-        .map(|(id, name)| crate::domain::Credit {
-            id: (*id).into(),
-            name: (*name).into(),
-        })
-        .collect()
 }
 
 /// Which of the first `count` rows of the artist list are shaded as the

@@ -180,6 +180,18 @@ fn drawn(app: &mut App) -> String {
     geometry::text(terminal.backend().buffer())
 }
 
+/// The artists a track or an album is credited to, each with a page:
+/// `(id, name)`.
+fn credits(artists: &[(&str, &str)]) -> Vec<crate::domain::Credit> {
+    artists
+        .iter()
+        .map(|(id, name)| crate::domain::Credit {
+            id: (*id).into(),
+            name: (*name).into(),
+        })
+        .collect()
+}
+
 fn with_albums(n: u64) -> App {
     let mut app = signed_in(sidebar::Section::Albums);
     app.albums = (0..n)
