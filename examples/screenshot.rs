@@ -136,6 +136,7 @@ fn sample_app(section: Section) -> App {
         id: (i as u64).to_string(),
         title: (*title).into(),
         artist: (*artist).into(),
+        artists: Vec::new(),
         year: Some((*year).into()),
         cover: None,
         track_count: 10,

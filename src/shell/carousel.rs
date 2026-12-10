@@ -1615,6 +1615,7 @@ mod tests {
             id: (2).to_string(),
             title: "An Album".into(),
             artist: "An Artist".into(),
+            artists: Vec::new(),
             year: Some("2001".into()),
             cover: None,
             track_count: 10,

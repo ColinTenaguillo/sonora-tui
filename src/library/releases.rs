@@ -139,6 +139,7 @@ mod tests {
                 id: id.into(),
                 title: id.to_uppercase(),
                 artist: "Nina".into(),
+                artists: Vec::new(),
                 year: None,
                 cover: None,
                 track_count: 1,

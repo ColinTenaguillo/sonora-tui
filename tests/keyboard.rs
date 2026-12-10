@@ -71,6 +71,7 @@ fn an_artist() -> sonora_tui::library::ArtistPage {
         id: i.to_string(),
         title: title.into(),
         artist: "Daft Punk".into(),
+        artists: Vec::new(),
         year: Some("2001".into()),
         cover: None,
         track_count: 10,
