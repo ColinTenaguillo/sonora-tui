@@ -32,6 +32,13 @@ pub enum FolderEdit {
         folder: Option<String>,
         into: Option<String>,
     },
+    /// A new playlist `name`, filed at the end of `folder`, called `into`,
+    /// once it is made: Sonora's New playlist then Move to folder.
+    NewPlaylist {
+        name: String,
+        folder: String,
+        into: String,
+    },
 }
 
 /// A question about the folders, up over the view until it is answered.
@@ -63,6 +70,7 @@ impl FolderEdit {
             FolderEdit::Rename { name, .. } => format!("renaming the folder to {name}…"),
             FolderEdit::Delete { name, .. } => format!("deleting the folder {name}…"),
             FolderEdit::Move { title, .. } => format!("moving {title}…"),
+            FolderEdit::NewPlaylist { name, .. } => format!("creating {name}…"),
         }
     }
 
@@ -77,6 +85,7 @@ impl FolderEdit {
                 into: Some(into), ..
             } => format!("moved to {into}"),
             FolderEdit::Move { .. } => "moved out of the folder".into(),
+            FolderEdit::NewPlaylist { name, into, .. } => format!("created {name} in {into}"),
         }
     }
 }
@@ -114,6 +123,11 @@ mod tests {
             delete,
             moved(Some("Calm")),
             moved(None),
+            FolderEdit::NewPlaylist {
+                name: "Deep".into(),
+                folder: "f1".into(),
+                into: "Moods".into(),
+            },
         ]
         .map(|edit| format!("{} / {}", edit.asking(), edit.done()));
         assert_eq!(
@@ -125,6 +139,7 @@ mod tests {
                 "deleting the folder Moods… / folder deleted",
                 "moving Road… / moved to Calm",
                 "moving Road… / moved out of the folder",
+                "creating Deep… / created Deep in Moods",
             ]
         );
     }

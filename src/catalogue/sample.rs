@@ -152,8 +152,10 @@ pub struct Shelf {
     /// "rename folder {id} to {name}", "delete folder {id}", "move {id}"
     /// or "move folder {id}", then "into {folder}" or "to the top"), but
     /// the outline read stays as the shelf holds it, as a listing that
-    /// trails the change. A playlist "stuck" refuses to move, and one
-    /// whose id starts "mix:" is never filed, as a TIDAL mix.
+    /// trails the change. A playlist "stuck" refuses to move, one named
+    /// "expired" is refused as a session the service no longer takes
+    /// would be, and one whose id starts "mix:" is never filed, as a
+    /// TIDAL mix.
     pub outline: Option<Mutex<Vec<music::OutlineEntry>>>,
     /// The page of the editors' picks: a shelf with one makes the service
     /// one whose editors keep it, as Apple Music's do. Each reading is
@@ -853,6 +855,9 @@ impl FolderEdits for Sample {
         let moved = match entry {
             music::Filed::Playlist(id) if id.as_str() == "stuck" => {
                 bail!("the service refused to move stuck")
+            }
+            music::Filed::Playlist(id) if id.as_str() == "expired" => {
+                return Err(music::SignInFailure(music::SignInProblem::Credentials).into());
             }
             music::Filed::Playlist(id) => id.to_string(),
             music::Filed::Folder(id) => format!("folder {id}"),

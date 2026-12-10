@@ -2367,7 +2367,8 @@ async fn read_outline(
 /// One write to the folders. What the service took is sent back as it
 /// went, even when a later step failed: a folder deleted after half its
 /// playlists moved out has those where they went. A failure then reads
-/// the folders again, to show where things ended up.
+/// the folders again, to show where things ended up, and a playlist made
+/// is read again with them, filed or not.
 fn edit_folders(
     app: &App,
     edit: crate::shell::folderedit::FolderEdit,
@@ -2376,11 +2377,13 @@ fn edit_folders(
     let Some(session) = &app.session else {
         return;
     };
+    use crate::shell::folderedit::FolderEdit;
     let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
     let shown = match &edit {
-        crate::shell::folderedit::FolderEdit::Delete { id, .. } => Shown::of(app, id),
+        FolderEdit::Delete { id, .. } => Shown::of(app, id),
         _ => Shown::default(),
     };
+    let made = matches!(edit, FolderEdit::NewPlaylist { .. });
     tokio::spawn(async move {
         let mut changes = Vec::new();
         let done = write_folders(&client, &edit, shown, &mut changes).await;
@@ -2391,13 +2394,17 @@ fn edit_folders(
             changes,
             said,
         });
-        if let Err(e) = done {
-            let expired = matches!(e, crate::catalogue::Error::Unauthorized);
+        if let Err(e) = &done {
             let _ = tx.send(Action::Error(e.to_string()));
-            match expired {
-                true => drop(tx.send(Action::SessionExpired)),
-                false => read_outline(&client, &tx).await,
+            if matches!(e, crate::catalogue::Error::Unauthorized) {
+                let _ = tx.send(Action::SessionExpired);
+                return;
             }
+        }
+        match (made, done.is_ok()) {
+            (true, _) => read_playlists_again(&client, &tx).await,
+            (false, false) => read_outline(&client, &tx).await,
+            (false, true) => {}
         }
     });
 }
@@ -2432,7 +2439,7 @@ async fn write_folders(
     shown: Shown,
     changes: &mut Vec<crate::library::outline::Change>,
 ) -> crate::catalogue::Result<()> {
-    use crate::library::outline::Change;
+    use crate::library::outline::{Change, Entry};
     use crate::shell::folderedit::FolderEdit;
     match edit {
         FolderEdit::Create {
@@ -2450,6 +2457,22 @@ async fn write_folders(
             move_entry(client, entry, folder.clone(), changes).await
         }
         FolderEdit::Delete { id, .. } => delete_folder(client, id, shown, changes).await,
+        FolderEdit::NewPlaylist { name, folder, into } => {
+            let made = Entry::Playlist(client.create_playlist(name).await?);
+            let filed = move_entry(client, &made, Some(folder.clone()), changes).await;
+            filed.map_err(|error| left_out(error, name, into))
+        }
+    }
+}
+
+/// Why the playlist `name`, made, stayed out of the folder `into`, saying
+/// it was made: it shows at the top, and making it again would make two.
+fn left_out(error: crate::catalogue::Error, name: &str, into: &str) -> crate::catalogue::Error {
+    match error {
+        crate::catalogue::Error::Other(why) => {
+            crate::catalogue::Error::Other(format!("{name} made, left out of {into}: {why}"))
+        }
+        expired => expired,
     }
 }
 
@@ -6615,6 +6638,96 @@ mod tests {
             drawn.contains("Spare") && !drawn.contains("Moods"),
             "{drawn}"
         );
+    }
+
+    #[tokio::test]
+    async fn n_in_a_folder_makes_the_playlist_there_though_the_service_lists_it_at_the_top() {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(moods(), Section::Playlists).await;
+        let session = looped.app.session.clone().expect("signed in");
+        let older = session.favourite_ids().await;
+        looped.press('h').await;
+        looped.press_code(KeyCode::Enter).await;
+        // N opens the prompt, which takes the name.
+        typed(&mut looped, "NSpare");
+        looped.press_code(KeyCode::Enter).await;
+        assert_eq!(looped.edits(), ["create Spare", "move Spare into f1"]);
+        assert_eq!(looped.app.status.as_deref(), Some("created Spare in Moods"));
+        // The playlists and the hearts as a service slow to show the new
+        // one draws them: listed at the top, and no favourite yet.
+        let mut spare = looped.app.playlists[0].clone();
+        (spare.uuid, spare.title) = ("Spare".into(), "Spare".into());
+        let mut listed = looped.app.playlists.clone();
+        listed.push(spare);
+        looped.carry_out(Action::PlaylistsLoaded(listed)).await;
+        looped.carry_out(Action::FavouriteIdsLoaded(older)).await;
+        looped.app.status = None;
+        let drawn = self::screen(&mut looped);
+        assert!(drawn.contains("Rain"), "{drawn}");
+        assert_eq!(looped.hearts(&["Spare"]), [hearted("Spare", true)]);
+    }
+
+    /// What a write to the folders sends back, one word each, once it is
+    /// done.
+    async fn folder_write_sent(
+        looped: &Looped,
+        edit: crate::shell::folderedit::FolderEdit,
+    ) -> Vec<String> {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        super::edit_folders(&looped.app, edit, &tx);
+        drop(tx);
+        let mut sent = Vec::new();
+        let all = async {
+            while let Some(action) = rx.recv().await {
+                sent.push(match action {
+                    Action::FoldersEdited { changes, said, .. } => {
+                        format!("{} taken, {}", changes.len(), said.unwrap_or_default())
+                    }
+                    Action::Error(e) => format!("error: {e}"),
+                    Action::SessionExpired => "expired".into(),
+                    Action::PlaylistsLoaded(_) => "playlists".into(),
+                    Action::OutlineLoaded { .. } => "folders".into(),
+                    Action::FavouriteIdsLoaded(_) => "hearts".into(),
+                    other => format!("{other:?}"),
+                });
+            }
+        };
+        let done = tokio::time::timeout(std::time::Duration::from_secs(5), all).await;
+        done.expect("in time");
+        sent
+    }
+
+    #[tokio::test]
+    async fn a_playlist_made_in_a_folder_is_read_again_with_the_folders_even_when_it_stayed_out() {
+        let looped = Looped::signed_in(moods(), Section::Playlists).await;
+        let made = |name: &str| crate::shell::folderedit::FolderEdit::NewPlaylist {
+            name: name.into(),
+            folder: "f1".into(),
+            into: "Moods".into(),
+        };
+        let sent = folder_write_sent(&looped, made("Spare")).await;
+        let taken = "1 taken, created Spare in Moods";
+        assert_eq!(sent, [taken, "playlists", "folders", "hearts"]);
+        let sent = folder_write_sent(&looped, made("stuck")).await;
+        let refused = "error: stuck made, left out of Moods: the service refused to move stuck";
+        assert_eq!(
+            sent,
+            ["0 taken, ", refused, "playlists", "folders", "hearts"]
+        );
+        // A session the service no longer takes reads nothing more.
+        let sent = folder_write_sent(&looped, made("expired")).await;
+        assert_eq!(sent.len(), 3, "{sent:?}");
+        assert!(
+            sent[1].contains("not authorized") && sent[2] == "expired",
+            "{sent:?}"
+        );
+        let written = [
+            "create Spare",
+            "move Spare into f1",
+            "create stuck",
+            "create expired",
+        ];
+        assert_eq!(looped.edits(), written);
     }
 
     #[tokio::test]

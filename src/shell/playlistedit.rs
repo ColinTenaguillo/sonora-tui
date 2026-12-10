@@ -53,10 +53,13 @@ pub enum Prompt {
         /// Whether keys go into the search box rather than the list.
         typing: bool,
     },
-    /// Where the service keeps folders, Tab makes it an `Ask::New`.
+    /// Where the service keeps folders, Tab makes it an `Ask::New`. It
+    /// goes in the folder `within`, by its id and the path drawn, or at
+    /// the top.
     NewPlaylist {
         name: String,
         folders: bool,
+        within: Option<(String, String)>,
     },
     Rename {
         uuid: String,
@@ -219,12 +222,9 @@ pub fn on_key(prompt: &mut Prompt, key: KeyCode, takers: &[Playlist]) -> Outcome
             ..
         } => on_list_key(key, takers, what, selected, naming, filter, typing),
         Prompt::AddTo { what, naming, .. } => naming_key(what, naming, key),
-        Prompt::NewPlaylist { name, .. } => field_key(name, key, |name| {
-            Outcome::Done(Edit::Create {
-                name: name.to_owned(),
-                then_add: None,
-            })
-        }),
+        Prompt::NewPlaylist { name, within, .. } => {
+            field_key(name, key, |name| new_playlist(name, within))
+        }
         Prompt::Rename { uuid, name } => field_key(name, key, |name| {
             Outcome::Done(Edit::Rename {
                 uuid: uuid.clone(),
@@ -256,6 +256,18 @@ pub fn on_key(prompt: &mut Prompt, key: KeyCode, takers: &[Playlist]) -> Outcome
         Prompt::RemoveStation { id, name } => yes(key, || Outcome::RemoveStation {
             id: id.clone(),
             name: name.clone(),
+        }),
+    }
+}
+
+/// A new playlist `name`, made in the folder `within` or at the top.
+fn new_playlist(name: &str, within: &Option<(String, String)>) -> Outcome {
+    let name = name.to_owned();
+    match within.clone() {
+        Some((folder, into)) => Outcome::Folders(FolderEdit::NewPlaylist { name, folder, into }),
+        None => Outcome::Done(Edit::Create {
+            name,
+            then_add: None,
         }),
     }
 }
@@ -549,20 +561,22 @@ pub fn render(
 }
 
 /// Tab in a new playlist's prompt, where the service keeps folders, makes
-/// it one for a folder in `within`, keeping the name typed, and back.
-/// Whether it did.
-pub fn swap_kind(prompt: &mut Prompt, within: Option<(String, String)>) -> bool {
+/// it one for a folder, keeping the name typed and the folder it goes in,
+/// and back. Whether it did.
+pub fn swap_kind(prompt: &mut Prompt) -> bool {
     let swapped = match prompt {
         Prompt::NewPlaylist {
             name,
             folders: true,
+            within,
         } => Prompt::Folder(Ask::New {
             name: std::mem::take(name),
-            within,
+            within: within.take(),
         }),
-        Prompt::Folder(Ask::New { name, .. }) => Prompt::NewPlaylist {
+        Prompt::Folder(Ask::New { name, within }) => Prompt::NewPlaylist {
             name: std::mem::take(name),
             folders: true,
+            within: within.take(),
         },
         _ => return false,
     };
@@ -679,8 +693,15 @@ fn question(prompt: &Prompt, palette: &Palette) -> Vec<Line<'static>> {
                 palette.subtitle(),
             ),
         ],
-        Prompt::NewPlaylist { name, folders } => vec![
-            Line::from("New playlist"),
+        Prompt::NewPlaylist {
+            name,
+            folders,
+            within,
+        } => vec![
+            Line::from(match within {
+                Some((_, path)) => format!("New playlist in {path}"),
+                None => "New playlist".into(),
+            }),
             Line::from(""),
             field("name", name),
             Line::from(""),
@@ -1093,6 +1114,7 @@ mod tests {
         let mut p = Prompt::NewPlaylist {
             name: "  ".into(),
             folders: false,
+            within: None,
         };
         assert!(matches!(on_key(&mut p, KeyCode::Enter, &[]), Outcome::Kept));
         on_key(&mut p, KeyCode::Char('R'), &[]);
@@ -1212,6 +1234,7 @@ mod tests {
         let text = draw(&Prompt::NewPlaylist {
             name: "Mi".into(),
             folders: false,
+            within: None,
         });
         assert!(
             text.contains("New playlist") && text.contains("name: Mi_"),
