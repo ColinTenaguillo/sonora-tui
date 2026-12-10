@@ -2439,19 +2439,7 @@ async fn write_folders(
             name,
             parent,
             filing,
-        } => {
-            let id = client.create_folder(name, parent.as_deref()).await?;
-            let (name, parent) = (name.clone(), parent.clone());
-            changes.push(Change::Add {
-                id: id.clone(),
-                name,
-                parent,
-            });
-            match filing {
-                Some(entry) => move_entry(client, entry, Some(id), changes).await,
-                None => Ok(()),
-            }
-        }
+        } => create_folder(client, name, parent, filing.as_ref(), changes).await,
         FolderEdit::Rename { id, name } => {
             client.rename_folder(id, name).await?;
             let (id, name) = (id.clone(), name.clone());
@@ -2462,6 +2450,27 @@ async fn write_folders(
             move_entry(client, entry, folder.clone(), changes).await
         }
         FolderEdit::Delete { id, .. } => delete_folder(client, id, shown, changes).await,
+    }
+}
+
+/// A new folder `name` in `parent`, or at the top, and `filing` moved
+/// into it once it is made.
+async fn create_folder(
+    client: &crate::catalogue::Session,
+    name: &str,
+    parent: &Option<String>,
+    filing: Option<&crate::library::outline::Entry>,
+    changes: &mut Vec<crate::library::outline::Change>,
+) -> crate::catalogue::Result<()> {
+    let id = client.create_folder(name, parent.as_deref()).await?;
+    changes.push(crate::library::outline::Change::Add {
+        id: id.clone(),
+        name: name.to_owned(),
+        parent: parent.clone(),
+    });
+    match filing {
+        Some(entry) => move_entry(client, entry, Some(id), changes).await,
+        None => Ok(()),
     }
 }
 
