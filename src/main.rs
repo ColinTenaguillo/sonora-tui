@@ -97,10 +97,16 @@ fn app() -> anyhow::Result<()> {
     #[cfg(not(target_os = "macos"))]
     let runtime = tokio::runtime::Runtime::new()?;
 
-    // Probe for an image protocol BEFORE the terminal is put into raw mode
-    // and switched to the alternate screen: the query writes an escape to
-    // stdout and reads the reply from stdin, which the alternate screen would
-    // swallow. Most terminals answer nothing, and covers fall back to blocks.
+    // Probe for an image protocol BEFORE the terminal is switched to the
+    // alternate screen: the query writes an escape to stdout and reads the
+    // reply from stdin, which the alternate screen would swallow. Most
+    // terminals answer nothing, and covers fall back to blocks.
+    //
+    // Raw mode comes first, though. crossterm keeps the mode it finds the
+    // first time and puts it back on quit, and ratatui-image leaves its own
+    // behind (no echo, no line editing) when nothing answers the query: the
+    // shell would get that one back. A failure here is try_init's to report.
+    let _ = crossterm::terminal::enable_raw_mode();
     let picker = sonora_tui::shell::artwork::Artwork::probe();
 
     // try_init() rather than init(): the latter panics when there is no
