@@ -58,7 +58,7 @@ open = "5"
 # `unstable-rendered-line-info` is for Paragraph::line_count, which is how
 # far an open biography can scroll. Unstable in name; pinned here.
 ratatui = { version = "0.30.2", features = ["unstable-rendered-line-info"] }
-ratatui-image = { version = "11", default-features = false, features = ["crossterm"] }
+ratatui-image = { version = "12", default-features = false, features = ["crossterm"] }
 # `rustls-no-provider` rather than `rustls`: the latter pins aws-lc-rs, and
 # sonora's crates pin ring. With both in the tree rustls cannot pick a
 # process default and the first TLS handshake that asks for one panics.
