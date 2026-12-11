@@ -4377,7 +4377,8 @@ impl App {
                 home,
             } => self.on_page_loaded(request, title, home.rows),
             Action::LyricsLoaded { id, found } => {
-                self.lyrics.found.insert(id, found);
+                let on_screen = self.now_playing.track.as_ref().is_some_and(|t| t.id == id);
+                self.lyrics.arrived(id, found, on_screen);
                 None
             }
             // What the fetch found. The pane is already waiting under the

@@ -75,6 +75,17 @@ impl Pane {
         }
     }
 
+    /// Keep what a search found for `id`, `on_screen` when the pane shows
+    /// that track. What takes the place of something else on screen, a
+    /// sheet found later above all, starts from the top, following the
+    /// music: the place scrolled to was in what went before.
+    pub fn arrived(&mut self, id: TrackId, found: Found, on_screen: bool) {
+        if on_screen && self.found.get(&id) != Some(&found) {
+            self.restart();
+        }
+        self.found.insert(id, found);
+    }
+
     /// Back to the top, following the music, for the track that starts.
     pub fn restart(&mut self) {
         self.scroll = 0;
@@ -133,12 +144,14 @@ fn sources(own: Option<Arc<dyn music::LyricsProvider>>) -> Vec<Arc<dyn music::Ly
 }
 
 /// Ask the service's own source, if any, and every other at once, and keep
-/// the best answer.
+/// the best answer. `show` gets the first synced sheet found while slower
+/// sources still answer; the answer given may take its place.
 pub async fn search(
     query: music::LyricsQuery,
     own: Option<Arc<dyn music::LyricsProvider>>,
+    show: impl FnMut(Found),
 ) -> Found {
-    search_in(query, sources(own)).await
+    search_in(query, sources(own), show).await
 }
 
 /// The lyrics sources in the order a fresh install of Sonora prefers them,
@@ -158,36 +171,107 @@ const SONORA_ORDER: [&str; 11] = [
     "NetEase",
 ];
 
+/// Whether a sheet timed word by word goes ahead of any other, as it does
+/// in a fresh install of Sonora.
+const WORDED_FIRST: bool = true;
+
 /// Ask `asked` at once and keep the best answer, by Sonora's ranking as a
 /// fresh install sets it: a sheet timed word by word over one timed by line, over a
 /// plain one; of one kind, the source earlier in its order; then a close
 /// match over a loose one.
-async fn search_in(query: music::LyricsQuery, asked: Vec<Arc<dyn music::LyricsProvider>>) -> Found {
-    let answers = futures::future::join_all(asked.iter().map(|p| p.search(&query))).await;
-    let mut hits = Vec::new();
-    let mut unanswered = false;
-    for (provider, answer) in asked.iter().zip(answers) {
+///
+/// As in Sonora, the first synced sheet in goes to `show` at once and
+/// stays while the other sources answer; the best is given as soon as no
+/// source still to answer could beat it, or once all have. A plain sheet
+/// waits for every answer.
+async fn search_in(
+    query: music::LyricsQuery,
+    asked: Vec<Arc<dyn music::LyricsProvider>>,
+    mut show: impl FnMut(Found),
+) -> Found {
+    let order = SONORA_ORDER.map(String::from);
+    let mut pending: Vec<&'static str> = asked.iter().map(|p| p.name()).collect();
+    let mut answers: futures::stream::FuturesUnordered<_> = asked
+        .iter()
+        .map(|p| async { (p.name(), p.search(&query).await) })
+        .collect();
+    let (mut hits, mut unanswered, mut shown) = (Vec::new(), false, false);
+    let mut displayed: Option<music::LyricsHit> = None;
+    while let Some((name, answer)) = futures::StreamExt::next(&mut answers).await {
+        if let Some(at) = pending.iter().position(|p| *p == name) {
+            pending.swap_remove(at);
+        }
         match answer {
             Ok(found) => hits.extend(found),
             Err(error) => {
                 unanswered = true;
-                tracing::info!("lyrics: {} answered with {error:#}", provider.name());
+                tracing::info!("lyrics: {name} answered with {error:#}");
             }
         }
+        let Some(on) = display(&query, &hits, &order, &mut displayed) else {
+            continue;
+        };
+        if !logic::lyrics::awaits_better(&query, on, &pending, &order, WORDED_FIRST) {
+            return sheet(on);
+        }
+        if !shown {
+            shown = true;
+            show(sheet(on));
+        }
     }
-    if lyrics::instrumental(&query, &hits) {
-        return Found::Instrumental;
+    settled(&query, &hits, displayed, unanswered)
+}
+
+/// Rank `hits` and keep the best as `displayed`, a synced sheet there
+/// giving way to a synced one alone; that one, if synced, is to be shown
+/// while the others answer.
+fn display<'a>(
+    query: &music::LyricsQuery,
+    hits: &[music::LyricsHit],
+    order: &[String],
+    displayed: &'a mut Option<music::LyricsHit>,
+) -> Option<&'a music::LyricsHit> {
+    let best = ranked(query, hits.to_vec(), order).into_iter().next();
+    let synced = displayed.as_ref().is_some_and(|hit| hit.lyrics.synced());
+    if let Some(best) = best.filter(|best| !synced || best.lyrics.synced()) {
+        *displayed = Some(best);
     }
-    let order = SONORA_ORDER.map(String::from);
-    let mut ranked = lyrics::rank_with_priority(&query, hits, &order, true);
+    displayed.as_ref().filter(|hit| hit.lyrics.synced())
+}
+
+/// What a search ends on once every source has answered and none gave a
+/// synced sheet: the best plain one, or why there is none.
+fn settled(
+    query: &music::LyricsQuery,
+    hits: &[music::LyricsHit],
+    displayed: Option<music::LyricsHit>,
+    unanswered: bool,
+) -> Found {
+    match displayed {
+        Some(hit) => sheet(&hit),
+        None if lyrics::instrumental(query, hits) => Found::Instrumental,
+        None if unanswered => Found::Unanswered,
+        None => Found::Nothing,
+    }
+}
+
+/// `hits` best first by Sonora's ranking, a word-timed sheet of a source
+/// that may be loose fitted to the lines of the best synced one.
+fn ranked(
+    query: &music::LyricsQuery,
+    hits: Vec<music::LyricsHit>,
+    order: &[String],
+) -> Vec<music::LyricsHit> {
+    let mut ranked = lyrics::rank_with_priority(query, hits, order, WORDED_FIRST);
     lyrics::reshape(&mut ranked);
-    match ranked.into_iter().next() {
-        Some(hit) if !hit.lyrics.is_empty() => Found::Sheet {
-            credit: credit(&hit),
-            lyrics: hit.lyrics,
-        },
-        _ if unanswered => Found::Unanswered,
-        _ => Found::Nothing,
+    ranked
+}
+
+/// `hit`'s words as the pane shows them, with its credit.
+fn sheet(hit: &music::LyricsHit) -> Found {
+    Found::Sheet {
+        lyrics: hit.lyrics.clone(),
+        credit: credit(hit),
     }
 }
 
@@ -420,7 +504,7 @@ mod tests {
     fn nothing_found_while_a_source_did_not_answer_is_not_taken_for_no_lyrics() {
         let track = Track::sample("Song", "Someone", Duration::from_secs(30));
         let ask = |asked: Vec<Arc<dyn music::LyricsProvider>>| {
-            futures::executor::block_on(search_in(query(&track, "own", "own"), asked))
+            futures::executor::block_on(search_in(query(&track, "own", "own"), asked, |_| ()))
         };
         assert!(matches!(
             ask(vec![Arc::new(Own(None)), Arc::new(Down)]),
@@ -440,7 +524,11 @@ mod tests {
     fn a_sheet_the_service_has_is_the_one_shown() {
         let track = Track::sample("Song", "Someone", Duration::from_secs(30));
         let ask = |own: Own| {
-            futures::executor::block_on(search_in(query(&track, "own", "own"), vec![Arc::new(own)]))
+            futures::executor::block_on(search_in(
+                query(&track, "own", "own"),
+                vec![Arc::new(own)],
+                |_| (),
+            ))
         };
         assert!(matches!(ask(Own(Some(sheet()))), Found::Sheet { .. }));
         assert!(matches!(ask(Own(None)), Found::Nothing));
@@ -577,8 +665,11 @@ mod tests {
         let asked = query(&track, "own", "own");
         let hit = |source| lyrics::catalog::hit(source, &asked, sheet());
         let shown = |hit: music::LyricsHit| {
-            let found =
-                futures::executor::block_on(search_in(asked.clone(), vec![Arc::new(Answers(hit))]));
+            let found = futures::executor::block_on(search_in(
+                asked.clone(),
+                vec![Arc::new(Answers(hit))],
+                |_| (),
+            ));
             let mut pane = Pane::default();
             pane.found.insert(track.id.clone(), found);
             drawn(&pane, Some(&track), Duration::ZERO)
@@ -627,7 +718,7 @@ mod tests {
         };
         let shown = |sources| {
             let mut pane = Pane::default();
-            let found = futures::executor::block_on(search_in(asked.clone(), sources));
+            let found = futures::executor::block_on(search_in(asked.clone(), sources, |_| ()));
             pane.found.insert(track.id.clone(), found);
             drawn(&pane, Some(&track), Duration::ZERO)
         };
@@ -650,6 +741,204 @@ mod tests {
             text.contains("One") && text.contains("Lyrics from lrc.red"),
             "{text}"
         );
+    }
+
+    /// A source that answers `hits` once `ready` has come.
+    struct Later {
+        name: &'static str,
+        hits: Vec<music::LyricsHit>,
+        ready: std::sync::Mutex<Option<futures::future::BoxFuture<'static, ()>>>,
+    }
+
+    fn later(
+        name: &'static str,
+        hits: Vec<music::LyricsHit>,
+        ready: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> Arc<dyn music::LyricsProvider> {
+        let ready = std::sync::Mutex::new(Some(futures::FutureExt::boxed(ready)));
+        Arc::new(Later { name, hits, ready })
+    }
+
+    #[async_trait::async_trait]
+    impl music::LyricsProvider for Later {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+
+        async fn search(&self, _: &music::LyricsQuery) -> anyhow::Result<Vec<music::LyricsHit>> {
+            let ready = self.ready.lock().unwrap().take();
+            if let Some(ready) = ready {
+                ready.await;
+            }
+            Ok(self.hits.clone())
+        }
+    }
+
+    /// What a search of `asked` shows as the sources answer, and then
+    /// once it is done, as the pane draws them; a search still waiting
+    /// after five seconds waits on a source it need not.
+    async fn arriving(
+        track: &Track,
+        asked: Vec<Arc<dyn music::LyricsProvider>>,
+        mut on_show: impl FnMut(),
+    ) -> (Vec<String>, String) {
+        let drawn_of = |found: Found| {
+            let mut pane = Pane::default();
+            pane.found.insert(track.id.clone(), found);
+            drawn(&pane, Some(track), Duration::ZERO)
+        };
+        let mut shown = Vec::new();
+        let search = search_in(query(track, "own", "own"), asked, |found| {
+            shown.push(found);
+            on_show();
+        });
+        let last = tokio::time::timeout(Duration::from_secs(5), search)
+            .await
+            .expect("the search waited on a source it need not have");
+        (shown.into_iter().map(drawn_of).collect(), drawn_of(last))
+    }
+
+    #[tokio::test]
+    async fn the_first_synced_sheet_shows_while_a_better_source_answers_and_its_sheet_then_replaces_it(
+    ) {
+        let track = Track::sample("Song", "Someone", Duration::from_secs(30));
+        let asked = query(&track, "own", "own");
+        // Unison, which Sonora prefers, answers once the pane shows a sheet.
+        let (release, released) = futures::channel::oneshot::channel::<()>();
+        let unison = lyrics::catalog::hit(lyrics::UNISON, &asked, sheet());
+        let unison = later(lyrics::UNISON, vec![unison], async {
+            let _ = released.await;
+        });
+        let other = timed(["One", "Two", "Three"], false);
+        let lrclib = Arc::new(Answers(lyrics::catalog::hit("LrcLib", &asked, other)));
+        // Kugou, which could still beat a sheet timed by line, answers
+        // last: Unison's sheet waits for it, LrcLib's staying on screen.
+        let kugou = later("Kugou", Vec::new(), async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        });
+        let mut release = Some(release);
+        let on_show = || {
+            release.take().map(|release| release.send(()));
+        };
+        let (shown, last) = arriving(&track, vec![kugou, unison, lrclib], on_show).await;
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert!(shown[0].contains("One") && shown[0].contains("Lyrics from LrcLib"));
+        assert!(
+            last.contains("First") && last.contains("Lyrics from Unison"),
+            "{last}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sheet_shows_once_the_sources_that_could_beat_it_answered_without_waiting_for_the_rest(
+    ) {
+        let track = Track::sample("Song", "Someone", Duration::from_secs(30));
+        let asked = query(&track, "own", "own");
+        let worded = timed(["One", "Two", "Three"], true);
+        let lrclib = Arc::new(Answers(lyrics::catalog::hit("LrcLib", &asked, worded)));
+        // Unison, ahead of LrcLib in Sonora's order, finds nothing once
+        // asked; Kugou, behind it, never answers.
+        let (release, released) = futures::channel::oneshot::channel::<()>();
+        let unison = later(lyrics::UNISON, Vec::new(), async {
+            let _ = released.await;
+        });
+        let kugou = later("Kugou", Vec::new(), futures::future::pending());
+        let mut release = Some(release);
+        let on_show = || {
+            release.take().map(|release| release.send(()));
+        };
+        let (shown, last) = arriving(&track, vec![kugou, unison, lrclib], on_show).await;
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert!(last.contains("Lyrics from LrcLib"), "{last}");
+    }
+
+    #[test]
+    fn a_track_a_source_calls_instrumental_and_none_has_words_for_is_shown_as_one() {
+        let track = Track::sample("Song", "Someone", Duration::from_secs(30));
+        let asked = query(&track, "own", "own");
+        let marked = music::LyricsHit {
+            instrumental: true,
+            ..lyrics::catalog::hit("LrcLib", &asked, lyrics::plain(""))
+        };
+        let found =
+            futures::executor::block_on(search_in(asked, vec![Arc::new(Answers(marked))], |_| ()));
+        assert_eq!(found, Found::Instrumental);
+    }
+
+    #[tokio::test]
+    async fn a_synced_sheet_on_display_gives_way_to_a_synced_one_alone() {
+        // Twenty seconds of a hundred: a synced sheet cut short, which
+        // ranks below a plain one.
+        let track = Track::sample("Song", "Someone", Duration::from_secs(100));
+        let asked = query(&track, "own", "own");
+        let (release, released) = futures::channel::oneshot::channel::<()>();
+        let plain = lyrics::plain("Words that are not timed\nand go on for a while");
+        let plain = lyrics::catalog::hit("LrcLib", &asked, plain);
+        let lrclib = later("LrcLib", vec![plain], async {
+            let _ = released.await;
+        });
+        let short = lyrics::catalog::hit("NetEase", &asked, sheet());
+        let netease = Arc::new(Answers(short));
+        let mut release = Some(release);
+        let on_show = || {
+            release.take().map(|release| release.send(()));
+        };
+        let (shown, last) = arriving(&track, vec![lrclib, netease], on_show).await;
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert!(
+            last.contains("First") && last.contains("Lyrics from NetEase"),
+            "{last}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_plain_sheet_waits_for_every_source_before_it_shows() {
+        let track = Track::sample("Song", "Someone", Duration::from_secs(30));
+        let asked = query(&track, "own", "own");
+        let plain = lyrics::plain("Words that are not timed\nand go on for a while");
+        let lrclib = Arc::new(Answers(lyrics::catalog::hit("LrcLib", &asked, plain)));
+        let wait = tokio::time::sleep(Duration::from_millis(20));
+        let unison = later(lyrics::UNISON, Vec::new(), wait);
+        let (shown, last) = arriving(&track, vec![unison, lrclib], || ()).await;
+        assert!(shown.is_empty(), "{shown:?}");
+        assert!(last.contains("Words that are not timed"), "{last}");
+        assert!(last.contains("Lyrics from LrcLib"), "{last}");
+    }
+
+    #[test]
+    fn a_sheet_that_takes_the_place_of_another_on_screen_starts_from_the_top_following_the_music() {
+        let track = Track::sample("Song", "Someone", Duration::from_secs(30));
+        let sheet_of = |texts| Found::Sheet {
+            lyrics: timed(texts, false),
+            credit: Vec::new(),
+        };
+        let mut pane = Pane::default();
+        pane.toggle();
+        pane.arrived(
+            track.id.clone(),
+            sheet_of(["First", "Second", "Third"]),
+            true,
+        );
+        let scrolled = |pane: &mut Pane| {
+            pane.scroll_by(true);
+            pane.scroll_by(true);
+        };
+        scrolled(&mut pane);
+        // The same sheet again, as the search ends on it: left where it is.
+        pane.arrived(
+            track.id.clone(),
+            sheet_of(["First", "Second", "Third"]),
+            true,
+        );
+        assert_eq!((pane.scroll, pane.following), (2, false));
+        // Another track's: this one's place is kept.
+        pane.arrived(track.id.clone(), sheet_of(["One", "Two", "Three"]), false);
+        assert_eq!((pane.scroll, pane.following), (2, false));
+        scrolled(&mut pane);
+        pane.arrived(track.id.clone(), sheet_of(["Uno", "Dos", "Tres"]), true);
+        assert_eq!((pane.scroll, pane.following), (0, true));
+        let text = drawn(&pane, Some(&track), Duration::from_secs(12));
+        assert!(text.contains("Dos"), "{text}");
     }
 
     #[test]

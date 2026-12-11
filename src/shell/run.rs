@@ -2127,7 +2127,11 @@ fn load_lyrics(
     if let Some((query, own)) = app.lyrics_ask(id) {
         let (id, tx) = (id.clone(), action_tx.clone());
         tokio::spawn(async move {
-            let found = lyricsview::search(query, own).await;
+            let show = |found| {
+                let id = id.clone();
+                let _ = tx.send(Action::LyricsLoaded { id, found });
+            };
+            let found = lyricsview::search(query, own, show).await;
             let _ = tx.send(Action::LyricsLoaded { id, found });
         });
     }
