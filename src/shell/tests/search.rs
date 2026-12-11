@@ -1196,8 +1196,10 @@ fn new_results_start_every_tab_from_its_first_row() {
     assert!(app.search.as_ref().unwrap().tracks.selected > 0);
 
     app.search.as_mut().unwrap().top = searchview::TopSection::Tracks;
+    app.search.as_mut().unwrap().top_scroll = 2;
 
-    // The same query again, with fresh results.
+    // The same query sent again, with fresh results.
+    app.update(Action::RunSearch("daft punk".into()));
     app.update(Action::SearchLoaded(Box::new(some_results())));
     let state = app.search.as_ref().unwrap();
     assert_eq!(state.tracks.selected, 0);
@@ -1206,6 +1208,7 @@ fn new_results_start_every_tab_from_its_first_row() {
         searchview::TopSection::Artists,
         "Top results starts where a first search does, on its first section"
     );
+    assert_eq!(state.top_scroll, 0, "scrolled to its top");
 }
 
 #[test]
@@ -1437,4 +1440,229 @@ fn c_on_an_artist_or_a_playlist_found_does_nothing() {
         assert!(app.what_enter_opens().is_some(), "enter would open it");
         assert!(key(&mut app, KeyCode::Char('c')).is_none(), "on {tab:?}");
     }
+}
+
+#[test]
+fn what_a_search_found_shows_as_it_lands_and_its_whole_answer_keeps_the_place_reached() {
+    // Sonora shows each kind a search finds as it lands, rather than
+    // nothing until the slowest has answered.
+    let mut app = signed_in(sidebar::Section::Music);
+    app.update(Action::BeginSearch);
+    for c in "daft punk".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    press(&mut app, KeyCode::Enter);
+    let mut tracks = some_results();
+    tracks.albums.clear();
+    tracks.artists.clear();
+    app.update(Action::SearchPreview(Box::new(tracks)));
+    let screen = drawn(&mut app);
+    assert!(screen.contains("Track 0"), "{screen}");
+    assert!(
+        screen.contains("Searching"),
+        "and more is on its way:\n{screen}"
+    );
+    // The rest lands: the place starts on the first section drawn.
+    app.update(Action::SearchPreview(Box::new(some_results())));
+    let lit = |app: &App| app.selected_card().map(|c| c.title);
+    assert_eq!(lit(&app).as_deref(), Some("Artist 0"));
+    press(&mut app, KeyCode::Char('l'));
+    assert_eq!(lit(&app).as_deref(), Some("Artist 1"));
+    // The whole answer, the same rows with their portraits, leaves the
+    // place where the keys took it.
+    app.update(Action::SearchLoaded(Box::new(some_results())));
+    assert_eq!(lit(&app).as_deref(), Some("Artist 1"));
+    let screen = drawn(&mut app);
+    assert!(!screen.contains("Searching"), "{screen}");
+    // Searched again and answered whole at once, nothing shown before:
+    // new rows, and the place starts over.
+    press(&mut app, KeyCode::Char('l'));
+    app.update(Action::RunSearch("daft punk".into()));
+    app.update(Action::SearchLoaded(Box::new(some_results())));
+    assert_eq!(lit(&app).as_deref(), Some("Artist 0"));
+}
+
+#[test]
+fn the_place_starts_over_in_rows_not_shown_before_their_whole_answer() {
+    let mut app = signed_in(sidebar::Section::Music);
+    app.update(Action::BeginSearch);
+    for c in "daft punk".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    let lit = |app: &App| app.selected_card().map(|c| c.title);
+    let moved = |app: &mut App| {
+        press(app, KeyCode::Char('l'));
+        assert_eq!(lit(app).as_deref(), Some("Artist 1"));
+    };
+    press(&mut app, KeyCode::Enter);
+    app.update(Action::SearchPreview(Box::new(some_results())));
+    moved(&mut app);
+    // The search failed half way; the next one answers whole at once.
+    app.update(Action::Error("down".into()));
+    app.update(Action::RunSearch("daft punk".into()));
+    app.update(Action::SearchLoaded(Box::new(some_results())));
+    assert_eq!(lit(&app).as_deref(), Some("Artist 0"));
+    // A second whole answer, as a query sent twice brings, has rows of its
+    // own.
+    moved(&mut app);
+    let mut fewer = some_results();
+    fewer.artists.truncate(1);
+    app.update(Action::SearchLoaded(Box::new(fewer)));
+    assert_eq!(lit(&app).as_deref(), Some("Artist 0"));
+}
+
+#[test]
+fn keys_pressed_while_a_search_lands_keep_their_place_in_the_rows_already_shown() {
+    // Each kind that landed sent the place back to the first section, so
+    // a key pressed meanwhile was lost and Enter opened a card never lit.
+    let mut app = signed_in(sidebar::Section::Music);
+    app.update(Action::BeginSearch);
+    for c in "daft punk".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    press(&mut app, KeyCode::Enter);
+    let lit = |app: &App| app.selected_card().map(|c| c.title);
+    let mut first = some_results();
+    first.albums.clear();
+    app.update(Action::SearchPreview(Box::new(first)));
+    press(&mut app, KeyCode::Char('l'));
+    assert_eq!(lit(&app).as_deref(), Some("Artist 1"));
+    // The albums land; the artists drawn are the same ones.
+    app.update(Action::SearchPreview(Box::new(some_results())));
+    assert_eq!(lit(&app).as_deref(), Some("Artist 1"));
+    // An artist lands ahead of them: each place behind it would name
+    // another, so the place in the artists starts over.
+    let mut ahead = some_results();
+    ahead.artists.insert(
+        0,
+        crate::library::Artist {
+            id: "x".into(),
+            name: "Artist X".into(),
+            picture: None,
+        },
+    );
+    app.update(Action::SearchPreview(Box::new(ahead.clone())));
+    assert_eq!(lit(&app).as_deref(), Some("Artist X"));
+    // In the tracks too, through the whole answer.
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('j'));
+    let lit_track = |app: &App| app.selected_track().map(|t| t.title);
+    assert_eq!(lit_track(&app).as_deref(), Some("Track 1"));
+    app.update(Action::SearchLoaded(Box::new(ahead.clone())));
+    assert_eq!(lit_track(&app).as_deref(), Some("Track 1"));
+    // A track the answer no longer holds, as one deleted meanwhile.
+    ahead.tracks.pop();
+    app.update(Action::SearchLoaded(Box::new(ahead)));
+    assert_eq!(lit_track(&app).as_deref(), Some("Track 0"));
+}
+
+#[test]
+fn a_place_stands_while_its_rows_only_grow_and_starts_over_once_one_lands_ahead() {
+    let mut app = signed_in(sidebar::Section::Music);
+    app.update(Action::BeginSearch);
+    for c in "daft punk".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    press(&mut app, KeyCode::Enter);
+    let mut whole = some_results();
+    for (i, track) in whole.tracks.iter_mut().enumerate() {
+        track.id = crate::domain::TrackId::from(format!("t{i}").as_str());
+    }
+    let mut first = whole.clone();
+    first.tracks.truncate(4);
+    first.albums.truncate(4);
+    first.artists.truncate(4);
+    first.playlists.truncate(4);
+    app.update(Action::SearchPreview(Box::new(first)));
+    let state = app.search.as_mut().unwrap();
+    (
+        state.tracks.selected,
+        state.albums.selected,
+        state.artists.selected,
+    ) = (1, 2, 3);
+    (state.playlists.selected, state.top_albums.selected) = (1, 2);
+    state.top_artists.selected = 3;
+    state.top = searchview::TopSection::Tracks;
+    let places = |app: &App| {
+        let s = app.search.as_ref().unwrap();
+        let rows = [s.tracks.selected, s.albums.selected, s.artists.selected];
+        let cards = [s.playlists.selected, s.top_albums.selected];
+        (s.top, rows, cards, s.top_artists.selected)
+    };
+    // Every kind grows behind the rows shown: every place stands, in Top
+    // results' tracks too.
+    app.update(Action::SearchPreview(Box::new(whole.clone())));
+    let tracks = searchview::TopSection::Tracks;
+    assert_eq!(places(&app), (tracks, [1, 2, 3], [1, 2], 3));
+    // A row lands ahead of the ones shown in every kind: each place starts
+    // over, in the section it was in.
+    let mut ahead = whole;
+    ahead.tracks.rotate_right(1);
+    ahead.albums.rotate_right(1);
+    ahead.artists.rotate_right(1);
+    ahead.playlists.rotate_right(1);
+    app.update(Action::SearchLoaded(Box::new(ahead)));
+    assert_eq!(places(&app), (tracks, [0, 0, 0], [0, 0], 0));
+}
+
+#[test]
+fn a_place_the_keys_left_on_the_first_section_follows_the_sections_landing_above_it() {
+    use searchview::TopSection::{Albums, Artists, Tracks};
+    let only = |kind: &str| {
+        let mut results = some_results();
+        if kind != "tracks" {
+            results.tracks.clear();
+        }
+        if kind != "albums" {
+            results.albums.clear();
+        }
+        results.artists.clear();
+        if kind != "playlists" {
+            results.playlists.clear();
+        }
+        results
+    };
+    // What landed first, the row the keys took the place to in Top
+    // results, and the section it is in once the rest has landed.
+    let cases = [
+        ("playlists", None, Artists),
+        ("tracks", None, Artists),
+        ("tracks", Some(1), Tracks),
+        ("albums", None, Artists),
+        ("albums", Some(1), Albums),
+    ];
+    for (first, moved, ends_in) in cases {
+        let mut app = signed_in(sidebar::Section::Music);
+        app.update(Action::BeginSearch);
+        for c in "daft punk".chars() {
+            key(&mut app, KeyCode::Char(c));
+        }
+        press(&mut app, KeyCode::Enter);
+        app.update(Action::SearchPreview(Box::new(only(first))));
+        let state = app.search.as_mut().unwrap();
+        if let Some(row) = moved {
+            state.tracks.selected = row;
+            state.top_albums.selected = row;
+        }
+        app.update(Action::SearchPreview(Box::new(some_results())));
+        let top = app.search.as_ref().unwrap().top;
+        assert_eq!(top, ends_in, "{first} first, moved to {moved:?}");
+    }
+}
+
+#[test]
+fn a_place_in_a_section_no_longer_drawn_goes_to_the_first_one_drawn() {
+    // As when the second answer to a query sent twice has no artists.
+    let mut app = signed_in(sidebar::Section::Music);
+    app.update(Action::BeginSearch);
+    for c in "daft punk".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    press(&mut app, KeyCode::Enter);
+    app.update(Action::SearchLoaded(Box::new(some_results())));
+    let mut no_artists = some_results();
+    no_artists.artists.clear();
+    app.update(Action::SearchLoaded(Box::new(no_artists)));
+    let lit = app.selected_card().map(|c| c.title);
+    assert_eq!(lit.as_deref(), Some("Album 0"));
 }

@@ -553,6 +553,9 @@ pub enum Action {
     /// What a query returned. Carries the query, so a reply for one the user
     /// has since retyped is dropped rather than shown under the new text.
     SearchLoaded(Box<crate::search::Results>),
+    /// What a query has found so far, the kinds that landed ahead of the
+    /// rest: shown while the search is still out.
+    SearchPreview(Box<crate::search::Results>),
     /// Leave search and go back to what was showing.
     CloseSearch,
     /// Move to the next tab of the search results.
@@ -671,6 +674,9 @@ pub struct SearchState {
     /// A query has been sent and its reply has not come back: the view
     /// says it is searching rather than nothing, or "Nothing found".
     pub pending: bool,
+    /// Some of the search out has landed: what lands after it keeps the
+    /// place the keys reached in the rows already shown.
+    pub landed: bool,
     /// The results of the last query that came back. Held separately from
     /// `query` so the previous results stay on screen while the next query
     /// is being typed, rather than blanking on every keystroke.
@@ -700,6 +706,60 @@ pub struct SearchState {
 }
 
 impl SearchState {
+    /// The place in each tab at its first row, for the first rows of a
+    /// search. The tab stays: a run of artist searches stays on Artists.
+    fn start_place(&mut self) {
+        self.tracks = tracklist::TrackListState::default();
+        self.albums = grid::GridState::default();
+        self.artists = grid::GridState::default();
+        self.playlists = grid::GridState::default();
+        self.top_artists = carousel::CarouselState::default();
+        self.top_albums = carousel::CarouselState::default();
+        // On the first section drawn, which the page opens scrolled to. It
+        // was the tracks, the last of three, often below the fold: the keys
+        // moved a selection no one could see, and Enter played it.
+        let present = searchview::TopSection::present(&self.results);
+        self.top = present.first().copied().unwrap_or_default();
+        self.top_scroll = 0;
+    }
+
+    /// More of the same search landed over the rows `shown`. The place
+    /// reached in a kind stands where its rows begin with the ones shown,
+    /// so it still names the same row; elsewhere it starts over. A place
+    /// the keys never moved from the first section drawn follows that
+    /// section as new ones land above it.
+    fn carry_place(&mut self, shown: &crate::search::Results) {
+        let now = &self.results;
+        if !begins_with(&now.tracks, &shown.tracks, |t| &t.id.0) {
+            self.tracks = tracklist::TrackListState::default();
+        }
+        if !begins_with(&now.albums, &shown.albums, |a| &a.id) {
+            self.albums = grid::GridState::default();
+            self.top_albums = carousel::CarouselState::default();
+        }
+        if !begins_with(&now.artists, &shown.artists, |a| &a.id) {
+            self.artists = grid::GridState::default();
+            self.top_artists = carousel::CarouselState::default();
+        }
+        if !begins_with(&now.playlists, &shown.playlists, |p| &p.uuid) {
+            self.playlists = grid::GridState::default();
+        }
+        let first = searchview::TopSection::present(shown).first().copied();
+        if first.is_none_or(|first| self.top == first && self.top_at_start()) {
+            let present = searchview::TopSection::present(&self.results);
+            self.top = present.first().copied().unwrap_or_default();
+        }
+    }
+
+    /// Whether the place in Top results is on the first row of its section.
+    fn top_at_start(&self) -> bool {
+        match self.top {
+            searchview::TopSection::Artists => self.top_artists.selected == 0,
+            searchview::TopSection::Albums => self.top_albums.selected == 0,
+            searchview::TopSection::Tracks => self.tracks.selected == 0,
+        }
+    }
+
     /// Whether the selection is in a track list: the Tracks tab, or the
     /// tracks section of Top results.
     fn in_tracks(&self, tab: searchview::Tab) -> bool {
@@ -1460,6 +1520,12 @@ impl Pins {
 
 /// What queueing `title` says: a track by its name, an album or a
 /// playlist with its count.
+/// Whether `rows` begin with the rows `shown`, told apart by `id`: a
+/// place among those shown then names the same row in `rows`.
+fn begins_with<T>(rows: &[T], shown: &[T], id: impl Fn(&T) -> &String) -> bool {
+    rows.len() >= shown.len() && shown.iter().zip(rows).all(|(a, b)| id(a) == id(b))
+}
+
 fn queued_said(title: &str, next: bool, whole: bool, count: usize) -> String {
     let when = if next { "next" } else { "queued" };
     match (whole, count) {
@@ -4220,6 +4286,7 @@ impl App {
             a @ (Action::BeginSearch
             | Action::RunSearch(..)
             | Action::SearchLoaded(..)
+            | Action::SearchPreview(..)
             | Action::CloseSearch
             | Action::NextSearchTab) => self.on_search_action(a),
             a @ (Action::QueueNext
@@ -4852,7 +4919,8 @@ impl App {
             // The request is a side effect in run(); the view only notes
             // that it is out.
             Action::RunSearch(_) => self.search_sent(),
-            Action::SearchLoaded(results) => self.on_search_loaded(*results),
+            Action::SearchLoaded(results) => self.on_search_landed(*results, false),
+            Action::SearchPreview(results) => self.on_search_landed(*results, true),
             Action::CloseSearch => {
                 self.search = None;
                 None
@@ -5552,32 +5620,24 @@ impl App {
     fn search_sent(&mut self) -> Option<Action> {
         if let Some(state) = self.search.as_mut() {
             state.pending = true;
+            state.landed = false;
         }
         None
     }
 
-    fn on_search_loaded(&mut self, results: crate::search::Results) -> Option<Action> {
+    /// Results for the search out: what it has found so far while
+    /// `more` is on its way, or its whole answer.
+    fn on_search_landed(&mut self, results: crate::search::Results, more: bool) -> Option<Action> {
         if let Some(state) = self.search.as_mut() {
             // A reply for a query the user has since retyped would
             // show results under text that no longer produced them.
             if state.query.trim() == results.query {
-                state.pending = false;
-                state.results = results;
-                // The tab stays: a run of artist searches stays on
-                // Artists. Only the place inside each tab is stale.
-                state.tracks = tracklist::TrackListState::default();
-                state.albums = grid::GridState::default();
-                state.artists = grid::GridState::default();
-                state.playlists = grid::GridState::default();
-                state.top_artists = carousel::CarouselState::default();
-                state.top_albums = carousel::CarouselState::default();
-                // On the first section drawn, which the page opens scrolled
-                // to. It was the tracks, the last of three, often below the
-                // fold: the keys moved a selection no one could see, and
-                // Enter played it.
-                let present = searchview::TopSection::present(&state.results);
-                state.top = present.first().copied().unwrap_or_default();
-                state.top_scroll = 0;
+                state.pending = more;
+                let shown = std::mem::replace(&mut state.results, results);
+                match std::mem::replace(&mut state.landed, true) {
+                    true => state.carry_place(&shown),
+                    false => state.start_place(),
+                }
             } else {
                 tracing::info!(
                     "dropping results for {:?}, the query is now {:?}",

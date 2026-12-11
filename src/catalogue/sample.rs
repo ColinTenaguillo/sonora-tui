@@ -67,6 +67,9 @@ pub struct Shelf {
     /// Every artist the service holds, read where its library is all of
     /// it.
     pub all_artists: Vec<SavedArtist>,
+    /// The portrait of each artist that has one, by id; none at all, and
+    /// asking for them fails.
+    pub portraits: HashMap<String, String>,
     /// The tracks under an album, a playlist or an artist, by its id; a
     /// track among them is also what asking for it by its own id answers.
     pub tracks: HashMap<String, Vec<Track>>,
@@ -202,6 +205,11 @@ macro_rules! nothing {
 }
 
 impl Sample {
+    /// What the shelf holds of a kind, or none without a shelf.
+    fn on_shelf<T: Clone>(&self, kind: impl Fn(&Shelf) -> &Vec<T>) -> Vec<T> {
+        self.shelf.as_deref().map(kind).cloned().unwrap_or_default()
+    }
+
     pub(super) fn session() -> ProviderSession {
         Self::on(None, true, true, true)
     }
@@ -470,8 +478,17 @@ impl MusicApi for Sample {
     async fn artist_profile(&self, _: &str) -> Result<ArtistProfile> {
         nothing!()
     }
-    async fn artist_images(&self, _: Vec<String>) -> Result<HashMap<String, String>> {
-        nothing!()
+    async fn artist_images(&self, wanted: Vec<String>) -> Result<HashMap<String, String>> {
+        let Some(known) = self
+            .shelf
+            .as_ref()
+            .map(|s| &s.portraits)
+            .filter(|p| !p.is_empty())
+        else {
+            nothing!()
+        };
+        let portrait = |id: String| known.get(&id).cloned().map(|p| (id, p));
+        Ok(wanted.into_iter().filter_map(portrait).collect())
     }
     async fn saved_tracks(&self) -> Result<Vec<Track>> {
         self.listed("the stars");
@@ -652,6 +669,22 @@ impl MusicApi for Sample {
             nothing!()
         };
         Ok(all)
+    }
+    /// Every playlist, whatever was asked.
+    async fn search_playlists(&self, _: &str) -> Result<Vec<Playlist>> {
+        Ok(self.on_shelf(|s| &s.playlists))
+    }
+    /// Every artist the service holds, whatever was asked.
+    async fn search_artists(&self, _: &str) -> Result<Vec<SavedArtist>> {
+        Ok(self.on_shelf(|s| &s.all_artists))
+    }
+    /// Every album, whatever was asked, but never for "stalled", as a
+    /// service that hangs.
+    async fn search_albums(&self, query: &str) -> Result<Vec<Album>> {
+        if query == "stalled" {
+            std::future::pending::<()>().await;
+        }
+        Ok(self.on_shelf(|s| &s.all_albums))
     }
     /// Every track as quick picks, where the library is all of them, as a
     /// folder of music draws them.

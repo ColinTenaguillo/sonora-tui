@@ -1869,28 +1869,39 @@ fn autoplay(
 }
 
 fn run_search(app: &App, query: &str, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
-    let query = query.to_owned();
     if let Some(session) = &app.session {
-        let (client, t) = (std::sync::Arc::clone(session), action_tx.clone());
-        tokio::spawn(async move {
-            match client.search(&query).await {
-                Ok((results, trouble)) => {
-                    tracing::info!("search {query:?}: {} results", results.total());
-                    let _ = t.send(Action::SearchLoaded(Box::new(results)));
-                    if let Some(trouble) = trouble {
-                        tracing::warn!("search {query:?}: {trouble}");
-                        let _ = t.send(Action::Error(trouble));
-                    }
-                }
-                Err(crate::catalogue::Error::Unauthorized) => {
-                    let _ = t.send(Action::SessionExpired);
-                }
-                Err(e) => {
-                    tracing::warn!("search {query:?} failed: {e}");
-                    let _ = t.send(Action::Error(e.to_string()));
-                }
+        let client = std::sync::Arc::clone(session);
+        tokio::spawn(search_for(client, query.to_owned(), action_tx.clone()));
+    }
+}
+
+/// Searches for `query`, telling the shell what it has found as each kind
+/// lands, then the whole answer.
+async fn search_for(
+    client: std::sync::Arc<crate::catalogue::Session>,
+    query: String,
+    t: tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    let shown = t.clone();
+    let show = move |found| {
+        let _ = shown.send(Action::SearchPreview(Box::new(found)));
+    };
+    match client.search(&query, show).await {
+        Ok((results, trouble)) => {
+            tracing::info!("search {query:?}: {} results", results.total());
+            let _ = t.send(Action::SearchLoaded(Box::new(results)));
+            if let Some(trouble) = trouble {
+                tracing::warn!("search {query:?}: {trouble}");
+                let _ = t.send(Action::Error(trouble));
             }
-        });
+        }
+        Err(crate::catalogue::Error::Unauthorized) => {
+            let _ = t.send(Action::SessionExpired);
+        }
+        Err(e) => {
+            tracing::warn!("search {query:?} failed: {e}");
+            let _ = t.send(Action::Error(e.to_string()));
+        }
     }
 }
 
@@ -5921,6 +5932,38 @@ mod tests {
         let app = &mut looped.app;
         let buf = crate::shell::geometry::draw(100, 30, |f, _, _| crate::shell::draw(f, app));
         crate::shell::geometry::text(&buf)
+    }
+
+    #[tokio::test]
+    async fn a_search_shows_its_tracks_while_its_albums_are_on_their_way_and_stops_waiting_once_all_answer(
+    ) {
+        let prelude = music::Track {
+            name: "Prelude".into(),
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            all_tracks: Some(vec![prelude]),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Music).await;
+        looped.press('s').await;
+        // The sample service never answers this search for albums.
+        typed(&mut looped, "stalled");
+        looped.press_code(KeyCode::Enter).await;
+        let drawn = self::screen(&mut looped);
+        assert!(drawn.contains("Prelude"), "{drawn}");
+        assert!(drawn.contains("Searching"), "{drawn}");
+        // Once every kind answers, the whole answer ends the wait.
+        looped.press('s').await;
+        for _ in "stalled".chars() {
+            let erased = KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE);
+            looped.app.on_key(erased);
+        }
+        typed(&mut looped, "prelude");
+        looped.press_code(KeyCode::Enter).await;
+        let drawn = self::screen(&mut looped);
+        assert!(drawn.contains("Prelude"), "{drawn}");
+        assert!(!drawn.contains("Searching"), "{drawn}");
     }
 
     fn typed(looped: &mut Looped, text: &str) {
