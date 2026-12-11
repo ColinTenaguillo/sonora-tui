@@ -511,12 +511,12 @@ untouched, keep the volume full and the equaliser and normalisation off.
 `L` opens them over the main pane. Synced lyrics follow the position, the
 line being sung in the middle; plain ones are a page to scroll. They come
 from the sources sonora asks — the file's own tags, YouTube Music, lrc.red,
-LRCLIB, Kugou, NetEase, and the service you are signed in to
+Unison, LRCLIB, Kugou, NetEase, and the service you are signed in to
 where it keeps lyrics of its own: Spotify, Subsonic, Jellyfin or Plex — ranked its
 way: timed word by word over timed by line over plain, then the source Sonora
 prefers, then a close match over a loose one. Under them, where
 they came from, linked where the source asks for it, who wrote them, and
-who submitted them where a community source names them.
+who submitted them to Unison.
 
 ## Scrobbling
 
