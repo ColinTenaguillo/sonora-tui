@@ -281,6 +281,28 @@ impl Pane {
         };
     }
 
+    /// The moment of the song the comment or reply picked was left at,
+    /// where the comments are of the song `playing`.
+    pub fn moment(&self, playing: Option<&TrackId>) -> Option<std::time::Duration> {
+        let of = self.of.as_ref().filter(|of| Some(*of) == playing);
+        of.and(self.picked())?.at
+    }
+
+    /// The comment or reply picked.
+    fn picked(&self) -> Option<&music::Comment> {
+        let State::Ready {
+            comments, threads, ..
+        } = &self.state
+        else {
+            return None;
+        };
+        let comment = comments.get(self.cursor.comment)?;
+        match self.cursor.reply {
+            None => Some(comment),
+            Some(reply) => shown(threads.get(&comment.id)).get(reply),
+        }
+    }
+
     /// The cursor one comment or reply down, or up.
     pub fn step(&mut self, down: bool) {
         let spots = self.spots();

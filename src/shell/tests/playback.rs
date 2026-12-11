@@ -866,6 +866,11 @@ fn dot_and_comma_seek_ten_seconds_within_the_track() {
         std::time::Duration::ZERO,
         "and at the start"
     );
+    // A track of unknown length has no end to stop short of.
+    let unknown = std::time::Duration::ZERO;
+    app.now_playing.track = Some(crate::domain::Track::sample("Live", "Band", unknown));
+    app.update(Action::SeekForward);
+    assert_eq!(app.now_playing.position, std::time::Duration::from_secs(10));
 }
 
 #[test]

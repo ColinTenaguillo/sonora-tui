@@ -613,6 +613,8 @@ pub enum Action {
     },
     /// Jump to here in the track playing, past what was marked.
     SkipTo(std::time::Duration),
+    /// Play the song playing from here: the moment a comment was left at.
+    PlayFrom(std::time::Duration),
     /// The scrobbling services the config names, linked at start-up.
     /// The accounts linked, and what was refused, in words.
     ScrobblersLinked(Vec<crate::scrobble::Linked>, Vec<String>),
@@ -2409,25 +2411,29 @@ impl App {
     /// nowhere when nothing is playing. Asked by the bar, which moves at
     /// once, and for the command to the player, so the two cannot disagree.
     pub fn seek_target(&self, forward: bool) -> Option<std::time::Duration> {
+        let at = self.now_playing.position;
+        self.reachable(match forward {
+            true => at + SEEK_STEP,
+            false => at.saturating_sub(SEEK_STEP),
+        })
+    }
+
+    /// `to` along the track playing, short of its end: nowhere while it is
+    /// not loaded, nor in a live stream.
+    fn reachable(&self, to: std::time::Duration) -> Option<std::time::Duration> {
         let track = self.now_playing.track.as_ref().filter(|_| !self.unloaded)?;
         // A live stream has nowhere to seek to.
         if crate::catalogue::Session::is_station(&track.id) {
             return None;
         }
-        let at = self.now_playing.position;
-        Some(if forward {
-            // A track of unknown length has no end to stop short of.
-            let end = if track.duration.is_zero() {
-                std::time::Duration::MAX
-            } else {
-                track
-                    .duration
-                    .saturating_sub(std::time::Duration::from_secs(1))
-            };
-            (at + SEEK_STEP).min(end)
-        } else {
-            at.saturating_sub(SEEK_STEP)
-        })
+        // A track of unknown length has no end to stop short of.
+        let end = match track.duration.is_zero() {
+            true => std::time::Duration::MAX,
+            false => track
+                .duration
+                .saturating_sub(std::time::Duration::from_secs(1)),
+        };
+        Some(to.min(end))
     }
 
     /// The Music page from the collection, for a service whose home page
@@ -4116,7 +4122,9 @@ impl App {
             | Action::SeekBack
             | Action::Playback(..)
             | Action::PlaybackFailed { .. }) => self.on_transport_action(a),
-            a @ (Action::SkipsLoaded { .. } | Action::SkipTo(_)) => self.on_skip_action(a),
+            a @ (Action::SkipsLoaded { .. } | Action::SkipTo(_) | Action::PlayFrom(_)) => {
+                self.on_skip_action(a)
+            }
             a @ (Action::ToggleShuffle
             | Action::CycleRepeat
             | Action::AutoplayFailed(..)
@@ -6066,10 +6074,16 @@ impl App {
 
     fn seek(&mut self, forward: bool) -> Option<Action> {
         if let Some(to) = self.seek_target(forward) {
-            self.now_playing.seek_to(to);
-            self.tell_moved();
+            self.move_to(to);
         }
         None
+    }
+
+    /// The track playing at `to`, as far as the bar and the services
+    /// told of it go; the loop tells the engine.
+    fn move_to(&mut self, to: std::time::Duration) {
+        self.now_playing.seek_to(to);
+        self.tell_moved();
     }
 
     fn on_playback(&mut self, event: crate::playback::PlaybackEvent) -> Option<Action> {
@@ -6200,11 +6214,16 @@ impl App {
         skips.due(at, track.duration).map(Action::SkipTo)
     }
 
-    /// The sections marked in the track playing, and the jumps past them.
+    /// The sections marked in the track playing, and the jumps past them
+    /// or to the moment a comment was left at.
     fn on_skip_action(&mut self, action: Action) -> Option<Action> {
         match action {
             Action::SkipsLoaded { id, segments } => self.on_skips_loaded(id, segments),
             Action::SkipTo(to) => self.skip_to(to),
+            Action::PlayFrom(to) => {
+                self.move_to(to);
+                None
+            }
             other => unreachable!("{other:?} is routed elsewhere by update"),
         }
     }
@@ -6240,8 +6259,7 @@ impl App {
 
     /// The bar moves at once, as for a seek; the loop tells the engine.
     fn skip_to(&mut self, to: std::time::Duration) -> Option<Action> {
-        self.now_playing.seek_to(to);
-        self.tell_moved();
+        self.move_to(to);
         let to = nowplaying::format_time(to);
         self.say(format!(
             "skipped to {to}, past a section marked on SponsorBlock"
@@ -7511,6 +7529,14 @@ impl App {
         }
         let down = match code {
             KeyCode::Esc | KeyCode::Char('W') => return Some(Some(Action::ToggleComments)),
+            KeyCode::Enter => {
+                let playing = self.now_playing.track.as_ref().map(|t| &t.id);
+                let to = self
+                    .comments
+                    .moment(playing)
+                    .and_then(|at| self.reachable(at));
+                return Some(to.map(Action::PlayFrom));
+            }
             KeyCode::Char('l') | KeyCode::Right => {
                 return Some(self.comments.unfold().map(Action::ReadComments));
             }
