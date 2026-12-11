@@ -70,6 +70,7 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
 - Smart playlists, which a Navidrome or Plex server fills from rules on
   the tracks' fields, made and changed from the keyboard
 - Synced lyrics, following the track
+- What listeners wrote about the song playing, on YouTube Music
 - Scrobbling to Last.fm, Libre.fm, ListenBrainz, Maloja and teal.fm, and
   play counts and now playing kept on your Plex, Subsonic or Jellyfin server
 - Discord Rich Presence
@@ -396,6 +397,7 @@ Press `?` in the app for the full list.
 | `r` | Repeat: off, all, one |
 | `S` | Sleep timer: 15, 30, 45, 60 minutes, end of track, off |
 | `L` | The lyrics, synced where they are — `j`/`k` to scroll, `Esc` to close |
+| `W` | YouTube Music: what listeners wrote about the song playing — `j`/`k` to move, `Esc` to close |
 | `Z` | Zen: the playing track's cover alone over the bar — `Z` or `Esc` to leave |
 | `?` | The key list; `j`/`k` scroll it on a short terminal, `/` searches it |
 | `q` | Quit |
@@ -416,7 +418,7 @@ queue_previous = "P"
 The names are `down`, `up`, `left`, `right`, `sidebar_next`,
 `sidebar_previous`, `back`, `forward`, `filter`, `sort`, `sort_reverse`,
 `search`, `see_all`, `biography`, `open_album`, `open_artist`,
-`track_radio`, `sleep`, `lyrics`, `zen`, `next_tab`, `play_pause`,
+`track_radio`, `sleep`, `lyrics`, `comments`, `zen`, `next_tab`, `play_pause`,
 `favourite`, `share`, `queue_next`, `queue_previous`, `seek_forward`,
 `seek_back`, `shuffle`, `repeat`, `queue`, `history`, `queue_track_next`,
 `queue_track_last`, `help` and `quit`. A key is one character, or `space`,
@@ -519,6 +521,15 @@ shows at once, and the best takes its place as soon as no source still
 answering could beat it, or once all have. Under them, where
 they came from, linked where the source asks for it, who wrote them, and
 who submitted them to Unison.
+
+## Comments
+
+On YouTube Music, `W` opens what listeners wrote about the song playing,
+in the order the service ranks them: who wrote each, the artist's own
+marked, how long ago, how many liked it, whether the artist did, and how
+many replied. They are read a page at a time as the cursor nears the end
+of what is in hand, and the lyrics and the comments take turns over the
+main pane.
 
 ## Scrobbling
 

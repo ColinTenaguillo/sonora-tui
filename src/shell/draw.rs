@@ -704,14 +704,15 @@ fn draw_overlays(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layou
         drmview::render(frame, main, &palette, &app.cdm);
     }
 
+    // The lyrics and the comments: centred on the whole terminal's width,
+    // not the main pane's, but above the now-playing bar so the progress
+    // stays in sight.
+    let across = ratatui::layout::Rect {
+        x: frame.area().x,
+        width: frame.area().width,
+        ..main
+    };
     if app.lyrics.open {
-        // Centred on the whole terminal's width, not the main pane's, but
-        // above the now-playing bar so the progress stays in sight.
-        let across = ratatui::layout::Rect {
-            x: frame.area().x,
-            width: frame.area().width,
-            ..main
-        };
         lyricsview::render(
             frame,
             across,
@@ -720,6 +721,14 @@ fn draw_overlays(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layou
             app.now_playing.track.as_ref(),
             app.now_playing.position,
         );
+    }
+
+    if app.comments.open {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        commentsview::render(frame, across, &palette, &mut app.comments, now);
     }
 
     // Last, so it covers whatever is underneath.
