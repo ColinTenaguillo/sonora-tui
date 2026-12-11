@@ -334,6 +334,8 @@ pub enum Action {
     },
     /// Take the queued track at this position out of the queue.
     RemoveQueued(usize),
+    /// Put back what was taken out of the queue while the word of it is up.
+    PutBackQueued,
     /// Play the queued track at this position, skipping what is between.
     JumpInQueue(usize),
     /// Open the album of the selected track.
@@ -1705,6 +1707,17 @@ impl std::fmt::Debug for Equaliser {
     }
 }
 
+/// Tracks taken out of the queue one by one, and the status line saying so.
+#[derive(Debug)]
+pub struct TakenOut {
+    taken: Vec<crate::playback::Taken>,
+    said: String,
+    /// The queue as the last of them left it, in play order: one changed
+    /// since, by autoplay, another album or shuffle, holds none of the
+    /// places they were taken from.
+    left: Vec<crate::domain::TrackId>,
+}
+
 #[derive(Debug, Default)]
 pub struct App {
     pub should_quit: bool,
@@ -1720,6 +1733,9 @@ pub struct App {
     /// in the corner for the rest of the session, over a tab strip, saying
     /// something that stopped being true minutes ago.
     pub status_since: Option<std::time::Instant>,
+    /// What `x` took out of the queue, and the word of it, which `u` puts
+    /// back while that word is up, as the Undo on Sonora's toast does.
+    pub taken_out: Option<TakenOut>,
     /// Notices about the app rather than a session (a config problem, a
     /// scrobbler's link) told while the sign-in screen covers the status
     /// line, oldest first. Not on `status`: opening a session wipes what
@@ -3085,6 +3101,50 @@ impl App {
         self.status_since = Some(std::time::Instant::now());
     }
 
+    /// Whether the status line says `message` still.
+    fn says(&self, message: &str) -> bool {
+        self.status.as_deref() == Some(message)
+    }
+
+    /// The track at `at` in play order taken out of the queue, and said,
+    /// with what was taken out before it while the word of that is still up
+    /// and the queue as it left it, as Sonora counts them on one toast.
+    /// Whether it was the one playing, or nothing if there is no such row.
+    pub fn take_out(&mut self, at: usize) -> Option<bool> {
+        let before = self.queue.ids();
+        let taken = self.queue.take(at)?;
+        let was_playing = taken.was_playing();
+        let earlier =
+            (self.taken_out.take()).filter(|out| self.says(&out.said) && out.left == before);
+        let mut taken_out = earlier.map(|out| out.taken).unwrap_or_default();
+        taken_out.push(taken);
+        let said = match taken_out.as_slice() {
+            [only] => format!("Removed {} from the queue · u to undo", only.track().title),
+            all => format!("Removed {} tracks from the queue · u to undo", all.len()),
+        };
+        self.say(said.clone());
+        let left = self.queue.ids();
+        self.taken_out = Some(TakenOut {
+            taken: taken_out,
+            said,
+            left,
+        });
+        Some(was_playing)
+    }
+
+    /// What `take_out` took, back in the queue, while it is said.
+    fn put_back_taken_out(&mut self) {
+        let Some(out) = self.taken_out.take().filter(|out| self.says(&out.said)) else {
+            return;
+        };
+        if out.left != self.queue.ids() {
+            self.say("The queue changed since, so nothing was put back");
+            return;
+        }
+        self.queue.put_back(out.taken);
+        self.status = None;
+    }
+
     /// Say a notice about the app now, or once a session opens if the
     /// sign-in screen covers the status line.
     fn tell(&mut self, notice: String) {
@@ -4129,6 +4189,7 @@ impl App {
             | Action::CycleRepeat
             | Action::AutoplayFailed(..)
             | Action::ToggleAutoplay
+            | Action::PutBackQueued
             | Action::QueueRadio { .. }
             | Action::QueueTrackNext
             | Action::QueueTrackLast
@@ -4790,6 +4851,10 @@ impl App {
                 None
             }
             Action::ToggleAutoplay => self.toggle_autoplay(),
+            Action::PutBackQueued => {
+                self.put_back_taken_out();
+                None
+            }
             Action::QueueRadio { seed, tracks } => self.on_queue_radio(seed, tracks),
             by_hand @ (Action::QueueTrackNext
             | Action::QueueTrackLast
@@ -7415,6 +7480,8 @@ impl App {
             // switch at the top of its Playing Next list: the place
             // you look when wondering what comes after the last row.
             KeyCode::Char('i') => Some(Some(Action::ToggleAutoplay)),
+            // What `x` took out, back, while the status line says so.
+            KeyCode::Char('u') => Some(Some(Action::PutBackQueued)),
             // The key that opened it closes it, which is a step back:
             // the queue is a view of its own. Escape and `[` reach the
             // same step below, as they do from any view.

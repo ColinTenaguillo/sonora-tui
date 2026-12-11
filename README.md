@@ -368,7 +368,7 @@ Press `?` in the app for the full list.
 | `R` | Radio from the selected track, album, playlist or artist, or from the track playing. The service's own radio of an album, playlist or artist where it has one, else a mix of the radios of a few of its songs |
 | `t`, `Tab` | Next tab in search; on the sign-in screen, the next service |
 | `v` | Playlists and Albums as covers, or as rows like a track list's (year, or count, and length beside each); kept for next time |
-| `u` | On the home page, Explore or Editors' picks, read it again for what the service recommends now |
+| `u` | On the home page, Explore or Editors' picks, read it again for what the service recommends now; in the queue, put back what `x` took out, while the status line still says so |
 | `Space` | Pause / resume |
 | `A` | Favourite the track, or take it out again |
 | `F` | Favourite the artist, album, playlist or mix under the cursor, or the one whose view is open; again to take it out |
@@ -379,7 +379,7 @@ Press `?` in the app for the full list.
 | `m` / `D` | Rename, or delete after a `y`, the playlist open or under the cursor — yours only — or the folder; on Radio, change or remove the station |
 | `f` | Spotify, Apple Music, TIDAL: move the playlist or folder open or under the cursor to another folder, out of its folder, or into a new one, picked from every folder by its path (`/` searches them) |
 | `V` | Make the playlist open or under the cursor private, or public again — yours only, where the service allows it (Deezer does not); a private one says so beside its maker |
-| `x` | In a playlist of yours or one shared with you: take the highlighted track out |
+| `x` | In the queue, or a playlist of yours or one shared with you: take the highlighted track out |
 | `M` | Local files: make a new playlist of an M3U file, or of a folder of music and every folder inside it, from a path that starts in the music folder; files the library does not hold are left out and counted |
 | `X` | Local files: write the playlist open or under the cursor to an M3U8 file, by default one of its name in the music folder |
 | `C` | Give the playlist open or under the cursor a cover from a JPEG, PNG or WebP file — yours only, on local files and the services that take one; Enter with no path takes the cover off |
@@ -443,6 +443,11 @@ apart the way the services' own clients keep them:
   play, so a radio picked twenty minutes ago never resurfaces. On by
   default; `autoplay = false` under `[playback]` in the config, or `i` in the
   queue view, stops the music at the end of the queue.
+
+`x` in the queue takes a track out, played or still to come, and `u` puts
+back what it took, each where it was, while the status line still says so,
+as the Undo on Sonora's toast does. A queue changed meanwhile, by autoplay,
+another album or shuffle, takes nothing back.
 
 The keyboard's media keys work too — play/pause, next, previous — and they
 reach the app whether or not the terminal has focus, since the desktop
