@@ -7075,14 +7075,16 @@ impl App {
         if self.cdm.asking() {
             return self.on_cdm_key(key.code);
         }
+        // The help is drawn over the lyrics and the comments, and takes
+        // the keys before them.
+        if self.showing_help {
+            return self.on_help_key(code);
+        }
         if let Some(taken) = self.on_lyrics_key(code) {
             return taken;
         }
         if let Some(taken) = self.on_comments_key(code) {
             return taken;
-        }
-        if self.showing_help {
-            return self.on_help_key(code);
         }
         if self.session.is_none() {
             if let Some(taken) = self.on_login_key(key.code, code) {
