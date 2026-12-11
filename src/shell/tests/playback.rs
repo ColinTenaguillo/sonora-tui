@@ -1149,6 +1149,22 @@ fn the_history_is_a_list_the_keys_work_in() {
         "nothing played, nothing to queue"
     );
     assert!(app.list == Some(List::History));
+    // j and k walk what was played, newest first, and stop at its ends.
+    for (id, title) in [(1, "Older"), (2, "Newer")] {
+        let mut played = crate::domain::Track::sample(title, "An Artist", Duration::from_secs(100));
+        played.id = crate::domain::TrackId::from(id);
+        app.queue.remember(&played);
+    }
+    for (code, title) in [
+        ('j', "Older"),
+        ('j', "Older"),
+        ('k', "Newer"),
+        ('k', "Newer"),
+    ] {
+        assert!(key(&mut app, KeyCode::Char(code)).is_none());
+        let row = highlighted(&mut app);
+        assert!(row.contains(title), "after {code}: {row}");
+    }
     let _ = app.take_repaint();
     let back = key(&mut app, KeyCode::Esc).expect("escape steps back");
     app.update(back);

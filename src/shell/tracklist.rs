@@ -129,19 +129,26 @@ impl TrackListState {
         self.descending = !self.descending;
     }
 
-    /// Move down through `len` rows, clamped to the last, and keep the
-    /// selection within the `visible` rows drawn.
-    pub fn next(&mut self, len: usize, visible: usize) {
-        self.step(true, len, visible);
-    }
-
-    pub fn previous(&mut self, visible: usize) {
-        self.step(false, 0, visible);
-    }
-
     pub fn step(&mut self, down: bool, len: usize, visible: usize) {
         super::cursor::step(&mut self.selected, down, 1, len);
         self.scroll_into_view(visible);
+    }
+
+    /// A step for `j` or `k` or an arrow, and whether `code` was one.
+    pub fn on_step_key(
+        &mut self,
+        code: crossterm::event::KeyCode,
+        len: usize,
+        visible: usize,
+    ) -> bool {
+        use crossterm::event::KeyCode;
+        let down = match code {
+            KeyCode::Char('j') | KeyCode::Down => true,
+            KeyCode::Char('k') | KeyCode::Up => false,
+            _ => return false,
+        };
+        self.step(down, len, visible);
+        true
     }
 
     /// Pull `offset` just far enough that `selected` is on screen.
@@ -894,6 +901,7 @@ fn marks(track: &Track, favourite: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crossterm::event::KeyCode;
     use std::time::Duration;
 
     fn tracks(n: usize) -> Vec<Track> {
@@ -905,36 +913,37 @@ mod tests {
     #[test]
     fn selection_moves_and_clamps_to_the_list() {
         let mut s = TrackListState::default();
-        s.next(3, 5);
+        s.on_step_key(KeyCode::Char('j'), 3, 5);
         assert_eq!(s.selected, 1);
-        s.next(3, 5);
-        s.next(3, 5);
+        s.on_step_key(KeyCode::Char('j'), 3, 5);
+        s.on_step_key(KeyCode::Char('j'), 3, 5);
         assert_eq!(s.selected, 2, "must not run past the last row");
-        s.previous(5);
+        s.on_step_key(KeyCode::Up, 3, 5);
         assert_eq!(s.selected, 1);
-        s.previous(5);
-        s.previous(5);
+        s.on_step_key(KeyCode::Char('k'), 3, 5);
+        s.on_step_key(KeyCode::Char('k'), 3, 5);
         assert_eq!(s.selected, 0, "must not go below zero");
     }
 
     #[test]
     fn selection_on_an_empty_list_stays_at_zero() {
         let mut s = TrackListState::default();
-        s.next(0, 5);
+        s.on_step_key(KeyCode::Down, 0, 5);
         assert_eq!(s.selected, 0);
+        assert!(!s.on_step_key(KeyCode::Enter, 0, 5), "not a step");
     }
 
     #[test]
     fn scrolling_follows_the_selection_and_comes_back() {
         let mut s = TrackListState::default();
         for _ in 0..10 {
-            s.next(100, 5);
+            s.on_step_key(KeyCode::Down, 100, 5);
         }
         assert_eq!(s.selected, 10);
         assert_eq!(s.offset, 6, "the window shows 6..11");
 
         for _ in 0..10 {
-            s.previous(5);
+            s.on_step_key(KeyCode::Up, 100, 5);
             s.scroll_into_view(5);
         }
         assert_eq!(s.selected, 0);

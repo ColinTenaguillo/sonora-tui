@@ -7449,15 +7449,10 @@ impl App {
     /// `selected_track` reads from the queue while it is showing.
     fn on_queue_key(&mut self, code: KeyCode) -> Option<Option<Action>> {
         let len = self.queue.len();
+        if (self.queue_list).on_step_key(code, len, self.over_list_visible()) {
+            return Some(None);
+        }
         match code {
-            KeyCode::Char('j') | KeyCode::Down => {
-                self.queue_list.next(len, self.over_list_visible());
-                Some(None)
-            }
-            KeyCode::Char('k') | KeyCode::Up => {
-                self.queue_list.previous(self.over_list_visible());
-                Some(None)
-            }
             // Take it out. Removing what is playing has to stop or move
             // the player, which the loop does -- `update` cannot reach
             // the audio thread.
@@ -7494,15 +7489,10 @@ impl App {
     /// through and act on the row under the cursor.
     fn on_history_key(&mut self, code: KeyCode) -> Option<Option<Action>> {
         let len = self.queue.history().count();
+        if (self.history_list).on_step_key(code, len, self.over_list_visible()) {
+            return Some(None);
+        }
         match code {
-            KeyCode::Char('j') | KeyCode::Down => {
-                self.history_list.next(len, self.over_list_visible());
-                Some(None)
-            }
-            KeyCode::Char('k') | KeyCode::Up => {
-                self.history_list.previous(self.over_list_visible());
-                Some(None)
-            }
             // Bringing a played track back means queuing it next; `n`
             // then reaches it. Taken even with nothing to queue, or it
             // would open whatever the hidden page had selected.
