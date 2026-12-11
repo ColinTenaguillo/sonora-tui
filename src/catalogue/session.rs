@@ -769,6 +769,7 @@ struct ShownArtist {
 }
 
 /// What a search keeps of what the service found, kind by kind.
+#[derive(Clone, Default)]
 struct Kept {
     tracks: Vec<music::Track>,
     albums: Vec<music::Album>,
@@ -776,6 +777,24 @@ struct Kept {
     artists: Vec<music::SavedArtist>,
     /// What the first kind that failed said.
     trouble: Option<String>,
+}
+
+impl Kept {
+    /// A kind landed ahead of the others, in place of what it held.
+    fn put(&mut self, part: music::SearchPart) {
+        match part {
+            music::SearchPart::Tracks(rows) => self.tracks = rows,
+            music::SearchPart::Albums(rows) => self.albums = rows,
+            music::SearchPart::Playlists(rows) => self.playlists = rows,
+            music::SearchPart::Artists(rows) => self.artists = rows,
+        }
+    }
+}
+
+/// The artists a search shows of the kinds found: see `merge_artists`.
+fn shown_artists(found: &Kept) -> Vec<ShownArtist> {
+    let named = found.artists.iter().cloned().map(artist).collect();
+    merge_artists(named, artists_behind(&found.tracks, &found.albums))
 }
 
 /// A kind the search failed for is none, and the others still show, with
@@ -1958,20 +1977,44 @@ impl Session {
     /// Tracks, albums, playlists, and artists: the ones the service found by
     /// name first, then the ones behind the tracks and albums it found.
     /// Asked in one go, which a service that can answers in one request.
+    /// Each kind is handed to `show` with the ones before it as it lands,
+    /// so a quick kind shows while a slow one is still on its way, as on
+    /// Sonora's search page; the portraits wait for the whole answer.
     /// With the results comes what a kind that failed said, if one did.
-    pub async fn search(&self, query: &str) -> Result<(Results, Option<String>)> {
-        let found = kept(self.api.search_all(query).await)?;
-        let named = found.artists.into_iter().map(artist).collect();
-        let shown = merge_artists(named, artists_behind(&found.tracks, &found.albums));
-        let portraits = self.portraits(unpictured(&shown)).await;
-        let results = Results {
+    pub async fn search(
+        &self,
+        query: &str,
+        mut show: impl FnMut(Results),
+    ) -> Result<(Results, Option<String>)> {
+        let (preview, mut parts) = tokio::sync::mpsc::channel(4);
+        let mut landed = Kept::default();
+        let showing = async {
+            while let Some(part) = parts.recv().await {
+                landed.put(part);
+                show(self.results(query, landed.clone(), &Default::default()));
+            }
+        };
+        let (found, ()) = tokio::join!(self.api.search_with_preview(query, preview), showing);
+        let mut found = kept(found)?;
+        let portraits = self.portraits(unpictured(&shown_artists(&found))).await;
+        let trouble = found.trouble.take();
+        Ok((self.results(query, found, &portraits), trouble))
+    }
+
+    /// What a search shows of the kinds it found.
+    fn results(
+        &self,
+        query: &str,
+        found: Kept,
+        portraits: &std::collections::HashMap<String, String>,
+    ) -> Results {
+        Results {
             query: query.to_owned(),
+            artists: pictured(shown_artists(&found), portraits),
             tracks: self.on_disk(found.tracks.into_iter().map(track).collect()),
             albums: found.albums.into_iter().map(album).collect(),
-            artists: pictured(shown, &portraits),
             playlists: found.playlists.into_iter().map(playlist).collect(),
-        };
-        Ok((results, found.trouble))
+        }
     }
 
     /// The home page: the service's feed, with what it played lately and
@@ -2607,7 +2650,12 @@ mod tests {
                     .await
                     .expect("theirs")
                     .top_tracks),
-                ids(session.search("so what").await.expect("found").0.tracks),
+                ids(session
+                    .search("so what", drop)
+                    .await
+                    .expect("found")
+                    .0
+                    .tracks),
                 ids(picks.collect()),
             ]
         };
@@ -2828,6 +2876,77 @@ mod tests {
             assert!(matches!(read, Ok(Err(_))), "{id}: {read:?}");
             assert!(!session.holds_ahead(&peek), "{id}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_search_shows_each_kind_as_it_lands_and_the_portraits_once_all_have() {
+        let provider = music::ItemId::provider;
+        let shelf = |all_tracks| super::super::Shelf {
+            all_tracks,
+            all_albums: vec![music::Album {
+                id: provider("al-1"),
+                name: "Kind of Blue".into(),
+                ..Default::default()
+            }],
+            playlists: vec![music::Playlist {
+                id: provider("pl-1"),
+                name: "Blue Mix".into(),
+                ..Default::default()
+            }],
+            all_artists: vec![music::SavedArtist {
+                id: provider("ar-2"),
+                name: "Bill Evans".into(),
+                ..Default::default()
+            }],
+            portraits: [("ar-1".to_owned(), "miles.jpg".to_owned())].into(),
+            ..Default::default()
+        };
+        let session = super::Session::sample_with(Arc::new(shelf(Some(vec![a_track("t1")]))));
+        fn joined<T>(rows: &[T], name: impl Fn(&T) -> String) -> String {
+            rows.iter().map(name).collect::<Vec<_>>().join(", ")
+        }
+        let kinds = |r: &crate::search::Results| {
+            [
+                r.query.clone(),
+                joined(&r.tracks, |t| t.title.clone()),
+                joined(&r.albums, |a| a.title.clone()),
+                joined(&r.playlists, |p| p.title.clone()),
+                joined(&r.artists, |a| {
+                    format!("{} {}", a.name, a.picture.as_deref().unwrap_or("-"))
+                }),
+            ]
+        };
+        let shown = |query: &str, albums: &str, miles: &str| {
+            [
+                query,
+                "So What",
+                albums,
+                "Blue Mix",
+                &format!("Bill Evans -, Miles Davis {miles}"),
+            ]
+            .map(str::to_owned)
+        };
+        let cover = "https://x/c.jpg";
+        // The albums never answer: the rest shows all the same, the artist
+        // behind the track with its cover.
+        let mut seen = Vec::new();
+        let search = session.search("stalled", |r| seen.push(kinds(&r)));
+        let late = tokio::time::timeout(Duration::from_secs(60), search).await;
+        assert!(late.is_err());
+        assert_eq!(seen.last(), Some(&shown("stalled", "", cover)));
+        // Every kind answered, the portraits come with the whole answer.
+        let mut seen = Vec::new();
+        let search = session.search("so what", |r| seen.push(kinds(&r)));
+        let (found, trouble) = search.await.expect("found");
+        assert_eq!(trouble, None);
+        assert_eq!(seen.last(), Some(&shown("so what", "Kind of Blue", cover)));
+        assert_eq!(kinds(&found), shown("so what", "Kind of Blue", "miles.jpg"));
+        // A kind that failed is none, and what it said comes with the rest.
+        let session = super::Session::sample_with(Arc::new(shelf(None)));
+        let (found, trouble) = session.search("so what", drop).await.expect("found");
+        assert_eq!(found.albums.len(), 1);
+        let trouble = trouble.unwrap_or_default();
+        assert!(trouble.starts_with("the track search failed"), "{trouble}");
     }
 
     #[tokio::test]

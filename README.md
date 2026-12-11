@@ -54,7 +54,8 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
 - The home page, Explore, search, album and artist pages, your playlists
   (in their folders on Spotify, Apple Music and TIDAL), albums, artists
   and favourites, each in its own view. The page of the album, artist or
-  playlist the cursor rests on is read ahead, so Enter opens it at once
+  playlist the cursor rests on is read ahead, so Enter opens it at once,
+  and a search shows each kind it finds as it lands
 - Playback up to **24-bit hi-res** where the service delivers it, gapless,
   normalised from the service's own loudness measure, an equaliser with
   presets, a sleep timer
