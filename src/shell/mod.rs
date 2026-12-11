@@ -4268,6 +4268,7 @@ impl App {
             Action::Error(message) => self.on_error(message),
             Action::Tick => {
                 self.expire_status();
+                self.comments.expire(tokio::time::Instant::now());
                 self.sleep_due()
             }
             Action::TerminalAttached => {
@@ -6169,6 +6170,8 @@ impl App {
 
     fn on_position(&mut self, p: std::time::Duration) -> Option<Action> {
         self.now_playing.report(p);
+        let (at, now) = (self.now_playing.position, tokio::time::Instant::now());
+        self.comments.passed(at, now);
         self.tell_progress();
         self.hear_played();
         self.skips_wanted()
@@ -7529,14 +7532,7 @@ impl App {
         }
         let down = match code {
             KeyCode::Esc | KeyCode::Char('W') => return Some(Some(Action::ToggleComments)),
-            KeyCode::Enter => {
-                let playing = self.now_playing.track.as_ref().map(|t| &t.id);
-                let to = self
-                    .comments
-                    .moment(playing)
-                    .and_then(|at| self.reachable(at));
-                return Some(to.map(Action::PlayFrom));
-            }
+            KeyCode::Enter => return Some(self.play_from_comment()),
             KeyCode::Char('l') | KeyCode::Right => {
                 return Some(self.comments.unfold().map(Action::ReadComments));
             }
@@ -7550,6 +7546,19 @@ impl App {
         };
         self.comments.step(down);
         Some(self.comments_wanted())
+    }
+
+    /// The song played from the moment the comment or reply picked was
+    /// left at, within the bounds the seek keys keep, and its run popped
+    /// up.
+    fn play_from_comment(&mut self) -> Option<Action> {
+        let playing = self.now_playing.track.as_ref().map(|t| &t.id);
+        let to = self
+            .comments
+            .moment(playing)
+            .and_then(|at| self.reachable(at))?;
+        self.comments.played_from(to, tokio::time::Instant::now());
+        Some(Action::PlayFrom(to))
     }
 
     fn on_help_key(&mut self, code: KeyCode) -> Option<Action> {
