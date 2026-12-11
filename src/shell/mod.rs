@@ -7040,32 +7040,19 @@ impl App {
         if let Some(half) = self.half_page_key(key) {
             return Some(half);
         }
-        // The key list's search is text too, and the list is on top.
-        if self.showing_help && self.help_search.typing {
-            self.on_help_search_key(key.code);
-            return None;
+        if let Some(taken) = self.on_text_key(key.code) {
+            return taken;
         }
         // What the user asked this key to mean, before anything reads it.
         // Rebinding is a translation rather than a table of its own: every
         // key below is guarded by what is on screen, and a table would have
         // to carry all of that or lose it.
         //
-        // Not applied to the text boxes below: while one has the keyboard
+        // Not applied to the text boxes above: while one has the keyboard
         // `q` is a letter, and a config that could change that would be a
         // config that breaks typing.
         let code = self.keymap.resolve(key.code);
 
-        // The search box takes the keyboard before anything else. Same
-        // reason as the filter box below: while text is being typed, "q" is
-        // a letter, not a command.
-        if self.search.as_ref().is_some_and(|s| s.typing) {
-            return self.on_search_box_key(key.code);
-        }
-        // While the filter box has the keyboard, printable keys are text.
-        // Without this "q" would quit rather than filter.
-        if self.filtering {
-            return self.on_filter_key(key.code);
-        }
         if let Some(taken) = self.on_list_key(code) {
             return taken;
         }
@@ -7075,15 +7062,7 @@ impl App {
         if self.cdm.asking() {
             return self.on_cdm_key(key.code);
         }
-        // The help is drawn over the lyrics and the comments, and takes
-        // the keys before them.
-        if self.showing_help {
-            return self.on_help_key(code);
-        }
-        if let Some(taken) = self.on_lyrics_key(code) {
-            return taken;
-        }
-        if let Some(taken) = self.on_comments_key(code) {
+        if let Some(taken) = self.on_pane_key(code) {
             return taken;
         }
         if self.session.is_none() {
@@ -7504,6 +7483,37 @@ impl App {
             }
             _ => None,
         }
+    }
+
+    /// The text boxes, each taking the keyboard while text is typed in it.
+    fn on_text_key(&mut self, code: KeyCode) -> Option<Option<Action>> {
+        // The key list's search is text too, and the list is on top.
+        if self.showing_help && self.help_search.typing {
+            self.on_help_search_key(code);
+            return Some(None);
+        }
+        // The search box takes the keyboard before anything else. Same
+        // reason as the filter box below: while text is being typed, "q" is
+        // a letter, not a command.
+        if self.search.as_ref().is_some_and(|s| s.typing) {
+            return Some(self.on_search_box_key(code));
+        }
+        // While the filter box has the keyboard, printable keys are text.
+        // Without this "q" would quit rather than filter.
+        if self.filtering {
+            return Some(self.on_filter_key(code));
+        }
+        None
+    }
+
+    /// What is drawn over the main pane: the help over the lyrics and the
+    /// comments, which takes the keys before them.
+    fn on_pane_key(&mut self, code: KeyCode) -> Option<Option<Action>> {
+        if self.showing_help {
+            return Some(self.on_help_key(code));
+        }
+        self.on_lyrics_key(code)
+            .or_else(|| self.on_comments_key(code))
     }
 
     /// The lyrics pane takes the keys that move it and lets the rest
