@@ -357,13 +357,16 @@ pub fn install_tls_provider() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
-/// The folders the local-files provider reads.
+/// The folders the local-files provider reads, and how it writes tags.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct LocalConfig {
     /// `~` stands for the home directory, as it does in the shell, before
     /// either `/` or `\`.
     pub folders: Vec<String>,
+    /// Tags written with `T` give each file back the date it had, so it
+    /// keeps its place among what was added last: the box under the form.
+    pub keep_tag_dates: bool,
 }
 
 impl LocalConfig {
@@ -781,6 +784,7 @@ mod tests {
                 "~".into(),
                 "~\\Videos".into(),
             ],
+            ..Default::default()
         };
         assert_eq!(
             local.folders(),

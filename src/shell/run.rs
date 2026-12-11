@@ -1646,10 +1646,11 @@ fn write_tags(
         return;
     };
     let folders = app.config.local.folders();
+    let keep_dates = app.config.local.keep_tag_dates;
     let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
     let (id, title, tags) = (id.clone(), title.to_owned(), tags.clone());
     tokio::spawn(async move {
-        if let Err(e) = client.set_track_tags(&id, tags).await {
+        if let Err(e) = client.set_track_tags(&id, tags, keep_dates).await {
             let _ = tx.send(Action::Error(e.to_string()));
             return;
         }
@@ -7607,6 +7608,54 @@ mod tests {
             looped.app.history_list.selected,
         );
         assert_eq!(cursors, (0, 0), "on what is left");
+    }
+
+    #[tokio::test]
+    async fn the_file_s_date_ticked_in_the_tags_form_is_kept_by_the_write_and_remembered() {
+        let song = music::Track {
+            id: Some("local:/music/1.flac".into()),
+            name: "Song 1".into(),
+            artists: "Band".into(),
+            playable: true,
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            files: true,
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(vec![song]),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        let config = std::env::temp_dir().join(format!("dates-{}.toml", std::process::id()));
+        looped.app.config_path = Some(config.clone());
+        let key = |looped: &mut Looped, code: KeyCode| {
+            looped.app.on_key(KeyEvent::new(code, KeyModifiers::NONE))
+        };
+        looped.press('T').await;
+        assert!(screen(&mut looped).contains("  [ ] Keep file date"));
+        // The last line, ticked.
+        assert!(key(&mut looped, KeyCode::Up).is_none());
+        assert!(key(&mut looped, KeyCode::Char(' ')).is_none());
+        let saved = std::fs::read_to_string(&config).unwrap_or_default();
+        let _ = std::fs::remove_file(&config);
+        assert!(screen(&mut looped).contains("› [x] Keep file date"));
+        let saved: crate::config::Config = toml::from_str(&saved).expect("the config written");
+        assert!(saved.local.keep_tag_dates, "remembered as soon as ticked");
+        assert!(key(&mut looped, KeyCode::Down).is_none());
+        for c in " (live)".chars() {
+            assert!(
+                key(&mut looped, KeyCode::Char(c)).is_none(),
+                "into the form"
+            );
+        }
+        looped.press_code(KeyCode::Enter).await;
+        assert_eq!(
+            looped.edits(),
+            ["tags local:/music/1.flac: Song 1 (live), dates kept"]
+        );
+        // The form opens ticked from then on.
+        looped.press('T').await;
+        assert!(screen(&mut looped).contains("  [x] Keep file date"));
     }
 
     #[tokio::test]

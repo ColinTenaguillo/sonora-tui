@@ -35,8 +35,8 @@ pub const TAGS: Kind<TrackTags> = Kind {
     name: " Tags ",
     fields: &TAG_FIELDS,
     help: [
-        "Artists apart by a semicolon. Up and down to move,",
-        "Enter to write the file, Esc to leave it as it was.",
+        "Artists apart by a semicolon; space on the box ticks it.",
+        "Up and down to move, Enter to write, Esc to leave.",
     ],
 };
 
@@ -172,6 +172,9 @@ pub struct Form<T: 'static, A> {
     /// As read: what the form leaves alone goes back as it was.
     read: T,
     values: Vec<String>,
+    /// The box under the fields, where the form has one: what it says,
+    /// and whether it is ticked.
+    check: Option<(&'static str, bool)>,
     at: usize,
 }
 
@@ -194,12 +197,33 @@ pub enum Outcome<T> {
     Closed,
     /// What to write, which differs from what was read.
     Write(Box<T>),
+    /// The box ticked or not, which holds whatever is done with the rest.
+    Checked(bool),
 }
 
 impl TagForm {
     /// The tags of the file at `file`, of the track `id` listed as `title`.
-    pub fn tags(id: crate::domain::TrackId, title: String, file: String, tags: TrackTags) -> Self {
-        Self::new(Tagged { id, title }, file, &TAGS, tags)
+    pub fn tags(
+        id: crate::domain::TrackId,
+        title: String,
+        file: String,
+        tags: TrackTags,
+        keep_dates: bool,
+    ) -> Self {
+        let form = Self::new(Tagged { id, title }, file, &TAGS, tags);
+        Self {
+            // Sonora's box: the file gets back the date it had, so it
+            // keeps its place among what was added last.
+            check: Some(("Keep file date", keep_dates)),
+            ..form
+        }
+    }
+}
+
+impl<T, A> Form<T, A> {
+    /// Its lines: a field each, and the box under them.
+    fn lines(&self) -> usize {
+        self.values.len() + usize::from(self.check.is_some())
     }
 }
 
@@ -212,17 +236,19 @@ impl<T: Clone + PartialEq, A> Form<T, A> {
             kind,
             read,
             values,
+            check: None,
             at: 0,
         }
     }
 
     pub fn on_key(&mut self, key: KeyCode) -> Outcome<T> {
-        let last = self.kind.fields.len() - 1;
+        let last = self.lines() - 1;
         match key {
             KeyCode::Esc => return Outcome::Closed,
             KeyCode::Enter => return self.written(),
-            KeyCode::Down | KeyCode::Tab => self.at = if self.at == last { 0 } else { self.at + 1 },
+            KeyCode::Down | KeyCode::Tab => self.at = (self.at + 1) % self.lines(),
             KeyCode::Up | KeyCode::BackTab => self.at = self.at.checked_sub(1).unwrap_or(last),
+            _ if self.at == self.values.len() => return self.tick(key),
             KeyCode::Backspace => {
                 self.values[self.at].pop();
             }
@@ -230,6 +256,17 @@ impl<T: Clone + PartialEq, A> Form<T, A> {
             _ => {}
         }
         Outcome::Kept
+    }
+
+    /// A key on the box, which takes a space and no text.
+    fn tick(&mut self, key: KeyCode) -> Outcome<T> {
+        match (&mut self.check, key) {
+            (Some((_, ticked)), KeyCode::Char(' ')) => {
+                *ticked = !*ticked;
+                Outcome::Checked(*ticked)
+            }
+            _ => Outcome::Kept,
+        }
     }
 
     /// What was read, each line whose text changed written back without
@@ -269,24 +306,12 @@ pub fn render<T, A>(frame: &mut Frame, area: Rect, palette: &Palette, form: &For
         ),
         Line::from(""),
     ];
-    let fields = form.kind.fields;
-    // On a terminal too short for every field, those that fit down to the
+    // On a terminal too short for every line, those that fit down to the
     // lit one, so what is typed is seen.
     let room = usize::from(area.height).saturating_sub(AROUND);
-    let room = room.clamp(1, fields.len());
-    let fields = fields.iter().zip(&form.values).enumerate();
-    for (at, (field, value)) in fields.skip(form.at.saturating_sub(room - 1)).take(room) {
-        let here = at == form.at;
-        let mut spans = vec![
-            Span::raw(if here { "› " } else { "  " }),
-            Span::styled(format!("{:<LABEL$}", field.label), palette.subtitle()),
-            Span::styled(super::playlistedit::typing_end(value, VALUE), bold),
-        ];
-        if here {
-            spans.push(Span::styled("_", palette.subtitle()));
-        }
-        lines.push(Line::from(spans));
-    }
+    let room = room.clamp(1, form.lines());
+    let shown = (0..form.lines()).skip(form.at.saturating_sub(room - 1));
+    lines.extend(shown.take(room).map(|at| line(form, palette, at)));
     let [first, second] = form.kind.help;
     lines.extend([
         Line::from(""),
@@ -301,6 +326,35 @@ pub fn render<T, A>(frame: &mut Frame, area: Rect, palette: &Palette, form: &For
             .block(super::playlistedit::frame_block(palette, form.kind.name)),
         modal,
     );
+}
+
+/// The form's line `at`: a field with its label and value, the cursor
+/// after the lit one, or past the fields the box.
+fn line<'a, T, A>(form: &'a Form<T, A>, palette: &Palette, at: usize) -> Line<'a> {
+    let bold = Style::default().add_modifier(Modifier::BOLD);
+    let here = at == form.at;
+    let mut spans = vec![Span::raw(if here { "› " } else { "  " })];
+    match (form.kind.fields.get(at), form.values.get(at)) {
+        (Some(field), Some(value)) => {
+            spans.push(Span::styled(
+                format!("{:<LABEL$}", field.label),
+                palette.subtitle(),
+            ));
+            spans.push(Span::styled(
+                super::playlistedit::typing_end(value, VALUE),
+                bold,
+            ));
+            if here {
+                spans.push(Span::styled("_", palette.subtitle()));
+            }
+        }
+        _ => {
+            let (label, ticked) = form.check.unwrap_or_default();
+            spans.push(Span::styled(if ticked { "[x] " } else { "[ ] " }, bold));
+            spans.push(Span::styled(label, palette.subtitle()));
+        }
+    }
+    Line::from(spans)
 }
 
 #[cfg(test)]
@@ -320,7 +374,7 @@ mod tests {
 
     fn form() -> TagForm {
         let id = crate::domain::TrackId("local:/music/c.flac".into());
-        TagForm::tags(id, "Charlie".into(), "/music/c.flac".into(), read())
+        TagForm::tags(id, "Charlie".into(), "/music/c.flac".into(), read(), false)
     }
 
     fn press<T: Clone + PartialEq, A>(form: &mut Form<T, A>, code: KeyCode) -> Outcome<T> {
@@ -364,7 +418,8 @@ mod tests {
             "  Track          3",
             "  Album          Gapless Test",
             "  Comment",
-            "Enter to write the file, Esc to leave it as it was.",
+            "Artists apart by a semicolon; space on the box ticks it.",
+            "Up and down to move, Enter to write, Esc to leave.",
         ] {
             assert!(screen.contains(line), "{line}:\n{screen}");
         }
@@ -376,10 +431,13 @@ mod tests {
         typed(&mut form, " (Take 2)");
         press(&mut form, KeyCode::Down);
         typed(&mut form, "; Sax  ;");
-        // Up from the first field is the last: the comment.
+        // Up from the first line is the last, whether to keep the file's
+        // date, and the comment above it.
+        press(&mut form, KeyCode::Up);
         press(&mut form, KeyCode::Up);
         press(&mut form, KeyCode::Up);
         typed(&mut form, "  live  ");
+        press(&mut form, KeyCode::Tab);
         press(&mut form, KeyCode::Tab);
         press(&mut form, KeyCode::Tab);
         assert!(drawn(&form).contains("› Artists"), "{}", drawn(&form));
@@ -435,7 +493,8 @@ mod tests {
         ];
         for (at, edit) in edits.iter().enumerate() {
             let id = crate::domain::TrackId("local:/music/c.flac".into());
-            let mut form = TagForm::tags(id, "t".into(), "/music/c.flac".into(), full.clone());
+            let file = "/music/c.flac".into();
+            let mut form = TagForm::tags(id, "t".into(), file, full.clone(), false);
             (0..at).for_each(|_| drop(press(&mut form, KeyCode::Down)));
             press(&mut form, KeyCode::Char('!'));
             let Outcome::Write(tags) = press(&mut form, KeyCode::Enter) else {
@@ -456,7 +515,8 @@ mod tests {
             ..Default::default()
         };
         let id = crate::domain::TrackId("local:/music/c.flac".into());
-        let mut form = TagForm::tags(id, "Charlie".into(), "/music/c.flac".into(), read.clone());
+        let file = "/music/c.flac".into();
+        let mut form = TagForm::tags(id, "Charlie".into(), file, read.clone(), false);
         assert!(matches!(press(&mut form, KeyCode::Enter), Outcome::Closed));
         typed(&mut form, "!");
         let Outcome::Write(tags) = press(&mut form, KeyCode::Enter) else {
@@ -479,13 +539,47 @@ mod tests {
         // Up from the first is the last, drawn as it is lit.
         press(&mut form, KeyCode::Up);
         let screen = drawn_in(&form, 14);
+        assert!(screen.contains("› [ ] Keep file date"), "{screen}");
+        assert!(screen.contains("  Comment"), "{screen}");
+        press(&mut form, KeyCode::Up);
+        let screen = drawn_in(&form, 14);
         assert!(screen.contains("› Comment"), "{screen}");
         assert!(screen.contains("  Year"), "{screen}");
         assert!(!screen.contains("Title"), "{screen}");
-        assert!(screen.contains("Enter to write the file"), "{screen}");
+        assert!(screen.contains("Enter to write"), "{screen}");
         // With no room for a field, the lit one still.
         assert!(drawn_in(&form, 8).contains("› Comment"));
         drawn_in(&form, 3);
+    }
+
+    #[test]
+    fn the_last_line_keeps_the_file_s_date_and_space_there_ticks_it_and_types_nothing() {
+        let mut form = form();
+        let screen = drawn(&form);
+        assert!(screen.contains("  [ ] Keep file date"), "{screen}");
+        press(&mut form, KeyCode::Up);
+        assert!(matches!(
+            press(&mut form, KeyCode::Char('x')),
+            Outcome::Kept
+        ));
+        press(&mut form, KeyCode::Backspace);
+        let ticked = press(&mut form, KeyCode::Char(' '));
+        assert!(matches!(ticked, Outcome::Checked(true)));
+        let screen = drawn(&form);
+        assert!(screen.contains("› [x] Keep file date"), "{screen}");
+        let unticked = press(&mut form, KeyCode::Char(' '));
+        assert!(matches!(unticked, Outcome::Checked(false)));
+        // What it says goes with the tags: written alone, nothing is.
+        press(&mut form, KeyCode::Down);
+        let screen = drawn(&form);
+        assert!(screen.contains("› Title          Charlie_"), "{screen}");
+        assert!(matches!(press(&mut form, KeyCode::Enter), Outcome::Closed));
+        // A form opened with it ticked shows it so.
+        let id = crate::domain::TrackId("local:/music/c.flac".into());
+        let file = "/music/c.flac".into();
+        let kept = TagForm::tags(id, "Charlie".into(), file, read(), true);
+        let screen = drawn(&kept);
+        assert!(screen.contains("  [x] Keep file date"), "{screen}");
     }
 
     #[test]

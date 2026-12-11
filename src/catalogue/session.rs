@@ -1463,11 +1463,17 @@ impl Session {
     }
 
     /// `tags` written into the file of the track `id`, and a year into its
-    /// album's other files too. The session goes on listing the track as it
-    /// was read: see `rescanned`.
-    pub async fn set_track_tags(&self, id: &TrackId, tags: music::TrackTags) -> Result<()> {
+    /// album's other files too, each given back its date with `keep_dates`.
+    /// The session goes on listing the track as it was read: see
+    /// `rescanned`.
+    pub async fn set_track_tags(
+        &self,
+        id: &TrackId,
+        tags: music::TrackTags,
+        keep_dates: bool,
+    ) -> Result<()> {
         self.feature::<dyn TagEditing>(NO_TAG_EDITING)?
-            .set_track_tags(&id.0, tags, false)
+            .set_track_tags(&id.0, tags, keep_dates)
             .await
             .map_err(error)
     }
@@ -2399,7 +2405,7 @@ mod tests {
         );
         tags.title = "So What (Take 2)".into();
         tags.artists = vec!["Miles Davis".into(), "John Coltrane".into()];
-        let written = session.set_track_tags(&id, tags).await;
+        let written = session.set_track_tags(&id, tags, false).await;
         assert!(written.is_ok(), "{written:?}");
         let edits = shelf.edits.lock().expect("edits").clone();
         assert_eq!(edits, [format!("tags {path}: So What (Take 2)")]);
@@ -2419,7 +2425,7 @@ mod tests {
             Some(super::NO_TAG_EDITING)
         );
         let refused = streaming
-            .set_track_tags(&super::TrackId("t1".into()), Default::default())
+            .set_track_tags(&super::TrackId("t1".into()), Default::default(), false)
             .await;
         assert_eq!(
             refused.err().map(|e| e.to_string()).as_deref(),
