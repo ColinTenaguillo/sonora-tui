@@ -256,6 +256,45 @@ fn synced_lines<'a>(
     (out, active_row)
 }
 
+/// What the pane says of `found`, and the row of the line being sung.
+fn body<'a>(
+    found: Option<&'a Found>,
+    playing: bool,
+    at: Duration,
+    palette: &Palette,
+) -> (Vec<Line<'a>>, Option<usize>) {
+    let say = |text: &'static str| (vec![Line::from(text)], None);
+    match found {
+        None if !playing => say("Nothing is playing."),
+        None | Some(Found::Searching) => say("Looking for the words…"),
+        Some(Found::Nothing) => say("No lyrics found for this track."),
+        Some(Found::Unanswered) => {
+            say("No lyrics found, but a source did not answer. L twice asks again.")
+        }
+        Some(Found::Instrumental) => say("♪ Instrumental ♪"),
+        Some(Found::Sheet { lyrics, credit }) => sheet_lines(lyrics, credit, at, palette),
+    }
+}
+
+/// A sheet's lines, then its credit, muted, after a blank line.
+fn sheet_lines<'a>(
+    lyrics: &'a music::Lyrics,
+    credit: &'a [String],
+    at: Duration,
+    palette: &Palette,
+) -> (Vec<Line<'a>>, Option<usize>) {
+    let (mut lines, active) = match lyrics {
+        music::Lyrics::Plain { text, .. } => (text.lines().map(Line::from).collect(), None),
+        music::Lyrics::Synced { lines } => synced_lines(lines, at, palette),
+    };
+    lines.push(Line::from(""));
+    let credit = credit
+        .iter()
+        .map(|l| Span::styled(l.as_str(), palette.subtitle()));
+    lines.extend(credit.map(Line::from));
+    (lines, active)
+}
+
 /// Draw the pane over `area`. `at` is the position in the track, which a
 /// synced sheet follows.
 pub fn render(
@@ -284,37 +323,7 @@ pub fn render(
     let inner = block.inner(modal);
     frame.render_widget(block, modal);
 
-    let (mut lines, active_row): (Vec<Line>, Option<usize>) = match found {
-        None if track.is_none() => (vec![Line::from("Nothing is playing.")], None),
-        None | Some(Found::Searching) => (vec![Line::from("Looking for the words…")], None),
-        Some(Found::Nothing) => (vec![Line::from("No lyrics found for this track.")], None),
-        Some(Found::Unanswered) => (
-            vec![Line::from(
-                "No lyrics found, but a source did not answer. L twice asks again.",
-            )],
-            None,
-        ),
-        Some(Found::Instrumental) => (vec![Line::from("♪ Instrumental ♪")], None),
-        Some(Found::Sheet {
-            lyrics: music::Lyrics::Plain { text, .. },
-            ..
-        }) => (
-            text.lines().map(|l| Line::from(l.to_string())).collect(),
-            None,
-        ),
-        Some(Found::Sheet {
-            lyrics: music::Lyrics::Synced { lines },
-            ..
-        }) => synced_lines(lines, at, palette),
-    };
-
-    if let Some(Found::Sheet { credit, .. }) = found {
-        lines.push(Line::from(""));
-        let credit = credit
-            .iter()
-            .map(|l| Span::styled(l.as_str(), palette.subtitle()));
-        lines.extend(credit.map(Line::from));
-    }
+    let (lines, active_row) = body(found, track.is_some(), at, palette);
     // Following: the active line sits in the middle of the pane. Scrolled
     // by hand: wherever the user put it.
     let height = inner.height as usize;
