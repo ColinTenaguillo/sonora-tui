@@ -168,6 +168,7 @@ pub fn playlist_card(p: &crate::library::Playlist) -> Card {
         title: p.title.clone(),
         subtitle: playlist_byline(p),
         detail: collection_detail(p.track_count, p.duration),
+        tracks: p.track_count,
         cover_url: p.cover.clone(),
         target: Some(Target::Playlist(p.uuid.clone())),
         ..Default::default()

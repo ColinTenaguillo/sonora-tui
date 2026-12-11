@@ -75,6 +75,12 @@ pub struct Shelf {
     /// asked for: in that order unless the two are asked for at once.
     /// "the artist's tracks" each time those are asked for.
     pub listed: Mutex<Vec<String>>,
+    /// Every page read, as "album {id}", "artist {id}" or "playlist {id}".
+    /// The album "stalled" never answers, as a service that hangs.
+    pub read: Mutex<Vec<String>>,
+    /// The kinds of page too dear to read ahead, as YouTube's every kind
+    /// but albums.
+    pub dear: Vec<MediaKind>,
     pub heard: Mutex<Vec<String>>,
     /// The tracks are files and the playlists are read from files and
     /// written to them, as a folder of music's are. A deletion is written
@@ -435,6 +441,9 @@ impl MusicProvider for Sample {
 
 #[async_trait]
 impl MusicApi for Sample {
+    fn reads_ahead(&self, kind: MediaKind) -> bool {
+        (self.shelf.as_ref()).is_none_or(|shelf| !shelf.dear.contains(&kind))
+    }
     fn share_url(&self, kind: MediaKind, id: &str) -> Option<String> {
         let kind = format!("{kind:?}").to_lowercase();
         self.links
@@ -448,6 +457,7 @@ impl MusicApi for Sample {
     }
     /// The tracks under `id`, as its top ones.
     async fn artist(&self, id: &str) -> Result<Artist> {
+        self.write_down(|shelf| &shelf.read, format!("artist {id}"))?;
         Ok(Artist {
             top_tracks: self.tracks_under(id)?,
             ..Default::default()
@@ -549,7 +559,11 @@ impl MusicApi for Sample {
     async fn add_track_to_playlist(&self, playlist: &str, track: &str) -> Result<()> {
         self.note(format!("add {track} to {playlist}"))
     }
+    /// The track "slow" takes a moment to add, as a service far away.
     async fn add_tracks_to_playlist(&self, playlist: &str, tracks: &[String]) -> Result<()> {
+        if tracks.iter().any(|track| track == "slow") {
+            tokio::task::yield_now().await;
+        }
         self.note(format!("add {} to {playlist}", tracks.join(" ")))
     }
     async fn remove_track_from_playlist(&self, _: &str, _: &str) -> Result<()> {
@@ -609,6 +623,10 @@ impl MusicApi for Sample {
         self.note(format!("{id} followed: {saved}"))
     }
     async fn album(&self, id: &str) -> Result<AlbumDetail> {
+        self.write_down(|shelf| &shelf.read, format!("album {id}"))?;
+        if id == "stalled" {
+            std::future::pending::<()>().await;
+        }
         let tracks = self.tracks_under(id)?;
         Ok(AlbumDetail {
             tracks,
@@ -622,6 +640,7 @@ impl MusicApi for Sample {
         nothing!()
     }
     async fn playlist_tracks(&self, id: &str) -> Result<Vec<Track>> {
+        self.write_down(|shelf| &shelf.read, format!("playlist {id}"))?;
         self.tracks_under(id)
     }
     async fn playlist_covers(&self, _: &str, _: usize) -> Result<Vec<String>> {

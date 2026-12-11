@@ -34,6 +34,9 @@ pub struct Card {
     /// A third line under the subtitle, as the playlist grid's track count.
     /// Empty means the card has only two lines.
     pub detail: String,
+    /// How many tracks a playlist's card says the playlist holds, `0` where
+    /// the service does not say.
+    pub tracks: u32,
     pub cover_url: Option<String>,
     /// Artist avatars are round and centred, with no subtitle. Everything
     /// else is a square cover with left-aligned text.
