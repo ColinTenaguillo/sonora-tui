@@ -213,12 +213,12 @@ fn typing_in_the_search_box_is_text_not_commands() {
 fn enter_runs_the_query_and_hands_the_keys_back() {
     let mut app = signed_in(sidebar::Section::Music);
     app.update(Action::BeginSearch);
-    for c in "daft".chars() {
+    for c in "  daft ".chars() {
         key(&mut app, KeyCode::Char(c));
     }
 
     match key(&mut app, KeyCode::Enter) {
-        Some(Action::RunSearch(q)) => assert_eq!(q, "daft"),
+        Some(Action::RunSearch(q)) => assert_eq!(q, "daft", "the words alone"),
         other => panic!("expected a search for \"daft\", got {other:?}"),
     }
     assert!(

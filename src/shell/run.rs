@@ -6008,6 +6008,25 @@ mod tests {
         assert!(!drawn.contains("Searching"), "{drawn}");
     }
 
+    #[tokio::test]
+    async fn a_search_typed_with_spaces_around_it_shows_what_it_found() {
+        let prelude = music::Track {
+            name: "Prelude".into(),
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            all_tracks: Some(vec![prelude]),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Music).await;
+        looped.press('s').await;
+        typed(&mut looped, " prelude ");
+        looped.press_code(KeyCode::Enter).await;
+        let drawn = self::screen(&mut looped);
+        assert!(drawn.contains("Prelude"), "{drawn}");
+        assert!(!drawn.contains("Searching"), "{drawn}");
+    }
+
     fn typed(looped: &mut Looped, text: &str) {
         for c in text.chars() {
             let pressed = KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);

@@ -1526,6 +1526,13 @@ fn begins_with<T>(rows: &[T], shown: &[T], id: impl Fn(&T) -> &String) -> bool {
     rows.len() >= shown.len() && shown.iter().zip(rows).all(|(a, b)| id(a) == id(b))
 }
 
+/// The words a search box asks for, without the spaces typed around them:
+/// what Enter sends, and what an answer's query is matched against, so a
+/// search is never left waiting for an answer it already has.
+fn words(query: &str) -> &str {
+    query.trim()
+}
+
 fn queued_said(title: &str, next: bool, whole: bool, count: usize) -> String {
     let when = if next { "next" } else { "queued" };
     match (whole, count) {
@@ -5631,7 +5638,7 @@ impl App {
         if let Some(state) = self.search.as_mut() {
             // A reply for a query the user has since retyped would
             // show results under text that no longer produced them.
-            if state.query.trim() == results.query {
+            if words(&state.query) == results.query {
                 state.pending = more;
                 let shown = std::mem::replace(&mut state.results, results);
                 match std::mem::replace(&mut state.landed, true) {
@@ -7499,7 +7506,7 @@ impl App {
                 if let Some(state) = self.search.as_mut() {
                     state.typing = false;
                 }
-                return Some(Action::RunSearch(query));
+                return Some(Action::RunSearch(words(&query).to_owned()));
             }
             KeyCode::Backspace => {
                 query.pop();
