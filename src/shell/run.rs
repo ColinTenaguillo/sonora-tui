@@ -1152,7 +1152,9 @@ fn use_library(
 /// what is playing has to stop the audio thread, and `update` has no
 /// channel to it.
 fn remove_queued(app: &mut App, at: usize, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>) {
-    let was_playing = app.queue.remove(at);
+    let Some(was_playing) = app.take_out(at) else {
+        return;
+    };
     // The cursor follows: the row that was highlighted is
     // gone, so the one that took its place is highlighted
     // instead, and the last row steps back.
@@ -3594,6 +3596,101 @@ mod tests {
             Some("Song 3")
         );
         assert_eq!(looped.line_up(), ["unline", "preload 3"]);
+    }
+
+    #[tokio::test]
+    async fn u_puts_back_in_the_queue_what_x_took_out_while_the_word_of_it_is_up() {
+        let mut looped = playing(&["1", "2", "3", "4"]).await;
+        let songs = ["Song 1", "Song 2", "Song 3", "Song 4"];
+        let said = |looped: &mut Looped, text: &str| screen(looped).contains(text);
+        keys(&mut looped, &[KeyCode::Char('Q'), KeyCode::Char('j')]).await;
+        key(&mut looped, KeyCode::Char('x')).await;
+        assert!(said(
+            &mut looped,
+            "Removed Song 2 from the queue · u to undo"
+        ));
+        // Another taken out while that is up joins it.
+        key(&mut looped, KeyCode::Char('x')).await;
+        assert!(said(
+            &mut looped,
+            "Removed 2 tracks from the queue · u to undo"
+        ));
+        assert_eq!(
+            looped.line_up(),
+            ["unline", "preload 3", "unline", "preload 4"]
+        );
+        key(&mut looped, KeyCode::Char('u')).await;
+        assert!(!said(&mut looped, "Removed"));
+        assert_eq!(looped.line_up(), ["unline", "preload 2"]);
+        key(&mut looped, KeyCode::Esc).await;
+        assert_eq!(queue_drawn(&mut looped, &songs).await, songs);
+        // The one playing goes back where it played, and the next plays on.
+        keys(&mut looped, &[KeyCode::Char('Q'), KeyCode::Char('k')]).await;
+        keys(&mut looped, &[KeyCode::Char('x'), KeyCode::Char('u')]).await;
+        key(&mut looped, KeyCode::Esc).await;
+        assert_eq!(queue_drawn(&mut looped, &songs).await, songs);
+        let playing = looped.app.now_playing.track.as_ref().map(|t| &*t.title);
+        assert_eq!(playing, Some("Song 2"));
+        // Once something else is said, the next taken out is counted alone
+        // and put back alone.
+        let third = [KeyCode::Char('k'), KeyCode::Char('j'), KeyCode::Char('j')];
+        key(&mut looped, KeyCode::Char('Q')).await;
+        keys(&mut looped, &third).await;
+        key(&mut looped, KeyCode::Char('x')).await;
+        key(&mut looped, KeyCode::Char('i')).await;
+        assert!(said(&mut looped, "autoplay"));
+        key(&mut looped, KeyCode::Char('x')).await;
+        assert!(said(
+            &mut looped,
+            "Removed Song 4 from the queue · u to undo"
+        ));
+        key(&mut looped, KeyCode::Char('u')).await;
+        // And nothing is put back once it is not said. Taking out the last
+        // row stepped the cursor back off it.
+        keys(&mut looped, &[KeyCode::Char('j'), KeyCode::Char('x')]).await;
+        key(&mut looped, KeyCode::Char('i')).await;
+        key(&mut looped, KeyCode::Char('u')).await;
+        key(&mut looped, KeyCode::Esc).await;
+        assert_eq!(queue_drawn(&mut looped, &songs).await, ["Song 1", "Song 2"]);
+    }
+
+    #[tokio::test]
+    async fn u_puts_nothing_back_into_a_queue_that_changed_since_x() {
+        let mut looped = playing(&["1", "2", "3", "4"]).await;
+        let said = |looped: &mut Looped, text: &str| screen(looped).contains(text);
+        // What autoplay adds, which lands with no word of it.
+        async fn radio(looped: &mut Looped, id: u64) {
+            let length = std::time::Duration::from_secs(100);
+            let mut track = crate::domain::Track::sample(&format!("Radio {id}"), "Some", length);
+            track.id = crate::domain::TrackId::from(id);
+            let seed = looped.app.queue.ids().last().cloned().expect("an end");
+            let tracks = vec![track];
+            looped.carry_out(Action::QueueRadio { seed, tracks }).await;
+        }
+        keys(&mut looped, &[KeyCode::Char('Q'), KeyCode::Char('j')]).await;
+        key(&mut looped, KeyCode::Char('x')).await;
+        radio(&mut looped, 9).await;
+        // Taken out of the queue as it is now, a track is counted alone,
+        key(&mut looped, KeyCode::Char('x')).await;
+        assert!(said(
+            &mut looped,
+            "Removed Song 3 from the queue · u to undo"
+        ));
+        // and put back alone.
+        key(&mut looped, KeyCode::Char('u')).await;
+        key(&mut looped, KeyCode::Char('x')).await;
+        radio(&mut looped, 10).await;
+        key(&mut looped, KeyCode::Char('u')).await;
+        assert!(said(
+            &mut looped,
+            "The queue changed since, so nothing was put back"
+        ));
+        key(&mut looped, KeyCode::Esc).await;
+        let all = [
+            "Song 1", "Song 2", "Song 3", "Song 4", "Radio 9", "Radio 10",
+        ];
+        let left = ["Song 1", "Song 4", "Radio 9", "Radio 10"];
+        assert_eq!(queue_drawn(&mut looped, &all).await, left);
     }
 
     #[tokio::test]

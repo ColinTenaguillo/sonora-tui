@@ -65,6 +65,36 @@ pub enum Source {
     Autoplay,
 }
 
+/// A track taken out of the queue, and where it sat, for putting back.
+#[derive(Debug, Clone)]
+pub struct Taken {
+    track: Track,
+    source: Source,
+    /// Its index in the queue's tracks, and its place in play order.
+    index: usize,
+    place: usize,
+    was: Was,
+}
+
+/// Where a track taken out of the queue stood against the one playing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Was {
+    Played,
+    Playing,
+    Coming,
+}
+
+impl Taken {
+    pub fn track(&self) -> &Track {
+        &self.track
+    }
+
+    /// Whether it was the track playing, which the player has to leave.
+    pub fn was_playing(&self) -> bool {
+        self.was == Was::Playing
+    }
+}
+
 /// The tracks queued up, and where in them the player is.
 ///
 /// One list, ordered `User` then `Context` then `Autoplay`, rather than
@@ -522,21 +552,33 @@ impl Queue {
 
     /// Take a track out of the queue, by its place in play order.
     ///
+    /// Returns whether the track that was playing is now gone, which is the
+    /// one thing the caller cannot work out afterwards.
+    pub fn remove(&mut self, at: usize) -> bool {
+        self.take(at).is_some_and(|taken| taken.was_playing())
+    }
+
+    /// Take a track out of the queue, by its place in play order, and say
+    /// what it was and where it sat, for `put_back`.
+    ///
     /// Removing what is playing is the caller's business rather than
     /// forbidden here: the queue says what is left and moves the cursor to
     /// whatever now sits in that place, and the shell decides whether that
     /// means starting it or stopping.
-    ///
-    /// Returns whether the track that was playing is now gone, which is the
-    /// one thing the caller cannot work out afterwards.
-    pub fn remove(&mut self, at: usize) -> bool {
-        let Some(track) = self.order.get(at).copied() else {
-            return false;
+    pub fn take(&mut self, at: usize) -> Option<Taken> {
+        let track = *self.order.get(at)?;
+        let was = match at.cmp(&self.at) {
+            std::cmp::Ordering::Less => Was::Played,
+            std::cmp::Ordering::Equal => Was::Playing,
+            std::cmp::Ordering::Greater => Was::Coming,
         };
-        let was_playing = at == self.at;
-
-        self.tracks.remove(track);
-        self.sources.remove(track);
+        let taken = Taken {
+            track: self.tracks.remove(track),
+            source: self.sources.remove(track),
+            index: track,
+            place: at,
+            was,
+        };
         // `order` holds indices into `tracks`, so everything past the hole
         // shifts down with it.
         self.order.remove(at);
@@ -554,7 +596,47 @@ impl Queue {
             self.at -= 1;
         }
         self.at = self.at.min(self.order.len().saturating_sub(1));
-        was_playing
+        Some(taken)
+    }
+
+    /// What `take` took out, back where it sat, the last taken first, as
+    /// Sonora's Undo puts them back: a track that was still to come goes
+    /// back among what is to come, and one played among what was played,
+    /// however far playback moved meanwhile. A place past the end of the
+    /// queue as it is now is its end.
+    pub fn put_back(&mut self, taken: Vec<Taken>) {
+        for taken in taken.into_iter().rev() {
+            let place = match taken.was {
+                Was::Played => taken.place.min(self.at),
+                // Its follower took its place; at the end, the cursor
+                // stepped back onto the one before it.
+                Was::Playing => taken.place.min(self.at + 1),
+                Was::Coming => taken.place.max(self.at + 1),
+            };
+            let place = place.min(self.order.len());
+            // In play order, `order` is every index in turn, and keeps so.
+            let index = match self.shuffled {
+                true => taken.index.min(self.tracks.len()),
+                false => place,
+            };
+            let behind = !self.order.is_empty() && place <= self.at;
+            self.tracks.insert(index, taken.track);
+            self.sources.insert(index, taken.source);
+            self.order
+                .iter_mut()
+                .filter(|i| **i >= index)
+                .for_each(|i| *i += 1);
+            self.order.insert(place, index);
+            if behind {
+                self.at += 1;
+            }
+        }
+    }
+
+    /// Every queued track's id, in play order.
+    pub fn ids(&self) -> Vec<TrackId> {
+        let entries = self.entries().into_iter();
+        entries.map(|(track, _)| track.id.clone()).collect()
     }
 
     /// What each queued track is, in play order. For the queue view.
@@ -1277,6 +1359,102 @@ mod tests {
             after, expected,
             "the one at that position, not at that index"
         );
+    }
+
+    /// The titles in play order, and the one playing.
+    fn played_now(q: &Queue) -> (Vec<&str>, Option<&str>) {
+        let titles = q.entries().into_iter().map(|(t, _)| t.title.as_str());
+        (titles.collect(), q.current().map(|t| t.title.as_str()))
+    }
+
+    #[test]
+    fn what_was_taken_out_goes_back_where_it_was_the_last_taken_first() {
+        // Two played, as in Sonora's own test, then two still to come.
+        let mut q = Queue::new(tracks(6), 3);
+        let played = vec![q.take(1).expect("Track 1"), q.take(1).expect("Track 2")];
+        let coming = vec![q.take(2).expect("Track 4"), q.take(2).expect("Track 5")];
+        assert_eq!(
+            played_now(&q),
+            (vec!["Track 0", "Track 3"], Some("Track 3"))
+        );
+        q.put_back(coming);
+        q.put_back(played);
+        let all = [
+            "Track 0", "Track 1", "Track 2", "Track 3", "Track 4", "Track 5",
+        ];
+        assert_eq!(played_now(&q), (all.to_vec(), Some("Track 3")));
+    }
+
+    #[test]
+    fn a_track_goes_back_among_what_is_to_come_or_what_was_played_as_it_was() {
+        // Playback moved past where the next one sat: it is still next.
+        let mut q = Queue::new(tracks(4), 0);
+        let next = q.take(1).expect("Track 1");
+        q.next();
+        q.put_back(vec![next]);
+        let titles = vec!["Track 0", "Track 2", "Track 1", "Track 3"];
+        assert_eq!(played_now(&q), (titles, Some("Track 2")));
+        // Gone back past where a played one sat: it is still behind.
+        let mut q = Queue::new(tracks(4), 3);
+        let heard = q.take(1).expect("Track 1");
+        q.previous();
+        q.previous();
+        q.put_back(vec![heard]);
+        let titles = vec!["Track 1", "Track 0", "Track 2", "Track 3"];
+        assert_eq!(played_now(&q), (titles, Some("Track 0")));
+    }
+
+    #[test]
+    fn the_track_taken_out_as_it_played_goes_back_before_what_followed_it() {
+        let mut q = Queue::new(tracks(3), 1);
+        let playing = q.take(1).expect("Track 1");
+        assert!(playing.was_playing());
+        q.put_back(vec![playing]);
+        let all = vec!["Track 0", "Track 1", "Track 2"];
+        assert_eq!(played_now(&q), (all, Some("Track 2")));
+        // The last one, which the cursor stepped back from, goes after it.
+        let mut q = Queue::new(tracks(2), 1);
+        let last = q.take(1).expect("Track 1");
+        q.put_back(vec![last]);
+        assert_eq!(
+            played_now(&q),
+            (vec!["Track 0", "Track 1"], Some("Track 0"))
+        );
+        // And the only one comes back as the queue's.
+        let mut q = Queue::new(tracks(1), 0);
+        let only = q.take(0).expect("Track 0");
+        assert!(q.is_empty() && q.take(0).is_none());
+        q.put_back(vec![only]);
+        assert_eq!(played_now(&q), (vec!["Track 0"], Some("Track 0")));
+    }
+
+    #[test]
+    fn a_shuffled_queue_takes_back_the_track_where_it_was_shown_and_stays_shuffled() {
+        let mut q = Queue::new(tracks(5), 0);
+        q.set_shuffled(true, &mut |_| 0);
+        let all = ["Track 0", "Track 1", "Track 2", "Track 3", "Track 4"];
+        let shown: Vec<String> = played_now(&q).0.into_iter().map(str::to_owned).collect();
+        assert_ne!(shown, all, "shuffled");
+        let taken = vec![q.take(3).expect("a track"), q.take(1).expect("another")];
+        q.put_back(taken);
+        assert_eq!(
+            played_now(&q),
+            (shown.iter().map(|t| &**t).collect(), Some("Track 0"))
+        );
+        assert!(q.shuffled());
+        // And in the album's own order where it was too.
+        q.set_shuffled(false, &mut |_| 0);
+        assert_eq!(played_now(&q).0, all);
+    }
+
+    #[test]
+    fn a_track_whose_place_is_gone_goes_back_at_the_end() {
+        let mut q = Queue::new(tracks(4), 0);
+        let last = q.take(3).expect("Track 3");
+        assert!(!q.remove(2));
+        q.put_back(vec![last]);
+        let titles = vec!["Track 0", "Track 1", "Track 3"];
+        assert_eq!(played_now(&q), (titles, Some("Track 0")));
     }
 
     #[test]
