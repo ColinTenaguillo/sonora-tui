@@ -69,7 +69,9 @@ fn the_event_loop_clears_before_the_frame_that_needs_it() {
     let take = loop_body
         .find("repaint(terminal, app.take_repaint())")
         .expect("the flag is read and acted on");
-    let draw = loop_body.find("terminal.draw(").expect("before the draw");
+    let draw = loop_body
+        .find("screen::draw(terminal,")
+        .expect("drawn through what sends an emoji's neighbours");
     assert!(take < draw, "before the frame it is for");
 }
 

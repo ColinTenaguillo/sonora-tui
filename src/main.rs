@@ -109,10 +109,11 @@ fn app() -> anyhow::Result<()> {
     let _ = crossterm::terminal::enable_raw_mode();
     let picker = sonora_tui::shell::artwork::Artwork::probe();
 
-    // try_init() rather than init(): the latter panics when there is no
-    // terminal, which is what happens if this is piped or run from a script.
-    // A Rust backtrace is a poor way to say "I need a terminal".
-    let mut terminal = match ratatui::try_init() {
+    // screen::init goes through ratatui's try_init() rather than init(): the
+    // latter panics when there is no terminal, which is what happens if this
+    // is piped or run from a script. A Rust backtrace is a poor way to say
+    // "I need a terminal".
+    let mut terminal = match sonora_tui::shell::screen::init() {
         Ok(t) => t,
         Err(e) => {
             eprintln!("sonora-tui needs an interactive terminal, and could not open one.");

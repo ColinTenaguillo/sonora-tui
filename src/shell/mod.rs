@@ -31,6 +31,7 @@ mod mediakeys_linux;
 pub mod mediakeys_macos;
 pub mod queueview;
 mod run;
+pub mod screen;
 pub mod zenview;
 
 /// Register with the desktop's media keys, where the platform has them.
@@ -72,7 +73,6 @@ use crossterm::event::{Event, EventStream, KeyCode, KeyEvent};
 use futures::StreamExt as _;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
-use ratatui::DefaultTerminal;
 
 pub use draw::draw;
 pub use run::run;
