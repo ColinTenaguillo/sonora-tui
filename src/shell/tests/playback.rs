@@ -2053,6 +2053,38 @@ fn l_opens_the_lyrics_and_asks_for_the_playing_tracks_words_once() {
 }
 
 #[test]
+fn a_sheet_found_later_for_the_playing_track_takes_the_early_ones_place_from_the_top() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    let length = std::time::Duration::from_secs(90);
+    let track = crate::domain::Track::sample("Song", "Someone", length);
+    app.now_playing.track = Some(track.clone());
+    app.update(Action::ToggleLyrics);
+    let sheet = |words: &str| lyricsview::Found::Sheet {
+        lyrics: lyrics::plain(words),
+        credit: Vec::new(),
+    };
+    let early = sheet("Early\nwords\nhere");
+    app.update(Action::LyricsLoaded {
+        id: track.id.clone(),
+        found: early,
+    });
+    key(&mut app, KeyCode::Char('j'));
+    // Another track's answer leaves this one where it was scrolled to.
+    app.update(Action::LyricsLoaded {
+        id: crate::domain::TrackId::from(1),
+        found: sheet("Elsewhere"),
+    });
+    assert_eq!((app.lyrics.scroll, app.lyrics.following), (1, false));
+    app.update(Action::LyricsLoaded {
+        id: track.id.clone(),
+        found: sheet("Better\nwords"),
+    });
+    assert_eq!((app.lyrics.scroll, app.lyrics.following), (0, true));
+    let text = super::drawn(&mut app);
+    assert!(text.contains("Better"), "{text}");
+}
+
+#[test]
 fn words_a_source_could_not_be_asked_for_are_asked_again_when_the_pane_opens_again() {
     let mut app = signed_in(sidebar::Section::Tracks);
     let track = crate::domain::Track::sample("Song", "Someone", std::time::Duration::from_secs(90));

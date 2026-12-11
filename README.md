@@ -514,7 +514,9 @@ from the sources sonora asks — the file's own tags, YouTube Music, lrc.red,
 Unison, LRCLIB, Kugou, NetEase, and the service you are signed in to
 where it keeps lyrics of its own: Spotify, Subsonic, Jellyfin or Plex — ranked its
 way: timed word by word over timed by line over plain, then the source Sonora
-prefers, then a close match over a loose one. Under them, where
+prefers, then a close match over a loose one. The first synced sheet found
+shows at once, and the best takes its place as soon as no source still
+answering could beat it, or once all have. Under them, where
 they came from, linked where the source asks for it, who wrote them, and
 who submitted them to Unison.
 
