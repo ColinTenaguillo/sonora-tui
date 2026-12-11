@@ -295,6 +295,9 @@ kind = "local"
 
 [local]
 folders = ["~/Music", "/media/flac"]
+# Tags written with `T` leave each file the date it had (the box under
+# the form's fields, which ticks it).
+keep_tag_dates = false
 ```
 
 ### Apple Music and Widevine
@@ -382,7 +385,7 @@ Press `?` in the app for the full list.
 | `G` | Navidrome, Plex: a new smart playlist, which the server fills from rules — its name typed first, then the rules |
 | `g` | Navidrome, Plex: the rules of the playlist open or under the cursor, yours only, in an editor — on Navidrome an ordinary playlist takes rules too, and keeps its tracks until its first condition is changed. `j` `k` move, `←` `→` change a condition's test or a group's all/any, `f` `F` its field, Enter edits the value, `a` adds a condition, `g` a group, `d` removes one, `s` saves and Esc leaves. A rule Sonora has no row for is kept as written |
 | `d` | Local files: delete the selected track's file from the disk, after a `y` to the question that names it. It cannot be brought back; the track leaves the lists, the queue and every playlist, and the one playing gives way to the next |
-| `T` | Local files: edit the tags of the selected track's file in a form: title, artists, numbers, album, year, genre and the rest, the artists apart by a semicolon. Enter writes them and the folder is read again, so every list shows the track as it now reads; Esc leaves the file as it was. What is playing goes on |
+| `T` | Local files: edit the tags of the selected track's file in a form: title, artists, numbers, album, year, genre and the rest, the artists apart by a semicolon. Enter writes them and the folder is read again, so every list shows the track as it now reads; Esc leaves the file as it was. Space on the form's last line, Keep file date, gives the file back the date it had once written, so it keeps its place among what was added last; the box stays as it was left. What is playing goes on |
 | `<` `>` | In a playlist of yours or one shared with you, in its own order: move the highlighted track up / down (Spotify, Subsonic, local files) |
 | `n` / `p` | Next / previous in the queue |
 | `.` / `,` | Ten seconds forward / back in the track |

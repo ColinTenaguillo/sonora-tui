@@ -35,7 +35,7 @@ fn t_reads_the_tags_of_the_track_under_the_cursor_into_a_form_that_takes_every_k
         "/music/b.flac",
         "› Title          Beta_",
         "  Artists        Band",
-        "Enter to write the file, Esc to leave it as it was.",
+        "Up and down to move, Enter to write, Esc to leave.",
     ] {
         assert!(screen.contains(line), "{line}:\n{screen}");
     }

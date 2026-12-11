@@ -4152,7 +4152,8 @@ impl App {
             Action::RulesRead { from, playlist } => self.on_rules_read(&from, *playlist),
             Action::TagsRead { id, title, tags } => {
                 let file = crate::catalogue::Session::file_of(&id).to_owned();
-                self.tag_form = Some(form::TagForm::tags(id, title, file, *tags));
+                let keep = self.config.local.keep_tag_dates;
+                self.tag_form = Some(form::TagForm::tags(id, title, file, *tags, keep));
                 None
             }
             Action::WriteTags { title, .. } => {
@@ -5017,6 +5018,7 @@ impl App {
             login::Field::Folder => {
                 let probe = crate::config::LocalConfig {
                     folders: vec![typed.clone()],
+                    ..Default::default()
                 };
                 if !probe.folders().first().is_some_and(|p| p.is_dir()) {
                     self.login = login::LoginState::Failed(format!("{typed} is not a folder"));
@@ -7122,27 +7124,32 @@ impl App {
     }
 
     fn on_tag_form_key(&mut self, code: KeyCode) -> Option<Action> {
-        let outcome = self.tag_form.as_mut()?.on_key(code);
-        if matches!(outcome, form::Outcome::Kept) {
-            return None;
-        }
+        let tags = match self.tag_form.as_mut()?.on_key(code) {
+            form::Outcome::Kept => return None,
+            // Remembered at once, as Sonora does, whether or not the tags
+            // are written: it is how the next file is written too.
+            form::Outcome::Checked(keep) => {
+                self.config.local.keep_tag_dates = keep;
+                self.save_config();
+                return None;
+            }
+            form::Outcome::Closed => None,
+            form::Outcome::Write(tags) => Some(tags),
+        };
         let form = self.tag_form.take()?;
         self.repaint = Repaint::Wipe;
-        match outcome {
-            form::Outcome::Write(tags) => Some(Action::WriteTags {
-                id: form.about.id,
-                title: form.about.title,
-                tags,
-            }),
-            _ => None,
-        }
+        tags.map(|tags| Action::WriteTags {
+            id: form.about.id,
+            title: form.about.title,
+            tags,
+        })
     }
 
     /// A key into a station's form. One that is no station a server could
     /// keep is said, and the form stays up to put it right.
     fn on_station_form_key(&mut self, code: KeyCode) -> Option<Action> {
         let draft = match self.station_form.as_mut()?.on_key(code) {
-            form::Outcome::Kept => return None,
+            form::Outcome::Kept | form::Outcome::Checked(_) => return None,
             form::Outcome::Closed => None,
             form::Outcome::Write(draft) if !form::streamable(&draft) => {
                 self.say("a station needs a name and an http or https address");

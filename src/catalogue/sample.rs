@@ -1009,8 +1009,9 @@ impl TagEditing for Sample {
         })
     }
 
-    async fn set_track_tags(&self, id: &str, tags: TrackTags, _keep_dates: bool) -> Result<()> {
-        self.note(format!("tags {id}: {}", tags.title))?;
+    async fn set_track_tags(&self, id: &str, tags: TrackTags, keep_dates: bool) -> Result<()> {
+        let dates = if keep_dates { ", dates kept" } else { "" };
+        self.note(format!("tags {id}: {}{dates}", tags.title))?;
         if let Some(shelf) = &self.shelf {
             let mut kept = shelf.tags.lock().unwrap_or_else(|e| e.into_inner());
             kept.insert(id.to_owned(), tags);
