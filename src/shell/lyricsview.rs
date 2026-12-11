@@ -99,8 +99,11 @@ pub fn query(track: &Track, provider: &'static str, kind: &'static str) -> music
     }
 }
 
-/// The providers asked, in sonora's own order less the ones that need a
-/// signed-in service of their own. Built once and kept: YouTube Music's
+/// The providers asked, less the ones that need a signed-in service of
+/// their own. Their order here is not the one their sheets are ranked by,
+/// which is `SONORA_ORDER`. Kugou and NetEase, which Sonora asks once they
+/// are switched on, are always asked, last in that order, as nothing here
+/// switches them. Built once and kept: YouTube Music's
 /// guest client keeps the visitor id and tokens its first requests got,
 /// and a list made afresh for each track asked for them again.
 pub fn providers() -> &'static [Arc<dyn music::LyricsProvider>] {
@@ -137,8 +140,27 @@ pub async fn search(
     search_in(query, sources(own)).await
 }
 
-/// Ask `asked` at once and keep the best answer, by sonora's ranking:
-/// synced over plain, a close match over a loose one.
+/// The lyrics sources in the order a fresh install of Sonora prefers them,
+/// by the names their providers give. Sonora keeps it in its settings,
+/// which this app does not build on; a source missing from it comes last.
+const SONORA_ORDER: [&str; 11] = [
+    lyrics::LOCAL,
+    "Subsonic",
+    "Jellyfin",
+    "Plex",
+    lyrics::UNISON,
+    lyrics::LRC_RED,
+    "Spotify",
+    "YouTube Music",
+    "LrcLib",
+    "Kugou",
+    "NetEase",
+];
+
+/// Ask `asked` at once and keep the best answer, by Sonora's ranking as a
+/// fresh install sets it: a sheet timed word by word over one timed by line, over a
+/// plain one; of one kind, the source earlier in its order; then a close
+/// match over a loose one.
 async fn search_in(query: music::LyricsQuery, asked: Vec<Arc<dyn music::LyricsProvider>>) -> Found {
     let answers = futures::future::join_all(asked.iter().map(|p| p.search(&query))).await;
     let mut hits = Vec::new();
@@ -155,7 +177,8 @@ async fn search_in(query: music::LyricsQuery, asked: Vec<Arc<dyn music::LyricsPr
     if lyrics::instrumental(&query, &hits) {
         return Found::Instrumental;
     }
-    let mut ranked = lyrics::rank(&query, hits);
+    let order = SONORA_ORDER.map(String::from);
+    let mut ranked = lyrics::rank_with_priority(&query, hits, &order, true);
     lyrics::reshape(&mut ranked);
     match ranked.into_iter().next() {
         Some(hit) if !hit.lyrics.is_empty() => Found::Sheet {
@@ -397,21 +420,32 @@ mod tests {
     }
 
     fn sheet() -> music::Lyrics {
-        let line = |start: u64, text: &str| music::LyricsLine {
-            start: Duration::from_secs(start),
-            end: None,
-            text: text.into(),
-            romanized: None,
-            words: None,
-            secondary: Vec::new(),
-            voice: music::Voice::default(),
+        timed(["First", "Second", "Third"], false)
+    }
+
+    /// A synced sheet of three lines ten seconds apart, each line one word
+    /// when `worded`.
+    fn timed(texts: [&str; 3], worded: bool) -> music::Lyrics {
+        let line = |at: usize, text: &str| {
+            let start = Duration::from_secs(at as u64 * 10);
+            let word = music::LyricsWord {
+                start,
+                end: start + Duration::from_secs(1),
+                text: text.into(),
+            };
+            music::LyricsLine {
+                start,
+                end: None,
+                text: text.into(),
+                romanized: None,
+                words: worded.then(|| vec![word]),
+                secondary: Vec::new(),
+                voice: music::Voice::default(),
+            }
         };
+        let lines = texts.iter().enumerate().map(|(at, text)| line(at, text));
         music::Lyrics::Synced {
-            lines: Arc::from(vec![
-                line(0, "First"),
-                line(10, "Second"),
-                line(20, "Third"),
-            ]),
+            lines: lines.collect(),
         }
     }
 
@@ -516,6 +550,41 @@ mod tests {
         assert!(!text.contains("·") && !text.contains("Written"), "{text}");
         let text = shown(hit(lyrics::LOCAL));
         assert!(text.contains("Lyrics from the local file"), "{text}");
+    }
+
+    #[test]
+    fn a_sheet_from_a_source_sonora_prefers_wins_one_of_its_kind_and_one_timed_word_by_word_wins_all(
+    ) {
+        let track = Track::sample("Song", "Someone", Duration::from_secs(30));
+        let asked = query(&track, "own", "own");
+        let from = |source, sheet| -> Arc<dyn music::LyricsProvider> {
+            Arc::new(Answers(lyrics::catalog::hit(source, &asked, sheet)))
+        };
+        let shown = |sources| {
+            let mut pane = Pane::default();
+            let found = futures::executor::block_on(search_in(asked.clone(), sources));
+            pane.found.insert(track.id.clone(), found);
+            drawn(&pane, Some(&track), Duration::ZERO)
+        };
+        let other = || timed(["One", "Two", "Three"], false);
+        // By name lrc.red's comes first; Sonora asks for Unison's.
+        let text = shown(vec![
+            from(lyrics::LRC_RED, sheet()),
+            from(lyrics::UNISON, other()),
+        ]);
+        assert!(
+            text.contains("One") && text.contains("Lyrics from Unison"),
+            "{text}"
+        );
+        let worded = timed(["One", "Two", "Three"], true);
+        let text = shown(vec![
+            from(lyrics::LRC_RED, worded),
+            from(lyrics::UNISON, sheet()),
+        ]);
+        assert!(
+            text.contains("One") && text.contains("Lyrics from lrc.red"),
+            "{text}"
+        );
     }
 
     #[test]
