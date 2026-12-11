@@ -1163,8 +1163,11 @@ fn remove_queued(app: &mut App, at: usize, cmd_tx: &std::sync::mpsc::Sender<crat
         .queue_list
         .selected
         .min(app.queue.len().saturating_sub(1));
+    // What played gives way to what followed it, as the next key would
+    // reach it: the last gone, the cursor stepped back onto one already
+    // played, and only repeat goes on, from the first.
     if was_playing {
-        match app.move_to_playable(true, |_| true) {
+        match app.move_to_playable(true, |q| at < q.len() || q.next().is_some()) {
             true => start_track(app, app.queue.current().cloned(), cmd_tx),
             false => stop_playing(app, cmd_tx),
         }
@@ -3630,6 +3633,30 @@ mod tests {
             Some("Song 3")
         );
         assert_eq!(looped.line_up(), ["unline", "preload 3"]);
+    }
+
+    #[tokio::test]
+    async fn taking_out_the_last_track_while_it_plays_moves_on_as_next_does_rather_than_back() {
+        let mut looped = playing(&["1", "2", "3", "4"]).await;
+        let j = KeyCode::Char('j');
+        keys(&mut looped, &[KeyCode::Char('Q'), j, j, j, KeyCode::Enter]).await;
+        assert!(looped.bar().contains("Song 4"));
+        key(&mut looped, KeyCode::Char('x')).await;
+        let bar = looped.bar();
+        assert!(
+            !bar.contains("Song"),
+            "nothing follows it, so the music stops:\n{bar}"
+        );
+        // With the queue on repeat, its first track follows the last.
+        keys(&mut looped, &[KeyCode::Enter, KeyCode::Char('r')]).await;
+        assert!(looped.bar().contains("Song 3"));
+        key(&mut looped, KeyCode::Char('x')).await;
+        let bar = looped.bar();
+        assert!(bar.contains("Song 1"), "{bar}");
+        // Put back, it is last again, where it played.
+        keys(&mut looped, &[KeyCode::Char('u'), KeyCode::Esc]).await;
+        let songs = ["Song 1", "Song 2", "Song 3"];
+        assert_eq!(queue_drawn(&mut looped, &songs).await, songs);
     }
 
     #[tokio::test]
