@@ -146,6 +146,25 @@ fn shift_jk_still_reach_the_sidebar_from_the_main_pane() {
 }
 
 #[test]
+fn the_help_takes_the_keys_over_the_lyrics_and_the_comments_panes() {
+    // The help is drawn over either pane: j scrolls the help, and Esc
+    // closes it and leaves the pane under it open.
+    for lyrics in [true, false] {
+        let mut app = signed_in(sidebar::Section::Music);
+        app.update(match lyrics {
+            true => Action::ToggleLyrics,
+            false => Action::ToggleComments,
+        });
+        app.showing_help = true;
+        key(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.help_scroll, 1, "the help scrolled");
+        key(&mut app, KeyCode::Esc);
+        assert!(!app.showing_help, "the help closed");
+        assert_eq!((app.lyrics.open, app.comments.open), (lyrics, !lyrics));
+    }
+}
+
+#[test]
 fn closing_the_help_repaints_what_it_covered() {
     // Reported: covers kept a patch of the help modal on them after it
     // closed. The image protocols paint straight to the terminal and
