@@ -966,7 +966,7 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         Action::LoadLyrics(id) => load_lyrics(app, id, action_tx),
         Action::ReadComments(ask) => read_comments(app, ask, action_tx),
         Action::LoadSkips(id) => load_skips(app, id, action_tx),
-        Action::SkipTo(to) => seek_to(app, *to, cmd_tx),
+        Action::SkipTo(to) | Action::PlayFrom(to) => seek_to(app, *to, cmd_tx),
         Action::RestartEngine => restart_engine(app, cmd_tx),
         Action::Retune(which) => retune(app, *which, cmd_tx),
         Action::ReloadTrack => reload_track(app, cmd_tx),
@@ -8161,11 +8161,8 @@ mod tests {
     }
 
     /// Signed in to `shelf`'s service while the song "song" plays.
-    async fn playing_song(shelf: crate::catalogue::Shelf) -> Looped {
-        let shelf = crate::catalogue::Shelf {
-            saved_tracks: Some(Vec::new()),
-            ..shelf
-        };
+    async fn playing_song(mut shelf: crate::catalogue::Shelf) -> Looped {
+        shelf.saved_tracks.get_or_insert_with(Vec::new);
         let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
         play_on(&mut looped, "song");
         looped
@@ -8422,6 +8419,53 @@ mod tests {
         assert_eq!(picked(&mut looped), ["Other"]);
         key(&mut looped, KeyCode::Up).await;
         assert_eq!(picked(&mut looped), ["    Fan"]);
+    }
+
+    #[tokio::test]
+    async fn enter_plays_the_song_from_the_moment_a_comment_or_a_reply_was_left_at() {
+        let mut bridge = answered("Fan", "That bridge", 1, "bridge");
+        bridge.at = Some(Duration::from_secs(83));
+        let mut intro = comment("Singer", "The intro too");
+        intro.at = Some(Duration::from_secs(5));
+        let listed = music::Track {
+            id: Some("listed".into()),
+            name: "Listed".to_owned(),
+            ..Default::default()
+        };
+        let mut encore = comment("Late", "Encore");
+        encore.at = Some(Duration::from_secs(250));
+        let shelf = crate::catalogue::Shelf {
+            comments: Some(vec![vec![comment("Lurker", "Hi"), bridge, encore]]),
+            replies: std::collections::HashMap::from([("bridge".to_owned(), vec![vec![intro]])]),
+            // A song in the list under the pane, which Enter plays there.
+            saved_tracks: Some(vec![listed]),
+            ..Default::default()
+        };
+        let mut looped = playing_song(shelf).await;
+        looped.press('W').await;
+        let played = looped
+            .app
+            .on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(played.is_none(), "no moment to play from: {played:?}");
+        keys(&mut looped, &[KeyCode::Down, KeyCode::Enter]).await;
+        assert_eq!(seeks(&looped), [Duration::from_secs(83)]);
+        assert_eq!(looped.app.now_playing.position, Duration::from_secs(83));
+        let reply = [KeyCode::Char('l'), KeyCode::Down, KeyCode::Enter];
+        keys(&mut looped, &reply).await;
+        assert_eq!(seeks(&looped), [Duration::from_secs(5)]);
+        // Past the end of the song, short of it, as . stops.
+        keys(&mut looped, &[KeyCode::Down, KeyCode::Enter]).await;
+        assert_eq!(seeks(&looped), [Duration::from_secs(199)]);
+        // Nowhere while the song is not loaded, nor once another one is in
+        // the bar, as the sleep timer leaves it.
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        looped.app.unloaded = true;
+        let played = looped.app.on_key(enter);
+        assert!(played.is_none(), "not loaded: {played:?}");
+        looped.app.unloaded = false;
+        play_on(&mut looped, "next");
+        let played = looped.app.on_key(enter);
+        assert!(played.is_none(), "another song: {played:?}");
     }
 
     #[tokio::test]
