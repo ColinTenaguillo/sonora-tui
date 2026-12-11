@@ -14,9 +14,9 @@ use super::*;
 /// before the service refused the rest. A session the service no longer
 /// takes signs out instead, as a load does.
 /// What a playlist edit did: what the status says, the playlist it was
-/// to, whether that is gone, and how many tracks it gained or lost,
-/// counted in place; none after a batch, whose sizes are read back. A
-/// cover given or taken off carries the one the playlist shows now.
+/// to, whether that is gone, and how many tracks it lost, counted in
+/// place; none after an add, whose sizes are read back. A cover given or
+/// taken off carries the one the playlist shows now.
 #[derive(Debug, PartialEq)]
 struct Edited {
     said: String,
@@ -1387,9 +1387,10 @@ async fn add_all(
     Ok(())
 }
 
-/// `what` into the playlist `uuid`. A track alone is counted into its
-/// size in place; after a batch the sizes are read back, as the service
-/// may have left out what it could not add.
+/// `what` into the playlist `uuid`, whose size is read back after rather
+/// than counted: the service may have left out what it could not add, and
+/// a playlist of files, or on YouTube Music, holds a track once and leaves
+/// out one it holds already.
 async fn add_to(
     client: &crate::catalogue::Session,
     uuid: String,
@@ -1398,14 +1399,7 @@ async fn add_to(
 ) -> crate::catalogue::Result<Edited> {
     let ids = ids_of(client, what).await?;
     add_all(client, &uuid, &ids).await?;
-    let counted = match what {
-        playlistedit::Addable::Track(_) => 1,
-        playlistedit::Addable::Tracks(_) => 0,
-    };
-    Ok(Edited {
-        count_delta: counted,
-        ..Edited::of(format!("added to {title}"), uuid)
-    })
+    Ok(Edited::of(format!("added to {title}"), uuid))
 }
 
 /// A new playlist named `name`, with `then_add` in it. What goes in is
@@ -3372,16 +3366,14 @@ mod tests {
         assert_eq!(said, "no tracks to add");
         assert_eq!(edits().len(), 3, "{:?}", edits());
 
-        // A playlist's tracks into a new one, and a track alone, counted in.
+        // A playlist's tracks into a new one, and a track alone, read back
+        // too: a playlist of files, or on YouTube Music, holds a track once
+        // and leaves out one it holds already.
         let road = Addable::Tracks(Queueable::Playlist("road".into()));
         assert!(super::apply_edit(&client, new(road)).await.is_ok());
         let one = Addable::Track(crate::domain::TrackId("9".into()));
         let done = super::apply_edit(&client, into_mine(one)).await;
-        let counted = super::Edited {
-            count_delta: 1,
-            ..added
-        };
-        assert_eq!(done.ok(), Some(counted));
+        assert_eq!(done.ok(), Some(added));
         assert_eq!(
             edits()[3..],
             ["create New", "add 3 to New", "add 9 to mine"]
