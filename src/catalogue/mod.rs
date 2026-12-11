@@ -9,6 +9,7 @@
 //! is a session the service no longer accepts, and everything else is
 //! words for the status line.
 
+pub(crate) mod ahead;
 mod carried;
 mod sample;
 pub(crate) mod session;
@@ -19,6 +20,7 @@ use std::sync::Arc;
 use music::MusicProvider;
 
 use crate::config::{Config, ProviderKind};
+pub use ahead::Peek;
 pub use carried::tidal_sign_in as carry_tidal_sign_in_over;
 #[doc(hidden)]
 pub use sample::Shelf;

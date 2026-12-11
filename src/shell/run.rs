@@ -870,6 +870,7 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         // `update`, off what it leaves open.
         Action::ActivateSelection if app.what_enter_opens().is_some() => {}
         Action::RemoveQueued(at) => remove_queued(app, *at, cmd_tx),
+        Action::ReadAhead(peek) => read_ahead(app, peek, action_tx),
         // Jump straight to a queued track, skipping what is between.
         Action::JumpInQueue(at) => jump_in_queue(app, *at, cmd_tx),
         Action::ToggleFollow => toggle_follow(app, action_tx),
@@ -2120,6 +2121,28 @@ async fn install_cdm(offer: music::drm::Offer, tx: &tokio::sync::mpsc::Unbounded
             ));
         }
     }
+}
+
+/// Reads `peek`'s page for the opening to come, and says when it is done,
+/// so the page that waited is read next.
+fn read_ahead(
+    app: &App,
+    peek: &crate::catalogue::Peek,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    // Asked for only on a session: `ahead::worth` turns down the rest.
+    let Some(client) = app.session.clone() else {
+        return;
+    };
+    let (peek, tx) = (peek.clone(), action_tx.clone());
+    tokio::spawn(async move {
+        let began = std::time::Instant::now();
+        match client.read_ahead(&peek).await {
+            Ok(()) => tracing::debug!("ahead: read {peek:?} in {:?}", began.elapsed()),
+            Err(e) => tracing::debug!("ahead: cannot read {peek:?}: {e}"),
+        }
+        let _ = tx.send(Action::ReadAheadDone);
+    });
 }
 
 fn load_lyrics(
@@ -5120,6 +5143,197 @@ mod tests {
         let drawn = self::screen(&mut looped);
         assert!(drawn.find("Beta") < drawn.find("Alpha"), "{drawn}");
         assert_eq!(lit(&looped).as_deref(), Some("Beta"));
+    }
+
+    #[tokio::test]
+    async fn the_page_of_the_card_the_cursor_rests_on_is_read_ahead_and_opens_from_that_read() {
+        let mut shelf = pinned(&[]);
+        let track = |name: &str| music::Track {
+            name: name.into(),
+            ..Default::default()
+        };
+        shelf.tracks.insert("al1".into(), vec![track("Prelude")]);
+        shelf.tracks.insert("al2".into(), vec![track("Opening")]);
+        shelf.tracks.insert("ar1".into(), vec![track("Hit")]);
+        let mut looped = Looped::signed_in(shelf, Section::Albums).await;
+        let read = |looped: &Looped| looped.shelf.read.lock().expect("read").clone();
+        // Passed over on the way to the next card: not read.
+        looped.carry_out(Action::Tick).await;
+        looped.press('l').await;
+        // Rested on: read, and once, however long or often.
+        rested(&mut looped).await;
+        assert_eq!(read(&looped), ["album al2"]);
+        rested(&mut looped).await;
+        looped.press('h').await;
+        looped.carry_out(Action::Tick).await;
+        looped.press('l').await;
+        rested(&mut looped).await;
+        assert_eq!(read(&looped), ["album al2"]);
+        looped.press_code(KeyCode::Enter).await;
+        let drawn = self::screen(&mut looped);
+        assert!(
+            drawn.contains("Beta") && drawn.contains("Opening"),
+            "{drawn}"
+        );
+        assert_eq!(read(&looped), ["album al2"], "opened from what was read");
+        // Back on its card, and opened again, it is not read again.
+        looped.press_code(KeyCode::Esc).await;
+        rested(&mut looped).await;
+        looped.press_code(KeyCode::Enter).await;
+        assert!(self::screen(&mut looped).contains("Opening"));
+        assert_eq!(read(&looped), ["album al2"]);
+        // An artist's page too.
+        looped.press('6').await;
+        rested(&mut looped).await;
+        looped.press_code(KeyCode::Enter).await;
+        assert!(self::screen(&mut looped).contains("Hit"));
+        assert_eq!(read(&looped)[1..], ["artist ar1"]);
+    }
+
+    /// A rest on the card under the cursor, as long as reading it ahead
+    /// takes.
+    async fn rested(looped: &mut Looped) {
+        looped.carry_out(Action::Tick).await;
+        tokio::time::sleep(std::time::Duration::from_millis(180)).await;
+        looped.carry_out(Action::Tick).await;
+    }
+
+    #[tokio::test]
+    async fn a_card_is_not_read_ahead_where_its_page_is_dear_or_long_or_in_a_folder_of_files() {
+        let mut shelf = pinned(&[]);
+        shelf.dear = vec![music::MediaKind::Artist];
+        shelf.playlists[1].track_count = 501;
+        shelf.playlists[2].track_count = 500;
+        let mut looped = Looped::signed_in(shelf, Section::Profiles).await;
+        let read = |looped: &Looped| looped.shelf.read.lock().expect("read").clone();
+        let lit = |looped: &Looped| looped.app.selected_card().map(|c| c.title);
+        assert_eq!(lit(&looped).as_deref(), Some("Nina"));
+        rested(&mut looped).await;
+        looped.press('3').await;
+        looped.press('l').await;
+        assert_eq!(lit(&looped).as_deref(), Some("Mix B"));
+        rested(&mut looped).await;
+        assert!(read(&looped).is_empty(), "{:?}", read(&looped));
+        looped.press('l').await;
+        rested(&mut looped).await;
+        assert_eq!(read(&looped), ["playlist pc"]);
+        looped.app.config.provider.kind = crate::config::ProviderKind::Local;
+        looped.press('4').await;
+        rested(&mut looped).await;
+        assert_eq!(read(&looped), ["playlist pc"]);
+    }
+
+    #[tokio::test]
+    async fn the_card_rested_on_while_another_page_is_read_ahead_is_read_once_that_read_ends() {
+        let mut looped = Looped::signed_in(pinned(&[]), Section::Albums).await;
+        let read = |looped: &Looped| looped.shelf.read.lock().expect("read").clone();
+        let (t, dwell) = (
+            tokio::time::Instant::now(),
+            std::time::Duration::from_millis(180),
+        );
+        assert!(looped.app.look_ahead(t).is_none());
+        let alpha = looped.app.look_ahead(t + dwell);
+        assert!(matches!(alpha, Some(Action::ReadAhead(_))), "{alpha:?}");
+        looped.press('l').await;
+        assert!(looped.app.look_ahead(t + dwell).is_none());
+        assert!(
+            looped.app.look_ahead(t + dwell * 2).is_none(),
+            "Alpha is read"
+        );
+        looped.carry_out(Action::ReadAheadDone).await;
+        assert_eq!(read(&looped), ["album al2"]);
+    }
+
+    #[tokio::test]
+    async fn a_card_whose_page_is_held_read_ahead_already_is_not_asked_for_again() {
+        let mut shelf = pinned(&[]);
+        for page in ["al1", "al2", "pa"] {
+            shelf.tracks.insert(page.into(), Vec::new());
+        }
+        let mut looped = Looped::signed_in(shelf, Section::Albums).await;
+        let read = |looped: &Looped| looped.shelf.read.lock().expect("read").clone();
+        rested(&mut looped).await;
+        looped.press('l').await;
+        rested(&mut looped).await;
+        assert_eq!(read(&looped), ["album al1", "album al2"]);
+        // Back on Alpha: asking for it again would spend the budget on a
+        // read that asks the service nothing.
+        looped.press('h').await;
+        let (t, dwell) = (
+            tokio::time::Instant::now(),
+            std::time::Duration::from_millis(180),
+        );
+        assert!(looped.app.look_ahead(t).is_none());
+        let again = looped.app.look_ahead(t + dwell);
+        assert!(again.is_none(), "{again:?}");
+        // A playlist's the same.
+        looped.press('3').await;
+        rested(&mut looped).await;
+        assert_eq!(read(&looped)[2..], ["playlist pa"]);
+        let t = tokio::time::Instant::now();
+        looped.press('l').await;
+        assert!(looped.app.look_ahead(t).is_none());
+        looped.press('h').await;
+        assert!(looped.app.look_ahead(t + dwell).is_none());
+        let again = looped.app.look_ahead(t + dwell * 2);
+        assert!(again.is_none(), "{again:?}");
+    }
+
+    #[tokio::test]
+    async fn a_playlist_card_saying_it_holds_over_500_tracks_is_not_read_ahead_wherever_it_shows() {
+        let playlist = |id: &str, track_count| {
+            music::GenreItem::Playlist(music::Playlist {
+                id: music::ItemId::provider(id),
+                name: id.into(),
+                track_count,
+                ..Default::default()
+            })
+        };
+        let picks = music::GenreSection {
+            title: "Picks".into(),
+            items: vec![playlist("long", 501), playlist("short", 500)],
+            more: None,
+        };
+        let shelf = crate::catalogue::Shelf {
+            feed: vec![picks],
+            saved_tracks: Some(Vec::new()),
+            saved_albums: Some(Vec::new().into()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Music).await;
+        looped.carry_out(Action::LoadHome).await;
+        let read = |looped: &Looped| looped.shelf.read.lock().expect("read").clone();
+        let lit = |looped: &Looped| looped.app.selected_card().map(|c| c.title);
+        assert_eq!(lit(&looped).as_deref(), Some("long"));
+        rested(&mut looped).await;
+        looped.press('l').await;
+        rested(&mut looped).await;
+        assert_eq!(read(&looped), ["playlist short"]);
+    }
+
+    #[tokio::test]
+    async fn a_page_is_read_ahead_on_the_session_of_its_card_and_on_none_once_signed_out() {
+        let mut looped = Looped::signed_in(pinned(&[]), Section::Albums).await;
+        let read = |looped: &Looped| looped.shelf.read.lock().expect("read").clone();
+        let (t, dwell) = (
+            tokio::time::Instant::now(),
+            std::time::Duration::from_millis(180),
+        );
+        assert!(looped.app.look_ahead(t).is_none());
+        assert!(looped.app.look_ahead(t + dwell).is_some(), "Alpha is read");
+        looped.press('l').await;
+        assert!(looped.app.look_ahead(t + dwell).is_none());
+        assert!(looped.app.look_ahead(t + dwell * 2).is_none(), "Beta waits");
+        let again = looped.app.session.clone().expect("signed in");
+        looped.app.update(Action::SessionOpened(again));
+        looped.carry_out(Action::ReadAheadDone).await;
+        assert!(read(&looped).is_empty(), "{:?}", read(&looped));
+        // A card rested on as the session is refused asks for nothing.
+        looped.press('h').await;
+        assert!(looped.app.look_ahead(t + dwell * 3).is_none());
+        looped.app.update(Action::SessionExpired);
+        let signed_out = looped.app.look_ahead(t + dwell * 4);
+        assert!(signed_out.is_none(), "{signed_out:?}");
     }
 
     #[tokio::test]

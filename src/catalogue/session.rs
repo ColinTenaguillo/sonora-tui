@@ -5,6 +5,7 @@
 //! does not have — the feed, the mixes, the rest of a cut row — comes back
 //! empty rather than failing, so the view it fills is simply blank.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -17,6 +18,7 @@ use music::{GenreItem, GenreSection, MusicApi, ProviderSession, ReleaseType};
 
 use super::Error;
 use crate::browse::{Home, HomeRow, More, RowKind};
+use crate::catalogue::ahead::{Held, Peek};
 use crate::catalogue::{Extras, Favourable, Provider, Result};
 use crate::domain::{Card, Target};
 use crate::domain::{Credit, Track, TrackId};
@@ -84,6 +86,10 @@ pub struct Session {
     /// The files deleted since the session began. A folder of music is
     /// read once, as it is signed in to, and goes on listing them.
     deleted: std::sync::Mutex<std::collections::HashSet<TrackId>>,
+    /// Album and artist pages, and playlists, read while the cursor rested
+    /// on a card of one, for the opening that follows.
+    pages_ahead: Held<ArtistPage>,
+    playlists_ahead: Held<Vec<Track>>,
 }
 
 /// How many readings of the favourites have been asked for, by every
@@ -114,6 +120,8 @@ impl Session {
             lyrics: provider.own_lyrics(),
             provider,
             deleted: Default::default(),
+            pages_ahead: Default::default(),
+            playlists_ahead: Default::default(),
         }
     }
 
@@ -420,6 +428,10 @@ async fn drop_marked(marks: &dyn AiMarks, tracks: &mut Vec<music::Track>) {
 /// How long the service may take to say which songs are made by AI, as
 /// Sonora waits: a stalled lookup gives up and the music plays unsifted.
 const ASK_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a read ahead may take before it is given up: the card rested
+/// on next waits for it to end.
+const PATIENCE: Duration = Duration::from_secs(20);
 
 /// The ids of those `tracks` that `marks` says are made by AI, failing
 /// when the service takes longer than `ASK_TIMEOUT` to answer.
@@ -1015,6 +1027,7 @@ fn card(item: GenreItem) -> Card {
             title: p.name,
             subtitle: p.owner,
             detail: tracks_held(p.track_count),
+            tracks: p.track_count,
             cover_url: p.cover,
             target: Some(Target::Playlist(p.id.to_string())),
             ..Card::default()
@@ -1136,7 +1149,8 @@ impl Session {
     }
 
     pub async fn delete_playlist(&self, uuid: &str) -> Result<()> {
-        self.api.delete_playlist(uuid).await.map_err(error)
+        let delete = async { self.api.delete_playlist(uuid).await.map_err(error) };
+        self.changing(uuid, delete).await
     }
 
     /// A public link to what `target` names: the one the service builds
@@ -1354,11 +1368,14 @@ impl Session {
         uuid: &str,
         update: music::SmartPlaylistUpdate,
     ) -> Result<()> {
-        self.feature::<dyn SmartPlaylists>(NO_SMART_PLAYLISTS)?
-            .update_smart_playlist(uuid, update)
-            .await
-            .map(drop)
-            .map_err(error)
+        let update = async {
+            self.feature::<dyn SmartPlaylists>(NO_SMART_PLAYLISTS)?
+                .update_smart_playlist(uuid, update)
+                .await
+                .map(drop)
+                .map_err(error)
+        };
+        self.changing(uuid, update).await
     }
 
     /// Whether the service pins playlists, albums and artists to the top
@@ -1568,17 +1585,15 @@ impl Session {
     /// request; sonora sends the rest a track at a time.
     pub async fn add_tracks_to_playlist(&self, uuid: &str, ids: &[TrackId]) -> Result<()> {
         let ids: Vec<String> = ids.iter().map(|id| id.0.clone()).collect();
-        self.api
-            .add_tracks_to_playlist(uuid, &ids)
+        let add = async { self.api.add_tracks_to_playlist(uuid, &ids).await };
+        self.changing(uuid, async { add.await.map_err(error) })
             .await
-            .map_err(error)
     }
 
     pub async fn remove_track_from_playlist(&self, uuid: &str, id: &TrackId) -> Result<()> {
-        self.api
-            .remove_track_from_playlist(uuid, &id.0)
+        let remove = async { self.api.remove_track_from_playlist(uuid, &id.0).await };
+        self.changing(uuid, async { remove.await.map_err(error) })
             .await
-            .map_err(error)
     }
 
     /// Puts the playlist in the order `wanted`, from the order `seen` the
@@ -1589,10 +1604,13 @@ impl Session {
         seen: &[String],
         wanted: &[String],
     ) -> Result<()> {
-        self.feature::<dyn PlaylistOrder>("the service cannot reorder a playlist")?
-            .reorder_playlist(uuid, seen, wanted)
-            .await
-            .map_err(error)
+        let reorder = async {
+            self.feature::<dyn PlaylistOrder>("the service cannot reorder a playlist")?
+                .reorder_playlist(uuid, seen, wanted)
+                .await
+                .map_err(error)
+        };
+        self.changing(uuid, reorder).await
     }
 
     pub async fn playlists(&self) -> Result<Vec<Playlist>> {
@@ -1793,8 +1811,62 @@ impl Session {
     }
 
     pub async fn playlist_tracks(&self, uuid: &str) -> Result<Vec<Track>> {
+        let peek = Peek::Playlist(uuid.to_owned());
+        let read = self.read_playlist(uuid);
+        self.playlists_ahead.open(&peek, read).await
+    }
+
+    async fn read_playlist(&self, uuid: &str) -> Result<Vec<Track>> {
         let tracks = self.api.playlist_tracks(uuid).await.map_err(error)?;
         Ok(tracks.into_iter().map(track).collect())
+    }
+
+    /// Whether pages of `kind` are cheap enough to read while the cursor
+    /// only rests on a card of one: a service whose page fans out into a
+    /// request a row, or that bans a burst, turns them down.
+    pub fn reads_ahead(&self, kind: music::MediaKind) -> bool {
+        self.api.reads_ahead(kind)
+    }
+
+    /// Whether `peek`'s page is read ahead, or on its way.
+    pub fn holds_ahead(&self, peek: &Peek) -> bool {
+        self.pages_ahead.holds(peek) || self.playlists_ahead.holds(peek)
+    }
+
+    /// Reads `peek`'s page for the opening to come.
+    pub async fn read_ahead(&self, peek: &Peek) -> Result<()> {
+        let read = async {
+            match peek {
+                Peek::Album(id) => self.pages_ahead.ahead(peek, self.read_album(id)).await,
+                Peek::Artist(id) => self.pages_ahead.ahead(peek, self.read_artist(id)).await,
+                Peek::Playlist(uuid) => {
+                    (self.playlists_ahead)
+                        .ahead(peek, self.read_playlist(uuid))
+                        .await
+                }
+            }
+        };
+        let late = || Error::Other(format!("no answer in {PATIENCE:?}"));
+        let read = (tokio::time::timeout(PATIENCE, read).await).unwrap_or_else(|_| Err(late()));
+        // Let go, so the next rest on its card tries again.
+        if read.is_err() {
+            self.forget_ahead(peek);
+        }
+        read
+    }
+
+    fn forget_ahead(&self, peek: &Peek) {
+        self.pages_ahead.forget(peek);
+        self.playlists_ahead.forget(peek);
+    }
+
+    /// Makes `change` to the playlist `uuid`, then lets go of its read
+    /// ahead: one made before the change landed, even while it was on its
+    /// way, would show the playlist as it was.
+    async fn changing<R>(&self, uuid: &str, change: impl Future<Output = Result<R>>) -> Result<R> {
+        let changed = change.await;
+        self.forget_ahead(&Peek::Playlist(uuid.to_owned()));
+        changed
     }
 
     /// An artist's songs, the popular first, where their page keeps ten of
@@ -1815,15 +1887,23 @@ impl Session {
     /// related records and artists. The rail is extra, so a service that
     /// cannot answer for it leaves it empty rather than failing the page.
     pub async fn album_page(&self, id: &str, title: &str) -> Result<ArtistPage> {
+        let peek = Peek::Album(id.to_owned());
+        let page = self.pages_ahead.open(&peek, self.read_album(id)).await?;
+        // Named as the card was: the view waiting for this reply is headed
+        // by the card's title.
+        Ok(ArtistPage {
+            name: title.to_owned(),
+            ..page
+        })
+    }
+
+    async fn read_album(&self, id: &str) -> Result<ArtistPage> {
         let (detail, rail) = tokio::join!(self.api.album(id), self.api.album_catalogue(id, None));
         let detail = detail.map_err(error)?;
         let rail = rail.unwrap_or_default();
         Ok(ArtistPage {
             kind: PageKind::Album,
             id: id.to_owned(),
-            // Named as the card was: the view waiting for this reply is
-            // headed by the card's title.
-            name: title.to_owned(),
             year: (detail.album.year != 0).then(|| detail.album.year.to_string()),
             picture: detail.album.cover_large.or(detail.album.cover),
             top_tracks: self.on_disk(detail.tracks.into_iter().map(track).collect()),
@@ -1837,6 +1917,11 @@ impl Session {
     /// the top tracks where the page carried fewer than are shown, and
     /// what the artist appears on.
     pub async fn artist_page(&self, id: &str) -> Result<ArtistPage> {
+        let peek = Peek::Artist(id.to_owned());
+        self.pages_ahead.open(&peek, self.read_artist(id)).await
+    }
+
+    async fn read_artist(&self, id: &str) -> Result<ArtistPage> {
         let (artist, more) = tokio::join!(self.api.artist(id), self.api.artist_catalogue(id, &[]));
         let mut page = page(id, artist.map_err(error)?);
         if let Ok(more) = more {
@@ -2674,6 +2759,78 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_playlist_read_ahead_is_let_go_as_it_changes() {
+        use crate::catalogue::Peek;
+        let shelf = std::sync::Arc::new(crate::catalogue::Shelf {
+            tracks: [
+                ("pl".to_owned(), Vec::new()),
+                ("other".to_owned(), Vec::new()),
+            ]
+            .into(),
+            ..Default::default()
+        });
+        let session = super::Session::sample_with(std::sync::Arc::clone(&shelf));
+        let (pl, other) = (Peek::Playlist("pl".into()), Peek::Playlist("other".into()));
+        let reads = |id: &str| {
+            let read = shelf.read.lock().expect("read");
+            read.iter()
+                .filter(|r| **r == format!("playlist {id}"))
+                .count()
+        };
+        session.read_ahead(&pl).await.expect("read ahead");
+        session.read_ahead(&other).await.expect("read ahead");
+        session.playlist_tracks("pl").await.expect("opened");
+        assert_eq!(reads("pl"), 1, "opened from the read ahead");
+        session.read_ahead(&pl).await.expect("read ahead");
+        let id = crate::domain::TrackId::from(1);
+        let update = music::SmartPlaylistUpdate::default();
+        let ids = ["1".to_owned()];
+        for change in 0..5 {
+            let _ = match change {
+                0 => (session.add_tracks_to_playlist("pl", std::slice::from_ref(&id))).await,
+                1 => session.remove_track_from_playlist("pl", &id).await,
+                2 => session.reorder_playlist("pl", &ids, &ids).await,
+                3 => session.update_smart_playlist("pl", update.clone()).await,
+                _ => session.delete_playlist("pl").await,
+            };
+            let _ = session.read_ahead(&pl).await;
+            let _ = session.read_ahead(&other).await;
+            assert_eq!((reads("pl"), reads("other")), (3 + change, 1), "{change}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_playlist_read_ahead_while_a_change_to_it_is_on_its_way_is_let_go_once_it_lands() {
+        use crate::catalogue::Peek;
+        let shelf = std::sync::Arc::new(crate::catalogue::Shelf {
+            tracks: [("pl".to_owned(), Vec::new())].into(),
+            ..Default::default()
+        });
+        let session = super::Session::sample_with(std::sync::Arc::clone(&shelf));
+        let pl = Peek::Playlist("pl".into());
+        let slow = [crate::domain::TrackId("slow".into())];
+        let add = session.add_tracks_to_playlist("pl", &slow);
+        let (added, ahead) = tokio::join!(add, session.read_ahead(&pl));
+        added.expect("added");
+        ahead.expect("read ahead");
+        session.playlist_tracks("pl").await.expect("opened");
+        let read = shelf.read.lock().expect("read").clone();
+        assert_eq!(read, ["playlist pl", "playlist pl"], "read afresh");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_read_ahead_that_failed_or_never_answered_is_let_go_to_be_tried_again() {
+        use crate::catalogue::Peek;
+        let session = super::Session::sample_with(std::sync::Arc::default());
+        for id in ["stalled", "gone"] {
+            let peek = Peek::Album(id.into());
+            let read = tokio::time::timeout(super::PATIENCE * 2, session.read_ahead(&peek)).await;
+            assert!(matches!(read, Ok(Err(_))), "{id}: {read:?}");
+            assert!(!session.holds_ahead(&peek), "{id}");
+        }
+    }
+
+    #[tokio::test]
     async fn stars_a_whole_library_cannot_list_are_unread_but_a_refusal_signs_out() {
         // Read as none, they would take the heart off every track.
         let whole = |stars_refused| crate::catalogue::Shelf {
@@ -2746,6 +2903,8 @@ mod tests {
             features: signed_in.features,
             lyrics: None,
             deleted: Default::default(),
+            pages_ahead: Default::default(),
+            playlists_ahead: Default::default(),
         }
     }
 

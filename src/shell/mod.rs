@@ -1,3 +1,4 @@
+pub mod ahead;
 pub mod aimarks;
 pub mod artistpick;
 pub mod artistview;
@@ -82,6 +83,10 @@ pub use run::run;
 pub enum Action {
     Quit,
     Tick,
+    /// Read the page of the card the cursor rested on, for its opening.
+    ReadAhead(crate::catalogue::Peek),
+    /// A read ahead ended, so the page that waited is read next.
+    ReadAheadDone,
     Key(KeyEvent),
     Error(String),
     /// A terminal attached to the tmux session the app runs in. It holds
@@ -1787,6 +1792,8 @@ pub struct App {
     /// preload the engine refuses, or drops as it waits to restart at
     /// another quality, is not asked again until what follows changes.
     pub lined_up: Option<(crate::domain::TrackId, crate::domain::TrackId)>,
+    /// When to read ahead the page of the card the cursor rests on.
+    pub ahead: ahead::Ahead,
     /// How the last listen ended, which is how the next one begins. None
     /// once the music stopped there: the next is the listener's to start.
     pub left: Option<music::Cause>,
@@ -3101,6 +3108,44 @@ impl App {
         self.status_since = Some(std::time::Instant::now());
     }
 
+    /// The page of the card the cursor rests on, read once it rested
+    /// there a moment, as Sonora reads the page of the link its pointer
+    /// rests on: Enter then opens it at once. A folder of files opens its
+    /// pages at once anyway.
+    fn look_ahead(&mut self, now: tokio::time::Instant) -> Option<Action> {
+        let local = self.config.provider.kind == crate::config::ProviderKind::Local;
+        let peek = self.resting_on().filter(|_| !local);
+        let session = self.session.as_deref();
+        let read = self
+            .ahead
+            .rest(peek, now, |peek| ahead::worth(session, peek));
+        read.map(Action::ReadAhead)
+    }
+
+    /// A read ahead ended, so the page that waited its turn is read.
+    fn read_ahead_done(&mut self) -> Option<Action> {
+        let session = self.session.as_deref();
+        let now = tokio::time::Instant::now();
+        let read = self.ahead.done(now, |peek| ahead::worth(session, peek));
+        read.map(Action::ReadAhead)
+    }
+
+    /// The page the card under the cursor opens, where it opens one: a
+    /// playlist's where the card says it holds no more than
+    /// [`ahead::ROWS`] tracks, as the whole of it is read.
+    fn resting_on(&self) -> Option<crate::catalogue::Peek> {
+        use crate::catalogue::Peek;
+        let card = self.selected_card()?;
+        match card.target? {
+            carousel::Target::Album(id) => Some(Peek::Album(id)),
+            carousel::Target::Artist(id) => Some(Peek::Artist(id)),
+            carousel::Target::Playlist(uuid) => {
+                (card.tracks <= ahead::ROWS).then_some(Peek::Playlist(uuid))
+            }
+            _ => None,
+        }
+    }
+
     /// Whether the status line says `message` still.
     fn says(&self, message: &str) -> bool {
         self.status.as_deref() == Some(message)
@@ -3156,6 +3201,7 @@ impl App {
 
     /// A session is in, from a sign-in or resumed from the last run.
     fn session_opened(&mut self, session: std::sync::Arc<crate::catalogue::Session>) {
+        self.ahead.stop();
         // Another account's stations are its own.
         let offered = [
             (sidebar::Section::Radio, session.keeps_stations()),
@@ -4101,6 +4147,7 @@ impl App {
             | Action::Error(..)
             | Action::Tick
             | Action::TerminalAttached) => self.on_app_action(a),
+            Action::ReadAheadDone => self.read_ahead_done(),
             a @ (Action::BeginLogin
             | Action::BeginGuest
             | Action::Answer(..)
@@ -4314,6 +4361,7 @@ impl App {
             | Action::UseOutput
             | Action::RemoveQueued(_)
             | Action::JumpInQueue(_)
+            | Action::ReadAhead(_)
             | Action::OpenInBrowser(_) => None,
         }
     }
@@ -4328,9 +4376,10 @@ impl App {
             Action::Key(key) => self.on_key(key),
             Action::Error(message) => self.on_error(message),
             Action::Tick => {
+                let now = tokio::time::Instant::now();
                 self.expire_status();
-                self.comments.expire(tokio::time::Instant::now());
-                self.sleep_due()
+                self.comments.expire(now);
+                self.sleep_due().or_else(|| self.look_ahead(now))
             }
             Action::TerminalAttached => {
                 if let Some(art) = self.artwork.as_mut() {
