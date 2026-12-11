@@ -1183,7 +1183,6 @@ fn hold_next(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cm
     app.now_playing.place(std::time::Duration::ZERO);
     app.now_playing.quality = None;
     app.now_playing.tier = Default::default();
-    app.unloaded = true;
 }
 
 /// The music stops now, not at whatever plays next: the service the track
@@ -1193,6 +1192,9 @@ fn stop_playing(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::playback:
     app.settle_listen(app.now_playing.position, music::Cause::Listener);
     app.now_playing.playing = false;
     app.now_playing.track = None;
+    // Nothing is loaded now: play loads what the queue holds, as at its
+    // end, instead of resuming nothing.
+    app.unloaded = true;
     app.show_now_playing();
 }
 
@@ -3657,6 +3659,19 @@ mod tests {
         keys(&mut looped, &[KeyCode::Char('u'), KeyCode::Esc]).await;
         let songs = ["Song 1", "Song 2", "Song 3"];
         assert_eq!(queue_drawn(&mut looped, &songs).await, songs);
+    }
+
+    #[tokio::test]
+    async fn play_after_x_stopped_the_music_starts_the_queue_again_rather_than_silence() {
+        let mut looped = playing(&["1", "2"]).await;
+        let j = KeyCode::Char('j');
+        keys(&mut looped, &[KeyCode::Char('Q'), j, KeyCode::Enter]).await;
+        key(&mut looped, KeyCode::Char('x')).await;
+        assert!(!looped.bar().contains("Song"));
+        // As Sonora's Play starts the last song over once the queue ran out.
+        key(&mut looped, KeyCode::Char(' ')).await;
+        let bar = looped.bar();
+        assert!(bar.contains("Song 1"), "{bar}");
     }
 
     #[tokio::test]
