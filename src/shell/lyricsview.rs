@@ -27,7 +27,11 @@ pub enum Found {
     /// where a source that stays down would be asked in a loop.
     Unanswered,
     Instrumental,
-    Sheet(music::Lyrics),
+    /// The words, and the lines under them that say where they came from.
+    Sheet {
+        lyrics: music::Lyrics,
+        credit: Vec<String>,
+    },
 }
 
 /// The pane's state: open or not, and what it holds for each track asked.
@@ -58,7 +62,7 @@ impl Pane {
     pub fn wants(&self, id: &TrackId) -> bool {
         !matches!(
             self.found.get(id),
-            Some(Found::Nothing | Found::Unanswered | Found::Instrumental | Found::Sheet(_))
+            Some(Found::Nothing | Found::Unanswered | Found::Instrumental | Found::Sheet { .. })
         )
     }
 
@@ -154,10 +158,43 @@ async fn search_in(query: music::LyricsQuery, asked: Vec<Arc<dyn music::LyricsPr
     let mut ranked = lyrics::rank(&query, hits);
     lyrics::reshape(&mut ranked);
     match ranked.into_iter().next() {
-        Some(hit) if !hit.lyrics.is_empty() => Found::Sheet(hit.lyrics),
+        Some(hit) if !hit.lyrics.is_empty() => Found::Sheet {
+            credit: credit(&hit),
+            lyrics: hit.lyrics,
+        },
         _ if unanswered => Found::Unanswered,
         _ => Found::Nothing,
     }
+}
+
+/// The lines under a sheet, as Sonora writes them: where it came from,
+/// with the address a source asks to be linked by (lrc.red and Unison
+/// ask it of every app that shows their sheets), who wrote it, and who
+/// submitted it to a community source, with their page there.
+fn credit(hit: &music::LyricsHit) -> Vec<String> {
+    let asked = lyrics::credit(hit.source);
+    let from = match (hit.source == lyrics::LOCAL, asked) {
+        (true, _) => "Lyrics from the local file".to_owned(),
+        (false, Some(asked)) => format!("Lyrics from {}", asked.name),
+        (false, None) => format!("Lyrics from {}", hit.source),
+    };
+    let page = hit.attribution.as_ref().map(|a| a.page.as_str());
+    let link = page.or(asked.map(|asked| asked.url));
+    let mut lines = vec![match link {
+        Some(link) => format!("{from} · {link}"),
+        None => from,
+    }];
+    if !hit.writers.is_empty() {
+        lines.push(format!("Written by {}", hit.writers.join(", ")));
+    }
+    let submitter = hit.attribution.as_ref().and_then(|a| a.submitter.as_ref());
+    if let Some(submitter) = submitter {
+        lines.push(format!(
+            "Submitted by {} · {}",
+            submitter.name, submitter.page
+        ));
+    }
+    lines
 }
 
 /// The lines a synced sheet draws, the active one marked, with the
@@ -223,7 +260,7 @@ pub fn render(
     frame.render_widget(block, modal);
 
     let found = track.and_then(|t| pane.found.get(&t.id));
-    let (lines, active_row): (Vec<Line>, Option<usize>) = match found {
+    let (mut lines, active_row): (Vec<Line>, Option<usize>) = match found {
         None if track.is_none() => (vec![Line::from("Nothing is playing.")], None),
         None | Some(Found::Searching) => (vec![Line::from("Looking for the words…")], None),
         Some(Found::Nothing) => (vec![Line::from("No lyrics found for this track.")], None),
@@ -234,13 +271,26 @@ pub fn render(
             None,
         ),
         Some(Found::Instrumental) => (vec![Line::from("♪ Instrumental ♪")], None),
-        Some(Found::Sheet(music::Lyrics::Plain { text, .. })) => (
+        Some(Found::Sheet {
+            lyrics: music::Lyrics::Plain { text, .. },
+            ..
+        }) => (
             text.lines().map(|l| Line::from(l.to_string())).collect(),
             None,
         ),
-        Some(Found::Sheet(music::Lyrics::Synced { lines })) => synced_lines(lines, at, palette),
+        Some(Found::Sheet {
+            lyrics: music::Lyrics::Synced { lines },
+            ..
+        }) => synced_lines(lines, at, palette),
     };
 
+    if let Some(Found::Sheet { credit, .. }) = found {
+        lines.push(Line::from(""));
+        let credit = credit
+            .iter()
+            .map(|l| Span::styled(l.as_str(), palette.subtitle()));
+        lines.extend(credit.map(Line::from));
+    }
     // Following: the active line sits in the middle of the pane. Scrolled
     // by hand: wherever the user put it.
     let height = inner.height as usize;
@@ -330,7 +380,7 @@ mod tests {
         assert!(
             matches!(
                 ask(vec![Arc::new(Own(Some(sheet()))), Arc::new(Down)]),
-                Found::Sheet(_)
+                Found::Sheet { .. }
             ),
             "a sheet found elsewhere is shown all the same"
         );
@@ -342,7 +392,7 @@ mod tests {
         let ask = |own: Own| {
             futures::executor::block_on(search_in(query(&track, "own", "own"), vec![Arc::new(own)]))
         };
-        assert!(matches!(ask(Own(Some(sheet()))), Found::Sheet(_)));
+        assert!(matches!(ask(Own(Some(sheet()))), Found::Sheet { .. }));
         assert!(matches!(ask(Own(None)), Found::Nothing));
     }
 
@@ -393,7 +443,11 @@ mod tests {
         assert!(!pane.wants(&track.id));
         assert!(drawn(&pane, Some(&track), Duration::ZERO).contains("Instrumental"));
 
-        pane.found.insert(track.id.clone(), Found::Sheet(sheet()));
+        let found = Found::Sheet {
+            lyrics: sheet(),
+            credit: Vec::new(),
+        };
+        pane.found.insert(track.id.clone(), found);
         let text = drawn(&pane, Some(&track), Duration::from_secs(12));
         assert!(text.contains("Second"), "{text}");
         assert!(
@@ -402,6 +456,66 @@ mod tests {
         );
 
         assert!(drawn(&pane, None, Duration::ZERO).contains("Nothing is playing"));
+    }
+
+    /// A source that answers `hit` for any track.
+    struct Answers(music::LyricsHit);
+
+    #[async_trait::async_trait]
+    impl music::LyricsProvider for Answers {
+        fn name(&self) -> &'static str {
+            self.0.source
+        }
+
+        async fn search(&self, _: &music::LyricsQuery) -> anyhow::Result<Vec<music::LyricsHit>> {
+            Ok(vec![self.0.clone()])
+        }
+    }
+
+    #[test]
+    fn under_the_sheet_its_source_its_writers_and_its_submitter_with_the_links_they_ask_for() {
+        let track = Track::sample("Song", "Someone", Duration::from_secs(30));
+        let asked = query(&track, "own", "own");
+        let hit = |source| lyrics::catalog::hit(source, &asked, sheet());
+        let shown = |hit: music::LyricsHit| {
+            let found =
+                futures::executor::block_on(search_in(asked.clone(), vec![Arc::new(Answers(hit))]));
+            let mut pane = Pane::default();
+            pane.found.insert(track.id.clone(), found);
+            drawn(&pane, Some(&track), Duration::ZERO)
+        };
+        // Unison's license asks for the sheet's own page and its submitter.
+        let unison = music::LyricsHit {
+            writers: vec!["A Writer".into(), "Another".into()],
+            attribution: Some(music::LyricsAttribution {
+                page: "https://unison.betterlyrics.org/l/42".into(),
+                submitter: Some(music::LyricsSubmitter {
+                    name: "Jo".into(),
+                    page: "https://unison.betterlyrics.org/u/jo".into(),
+                }),
+            }),
+            ..hit(lyrics::UNISON)
+        };
+        let text = shown(unison);
+        for line in [
+            "First",
+            "Lyrics from Unison · https://unison.betterlyrics.org/l/42",
+            "Written by A Writer, Another",
+            "Submitted by Jo · https://unison.betterlyrics.org/u/jo",
+        ] {
+            assert!(text.contains(line), "{line}:\n{text}");
+        }
+        // lrc.red asks for a link to itself; the others are only named.
+        let text = shown(hit(lyrics::LRC_RED));
+        assert!(
+            text.contains("Lyrics from lrc.red · https://lrc.red"),
+            "{text}"
+        );
+        let text = shown(hit("LrcLib"));
+        assert!(text.contains("Lyrics from LrcLib"), "{text}");
+        assert!(!text.contains("·") && !text.contains("Written"), "{text}");
+        let text = shown(hit(lyrics::LOCAL));
+        assert!(text.contains("Lyrics from the local file"), "{text}");
     }
 
     #[test]
