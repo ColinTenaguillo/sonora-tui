@@ -4,6 +4,10 @@
 //!
 //! As Sonora's Comments panel reads them: a page at a time as the cursor
 //! nears the end of what is in hand, and forgotten when the song changes.
+//! The replies to a comment are read the first time they are shown, under
+//! it, and kept while they are hidden.
+
+use std::collections::HashMap;
 
 use ratatui::layout::{Alignment, Rect};
 use ratatui::text::{Line, Span};
@@ -23,6 +27,9 @@ const AHEAD: usize = 20;
 /// The pane's width, the lyrics pane's.
 const WIDTH: u16 = 72;
 
+/// How far in the replies sit, under the text of the comment they answer.
+const INDENT: u16 = 4;
+
 #[derive(Debug, Default)]
 pub struct Pane {
     pub open: bool,
@@ -33,9 +40,17 @@ pub struct Pane {
     /// The song the comments are about.
     of: Option<TrackId>,
     state: State,
-    /// The comment picked, and the first one in view.
-    cursor: usize,
+    /// The comment or reply picked, and the first one in view, counted in
+    /// the order they are drawn.
+    cursor: Spot,
     top: usize,
+}
+
+/// A comment, or with `reply`, one of the replies shown under it.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct Spot {
+    comment: usize,
+    reply: Option<usize>,
 }
 
 #[derive(Debug, Default)]
@@ -50,7 +65,38 @@ enum State {
     Ready {
         comments: Vec<music::Comment>,
         next: Next,
+        /// The replies, by the comment they answer.
+        threads: HashMap<String, Thread>,
     },
+}
+
+impl State {
+    fn ready(comments: Vec<music::Comment>, next: Next) -> Self {
+        let threads = HashMap::new();
+        Self::Ready {
+            comments,
+            next,
+            threads,
+        }
+    }
+}
+
+/// The replies to one comment, kept while they are hidden.
+#[derive(Debug, Default)]
+struct Thread {
+    replies: Vec<music::Comment>,
+    open: bool,
+    /// What is left to read: none before the first page is asked for, nor
+    /// after it failed, so the next showing asks again.
+    next: Option<Next>,
+}
+
+impl Thread {
+    /// Whether replies `comment` counts are left to read.
+    fn more(&self, comment: &music::Comment) -> bool {
+        let waiting = matches!(self.next, Some(Next::Waiting(_)));
+        waiting && self.replies.len() < comment.reply_count
+    }
 }
 
 /// What is left to read of the comments.
@@ -62,12 +108,20 @@ enum Next {
 }
 
 /// A read the pane wants: the first page of the comments on `id`, or,
-/// with `feed`, the next one.
+/// with `feed`, the next one; of the `replies` to a comment where it says.
 #[derive(Debug, Clone)]
 pub struct Ask {
     pub round: u64,
     pub id: TrackId,
     pub feed: Option<CommentFeed>,
+    pub replies: Option<Replies>,
+}
+
+/// The `comment` whose replies are read, from the `thread` it carries.
+#[derive(Debug, Clone)]
+pub struct Replies {
+    pub comment: String,
+    pub thread: String,
 }
 
 /// What a read brought back: a page and the feed the rest comes from,
@@ -114,6 +168,7 @@ impl Pane {
             round: self.round,
             id: id.clone(),
             feed,
+            replies: None,
         };
         if self.of.as_ref() != Some(id) {
             self.of = Some(id.clone());
@@ -123,13 +178,13 @@ impl Pane {
             };
             return offering.then(|| ask(None));
         }
-        let State::Ready { comments, next } = &mut self.state else {
+        let State::Ready { comments, next, .. } = &mut self.state else {
             return None;
         };
         let Next::Waiting(feed) = next else {
             return None;
         };
-        if self.cursor + AHEAD < comments.len() {
+        if self.cursor.comment + AHEAD < comments.len() {
             return None;
         }
         let ask = ask(Some(feed.clone()));
@@ -137,22 +192,67 @@ impl Pane {
         Some(ask)
     }
 
-    /// Keep what a read for round `round` brought back.
-    pub fn arrived(&mut self, round: u64, read: Read) {
+    /// The replies to the comment picked shown under it: read the first
+    /// time, and the next of them when they show already.
+    pub fn unfold(&mut self) -> Option<Ask> {
+        let State::Ready {
+            comments, threads, ..
+        } = &mut self.state
+        else {
+            return None;
+        };
+        let comment = comments.get(self.cursor.comment)?;
+        let thread = threads.entry(comment.id.clone()).or_default();
+        let shown = std::mem::replace(&mut thread.open, true);
+        let feed = match &thread.next {
+            None if comment.thread.is_some() => None,
+            Some(Next::Waiting(feed)) if shown && thread.more(comment) => Some(feed.clone()),
+            _ => return None,
+        };
+        thread.next = Some(Next::Reading);
+        let replies = Replies {
+            comment: comment.id.clone(),
+            thread: comment.thread.clone().unwrap_or_default(),
+        };
+        Some(Ask {
+            round: self.round,
+            id: self.of.clone()?,
+            feed,
+            replies: Some(replies),
+        })
+    }
+
+    /// The replies to the comment picked hidden, and the cursor on it.
+    pub fn fold(&mut self) {
+        let State::Ready {
+            comments, threads, ..
+        } = &mut self.state
+        else {
+            return;
+        };
+        let comment = comments.get(self.cursor.comment);
+        if let Some(thread) = comment.and_then(|c| threads.get_mut(&c.id)) {
+            thread.open = false;
+        }
+        self.cursor.reply = None;
+    }
+
+    /// Keep what a read for round `round` brought back: of the comments,
+    /// or of the replies to the comment `replies` names.
+    pub fn arrived(&mut self, round: u64, replies: Option<String>, read: Read) {
         if round != self.round {
             return;
         }
+        if let Some(comment) = replies {
+            return self.replied(&comment, read);
+        }
         match (&mut self.state, read) {
             (State::Loading, Read::Failed) => self.state = State::Failed,
-            (State::Loading, Read::End) => {
-                let (comments, next) = (Vec::new(), Next::End);
-                self.state = State::Ready { comments, next };
-            }
+            (State::Loading, Read::End) => self.state = State::ready(Vec::new(), Next::End),
             (State::Loading, Read::Page(comments, feed)) => {
-                let next = Next::Waiting(feed);
-                self.state = State::Ready { comments, next };
+                self.state = State::ready(comments, Next::Waiting(feed));
             }
-            (State::Ready { comments, next }, Read::Page(more, feed)) => {
+            (State::Ready { comments, next, .. }, Read::Page(more, feed)) => {
                 comments.extend(more);
                 *next = Next::Waiting(feed);
             }
@@ -161,17 +261,71 @@ impl Pane {
         }
     }
 
-    /// The cursor one comment down, or up.
-    pub fn step(&mut self, down: bool) {
-        let held = match &self.state {
-            State::Ready { comments, .. } => comments.len(),
-            _ => 0,
+    /// Keep the replies to `comment` a read brought back. As Sonora has
+    /// it, an empty page ends them, and a failure before any came lets the
+    /// next showing ask again.
+    fn replied(&mut self, comment: &str, read: Read) {
+        let State::Ready { threads, .. } = &mut self.state else {
+            return;
         };
-        self.cursor = match down {
-            true => (self.cursor + 1).min(held.saturating_sub(1)),
-            false => self.cursor.saturating_sub(1),
+        let Some(thread) = threads.get_mut(comment) else {
+            return;
+        };
+        thread.next = match read {
+            Read::Page(replies, feed) if !replies.is_empty() => {
+                thread.replies.extend(replies);
+                Some(Next::Waiting(feed))
+            }
+            Read::Failed if thread.replies.is_empty() => None,
+            _ => Some(Next::End),
         };
     }
+
+    /// The cursor one comment or reply down, or up.
+    pub fn step(&mut self, down: bool) {
+        let spots = self.spots();
+        let at = spots.iter().position(|spot| *spot == self.cursor);
+        let at = at.unwrap_or_default();
+        let to = match down {
+            true => (at + 1).min(spots.len().saturating_sub(1)),
+            false => at.saturating_sub(1),
+        };
+        self.cursor = spots.get(to).copied().unwrap_or_default();
+    }
+
+    /// The comments and the replies shown, in the order they are drawn.
+    fn spots(&self) -> Vec<Spot> {
+        let State::Ready {
+            comments, threads, ..
+        } = &self.state
+        else {
+            return Vec::new();
+        };
+        let mut spots = Vec::new();
+        for (at, comment) in comments.iter().enumerate() {
+            spots.push(Spot {
+                comment: at,
+                reply: None,
+            });
+            let replies = 0..shown(threads.get(&comment.id)).len();
+            spots.extend(replies.map(|reply| Spot {
+                comment: at,
+                reply: Some(reply),
+            }));
+        }
+        spots
+    }
+}
+
+/// The replies shown of `thread`: none while it is hidden.
+fn shown(thread: Option<&Thread>) -> &[music::Comment] {
+    thread.filter(|t| t.open).map_or(&[], |t| &t.replies)
+}
+
+/// How many replies `comment` has, as far as anyone can tell yet.
+fn total(comment: &music::Comment, thread: Option<&Thread>) -> usize {
+    let read = thread.map_or(0, |t| t.replies.len());
+    comment.reply_count.max(read)
 }
 
 /// The page read from `feed`, and the feed for the rest after it.
@@ -199,8 +353,12 @@ pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, pane: &mut Pane,
     let inner = block.inner(modal);
     frame.render_widget(block, modal);
 
-    let (comments, next) = match &pane.state {
-        State::Ready { comments, next } if !comments.is_empty() => (comments, next),
+    let (comments, next, threads) = match &pane.state {
+        State::Ready {
+            comments,
+            next,
+            threads,
+        } if !comments.is_empty() => (comments, next, threads),
         state => {
             let said = Paragraph::new(said(state))
                 .style(palette.subtitle())
@@ -210,26 +368,109 @@ pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, pane: &mut Pane,
             return;
         }
     };
-    let rows: Vec<Vec<Line>> = comments
+    let pieces = pieces(comments, threads, pane.cursor, now, palette);
+    let cursor = pieces.iter().position(|piece| piece.at == pane.cursor);
+    let heights: Vec<usize> = pieces
         .iter()
-        .enumerate()
-        .map(|(at, comment)| row(comment, at == pane.cursor, now, palette))
-        .collect();
-    let mut heights: Vec<usize> = rows
-        .iter()
-        .map(|row| wrapped(row.clone()).line_count(inner.width))
+        .map(|piece| piece.height(inner.width))
         .collect();
     let more = !matches!(next, Next::End);
     // Said under the last comment, and in view with it.
-    if let Some(last) = heights.last_mut().filter(|_| more) {
+    let mut room = heights.clone();
+    if let Some(last) = room.last_mut().filter(|_| more) {
         *last += 1;
     }
-    pane.top = top(&heights, pane.cursor, pane.top, inner.height.into());
-    let mut lines: Vec<Line> = rows.into_iter().skip(pane.top).flatten().collect();
-    if more {
-        lines.push(Line::styled("Loading more comments…", palette.subtitle()));
+    let cursor = cursor.unwrap_or_default();
+    pane.top = top(&room, cursor, pane.top, inner.height.into());
+    let mut y = inner.y;
+    for (piece, height) in pieces.into_iter().zip(heights).skip(pane.top) {
+        let left = inner.bottom().saturating_sub(y);
+        let area = Rect {
+            x: inner.x + piece.indent,
+            y,
+            width: inner.width.saturating_sub(piece.indent),
+            height: u16::try_from(height).unwrap_or(u16::MAX).min(left),
+        };
+        frame.render_widget(wrapped(piece.lines), area);
+        y += area.height;
     }
-    frame.render_widget(wrapped(lines), inner);
+    if more && y < inner.bottom() {
+        let footer = Line::styled("Loading more comments…", palette.subtitle());
+        frame.render_widget(
+            footer,
+            Rect {
+                y,
+                height: 1,
+                ..inner
+            },
+        );
+    }
+}
+
+/// A comment or a reply as drawn: which, how far in, and its lines.
+struct Piece {
+    at: Spot,
+    indent: u16,
+    lines: Vec<Line<'static>>,
+}
+
+impl Piece {
+    fn height(&self, width: u16) -> usize {
+        let width = width.saturating_sub(self.indent);
+        wrapped(self.lines.clone()).line_count(width)
+    }
+}
+
+/// The comments, each with the replies shown under it, the line that
+/// tells of them, and a blank line.
+fn pieces(
+    comments: &[music::Comment],
+    threads: &HashMap<String, Thread>,
+    cursor: Spot,
+    now: i64,
+    palette: &Palette,
+) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    for (at, comment) in comments.iter().enumerate() {
+        let thread = threads.get(&comment.id);
+        let replies = shown(thread).iter().enumerate();
+        let replies = replies.map(|(reply, said)| (Some(reply), said, INDENT));
+        for (reply, said, indent) in [(None, comment, 0)].into_iter().chain(replies) {
+            let at = Spot { comment: at, reply };
+            let lines = row(said, at == cursor, now, palette);
+            pieces.push(Piece { at, indent, lines });
+        }
+        let Some(last) = pieces.last_mut() else {
+            continue;
+        };
+        if let Some(said) = threaded(comment, thread) {
+            let under = " ".repeat(usize::from(INDENT - last.indent));
+            let said = Line::styled(format!("{under}{said}"), palette.subtitle());
+            last.lines.push(said);
+        }
+        last.lines.push(Line::default());
+    }
+    pieces
+}
+
+/// The line under a comment's replies, in Sonora's words: how many there
+/// are, or, shown, that they can be hidden, and that more can be read or
+/// are on their way. None for a comment nobody answered.
+fn threaded(comment: &music::Comment, thread: Option<&Thread>) -> Option<String> {
+    let count = total(comment, thread);
+    if count == 0 {
+        return None;
+    }
+    let Some(thread) = thread.filter(|t| t.open) else {
+        return Some(replies(count));
+    };
+    let reading = matches!(thread.next, Some(Next::Reading));
+    let said = [
+        Some("Hide replies"),
+        thread.more(comment).then_some("More replies"),
+        reading.then_some("Loading replies…"),
+    ];
+    Some(said.into_iter().flatten().collect::<Vec<_>>().join(" · "))
 }
 
 fn wrapped(lines: Vec<Line>) -> Paragraph {
@@ -258,8 +499,8 @@ fn top(heights: &[usize], cursor: usize, top: usize, height: usize) -> usize {
     top
 }
 
-/// One comment: who wrote it, the cursor on it or not, then what they
-/// wrote, how long ago and how liked, its replies, and a blank line.
+/// One comment or reply: who wrote it, the cursor on it or not, then what
+/// they wrote, and how long ago and how liked.
 fn row(comment: &music::Comment, picked: bool, now: i64, palette: &Palette) -> Vec<Line<'static>> {
     let mut head = vec![Span::styled(comment.author.name.clone(), palette.title())];
     if comment.by_artist {
@@ -289,13 +530,6 @@ fn row(comment: &music::Comment, picked: bool, now: i64, palette: &Palette) -> V
     if !notes.is_empty() {
         lines.push(Line::styled(notes.join(" · "), palette.subtitle()));
     }
-    if comment.reply_count > 0 {
-        lines.push(Line::styled(
-            replies(comment.reply_count),
-            palette.subtitle(),
-        ));
-    }
-    lines.push(Line::default());
     lines
 }
 

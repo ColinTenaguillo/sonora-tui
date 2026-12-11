@@ -2150,11 +2150,13 @@ fn read_comments(
     };
     let track = app.now_playing.track.clone().filter(|t| t.id == ask.id);
     let (round, feed, tx) = (ask.round, ask.feed.clone(), action_tx.clone());
+    let (id, replies) = (ask.id.clone(), ask.replies.clone());
     tokio::spawn(async move {
-        let feed = match (feed, track) {
-            (Some(feed), _) => Ok(feed),
-            (None, Some(track)) => session.comments(&track).await,
-            (None, None) => return,
+        let feed = match (feed, &replies, track) {
+            (Some(feed), _, _) => Ok(feed),
+            (None, Some(asked), _) => session.comment_replies(&id, &asked.thread).await,
+            (None, None, Some(track)) => session.comments(&track).await,
+            (None, None, None) => return,
         };
         let read = match feed {
             Ok(feed) => commentsview::read(feed).await,
@@ -2163,7 +2165,12 @@ fn read_comments(
                 commentsview::Read::Failed
             }
         };
-        let _ = tx.send(Action::CommentsRead { round, read });
+        let replies = replies.map(|asked| asked.comment);
+        let _ = tx.send(Action::CommentsRead {
+            round,
+            replies,
+            read,
+        });
     });
 }
 
@@ -8148,12 +8155,29 @@ mod tests {
     async fn commented(pages: Option<Vec<Vec<music::Comment>>>) -> Looped {
         let shelf = crate::catalogue::Shelf {
             comments: pages,
-            saved_tracks: Some(Vec::new()),
             ..Default::default()
+        };
+        playing_song(shelf).await
+    }
+
+    /// Signed in to `shelf`'s service while the song "song" plays.
+    async fn playing_song(shelf: crate::catalogue::Shelf) -> Looped {
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            ..shelf
         };
         let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
         play_on(&mut looped, "song");
         looped
+    }
+
+    /// A comment by `name` saying `body`, which `count` replies answer,
+    /// read from `thread`.
+    fn answered(name: &str, body: &str, count: usize, thread: &str) -> music::Comment {
+        let mut answered = comment(name, body);
+        answered.reply_count = count;
+        answered.thread = Some(thread.to_owned());
+        answered
     }
 
     fn play_on(looped: &mut Looped, id: &str) {
@@ -8184,7 +8208,8 @@ mod tests {
         inside.map(|row| row.trim_end().to_owned()).collect()
     }
 
-    /// The rows of the comments pane drawn as the cursor's.
+    /// The rows of the comments pane drawn as the cursor's, a reply's
+    /// from where its indent ends.
     fn picked(looped: &mut Looped) -> Vec<String> {
         let selection = looped.app.palette.selection;
         let app = &mut looped.app;
@@ -8201,8 +8226,8 @@ mod tests {
         let at = |c: char| rows[title].iter().position(|x| *x == c).unwrap_or_default();
         let (left, right) = (at('╭'), at('╮'));
         for (y, row) in rows.iter().enumerate().skip(title + 1) {
-            let cell = (left as u16 + 1, y as u16);
-            if buf[cell].bg == selection {
+            let mut cells = (left + 1..right).map(|x| &buf[(x as u16, y as u16)]);
+            if cells.any(|cell| cell.bg == selection) {
                 let text: String = row[left + 1..right].iter().collect();
                 picked.push(text.trim_end().to_owned());
             }
@@ -8210,10 +8235,11 @@ mod tests {
         picked
     }
 
-    /// The comments the service was asked for, in order.
+    /// The comments and the replies the service was asked for, in order.
     fn comments_read(looped: &Looped) -> Vec<String> {
         let listed = looped.shelf.listed.lock().expect("listed");
-        let comments = listed.iter().filter(|line| line.starts_with("comments"));
+        let asked = |line: &&String| line.starts_with("comments") || line.starts_with("replies");
+        let comments = listed.iter().filter(asked);
         comments.cloned().collect()
     }
 
@@ -8257,7 +8283,7 @@ mod tests {
             "Thanks for listening",
             "See you on tour",
             "3 hours ago · 12K likes",
-            "4 replies",
+            "    4 replies",
             "",
             "Lurker",
             "Just words",
@@ -8265,7 +8291,7 @@ mod tests {
             "Fan at 1:23",
             "That bridge",
             "A week ago · 1 like · Liked by Singer",
-            "1 reply",
+            "    1 reply",
             "",
         ];
         assert_eq!(drawn[..said.len()], said);
@@ -8284,6 +8310,11 @@ mod tests {
         let pages = vec![listeners(0..20), listeners(20..40), listeners(40..45)];
         let mut looped = commented(Some(pages)).await;
         looped.press('W').await;
+        let bottom = format!("╰{}╯", "─".repeat(70));
+        assert!(
+            screen(&mut looped).contains(&bottom),
+            "the pane full, its foot whole"
+        );
         // Twenty in hand are within the cursor's reach: the second page
         // was read at once, and the third waits for the cursor.
         let j = || KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE);
@@ -8324,6 +8355,216 @@ mod tests {
         key(&mut looped, KeyCode::Up).await;
         assert_eq!(comments_pane(&mut looped)[0], "Listener 0");
         assert_eq!(picked(&mut looped), ["Listener 0"]);
+    }
+
+    #[tokio::test]
+    async fn l_shows_the_replies_to_the_comment_picked_under_it_a_page_at_a_time_and_h_hides_them()
+    {
+        let mut answer = comment("Singer", "Our drummer");
+        answer.by_artist = true;
+        let first = vec![answer, comment("Lurker", "Thanks")];
+        let pages = vec![first, vec![comment("Fan", "Wow")]];
+        let asked = answered("Fan", "Who plays the bridge?", 3, "bridge");
+        let shelf = crate::catalogue::Shelf {
+            comments: Some(vec![vec![asked, comment("Other", "Hi")]]),
+            replies: std::collections::HashMap::from([("bridge".to_owned(), pages)]),
+            ..Default::default()
+        };
+        let mut looped = playing_song(shelf).await;
+        looped.press('W').await;
+        let closed = ["Fan", "Who plays the bridge?", "    3 replies", "", "Other"];
+        assert_eq!(comments_pane(&mut looped)[..5], closed);
+
+        let l = || KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE);
+        let read = looped.app.on_key(l()).expect("the replies asked for");
+        let reading = "    Hide replies · Loading replies…";
+        assert_eq!(comments_pane(&mut looped)[2], reading);
+        looped.carry_out(read).await;
+        let thread = [
+            "Fan",
+            "Who plays the bridge?",
+            "    Singer · Artist",
+            "    Our drummer",
+            "    Lurker",
+            "    Thanks",
+            "    Hide replies · More replies",
+            "",
+            "Other",
+        ];
+        assert_eq!(comments_pane(&mut looped)[..thread.len()], thread);
+        // Hidden from a reply, the cursor back on the comment they answer.
+        key(&mut looped, KeyCode::Char('j')).await;
+        assert_eq!(picked(&mut looped), ["    Singer · Artist"]);
+        key(&mut looped, KeyCode::Left).await;
+        assert_eq!(comments_pane(&mut looped)[..5], closed);
+        assert_eq!(picked(&mut looped), ["Fan"]);
+        // Shown again as they were, the third not read yet.
+        let read = looped.app.on_key(l());
+        assert!(read.is_none(), "{read:?}");
+        assert_eq!(comments_pane(&mut looped)[..thread.len()], thread);
+        // The cursor goes through the replies, and l on one reads more.
+        key(&mut looped, KeyCode::Char('j')).await;
+        key(&mut looped, KeyCode::Right).await;
+        let pane = comments_pane(&mut looped);
+        assert_eq!(pane[6..10], ["    Fan", "    Wow", "    Hide replies", ""]);
+        let read = looped.app.on_key(l());
+        assert!(read.is_none(), "all three in hand: {read:?}");
+        key(&mut looped, KeyCode::Char('j')).await;
+        key(&mut looped, KeyCode::Char('h')).await;
+        assert_eq!(comments_pane(&mut looped)[..5], closed);
+        assert_eq!(picked(&mut looped), ["Fan"]);
+        key(&mut looped, KeyCode::Char('l')).await;
+        assert_eq!(comments_pane(&mut looped)[8], "    Hide replies");
+        let asked = ["comments on song", "replies to bridge on song"];
+        assert_eq!(comments_read(&looped), asked, "the thread opened once");
+        // From the last reply down to the next comment, and back.
+        keys(&mut looped, &[KeyCode::Char('j'); 4]).await;
+        assert_eq!(picked(&mut looped), ["Other"]);
+        key(&mut looped, KeyCode::Up).await;
+        assert_eq!(picked(&mut looped), ["    Fan"]);
+    }
+
+    #[tokio::test]
+    async fn a_reply_too_long_for_a_line_wraps_under_its_indent() {
+        let long = ["word"; 14].join(" ");
+        let shelf = crate::catalogue::Shelf {
+            comments: Some(vec![vec![
+                answered("Fan", "Hm", 1, "long"),
+                comment("Other", "Hi"),
+            ]]),
+            replies: std::collections::HashMap::from([(
+                "long".to_owned(),
+                vec![vec![comment("Poet", &long)]],
+            )]),
+            ..Default::default()
+        };
+        let mut looped = playing_song(shelf).await;
+        looped.press('W').await;
+        key(&mut looped, KeyCode::Char('l')).await;
+        // Sixty-nine columns: one line across the pane, two under the indent.
+        let first = format!("    {}", ["word"; 13].join(" "));
+        let wrapped = [
+            "    Poet",
+            &first,
+            "    word",
+            "    Hide replies",
+            "",
+            "Other",
+        ];
+        assert_eq!(comments_pane(&mut looped)[2..8], wrapped);
+    }
+
+    #[tokio::test]
+    async fn the_replies_counted_are_those_read_where_more_came_than_the_comment_said() {
+        let shelf = crate::catalogue::Shelf {
+            comments: Some(vec![vec![answered("Fan", "Hm", 1, "busy")]]),
+            replies: std::collections::HashMap::from([(
+                "busy".to_owned(),
+                vec![vec![comment("One", "a"), comment("Two", "b")]],
+            )]),
+            ..Default::default()
+        };
+        let mut looped = playing_song(shelf).await;
+        looped.press('W').await;
+        assert_eq!(comments_pane(&mut looped)[2], "    1 reply");
+        keys(&mut looped, &[KeyCode::Char('l'), KeyCode::Char('h')]).await;
+        assert_eq!(comments_pane(&mut looped)[2], "    2 replies");
+    }
+
+    #[tokio::test]
+    async fn replies_that_could_not_be_read_are_asked_for_again_the_next_time_they_are_shown() {
+        let shelf = crate::catalogue::Shelf {
+            comments: Some(vec![vec![answered("Fan", "Anyone?", 2, "unreachable")]]),
+            ..Default::default()
+        };
+        let mut looped = playing_song(shelf).await;
+        looped.press('W').await;
+        key(&mut looped, KeyCode::Char('l')).await;
+        assert_eq!(comments_pane(&mut looped)[2..4], ["    Hide replies", ""]);
+        key(&mut looped, KeyCode::Char('h')).await;
+        assert_eq!(comments_pane(&mut looped)[2], "    2 replies");
+        key(&mut looped, KeyCode::Char('l')).await;
+        let asked = "replies to unreachable on song";
+        assert_eq!(comments_read(&looped)[1..], [asked, asked]);
+
+        // Counted, but with no thread to read them from.
+        let mut untold = comment("Quiet", "Hmm");
+        untold.reply_count = 2;
+        let shelf = crate::catalogue::Shelf {
+            comments: Some(vec![vec![untold]]),
+            ..Default::default()
+        };
+        let mut looped = playing_song(shelf).await;
+        looped.press('W').await;
+        let read = looped
+            .app
+            .on_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE));
+        assert!(read.is_none(), "{read:?}");
+        assert_eq!(comments_pane(&mut looped)[2], "    Hide replies");
+    }
+
+    #[tokio::test]
+    async fn an_empty_page_or_a_failed_one_ends_the_replies_and_keeps_those_read() {
+        let short = vec![
+            vec![comment("Fan", "Agreed")],
+            Vec::new(),
+            vec![comment("Lost", "Unread")],
+        ];
+        let shelf = crate::catalogue::Shelf {
+            comments: Some(vec![vec![
+                answered("Critic", "Too long", 5, "short"),
+                answered("Troll", "First", 4, "cut"),
+                answered("Ghost", "Boo", 2, "gone"),
+            ]]),
+            replies: std::collections::HashMap::from([
+                ("short".to_owned(), short),
+                ("cut".to_owned(), vec![vec![comment("Mod", "Be nice")]]),
+            ]),
+            ..Default::default()
+        };
+        let mut looped = playing_song(shelf).await;
+        looped.press('W').await;
+        key(&mut looped, KeyCode::Char('l')).await;
+        let more = ["    Fan", "    Agreed", "    Hide replies · More replies"];
+        assert_eq!(comments_pane(&mut looped)[2..5], more);
+        key(&mut looped, KeyCode::Char('l')).await;
+        assert_eq!(
+            comments_pane(&mut looped)[2..6],
+            ["    Fan", "    Agreed", "    Hide replies", ""]
+        );
+        let read = looped
+            .app
+            .on_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE));
+        assert!(read.is_none(), "the replies ended: {read:?}");
+
+        // "cut" breaks off after its first page.
+        keys(&mut looped, &[KeyCode::Char('j'), KeyCode::Char('j')]).await;
+        keys(&mut looped, &[KeyCode::Char('l'), KeyCode::Char('l')]).await;
+        let kept = [
+            "Troll",
+            "First",
+            "    Mod",
+            "    Be nice",
+            "    Hide replies",
+        ];
+        assert_eq!(comments_pane(&mut looped)[6..11], kept);
+        keys(&mut looped, &[KeyCode::Char('h'), KeyCode::Char('l')]).await;
+        assert_eq!(comments_pane(&mut looped)[6..11], kept);
+        // A thread the service hands no page of at all ends there too, and
+        // is not asked again.
+        keys(&mut looped, &[KeyCode::Char('j'), KeyCode::Char('j')]).await;
+        let again = [KeyCode::Char('l'), KeyCode::Char('h'), KeyCode::Char('l')];
+        keys(&mut looped, &again).await;
+        assert_eq!(
+            comments_pane(&mut looped)[12..15],
+            ["Ghost", "Boo", "    Hide replies"]
+        );
+        let asked = [
+            "replies to short on song",
+            "replies to cut on song",
+            "replies to gone on song",
+        ];
+        assert_eq!(comments_read(&looped)[1..], asked);
     }
 
     #[tokio::test]
