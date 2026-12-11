@@ -118,6 +118,7 @@ pub fn providers() -> &'static [Arc<dyn music::LyricsProvider>] {
             // Public, and asked signed out, whatever the service.
             Arc::new(youtube::YouTubeLyrics::new()),
             Arc::new(lyric_sources::lrcred::LrcRed::new(http.clone())),
+            Arc::new(lyric_sources::unison::Unison::new(http.clone())),
             Arc::new(lyric_sources::lrclib::LrcLib::new(http.clone())),
             Arc::new(lyric_sources::kugou::Kugou::new(http.clone())),
             Arc::new(lyric_sources::netease::NetEase::new(http)),
@@ -265,7 +266,8 @@ pub fn render(
     track: Option<&Track>,
     at: Duration,
 ) {
-    let modal = centred(area, 72, area.height.saturating_sub(2));
+    let found = track.and_then(|t| pane.found.get(&t.id));
+    let modal = centred(area, width(found), area.height.saturating_sub(2));
     if modal.width < 4 || modal.height < 3 {
         return;
     }
@@ -282,7 +284,6 @@ pub fn render(
     let inner = block.inner(modal);
     frame.render_widget(block, modal);
 
-    let found = track.and_then(|t| pane.found.get(&t.id));
     let (mut lines, active_row): (Vec<Line>, Option<usize>) = match found {
         None if track.is_none() => (vec![Line::from("Nothing is playing.")], None),
         None | Some(Found::Searching) => (vec![Line::from("Looking for the words…")], None),
@@ -330,6 +331,21 @@ pub fn render(
     );
 }
 
+/// The pane's width: 72 columns, or as wide as the longest word under a
+/// sheet where the screen allows, since a link cut over two rows no longer
+/// opens. A Unison submitter's page runs past a hundred columns.
+fn width(found: Option<&Found>) -> u16 {
+    let credit = match found {
+        Some(Found::Sheet { credit, .. }) => credit.as_slice(),
+        _ => &[],
+    };
+    let words = credit.iter().flat_map(|line| line.split_whitespace());
+    let widest = words
+        .map(|word| Span::raw(word).width() + 2)
+        .fold(72, usize::max);
+    u16::try_from(widest).unwrap_or(u16::MAX)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,7 +353,9 @@ mod tests {
     #[test]
     fn the_same_lyrics_sources_are_asked_from_one_track_to_the_next() {
         let (first, again) = (providers(), providers());
-        assert_eq!(first.len(), 6);
+        let names: Vec<&str> = first.iter().map(|p| p.name()).collect();
+        assert!(names.contains(&lyrics::UNISON), "{names:?}");
+        assert_eq!(first.len(), 7);
         assert!(
             first.iter().zip(again).all(|(a, b)| Arc::ptr_eq(a, b)),
             "a source made afresh asks again for what it was given"
@@ -450,9 +468,47 @@ mod tests {
     }
 
     fn drawn(pane: &Pane, track: Option<&Track>, at: Duration) -> String {
-        let buf =
-            crate::shell::geometry::draw(80, 12, |f, area, p| render(f, area, p, pane, track, at));
+        drawn_in(80, pane, track, at)
+    }
+
+    fn drawn_in(width: u16, pane: &Pane, track: Option<&Track>, at: Duration) -> String {
+        let buf = crate::shell::geometry::draw(width, 12, |f, area, p| {
+            render(f, area, p, pane, track, at)
+        });
         crate::shell::geometry::text(&buf)
+    }
+
+    #[test]
+    fn a_link_longer_than_the_pane_widens_it_where_the_screen_allows_so_it_stays_on_one_row() {
+        let track = Track::sample("Song", "Someone", Duration::from_secs(30));
+        // A Unison submitter's page, as long as they come.
+        let curator = format!(
+            "https://unison.betterlyrics.org/curator/{}",
+            "5e".repeat(32)
+        );
+        let credited = |line: String| {
+            let mut pane = Pane::default();
+            let credit = vec!["Lyrics from Unison".to_owned(), line];
+            let found = Found::Sheet {
+                lyrics: sheet(),
+                credit,
+            };
+            pane.found.insert(track.id.clone(), found);
+            drawn_in(120, &pane, Some(&track), Duration::ZERO)
+        };
+        let left = |rows: &str| {
+            rows.lines()
+                .find_map(|row| row.chars().position(|c| c == '╭'))
+        };
+        let short = credited("Submitted by Jo".to_owned());
+        assert_eq!(left(&short), Some(24), "72 columns, centred:\n{short}");
+        let long = credited(format!("Submitted by omnyx · {curator}"));
+        assert!(long.lines().any(|row| row.contains(&curator)), "{long}");
+        assert_eq!(
+            left(&long),
+            Some(7),
+            "two columns wider than the link:\n{long}"
+        );
     }
 
     #[test]
