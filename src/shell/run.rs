@@ -646,7 +646,7 @@ struct Outlets {
 }
 
 pub async fn run(
-    terminal: &mut DefaultTerminal,
+    terminal: &mut screen::Terminal,
     picker: ratatui_image::picker::Picker,
 ) -> anyhow::Result<()> {
     let config = crate::config::Config::load()?;
@@ -716,7 +716,7 @@ pub async fn run(
 /// Draw, wait for the next action, apply it and what it cascades into,
 /// until the app is told to quit.
 async fn run_loop(
-    terminal: &mut DefaultTerminal,
+    terminal: &mut screen::Terminal,
     app: &mut App,
     inputs: &mut Inputs,
     out: &Outlets,
@@ -739,7 +739,7 @@ async fn run_loop(
         let _ = media_tx.send(media_state(app));
 
         repaint(terminal, app.take_repaint())?;
-        terminal.draw(|frame| draw(frame, app))?;
+        screen::draw(terminal, |frame| draw(frame, app))?;
 
         let action = inputs.next(app).await;
         settle(app, action, out, &mut fetched);
