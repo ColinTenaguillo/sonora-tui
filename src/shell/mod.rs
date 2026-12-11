@@ -3,6 +3,7 @@ pub mod artistpick;
 pub mod artistview;
 pub mod artwork;
 pub mod carousel;
+pub mod commentsview;
 pub mod cursor;
 mod draw;
 pub mod drmview;
@@ -584,6 +585,15 @@ pub enum Action {
     SwitchProvider,
     /// The lyrics pane, over the main pane and off again.
     ToggleLyrics,
+    /// The comments pane, over the main pane and off again.
+    ToggleComments,
+    /// Read a page of the comments on the song playing.
+    ReadComments(commentsview::Ask),
+    /// What the read brought back, for the round of the pane it was asked in.
+    CommentsRead {
+        round: u64,
+        read: commentsview::Read,
+    },
     /// Ask the lyrics providers about this track.
     LoadLyrics(crate::domain::TrackId),
     /// What they said.
@@ -1926,6 +1936,8 @@ pub struct App {
     pub setting_edit: Option<settings::Edit>,
     /// The lyrics, on "L".
     pub lyrics: lyricsview::Pane,
+    /// What listeners wrote about the song playing, on "W".
+    pub comments: commentsview::Pane,
     /// Where listens are reported, once the config's services are linked.
     pub scrobblers: Vec<crate::scrobble::Linked>,
     /// The linking under way, to stop before another starts: Last.fm and
@@ -2780,6 +2792,17 @@ impl App {
         };
         self.lyrics.found.insert(id.clone(), found);
         (!station).then_some(Action::LoadLyrics(id))
+    }
+
+    /// The read the comments pane waits on, open on the song playing.
+    fn comments_wanted(&mut self) -> Option<Action> {
+        let playing = self.now_playing.track.as_ref().map(|t| &t.id);
+        let session = self.session.as_ref();
+        let offering = playing
+            .zip(session)
+            .is_some_and(|(id, s)| s.offers_comments(id));
+        let ask = self.comments.wanted(playing, offering)?;
+        Some(Action::ReadComments(ask))
     }
 
     /// Tell Discord what changed, if anything did: the track, or whether
@@ -4039,7 +4062,8 @@ impl App {
             | Action::ArtistsCredited { .. }
             | Action::OpenFailed { .. }
             | Action::CloseCollection
-            | Action::LyricsLoaded { .. }) => self.on_reply_action(a),
+            | Action::LyricsLoaded { .. }
+            | Action::CommentsRead { .. }) => self.on_reply_action(a),
             a @ (Action::ExploreLoaded(..)
             | Action::PicksLoaded { .. }
             | Action::AiMarked { .. }
@@ -4115,7 +4139,8 @@ impl App {
             a @ (Action::SettingTyped(..)
             | Action::SettingChanged(..)
             | Action::CycleSleep
-            | Action::ToggleLyrics) => self.on_settings_action(a),
+            | Action::ToggleLyrics
+            | Action::ToggleComments) => self.on_settings_action(a),
             a @ (Action::OutputsListed(..)
             | Action::LibrariesListed { .. }
             | Action::OutputOpened(..)) => self.on_choices_action(a),
@@ -4207,6 +4232,7 @@ impl App {
             | Action::Retune(_)
             | Action::ReloadTrack
             | Action::LoadLyrics(_)
+            | Action::ReadComments(_)
             | Action::LoadSkips(_)
             | Action::PlayQueued
             | Action::Autoplay { .. }
@@ -4380,6 +4406,11 @@ impl App {
                 let on_screen = self.now_playing.track.as_ref().is_some_and(|t| t.id == id);
                 self.lyrics.arrived(id, found, on_screen);
                 None
+            }
+            Action::CommentsRead { round, read } => {
+                self.comments.arrived(round, read);
+                // A page short of the cursor's reach: the next one at once.
+                self.comments_wanted()
             }
             // What the fetch found. The pane is already waiting under the
             // name the row knew; the reply is named by the API, and that
@@ -4897,8 +4928,16 @@ impl App {
                 self.cycle_sleep();
                 None
             }
+            Action::ToggleComments => {
+                self.comments.toggle();
+                // One pane at a time, as Sonora's sidebar shows one tab.
+                self.lyrics.open &= !self.comments.open;
+                self.repaint = self.repaint.max(Repaint::Redraw);
+                self.comments_wanted()
+            }
             Action::ToggleLyrics => {
                 self.lyrics.toggle();
+                self.comments.open &= !self.lyrics.open;
                 // The pane goes over cells the image protocols skip, so
                 // every cell is written again -- but over what is up,
                 // without a clear: a wipe blanked the cover until the
@@ -6246,9 +6285,12 @@ impl App {
         self.starting = false;
         self.listen_from_start();
         // A new track: the lyrics pane follows it from the
-        // top, and asks for its words if it is open.
+        // top, and asks for its words if it is open; the comments are
+        // of the last one, unless it is the same.
         self.lyrics.restart();
-        self.lyrics_wanted()
+        let playing = self.now_playing.track.as_ref().map(|t| &t.id);
+        self.comments.follow(playing);
+        self.lyrics_wanted().or_else(|| self.comments_wanted())
     }
 
     /// The badge: what the stream playing DELIVERED.
@@ -7008,6 +7050,9 @@ impl App {
         if let Some(taken) = self.on_lyrics_key(code) {
             return taken;
         }
+        if let Some(taken) = self.on_comments_key(code) {
+            return taken;
+        }
         if self.showing_help {
             return self.on_help_key(code);
         }
@@ -7449,6 +7494,22 @@ impl App {
             }
             _ => None,
         }
+    }
+
+    /// The comments pane takes the keys that move through it and lets
+    /// the rest through, as the lyrics pane does.
+    fn on_comments_key(&mut self, code: KeyCode) -> Option<Option<Action>> {
+        if !self.comments.open {
+            return None;
+        }
+        let down = match code {
+            KeyCode::Esc | KeyCode::Char('W') => return Some(Some(Action::ToggleComments)),
+            KeyCode::Char('j') | KeyCode::Down => true,
+            KeyCode::Char('k') | KeyCode::Up => false,
+            _ => return None,
+        };
+        self.comments.step(down);
+        Some(self.comments_wanted())
     }
 
     fn on_help_key(&mut self, code: KeyCode) -> Option<Action> {
@@ -8323,6 +8384,7 @@ impl App {
                 None
             }
             KeyCode::Char('L') => Some(Action::ToggleLyrics),
+            KeyCode::Char('W') => Some(Action::ToggleComments),
             // Covers or a line each, kept for next time.
             KeyCode::Char('v')
                 if matches!(

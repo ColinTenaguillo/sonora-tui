@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use music::features::{
-    AiMarks, CollectionRadio, EditorsPicks, FileDeletion, FolderEdits, NewReleases, Pins,
+    AiMarks, CollectionRadio, Comments, EditorsPicks, FileDeletion, FolderEdits, NewReleases, Pins,
     PlaylistCovers, PlaylistFiles, PlaylistFolders, PlaylistOrder, PlaylistVisibility, Radio,
     RadioStations, ServerShares, ShelfPages, SkipSegments, SmartPlaylists, TagEditing,
 };
@@ -25,6 +25,27 @@ use crate::library::{
     Album, Artist, ArtistPage, FavouriteIds, Filed, Folder, Heard, PageKind, Playlist, Release,
 };
 use crate::search::Results;
+
+/// Comments as the service hands them out, a page at a time: shared, so
+/// the shell holds it between pages, and read by one reader at a time.
+/// Dropped, it stops the service fetching.
+#[derive(Clone)]
+pub struct CommentFeed(Arc<tokio::sync::Mutex<music::Pages<music::Comment>>>);
+
+impl CommentFeed {
+    /// The next page: none after the last, or the error a page broke on,
+    /// after which nothing more comes.
+    pub async fn next(&self) -> Option<Result<Vec<music::Comment>>> {
+        let page = self.0.lock().await.recv().await?;
+        Some(page.map(|page| page.items).map_err(error))
+    }
+}
+
+impl std::fmt::Debug for CommentFeed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CommentFeed")
+    }
+}
 
 /// One track's stretch of playback, from its start until it was left. A
 /// pause or a seek in the middle stays inside it.
@@ -1262,6 +1283,20 @@ impl Session {
             .collect();
         let marked = ask(&*marks, &asked).await.map_err(error)?;
         Ok(marked.into_iter().map(track_id).collect())
+    }
+
+    /// Whether the service keeps what listeners wrote about the song `id`:
+    /// none about a file of the listener's own.
+    pub fn offers_comments(&self, id: &TrackId) -> bool {
+        let local = music::TrackId::from(id.as_str()).is_local();
+        !local && self.features.has::<dyn Comments>()
+    }
+
+    /// The comments on `track`, read a page at a time from the feed.
+    pub async fn comments(&self, track: &Track) -> Result<CommentFeed> {
+        let comments = self.feature::<dyn Comments>("this service keeps no comments")?;
+        let pages = comments.comments(&asked(track)).await.map_err(error)?;
+        Ok(CommentFeed(Arc::new(tokio::sync::Mutex::new(pages))))
     }
 
     /// The sections of the track `id` its service marked as no music,

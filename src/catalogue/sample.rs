@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use anyhow::{bail, Result};
 use async_trait::async_trait;
 use music::features::{
-    AiMarks, EditorsPicks, FileDeletion, FolderEdits, NewReleases, Pins, PlaylistCovers,
+    AiMarks, Comments, EditorsPicks, FileDeletion, FolderEdits, NewReleases, Pins, PlaylistCovers,
     PlaylistFiles, PlaylistFolders, PlaylistOrder, PlaylistVisibility, Qualities, Radio,
     RadioStations, ServerShares, ShelfPages, SkipSegments, SmartPlaylists, TagEditing,
 };
@@ -170,6 +170,12 @@ pub struct Shelf {
     pub shelves: Option<HashMap<String, music::GenreDetail>>,
     /// The rows of the home page, after the tracks played lately.
     pub feed: Vec<music::GenreSection>,
+    /// The comments on every track, page by page: a shelf with some, even
+    /// none, makes the service one that keeps comments, as YouTube Music
+    /// does. Each listing is written down in `listed` as "comments on
+    /// {track}"; the track "unreachable" fails, and "unreadable" fails at
+    /// its first page.
+    pub comments: Option<Vec<Vec<music::Comment>>>,
 }
 
 /// What `held` holds now.
@@ -247,6 +253,7 @@ impl Sample {
         let folders = shelf.as_ref().is_some_and(|s| s.outline.is_some());
         let picks = shelf.as_ref().is_some_and(|s| s.picks.is_some());
         let shelves = shelf.as_ref().is_some_and(|s| s.shelves.is_some());
+        let comments = shelf.as_ref().is_some_and(|s| s.comments.is_some());
         let api = Arc::new(Sample {
             shelf,
             links: false,
@@ -269,6 +276,7 @@ impl Sample {
             .with_if::<dyn FolderEdits>(folders, || api.clone())
             .with_if::<dyn EditorsPicks>(picks, || api.clone())
             .with_if::<dyn ShelfPages>(shelves, || api.clone())
+            .with_if::<dyn Comments>(comments, || api.clone())
             .with_if::<Qualities>(levels, || Arc::new(Qualities(LEVELS)))
             .with::<dyn PlaylistVisibility>(api.clone());
         ProviderSession {
@@ -975,6 +983,33 @@ impl SkipSegments for Sample {
         let marked = self.shelf.as_ref().and_then(|s| s.segments.get(id));
         Ok(marked.cloned().unwrap_or_default())
     }
+}
+
+#[async_trait]
+impl Comments for Sample {
+    async fn comments(&self, track: &Track) -> Result<music::Pages<music::Comment>> {
+        let id = track.provider_id().unwrap_or_default();
+        self.write_down(|shelf| &shelf.listed, format!("comments on {id}"))?;
+        if id == "unreachable" {
+            bail!("no answer");
+        }
+        if id == "unreadable" {
+            let (tx, rx) = tokio::sync::mpsc::channel(1);
+            let _ = tx.try_send(Err(anyhow::anyhow!("cut off")));
+            return Ok(rx);
+        }
+        let pages = self.shelf.as_ref().and_then(|s| s.comments.clone());
+        Ok(paged(pages.unwrap_or_default()))
+    }
+}
+
+/// `pages` as a provider hands them out: one after the other, then closed.
+fn paged<T: Send + 'static>(pages: Vec<Vec<T>>) -> music::Pages<T> {
+    let (tx, rx) = tokio::sync::mpsc::channel(pages.len().max(1));
+    for items in pages {
+        let _ = tx.try_send(Ok(music::Page { total: None, items }));
+    }
+    rx
 }
 
 #[async_trait]

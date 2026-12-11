@@ -964,6 +964,7 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
             let _ = cmd_tx.send(crate::playback::Cmd::Unline);
         }
         Action::LoadLyrics(id) => load_lyrics(app, id, action_tx),
+        Action::ReadComments(ask) => read_comments(app, ask, action_tx),
         Action::LoadSkips(id) => load_skips(app, id, action_tx),
         Action::SkipTo(to) => seek_to(app, *to, cmd_tx),
         Action::RestartEngine => restart_engine(app, cmd_tx),
@@ -2135,6 +2136,35 @@ fn load_lyrics(
             let _ = tx.send(Action::LyricsLoaded { id, found });
         });
     }
+}
+
+/// A page of the comments on the song playing, sent back for the round
+/// it was asked in: the first one is read once the feed is opened.
+fn read_comments(
+    app: &App,
+    ask: &commentsview::Ask,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    let Some(session) = app.session.clone() else {
+        return;
+    };
+    let track = app.now_playing.track.clone().filter(|t| t.id == ask.id);
+    let (round, feed, tx) = (ask.round, ask.feed.clone(), action_tx.clone());
+    tokio::spawn(async move {
+        let feed = match (feed, track) {
+            (Some(feed), _) => Ok(feed),
+            (None, Some(track)) => session.comments(&track).await,
+            (None, None) => return,
+        };
+        let read = match feed {
+            Ok(feed) => commentsview::read(feed).await,
+            Err(error) => {
+                tracing::info!(%error, "comments not opened");
+                commentsview::Read::Failed
+            }
+        };
+        let _ = tx.send(Action::CommentsRead { round, read });
+    });
 }
 
 fn load_skips(
@@ -8098,5 +8128,354 @@ mod tests {
         assert!(wiped.diff(&next).is_empty(), "a plain wipe writes nothing");
         unsettle(&mut wiped);
         assert_eq!(wiped.diff(&next).len(), 3, "every blank cell is written");
+    }
+
+    /// A comment by `name` saying `body`, as a service lists one.
+    fn comment(name: &str, body: &str) -> music::Comment {
+        music::Comment {
+            id: format!("{name}: {body}"),
+            author: music::Contributor {
+                name: name.to_owned(),
+                ..Default::default()
+            },
+            body: body.to_owned(),
+            ..Default::default()
+        }
+    }
+
+    /// Signed in to a service whose songs carry `pages` of comments, or
+    /// none at all, while the song "song" plays.
+    async fn commented(pages: Option<Vec<Vec<music::Comment>>>) -> Looped {
+        let shelf = crate::catalogue::Shelf {
+            comments: pages,
+            saved_tracks: Some(Vec::new()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        play_on(&mut looped, "song");
+        looped
+    }
+
+    fn play_on(looped: &mut Looped, id: &str) {
+        let length = Duration::from_secs(200);
+        let mut track = crate::domain::Track::sample("Song", "Singer", length);
+        track.id = crate::domain::TrackId::from(id);
+        looped.app.now_playing.track = Some(track);
+    }
+
+    /// The rows inside the comments pane, as drawn, none where it is shut.
+    fn comments_pane(looped: &mut Looped) -> Vec<String> {
+        let screen = screen(looped);
+        let rows: Vec<Vec<char>> = screen.lines().map(|l| l.chars().collect()).collect();
+        let at = |row: &[char], c: char| row.iter().position(|x| *x == c);
+        let title = rows.iter().position(|row| {
+            let text: String = row.iter().collect();
+            text.contains("╭ Comments ")
+        });
+        let Some(title) = title else {
+            return Vec::new();
+        };
+        let (left, right) = (at(&rows[title], '╭'), at(&rows[title], '╮'));
+        let (Some(left), Some(right)) = (left, right) else {
+            return Vec::new();
+        };
+        let inside = rows[title + 1..].iter().take_while(|row| row[left] == '│');
+        let inside = inside.map(|row| row[left + 1..right].iter().collect::<String>());
+        inside.map(|row| row.trim_end().to_owned()).collect()
+    }
+
+    /// The rows of the comments pane drawn as the cursor's.
+    fn picked(looped: &mut Looped) -> Vec<String> {
+        let selection = looped.app.palette.selection;
+        let app = &mut looped.app;
+        let buf = crate::shell::geometry::draw(100, 30, |f, _, _| crate::shell::draw(f, app));
+        let text = crate::shell::geometry::text(&buf);
+        let rows: Vec<Vec<char>> = text.lines().map(|l| l.chars().collect()).collect();
+        let title = rows.iter().position(|row| {
+            let text: String = row.iter().collect();
+            text.contains("╭ Comments ")
+        });
+        let (Some(title), mut picked) = (title, Vec::new()) else {
+            return Vec::new();
+        };
+        let at = |c: char| rows[title].iter().position(|x| *x == c).unwrap_or_default();
+        let (left, right) = (at('╭'), at('╮'));
+        for (y, row) in rows.iter().enumerate().skip(title + 1) {
+            let cell = (left as u16 + 1, y as u16);
+            if buf[cell].bg == selection {
+                let text: String = row[left + 1..right].iter().collect();
+                picked.push(text.trim_end().to_owned());
+            }
+        }
+        picked
+    }
+
+    /// The comments the service was asked for, in order.
+    fn comments_read(looped: &Looped) -> Vec<String> {
+        let listed = looped.shelf.listed.lock().expect("listed");
+        let comments = listed.iter().filter(|line| line.starts_with("comments"));
+        comments.cloned().collect()
+    }
+
+    /// "Listener {n}" for each `n`, saying hello on two lines: four rows
+    /// a comment, five fill the pane's twenty to its last row.
+    fn listeners(each: std::ops::Range<usize>) -> Vec<music::Comment> {
+        let named = |n: usize| comment(&format!("Listener {n}"), "Hello\nagain");
+        each.map(named).collect()
+    }
+
+    fn now() -> i64 {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        now.map_or(0, |now| now.as_secs() as i64)
+    }
+
+    #[tokio::test]
+    async fn w_shows_who_commented_on_the_song_playing_what_they_said_when_and_how_liked() {
+        let mut thanks = comment("Singer", "Thanks for listening\nSee you on tour");
+        thanks.by_artist = true;
+        thanks.posted = Some(now() - 3 * 3600 - 30);
+        thanks.likes = Some(12_345);
+        thanks.reply_count = 4;
+        let mut bridge = comment("Fan", "That bridge");
+        bridge.at = Some(Duration::from_secs(83));
+        bridge.posted = Some(now() - 9 * 86_400);
+        bridge.likes = Some(1);
+        bridge.reply_count = 1;
+        let singer = music::Contributor {
+            name: "Singer".to_owned(),
+            ..Default::default()
+        };
+        bridge.artist_liked = Some(singer);
+        let mut quiet = comment("Lurker", "Just words");
+        quiet.likes = Some(0);
+        let mut looped = commented(Some(vec![vec![thanks, quiet, bridge]])).await;
+        looped.press('W').await;
+
+        let drawn = comments_pane(&mut looped);
+        let said = [
+            "Singer · Artist",
+            "Thanks for listening",
+            "See you on tour",
+            "3 hours ago · 12K likes",
+            "4 replies",
+            "",
+            "Lurker",
+            "Just words",
+            "",
+            "Fan at 1:23",
+            "That bridge",
+            "A week ago · 1 like · Liked by Singer",
+            "1 reply",
+            "",
+        ];
+        assert_eq!(drawn[..said.len()], said);
+        assert!(
+            drawn[said.len()..].iter().all(String::is_empty),
+            "{drawn:#?}"
+        );
+        assert_eq!(comments_read(&looped), ["comments on song"]);
+        assert_eq!(picked(&mut looped), ["Singer · Artist"]);
+        key(&mut looped, KeyCode::Down).await;
+        assert_eq!(picked(&mut looped), ["Lurker"]);
+    }
+
+    #[tokio::test]
+    async fn the_comments_are_read_a_page_at_a_time_as_the_cursor_nears_the_end() {
+        let pages = vec![listeners(0..20), listeners(20..40), listeners(40..45)];
+        let mut looped = commented(Some(pages)).await;
+        looped.press('W').await;
+        // Twenty in hand are within the cursor's reach: the second page
+        // was read at once, and the third waits for the cursor.
+        let j = || KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE);
+        for _ in 0..19 {
+            let read = looped.app.on_key(j());
+            assert!(read.is_none(), "{read:?}");
+        }
+        let read = looped.app.on_key(j());
+        assert!(matches!(read, Some(Action::ReadComments(_))), "{read:?}");
+        // At the last in hand while the page is on its way.
+        for _ in 0..19 {
+            let read = looped.app.on_key(j());
+            assert!(read.is_none(), "one read at a time: {read:?}");
+        }
+        let pane = comments_pane(&mut looped);
+        let drawn = pane.iter().rev().filter(|row| !row.is_empty());
+        let drawn: Vec<&String> = drawn.take(2).collect();
+        assert_eq!(drawn, ["Loading more comments…", "again"]);
+        assert!(pane.contains(&"Listener 39".to_owned()), "{pane:#?}");
+        looped.carry_out(read.expect("a read")).await;
+        let down = || KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
+        for _ in 0..10 {
+            if let Some(read) = looped.app.on_key(down()) {
+                looped.carry_out(read).await;
+            }
+        }
+        let pane = comments_pane(&mut looped);
+        let drawn = pane.iter().rev().filter(|row| !row.is_empty());
+        let drawn: Vec<&String> = drawn.take(2).collect();
+        assert_eq!(drawn, ["again", "Hello"]);
+        assert_eq!(pane[0], "Listener 40", "the last five fill the pane");
+        assert_eq!(picked(&mut looped), ["Listener 44"]);
+        // Back up, the view follows the cursor to the top.
+        for _ in 0..43 {
+            key(&mut looped, KeyCode::Char('k')).await;
+        }
+        assert_eq!(comments_pane(&mut looped)[0], "Listener 1");
+        key(&mut looped, KeyCode::Up).await;
+        assert_eq!(comments_pane(&mut looped)[0], "Listener 0");
+        assert_eq!(picked(&mut looped), ["Listener 0"]);
+    }
+
+    #[tokio::test]
+    async fn the_comments_pane_says_why_it_shows_none() {
+        let said = |looped: &mut Looped| {
+            let pane = comments_pane(looped);
+            pane.first().map(|row| row.trim().to_owned())
+        };
+        let mut nowhere = commented(None).await;
+        let read = nowhere.app.update(Action::ToggleComments);
+        assert!(read.is_none(), "nothing to read from: {read:?}");
+        let unsupported = "This song's service keeps no comments";
+        assert_eq!(said(&mut nowhere).as_deref(), Some(unsupported));
+        // A file of the listener's own, though the service keeps comments.
+        let mut local = commented(Some(vec![vec![comment("Fan", "Hi")]])).await;
+        play_on(&mut local, "local:/music/song.flac");
+        let read = local.app.update(Action::ToggleComments);
+        assert!(read.is_none(), "nothing to read from: {read:?}");
+        assert_eq!(said(&mut local).as_deref(), Some(unsupported));
+
+        let mut quiet = commented(Some(Vec::new())).await;
+        quiet.press('W').await;
+        let empty = "Nobody has commented on this song yet";
+        assert_eq!(said(&mut quiet).as_deref(), Some(empty));
+
+        let mut down = commented(Some(vec![vec![comment("Fan", "Hi")]])).await;
+        play_on(&mut down, "unreachable");
+        down.press('W').await;
+        let failed = "Could not load the comments";
+        assert_eq!(said(&mut down).as_deref(), Some(failed));
+        let mut cut = commented(Some(vec![vec![comment("Fan", "Hi")]])).await;
+        play_on(&mut cut, "unreadable");
+        cut.press('W').await;
+        assert_eq!(said(&mut cut).as_deref(), Some(failed));
+
+        let mut asked = commented(Some(vec![vec![comment("Fan", "Hi")]])).await;
+        let read = asked.app.update(Action::ToggleComments);
+        assert!(matches!(read, Some(Action::ReadComments(_))), "{read:?}");
+        let loading = "Loading comments…";
+        assert_eq!(said(&mut asked).as_deref(), Some(loading));
+
+        let mut idle = commented(Some(vec![vec![comment("Fan", "Hi")]])).await;
+        idle.app.now_playing.track = None;
+        idle.press('W').await;
+        let nothing = "Play something to read what listeners say about it";
+        assert_eq!(said(&mut idle).as_deref(), Some(nothing));
+
+        // A station's songs change under one id.
+        let mut radio = commented(Some(vec![vec![comment("Fan", "Hi")]])).await;
+        play_on(&mut radio, "station:http://radio.test/live");
+        radio.press('W').await;
+        assert_eq!(said(&mut radio).as_deref(), Some(nothing));
+        assert!(comments_read(&radio).is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_comments_are_read_once_a_song_and_again_for_the_next() {
+        let page = vec![comment("Fan", "Hi"), comment("Other", "Yo")];
+        let mut looped = commented(Some(vec![page])).await;
+        looped.press('W').await;
+        looped.press('W').await;
+        looped.press('W').await;
+        assert_eq!(comments_read(&looped), ["comments on song"]);
+        // The same song started again, as the engine does on another
+        // output, keeps what was read and where the cursor was.
+        key(&mut looped, KeyCode::Char('j')).await;
+        let started = crate::playback::PlaybackEvent::Started {
+            bit_depth: None,
+            sample_rate: 44_100,
+            delivered: crate::domain::Quality::Lossless,
+        };
+        looped.carry_out(Action::Playback(started.clone())).await;
+        assert_eq!(comments_read(&looped), ["comments on song"]);
+        assert_eq!(picked(&mut looped), ["Other"]);
+        play_on(&mut looped, "next");
+        looped.carry_out(Action::Playback(started.clone())).await;
+        let read = comments_read(&looped);
+        assert_eq!(read, ["comments on song", "comments on next"]);
+        // Shut, the pane reads nothing until it opens again.
+        looped.press_code(KeyCode::Esc).await;
+        play_on(&mut looped, "last");
+        looped.carry_out(Action::Playback(started)).await;
+        assert_eq!(comments_read(&looped).len(), 2);
+        looped.press('W').await;
+        assert_eq!(comments_read(&looped)[2], "comments on last");
+    }
+
+    #[tokio::test]
+    async fn a_read_asked_for_the_last_song_is_not_taken_for_the_next() {
+        let pages = vec![listeners(0..20), listeners(20..40), listeners(40..45)];
+        let mut looped = commented(Some(pages)).await;
+        // The first read of "song", asked again later; and its pages read
+        // to the cursor's reach, the third one asked.
+        let first = looped.app.update(Action::ToggleComments);
+        let first = first.expect("a first read");
+        looped.carry_out(first.clone()).await;
+        let j = || KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE);
+        let more = (0..20).find_map(|_| looped.app.on_key(j()));
+        let more = more.expect("the third page asked");
+        // "next" starts and its two first pages come.
+        play_on(&mut looped, "next");
+        let started = crate::playback::PlaybackEvent::Started {
+            bit_depth: None,
+            sample_rate: 44_100,
+            delivered: crate::domain::Quality::Lossless,
+        };
+        looped.carry_out(Action::Playback(started)).await;
+        looped.carry_out(more).await;
+        looped.carry_out(first).await;
+        assert_eq!(
+            comments_read(&looped),
+            ["comments on song", "comments on next"]
+        );
+        for _ in 0..44 {
+            looped.app.on_key(j());
+        }
+        let pane = comments_pane(&mut looped);
+        assert!(pane.contains(&"Listener 39".to_owned()), "{pane:#?}");
+        assert!(!pane.contains(&"Listener 40".to_owned()), "{pane:#?}");
+    }
+
+    #[tokio::test]
+    async fn a_comment_taller_than_the_pane_is_shown_from_its_first_line() {
+        let long: Vec<String> = (1..=30).map(|n| format!("Line {n}")).collect();
+        let page = vec![comment("Fan", "Hi"), comment("Talker", &long.join("\n"))];
+        let mut looped = commented(Some(vec![page])).await;
+        looped.press('W').await;
+        key(&mut looped, KeyCode::Char('j')).await;
+        assert_eq!(picked(&mut looped), ["Talker"]);
+        assert_eq!(comments_pane(&mut looped)[1], "Line 1");
+    }
+
+    #[tokio::test]
+    async fn the_comments_and_the_lyrics_take_turns_over_the_main_pane() {
+        let page = vec![comment("Fan", "Hi"), comment("Other", "Yo")];
+        let mut looped = commented(Some(vec![page])).await;
+        // Their search is left undone: the lyrics sources are on the network.
+        looped.app.update(Action::ToggleLyrics);
+        looped.press('W').await;
+        assert_eq!(comments_pane(&mut looped)[0], "Fan");
+        // The lyrics shut, j moves through the comments, not the words.
+        key(&mut looped, KeyCode::Char('j')).await;
+        assert_eq!(picked(&mut looped), ["Other"]);
+        looped.press('W').await;
+        assert!(
+            !screen(&mut looped).contains("Song — Singer"),
+            "the lyrics closed"
+        );
+        looped.press('W').await;
+        looped.app.update(Action::ToggleLyrics);
+        let screen_now = screen(&mut looped);
+        assert!(screen_now.contains("Song — Singer"), "{screen_now}");
+        assert!(comments_pane(&mut looped).is_empty(), "{screen_now}");
     }
 }

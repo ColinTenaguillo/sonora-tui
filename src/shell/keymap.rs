@@ -144,6 +144,7 @@ pub const ACTIONS: &[(&str, char)] = &[
     ("track_radio", 'R'),
     ("sleep", 'S'),
     ("lyrics", 'L'),
+    ("comments", 'W'),
     ("zen", 'Z'),
     ("next_tab", 't'),
     ("play_pause", ' '),
