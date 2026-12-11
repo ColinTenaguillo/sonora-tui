@@ -1518,8 +1518,6 @@ impl Pins {
     }
 }
 
-/// What queueing `title` says: a track by its name, an album or a
-/// playlist with its count.
 /// Whether `rows` begin with the rows `shown`, told apart by `id`: a
 /// place among those shown then names the same row in `rows`.
 fn begins_with<T>(rows: &[T], shown: &[T], id: impl Fn(&T) -> &String) -> bool {
@@ -1533,6 +1531,8 @@ fn words(query: &str) -> &str {
     query.trim()
 }
 
+/// What queueing `title` says: a track by its name, an album or a
+/// playlist with its count.
 fn queued_said(title: &str, next: bool, whole: bool, count: usize) -> String {
     let when = if next { "next" } else { "queued" };
     match (whole, count) {
