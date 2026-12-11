@@ -608,9 +608,10 @@ impl Queue {
         for taken in taken.into_iter().rev() {
             let place = match taken.was {
                 Was::Played => taken.place.min(self.at),
-                // Its follower took its place; at the end, the cursor
-                // stepped back onto the one before it.
-                Was::Playing => taken.place.min(self.at + 1),
+                // Where it was, among what is to come once playback went
+                // back, as repeat takes it to the first track, and among
+                // what was played once it went on.
+                Was::Playing => taken.place,
                 Was::Coming => taken.place.max(self.at + 1),
             };
             let place = place.min(self.order.len());
