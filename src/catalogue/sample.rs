@@ -176,6 +176,11 @@ pub struct Shelf {
     /// {track}"; the track "unreachable" fails, and "unreadable" fails at
     /// its first page.
     pub comments: Option<Vec<Vec<music::Comment>>>,
+    /// The replies to a comment, page by page, by the thread it carries,
+    /// each listing written down in `listed` as "replies to {thread} on
+    /// {track}": the thread "unreachable" fails, and "cut" fails after its
+    /// pages.
+    pub replies: HashMap<String, Vec<Vec<music::Comment>>>,
 }
 
 /// What `held` holds now.
@@ -994,20 +999,36 @@ impl Comments for Sample {
             bail!("no answer");
         }
         if id == "unreadable" {
-            let (tx, rx) = tokio::sync::mpsc::channel(1);
-            let _ = tx.try_send(Err(anyhow::anyhow!("cut off")));
-            return Ok(rx);
+            return Ok(paged(Vec::new(), true));
         }
         let pages = self.shelf.as_ref().and_then(|s| s.comments.clone());
-        Ok(paged(pages.unwrap_or_default()))
+        Ok(paged(pages.unwrap_or_default(), false))
+    }
+
+    async fn comment_replies(
+        &self,
+        track_id: &str,
+        thread: &str,
+    ) -> Result<music::Pages<music::Comment>> {
+        let asked = format!("replies to {thread} on {track_id}");
+        self.write_down(|shelf| &shelf.listed, asked)?;
+        if thread == "unreachable" {
+            bail!("no answer");
+        }
+        let pages = self.shelf.as_ref().and_then(|s| s.replies.get(thread));
+        Ok(paged(pages.cloned().unwrap_or_default(), thread == "cut"))
     }
 }
 
-/// `pages` as a provider hands them out: one after the other, then closed.
-fn paged<T: Send + 'static>(pages: Vec<Vec<T>>) -> music::Pages<T> {
-    let (tx, rx) = tokio::sync::mpsc::channel(pages.len().max(1));
+/// `pages` as a provider hands them out: one after the other, then closed,
+/// or `cut` off by a failure.
+fn paged<T: Send + 'static>(pages: Vec<Vec<T>>, cut: bool) -> music::Pages<T> {
+    let (tx, rx) = tokio::sync::mpsc::channel(pages.len() + 1);
     for items in pages {
         let _ = tx.try_send(Ok(music::Page { total: None, items }));
+    }
+    if cut {
+        let _ = tx.try_send(Err(anyhow::anyhow!("cut off")));
     }
     rx
 }

@@ -33,6 +33,10 @@ use crate::search::Results;
 pub struct CommentFeed(Arc<tokio::sync::Mutex<music::Pages<music::Comment>>>);
 
 impl CommentFeed {
+    fn of(pages: music::Pages<music::Comment>) -> Self {
+        Self(Arc::new(tokio::sync::Mutex::new(pages)))
+    }
+
     /// The next page: none after the last, or the error a page broke on,
     /// after which nothing more comes.
     pub async fn next(&self) -> Option<Result<Vec<music::Comment>>> {
@@ -1296,7 +1300,15 @@ impl Session {
     pub async fn comments(&self, track: &Track) -> Result<CommentFeed> {
         let comments = self.feature::<dyn Comments>("this service keeps no comments")?;
         let pages = comments.comments(&asked(track)).await.map_err(error)?;
-        Ok(CommentFeed(Arc::new(tokio::sync::Mutex::new(pages))))
+        Ok(CommentFeed::of(pages))
+    }
+
+    /// The replies to a comment on the song `id`, read a page at a time
+    /// from the `thread` the comment carries.
+    pub async fn comment_replies(&self, id: &TrackId, thread: &str) -> Result<CommentFeed> {
+        let comments = self.feature::<dyn Comments>("this service keeps no comments")?;
+        let pages = comments.comment_replies(&id.0, thread).await;
+        Ok(CommentFeed::of(pages.map_err(error)?))
     }
 
     /// The sections of the track `id` its service marked as no music,

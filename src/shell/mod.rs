@@ -587,11 +587,14 @@ pub enum Action {
     ToggleLyrics,
     /// The comments pane, over the main pane and off again.
     ToggleComments,
-    /// Read a page of the comments on the song playing.
+    /// Read a page of the comments on the song playing, or of the replies
+    /// to one.
     ReadComments(commentsview::Ask),
-    /// What the read brought back, for the round of the pane it was asked in.
+    /// What the read brought back, for the round of the pane it was asked
+    /// in: of the replies to the comment `replies` names, where it does.
     CommentsRead {
         round: u64,
+        replies: Option<String>,
         read: commentsview::Read,
     },
     /// Ask the lyrics providers about this track.
@@ -4407,8 +4410,12 @@ impl App {
                 self.lyrics.arrived(id, found, on_screen);
                 None
             }
-            Action::CommentsRead { round, read } => {
-                self.comments.arrived(round, read);
+            Action::CommentsRead {
+                round,
+                replies,
+                read,
+            } => {
+                self.comments.arrived(round, replies, read);
                 // A page short of the cursor's reach: the next one at once.
                 self.comments_wanted()
             }
@@ -7504,6 +7511,13 @@ impl App {
         }
         let down = match code {
             KeyCode::Esc | KeyCode::Char('W') => return Some(Some(Action::ToggleComments)),
+            KeyCode::Char('l') | KeyCode::Right => {
+                return Some(self.comments.unfold().map(Action::ReadComments));
+            }
+            KeyCode::Char('h') | KeyCode::Left => {
+                self.comments.fold();
+                return Some(None);
+            }
             KeyCode::Char('j') | KeyCode::Down => true,
             KeyCode::Char('k') | KeyCode::Up => false,
             _ => return None,
