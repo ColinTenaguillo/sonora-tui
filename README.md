@@ -532,7 +532,10 @@ of what is in hand, and the lyrics and the comments take turns over the
 main pane. `l` shows the replies to the comment picked under it, and
 more of them when they show already; `h` hides them. A comment left at
 a moment of the song says when, and `Enter` on it plays the song from
-there.
+there. While the pane is open, those comments pop up at its foot as
+playback passes them, as in Sonora: the first three of each stretch of
+two seconds, three at most at once, for five seconds each, and a jump
+along the song takes them down.
 
 ## Scrobbling
 

@@ -5,9 +5,11 @@
 //! As Sonora's Comments panel reads them: a page at a time as the cursor
 //! nears the end of what is in hand, and forgotten when the song changes.
 //! The replies to a comment are read the first time they are shown, under
-//! it, and kept while they are hidden.
+//! it, and kept while they are hidden. The comments left at a moment pop
+//! up at the foot of the pane as playback passes them.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use ratatui::layout::{Alignment, Rect};
 use ratatui::text::{Line, Span};
@@ -19,6 +21,7 @@ use super::nowplaying::format_time;
 use super::theme::Palette;
 use crate::catalogue::CommentFeed;
 use crate::domain::TrackId;
+use tokio::time::Instant;
 
 /// How near the end of the comments in hand the cursor comes before the
 /// next page is read: Sonora's twenty rows.
@@ -29,6 +32,19 @@ const WIDTH: u16 = 72;
 
 /// How far in the replies sit, under the text of the comment they answer.
 const INDENT: u16 = 4;
+
+/// How long a comment that pops up stays up, as in Sonora.
+const LINGER: Duration = Duration::from_secs(5);
+/// How many comments stay up at once: a newer one sends the oldest away.
+const SHOWN: usize = 3;
+/// A move further than this between two positions is a seek, which passes
+/// no comment.
+const JUMP: Duration = Duration::from_millis(1500);
+/// How much of the song a run of comments takes in from its first, so a
+/// dense stretch pops up once rather than flickering.
+const RUN: Duration = Duration::from_secs(2);
+/// How many lines of what a comment that pops up says show.
+const POP_LINES: usize = 3;
 
 #[derive(Debug, Default)]
 pub struct Pane {
@@ -44,6 +60,18 @@ pub struct Pane {
     /// the order they are drawn.
     cursor: Spot,
     top: usize,
+    /// The comments playback passed, oldest first.
+    pops: Vec<Pop>,
+    /// Where playback was when last seen with the pane open on comments
+    /// read: none before the first time.
+    last: Option<Duration>,
+}
+
+/// A comment popped up, until `ends`.
+#[derive(Debug)]
+struct Pop {
+    comment: music::Comment,
+    ends: Instant,
 }
 
 /// A comment, or with `reply`, one of the replies shown under it.
@@ -136,6 +164,9 @@ pub enum Read {
 impl Pane {
     pub fn toggle(&mut self) {
         self.open = !self.open;
+        // Shut, the pane is passed nothing; open, playback is seen afresh.
+        self.pops.clear();
+        self.last = None;
     }
 
     /// The song `playing` started: what was read about another one is
@@ -283,7 +314,7 @@ impl Pane {
 
     /// The moment of the song the comment or reply picked was left at,
     /// where the comments are of the song `playing`.
-    pub fn moment(&self, playing: Option<&TrackId>) -> Option<std::time::Duration> {
+    pub fn moment(&self, playing: Option<&TrackId>) -> Option<Duration> {
         let of = self.of.as_ref().filter(|of| Some(*of) == playing);
         of.and(self.picked())?.at
     }
@@ -301,6 +332,78 @@ impl Pane {
             None => Some(comment),
             Some(reply) => shown(threads.get(&comment.id)).get(reply),
         }
+    }
+
+    /// The run of the comment or reply picked popped up at `now` in place
+    /// of what was up, as though playback had just passed it on its way to
+    /// `to`; later than the run's first few, it takes the last place.
+    pub fn played_from(&mut self, to: Duration, now: Instant) {
+        let (Some(said), State::Ready { comments, .. }) = (self.picked(), &self.state) else {
+            return;
+        };
+        let timed = timed(comments);
+        let runs = runs(&timed);
+        let mut up = match timed.iter().position(|comment| comment.id == said.id) {
+            Some(index) => first_of(&timed, &runs, runs.partition_point(|s| *s <= index) - 1),
+            None => Vec::new(),
+        };
+        if up.iter().all(|comment| comment.id != said.id) {
+            up.truncate(SHOWN - 1);
+            up.push(said);
+        }
+        let up: Vec<music::Comment> = up.into_iter().cloned().collect();
+        self.pops.clear();
+        for comment in up {
+            self.put_up(comment, now);
+        }
+        self.last = Some(to);
+    }
+
+    /// Pops up at `now` the comments playback passed on its way to
+    /// `position` since last seen, a run at a time, once comments are
+    /// read; the pane shut, none is drawn, and opening it takes them down.
+    /// A jump passes none, and takes those up down; a small step back is
+    /// the position settling.
+    pub fn passed(&mut self, position: Duration, now: Instant) {
+        let State::Ready { comments, .. } = &self.state else {
+            return;
+        };
+        let Some(last) = self.last.replace(position) else {
+            return;
+        };
+        let passed = match (position.checked_sub(last), last.checked_sub(position)) {
+            (Some(step), _) if step <= JUMP => passed(comments, last, position),
+            (None, Some(back)) if back <= JUMP => Vec::new(),
+            _ => {
+                self.pops.clear();
+                Vec::new()
+            }
+        };
+        for comment in passed {
+            self.put_up(comment, now);
+        }
+    }
+
+    /// `comment` up at the foot of the others, until `LINGER` from `now`,
+    /// or for as long again where it is up already; the oldest sent away
+    /// past `SHOWN`.
+    fn put_up(&mut self, comment: music::Comment, now: Instant) {
+        let ends = now + LINGER;
+        let up = self
+            .pops
+            .iter_mut()
+            .find(|pop| pop.comment.id == comment.id);
+        match up {
+            Some(pop) => pop.ends = ends,
+            None => self.pops.push(Pop { comment, ends }),
+        }
+        let crowd = self.pops.len().saturating_sub(SHOWN);
+        self.pops.drain(..crowd);
+    }
+
+    /// The comments up for long enough taken down, at `now`.
+    pub fn expire(&mut self, now: Instant) {
+        self.pops.retain(|pop| pop.ends > now);
     }
 
     /// The cursor one comment or reply down, or up.
@@ -337,6 +440,53 @@ impl Pane {
         }
         spots
     }
+}
+
+/// The comments playback passed going from `from` to `to`: the first few
+/// of each run that starts on the way.
+fn passed(comments: &[music::Comment], from: Duration, to: Duration) -> Vec<music::Comment> {
+    let timed = timed(comments);
+    let runs = runs(&timed);
+    let at = |comment: &&music::Comment| comment.at.unwrap_or_default();
+    let from = timed.partition_point(|comment| at(comment) <= from);
+    let to = timed.partition_point(|comment| at(comment) <= to);
+    let first = runs.partition_point(|start| *start < from);
+    let end = runs.partition_point(|start| *start < to);
+    let runs = (first..end).flat_map(|run| first_of(&timed, &runs, run));
+    runs.cloned().collect()
+}
+
+/// The comments left at a moment, in the song's order.
+fn timed(comments: &[music::Comment]) -> Vec<&music::Comment> {
+    let mut timed: Vec<&music::Comment> = comments.iter().filter(|c| c.at.is_some()).collect();
+    timed.sort_by_key(|comment| comment.at);
+    timed
+}
+
+/// Where each run of `timed` starts. A run takes in every comment within
+/// `RUN` of its first, and the next starts at the first after it, so every
+/// pass through the song pops up the same ones.
+fn runs(timed: &[&music::Comment]) -> Vec<usize> {
+    let mut runs = Vec::new();
+    let mut opened: Option<Duration> = None;
+    for (index, comment) in timed.iter().enumerate() {
+        let at = comment.at.unwrap_or_default();
+        if opened.is_none_or(|start| at >= start + RUN) {
+            runs.push(index);
+            opened = Some(at);
+        }
+    }
+    runs
+}
+
+/// What the run `run` of `timed` pops up: its first few.
+fn first_of<'a>(
+    timed: &[&'a music::Comment],
+    runs: &[usize],
+    run: usize,
+) -> Vec<&'a music::Comment> {
+    let end = runs.get(run + 1).copied().unwrap_or(timed.len());
+    timed[runs[run]..end].iter().take(SHOWN).copied().collect()
 }
 
 /// The replies shown of `thread`: none while it is hidden.
@@ -426,6 +576,34 @@ pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, pane: &mut Pane,
                 ..inner
             },
         );
+    }
+    draw_pops(frame, inner, palette, &pane.pops);
+}
+
+/// The comments that popped up, over the foot of the list, the newest
+/// lowest, as many as fit.
+fn draw_pops(frame: &mut Frame, area: Rect, palette: &Palette, pops: &[Pop]) {
+    let mut bottom = area.bottom();
+    for pop in pops.iter().rev() {
+        let mut lines = vec![head(&pop.comment, palette)];
+        lines.extend(body(&pop.comment));
+        let shown = wrapped(lines.clone()).line_count(area.width.saturating_sub(2));
+        let height = u16::try_from(shown.min(1 + POP_LINES) + 2).unwrap_or(u16::MAX);
+        let Some(top) = bottom.checked_sub(height).filter(|top| *top >= area.y) else {
+            break;
+        };
+        let card = Rect {
+            y: top,
+            height,
+            ..area
+        };
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(palette.rule());
+        frame.render_widget(Clear, card);
+        frame.render_widget(wrapped(lines).block(block), card);
+        bottom = top;
     }
 }
 
@@ -524,20 +702,12 @@ fn top(heights: &[usize], cursor: usize, top: usize, height: usize) -> usize {
 /// One comment or reply: who wrote it, the cursor on it or not, then what
 /// they wrote, and how long ago and how liked.
 fn row(comment: &music::Comment, picked: bool, now: i64, palette: &Palette) -> Vec<Line<'static>> {
-    let mut head = vec![Span::styled(comment.author.name.clone(), palette.title())];
-    if comment.by_artist {
-        head.push(Span::raw(" · "));
-        head.push(Span::styled("Artist", palette.accent_text()));
-    }
-    if let Some(at) = comment.at {
-        head.push(Span::raw(format!(" at {}", format_time(at))));
-    }
-    let head = Line::from(head);
+    let head = head(comment, palette);
     let mut lines = vec![match picked {
         true => head.style(palette.row_focused()),
         false => head,
     }];
-    lines.extend(comment.body.lines().map(|line| Line::raw(line.to_owned())));
+    lines.extend(body(comment));
     let notes: Vec<String> = [
         age(comment.posted, now),
         comment.likes.filter(|n| *n > 0).map(likes),
@@ -553,6 +723,25 @@ fn row(comment: &music::Comment, picked: bool, now: i64, palette: &Palette) -> V
         lines.push(Line::styled(notes.join(" · "), palette.subtitle()));
     }
     lines
+}
+
+/// Who wrote a comment, the artist's own marked, and the moment of the
+/// song it was left at.
+fn head(comment: &music::Comment, palette: &Palette) -> Line<'static> {
+    let mut head = vec![Span::styled(comment.author.name.clone(), palette.title())];
+    if comment.by_artist {
+        head.push(Span::raw(" · "));
+        head.push(Span::styled("Artist", palette.accent_text()));
+    }
+    if let Some(at) = comment.at {
+        head.push(Span::raw(format!(" at {}", format_time(at))));
+    }
+    Line::from(head)
+}
+
+/// What a comment says, a line to each of its own.
+fn body(comment: &music::Comment) -> impl Iterator<Item = Line<'static>> + '_ {
+    comment.body.lines().map(|line| Line::raw(line.to_owned()))
 }
 
 /// How long before `now` a comment was `posted`, as Sonora puts it, both
@@ -618,7 +807,65 @@ fn short(count: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{age, short};
+    use super::{age, short, Duration, Instant, Next, Pane, State, LINGER};
+
+    /// A pane holding comments left at `moments`, in seconds, each named
+    /// by its moment, with playback seen last at `from`.
+    fn pane_at(moments: &[f64], from: f64) -> Pane {
+        let comments = moments.iter().map(|at| music::Comment {
+            id: at.to_string(),
+            at: Some(Duration::from_secs_f64(*at)),
+            ..Default::default()
+        });
+        let mut pane = Pane {
+            state: State::ready(comments.collect(), Next::End),
+            ..Default::default()
+        };
+        pane.passed(Duration::from_secs_f64(from), Instant::now());
+        pane
+    }
+
+    /// Playback reported at `position`, in seconds, and the comments up.
+    fn played(pane: &mut Pane, position: f64, now: Instant) -> Vec<String> {
+        pane.passed(Duration::from_secs_f64(position), now);
+        pane.pops.iter().map(|pop| pop.comment.id.clone()).collect()
+    }
+
+    #[test]
+    fn a_step_as_long_as_a_jump_is_playback_and_passes_the_comment_it_lands_on() {
+        let now = Instant::now();
+        let mut pane = pane_at(&[2.0], 0.5);
+        assert_eq!(played(&mut pane, 2.0, now), ["2"]);
+        // As far back is the position settling, and takes nothing down.
+        assert_eq!(played(&mut pane, 0.5, now), ["2"]);
+    }
+
+    #[test]
+    fn a_comment_where_playback_was_last_seen_is_not_passed_again() {
+        let now = Instant::now();
+        let mut pane = pane_at(&[2.0], 2.0);
+        assert_eq!(played(&mut pane, 3.0, now), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_comment_two_seconds_after_a_run_s_first_starts_the_next_run() {
+        let now = Instant::now();
+        let mut pane = pane_at(&[1.0, 1.1, 1.2, 3.0], 0.5);
+        assert_eq!(played(&mut pane, 1.5, now), ["1", "1.1", "1.2"]);
+        assert_eq!(played(&mut pane, 2.5, now), ["1", "1.1", "1.2"]);
+        assert_eq!(played(&mut pane, 3.0, now), ["1.1", "1.2", "3"]);
+    }
+
+    #[test]
+    fn a_comment_is_taken_down_once_it_has_been_up_five_seconds() {
+        let now = Instant::now();
+        let mut pane = pane_at(&[2.0], 0.5);
+        assert_eq!(played(&mut pane, 2.0, now), ["2"]);
+        pane.expire(now + LINGER - Duration::from_millis(1));
+        assert_eq!(pane.pops.len(), 1, "up a moment less");
+        pane.expire(now + LINGER);
+        assert!(pane.pops.is_empty(), "taken down");
+    }
 
     #[test]
     fn a_comment_s_age_is_said_as_sonora_says_it() {

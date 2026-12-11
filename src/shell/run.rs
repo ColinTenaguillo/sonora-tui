@@ -8468,6 +8468,192 @@ mod tests {
         assert!(played.is_none(), "another song: {played:?}");
     }
 
+    /// A comment by `name` saying `body`, left `at` seconds into the song.
+    fn left_at(name: &str, body: &str, at: f64) -> music::Comment {
+        let mut left = comment(name, body);
+        left.at = Some(Duration::from_secs_f64(at));
+        left
+    }
+
+    /// The song playing reported `at` seconds in.
+    async fn played_to(looped: &mut Looped, at: f64) {
+        let at = Duration::from_secs_f64(at);
+        let reported = crate::playback::PlaybackEvent::Position(at);
+        looped.carry_out(Action::Playback(reported)).await;
+    }
+
+    /// The cards popped up at the foot of the comments pane, as drawn.
+    fn popped(looped: &mut Looped) -> Vec<String> {
+        let pane = comments_pane(looped);
+        let first = pane.iter().position(|row| row.starts_with('╭'));
+        first.map_or(Vec::new(), |first| pane[first..].to_vec())
+    }
+
+    /// A card that pops up, of a comment `head` saying `body` in a line.
+    fn card(head: &str, body: &str) -> Vec<String> {
+        let rule = "─".repeat(68);
+        let (top, bottom) = (format!("╭{rule}╮"), format!("╰{rule}╯"));
+        vec![
+            top,
+            format!("│{head:<68}│"),
+            format!("│{body:<68}│"),
+            bottom,
+        ]
+    }
+
+    fn cards(each: &[(&str, &str)]) -> Vec<String> {
+        each.iter()
+            .flat_map(|(head, body)| card(head, body))
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_comments_playback_passes_pop_up_at_the_foot_of_the_pane_a_run_at_a_time() {
+        let comments = vec![
+            left_at("Solo", "Here it comes", 30.0),
+            comment("Untimed", "Hi"),
+            left_at("Early", "Already", 1.0),
+            left_at("Intro", "Love this", 10.0),
+            left_at("Two", "Same", 11.0),
+            left_at("Three", "Me too", 11.5),
+            left_at("Four", "Late to it", 11.8),
+            left_at("Five", "Next", 13.0),
+        ];
+        let mut looped = commented(Some(vec![comments])).await;
+        looped.press('W').await;
+        played_to(&mut looped, 0.5).await;
+        played_to(&mut looped, 1.2).await;
+        assert_eq!(popped(&mut looped), card("Early at 0:01", "Already"));
+        played_to(&mut looped, 9.0).await;
+        played_to(&mut looped, 9.9).await;
+        assert_eq!(popped(&mut looped), Vec::<String>::new());
+        // A run takes in what is within two seconds of its first, and its
+        // first three come up as playback comes to it.
+        played_to(&mut looped, 10.2).await;
+        let run = [
+            ("Intro at 0:10", "Love this"),
+            ("Two at 0:11", "Same"),
+            ("Three at 0:11", "Me too"),
+        ];
+        assert_eq!(popped(&mut looped), cards(&run));
+        played_to(&mut looped, 11.6).await;
+        played_to(&mut looped, 12.0).await;
+        assert_eq!(popped(&mut looped), cards(&run), "Four is of the same run");
+        // Too short a pane for the three, the newest stand: two, in a
+        // pane they fill to its top row.
+        let app = &mut looped.app;
+        let buf = crate::shell::geometry::draw(100, 18, |f, _, _| crate::shell::draw(f, app));
+        let text = crate::shell::geometry::text(&buf);
+        assert!(text.contains("╭ Comments "), "{text}");
+        let newest = ["Two at 0:11", "Three at 0:11"].map(|head| text.contains(head));
+        assert!(
+            newest == [true, true] && !text.contains("Intro at"),
+            "{text}"
+        );
+        // Three at most: the next run sends the oldest away.
+        played_to(&mut looped, 13.2).await;
+        let crowded = [run[1], run[2], ("Five at 0:13", "Next")];
+        assert_eq!(popped(&mut looped), cards(&crowded));
+        // A jump takes them all down, and passes none.
+        played_to(&mut looped, 29.5).await;
+        assert_eq!(popped(&mut looped), Vec::<String>::new());
+        played_to(&mut looped, 30.2).await;
+        let solo = cards(&[("Solo at 0:30", "Here it comes")]);
+        assert_eq!(popped(&mut looped), solo);
+        // A step back as the position settles leaves them up, and passed
+        // again, one is up for as long again rather than twice.
+        played_to(&mut looped, 29.9).await;
+        assert_eq!(popped(&mut looped), solo);
+        let up = tokio::time::Instant::now();
+        played_to(&mut looped, 30.1).await;
+        assert_eq!(popped(&mut looped), solo);
+        // Five seconds up, then gone. Each step waits a tenth of a second
+        // for replies on the paused clock, after it is taken.
+        let short = Duration::from_secs(5) - up.elapsed() - Duration::from_millis(1);
+        tokio::time::advance(short).await;
+        looped.carry_out(Action::Tick).await;
+        assert_eq!(popped(&mut looped), solo);
+        looped.carry_out(Action::Tick).await;
+        assert_eq!(popped(&mut looped), Vec::<String>::new());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_comments_pop_up_only_while_the_pane_is_open_on_them() {
+        let comments = vec![left_at("Intro", "Love this", 1.0)];
+        let mut looped = commented(Some(vec![comments])).await;
+        played_to(&mut looped, 0.5).await;
+        played_to(&mut looped, 1.2).await;
+        looped.press('W').await;
+        // Passed before the pane saw playback.
+        played_to(&mut looped, 1.4).await;
+        assert_eq!(popped(&mut looped), Vec::<String>::new());
+        played_to(&mut looped, 0.5).await;
+        // Shut and open again, playback is seen afresh.
+        looped.press('W').await;
+        looped.press('W').await;
+        played_to(&mut looped, 1.2).await;
+        assert_eq!(popped(&mut looped), Vec::<String>::new());
+        played_to(&mut looped, 0.5).await;
+        played_to(&mut looped, 1.2).await;
+        assert_eq!(popped(&mut looped), card("Intro at 0:01", "Love this"));
+        looped.press('W').await;
+        looped.press('W').await;
+        assert_eq!(popped(&mut looped), Vec::<String>::new(), "taken down");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn enter_on_a_comment_pops_up_its_run_as_if_playback_had_just_passed_it() {
+        let reply = left_at("Fan", "That bridge", 61.0);
+        let mut asked = left_at("Two", "Same", 11.0);
+        asked.reply_count = 1;
+        asked.thread = Some("t".to_owned());
+        let comments = vec![
+            asked,
+            left_at("Intro", "Love this", 10.0),
+            left_at("Three", "Me too", 11.5),
+            left_at("Four", "Late to it", 11.8),
+            left_at("Late", "One\nTwo\nThree\nFour", 40.0),
+        ];
+        let shelf = crate::catalogue::Shelf {
+            comments: Some(vec![comments]),
+            replies: std::collections::HashMap::from([("t".to_owned(), vec![vec![reply]])]),
+            ..Default::default()
+        };
+        let mut looped = playing_song(shelf).await;
+        looped.press('W').await;
+        played_to(&mut looped, 1.0).await;
+        key(&mut looped, KeyCode::Enter).await;
+        let run = [
+            ("Intro at 0:10", "Love this"),
+            ("Two at 0:11", "Same"),
+            ("Three at 0:11", "Me too"),
+        ];
+        assert_eq!(popped(&mut looped), cards(&run));
+        // Playback reports from where it was until the seek lands.
+        played_to(&mut looped, 1.25).await;
+        played_to(&mut looped, 11.1).await;
+        played_to(&mut looped, 11.3).await;
+        assert_eq!(popped(&mut looped), cards(&run));
+        // A reply pops up alone, in place of what was up.
+        keys(
+            &mut looped,
+            &[KeyCode::Char('l'), KeyCode::Down, KeyCode::Enter],
+        )
+        .await;
+        assert_eq!(popped(&mut looped), card("Fan at 1:01", "That bridge"));
+        // Fourth of its run, it takes the last place of three.
+        keys(&mut looped, &[KeyCode::Char('j'); 3]).await;
+        key(&mut looped, KeyCode::Enter).await;
+        let fourth = [run[0], run[1], ("Four at 0:11", "Late to it")];
+        assert_eq!(popped(&mut looped), cards(&fourth));
+        keys(&mut looped, &[KeyCode::Char('j'), KeyCode::Enter]).await;
+        // What it says, to its third line.
+        let mut late = card("Late at 0:40", "One");
+        late.insert(3, format!("│{:<68}│", "Two"));
+        late.insert(4, format!("│{:<68}│", "Three"));
+        assert_eq!(popped(&mut looped), late);
+    }
+
     #[tokio::test]
     async fn a_reply_too_long_for_a_line_wraps_under_its_indent() {
         let long = ["word"; 14].join(" ");
