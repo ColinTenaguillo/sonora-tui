@@ -97,15 +97,19 @@ fn columns(cell: &Cell) -> Option<Columns> {
     if !symbol.contains(joined) {
         return None;
     }
-    let (mut narrow, mut wide) = (0, 0);
+    // Saturating: a joined emoji is laid out two columns wide however many
+    // parts a title gives it, and tens of thousands of them drawn alone
+    // count past sixteen bits, which panics a debug build in the middle of
+    // a frame. At the largest count every cell after it is sent again.
+    let (mut narrow, mut wide) = (0u16, 0u16);
     let mut chars = symbol.chars().peekable();
     while let Some(c) = chars.next() {
         let alone = c.to_string().cell_width();
-        narrow += alone;
-        wide += match chars.peek() {
+        narrow = narrow.saturating_add(alone);
+        wide = wide.saturating_add(match chars.peek() {
             Some('\u{FE0F}') => format!("{c}\u{FE0F}").cell_width(),
             _ => alone,
-        };
+        });
     }
     Some(Columns {
         laid: cell.cell_width(),
@@ -525,6 +529,24 @@ mod tests {
         }
         draw(&mut terminal, with_cover("ab👨\u{200D}👩\u{200D}👧text")).expect("drawn");
         assert_eq!(shown(&terminal, 0)[4..8], ["▒"; 4]);
+    }
+
+    #[test]
+    fn an_emoji_of_thousands_of_joined_parts_is_drawn_as_its_first() {
+        // A title tag can hold anything: a joined emoji is laid out two
+        // columns wide however many parts it has, and each part drawn
+        // alone adds two columns to count.
+        let mut terminal = terminal(Joins::Nothing);
+        // 65,536 columns: one past sixteen bits, where a count wrapping
+        // round would come back to nothing.
+        let family = format!("{}👧", "👨\u{200D}".repeat(32_767));
+        show(&mut terminal, &format!("ab{family}efgh"));
+        // Its parts fill the screen, and what follows is sent back over
+        // them.
+        let after = ["e", "f", "g", "h", " ", " ", " ", " "];
+        assert_eq!(shown(&terminal, 0)[..4], ["a", "b", "👨", ""]);
+        assert_eq!(shown(&terminal, 0)[4..], after);
+        assert_eq!(shown(&terminal, 1), [" "; 12]);
     }
 
     #[test]
