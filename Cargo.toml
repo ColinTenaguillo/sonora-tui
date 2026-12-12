@@ -3,7 +3,7 @@ name = "sonora-tui"
 version = "0.31.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "A terminal music player for TIDAL, Spotify, Apple Music, Deezer, YouTube Music, Subsonic, Jellyfin, Plex and your own files"
+description = "A terminal music player for TIDAL, Spotify, Apple Music, Deezer, SoundCloud, YouTube Music, Subsonic, Jellyfin, Plex and your own files"
 repository = "https://github.com/ColinTenaguillo/sonora-tui"
 homepage = "https://github.com/ColinTenaguillo/sonora-tui"
 readme = "README.md"
@@ -117,6 +117,7 @@ lyric-sources = { git = "https://github.com/sonorahq/sonora", rev = "63b7a6701d4
 lyrics = { git = "https://github.com/sonorahq/sonora", rev = "63b7a6701d4a0daedf10b5952494a64d4d1a41bb" }
 plex = { git = "https://github.com/sonorahq/sonora", rev = "63b7a6701d4a0daedf10b5952494a64d4d1a41bb" }
 scrobbling = { package = "scrobble", git = "https://github.com/sonorahq/sonora", rev = "63b7a6701d4a0daedf10b5952494a64d4d1a41bb" }
+soundcloud = { git = "https://github.com/sonorahq/sonora", rev = "63b7a6701d4a0daedf10b5952494a64d4d1a41bb" }
 spotify = { git = "https://github.com/sonorahq/sonora", rev = "63b7a6701d4a0daedf10b5952494a64d4d1a41bb" }
 subsonic = { git = "https://github.com/sonorahq/sonora", rev = "63b7a6701d4a0daedf10b5952494a64d4d1a41bb" }
 tidal = { git = "https://github.com/sonorahq/sonora", rev = "63b7a6701d4a0daedf10b5952494a64d4d1a41bb" }
@@ -125,7 +126,8 @@ youtube = { git = "https://github.com/sonorahq/sonora", rev = "63b7a6701d4a0daed
 # workspace, so the same commit.
 storage = { git = "https://github.com/sonorahq/sonora", rev = "63b7a6701d4a0daedf10b5952494a64d4d1a41bb" }
 # The service's own sign-in page in a window, for the cookie sign-ins
-# (Apple Music, Deezer, YouTube Music), over a throwaway data store:
+# (Apple Music, Deezer, SoundCloud, YouTube Music), and the anti-bot
+# check a service may ask for, over a throwaway data store:
 # WKWebView on macOS, WebKitGTK on Linux, opened at runtime so a system
 # without it still starts. The same workspace, so the same commit.
 webview = { git = "https://github.com/sonorahq/sonora", rev = "63b7a6701d4a0daedf10b5952494a64d4d1a41bb" }

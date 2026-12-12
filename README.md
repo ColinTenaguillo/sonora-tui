@@ -23,7 +23,7 @@
 
 ### A terminal music player for your streaming services
 
-TIDAL, Spotify, Apple Music, Deezer, YouTube Music, Subsonic, Jellyfin, Plex and your own files —
+TIDAL, Spotify, Apple Music, Deezer, SoundCloud, YouTube Music, Subsonic, Jellyfin, Plex and your own files —
 in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` crate.
 
 </div>
@@ -49,7 +49,7 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
 
 ## Features
 
-- **TIDAL, Spotify, Apple Music, Deezer, YouTube Music, Subsonic/Navidrome, Jellyfin, Plex**
+- **TIDAL, Spotify, Apple Music, Deezer, SoundCloud, YouTube Music, Subsonic/Navidrome, Jellyfin, Plex**
   and local files — one service at a time, switched from Settings
 - The home page, Explore, search, album and artist pages, your playlists
   (in their folders on Spotify, Apple Music and TIDAL), albums, artists
@@ -61,8 +61,8 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
   presets, a sleep timer
 - A queue with shuffle, repeat and autoplay, and favouriting from anywhere
 - How many times each track was played, in a column of the track lists:
-  your own plays on Plex, Subsonic or Jellyfin, and everyone's where
-  Spotify gives them
+  your own plays on Plex, Subsonic or Jellyfin, and everyone's on
+  SoundCloud and where Spotify gives them
 - Internet radio stations kept on a Subsonic server, played whatever the
   service
 - New releases: what the artists you follow on Spotify or Apple Music
@@ -149,7 +149,7 @@ The service comes from the config, and TIDAL is the default:
 
 ```toml
 [provider]
-kind = "tidal"   # spotify, apple, deezer, youtube, subsonic, jellyfin, plex, local
+kind = "tidal"   # spotify, apple, deezer, soundcloud, youtube, subsonic, jellyfin, plex, local
 ```
 
 Settings (`7`, `8` on a Subsonic server, which lists Radio, or `9` on
@@ -166,6 +166,7 @@ Each signs in from the same screen, its own way:
 | `spotify` | A link opens in the browser; authorise there and come back. Needs Premium, and an account Spotify still hands playback keys to: it refuses them to some newer accounts (late 2025 on) whatever their plan. |
 | `apple` | Paste the `Cookie` header of a signed-in music.apple.com tab. Playback needs Google's Widevine module: see below. |
 | `deezer` | Paste the `Cookie` header (or just the `arl` cookie) of a signed-in deezer.com tab; on a family plan, pick your profile. |
+| `soundcloud` | Paste the `Cookie` header of a signed-in soundcloud.com tab. Label releases need Google's Widevine module: see below. When SoundCloud doubts the app, it asks you to show it you are not a robot in a window of its own: pass the check there and what it stopped goes through; close it and that is given up. |
 | `youtube` | `g` to continue as a guest, or paste the `Cookie` header of a signed-in music.youtube.com tab; with several accounts on it, pick one. |
 | `subsonic` | Server and user asked on the login screen the first time, then kept in the config; the password is typed at sign-in, and the session is kept until the server changes. |
 | `jellyfin` | The same as `subsonic`; an account with no password signs in with an empty one, and an empty user signs in by Quick Connect. |
@@ -300,7 +301,7 @@ kind = "local"
 folders = ["~/Music", "/media/flac"]
 ```
 
-### Apple Music and Widevine
+### Apple Music, SoundCloud and Widevine
 
 Apple's streams are encrypted, and only Google's Widevine module decrypts
 them. Nothing ships it — Google publishes nothing anyone may redistribute —
@@ -309,9 +310,12 @@ browser's copy. With none, the app offers to download the module from
 Google's update service, as Chrome and Kodi get theirs, shows Google's terms
 out of the archive, and installs it into its own store only on a second yes.
 `SONORA_WIDEVINE_CDM=/path/to/module` names one of your own instead.
-Declined, Apple Music keeps its catalogue and refuses to play. The module
-runs in a process of its own, this binary started again, so its memory is
-spent only while an Apple track is loaded.
+Declined, Apple Music keeps its catalogue and refuses to play. SoundCloud's
+label releases are encrypted the same way: once a SoundCloud account is in,
+the module is looked for and offered alike, and declined, those tracks do
+not play while the rest of SoundCloud does. The module runs in a process of
+its own, this binary started again, so its memory is spent only while an
+encrypted track is loaded.
 
 ### TIDAL
 
@@ -486,7 +490,8 @@ autoplay leave them out, reading on past a stretch of nothing else. TIDAL,
 Spotify and Deezer mark them themselves; on Apple Music and YouTube Music
 they are the artists and channels community lists name, downloaded from
 GitHub. A song you start yourself still plays, and turning `ai` back on
-brings nothing back. Servers of your own and local files mark nothing.
+brings nothing back. SoundCloud, servers of your own and local files mark
+nothing.
 
 ## Sound
 
@@ -600,6 +605,7 @@ each by what it takes:
   extension is also told of pauses, seeks and stops.
 - Apple Music is told each track that starts, for the account's recently
   played.
+- SoundCloud is told each track that starts, for the account's history.
 
 A server that cannot be reached only leaves a line in the log; the music
 goes on.
@@ -715,11 +721,13 @@ What does not go through it:
   and the catalogue pages asked over HTTP do go through.
 - **Jellyfin's remote control**, a WebSocket of its own. The library and
   the audio do go through.
-- **The sign-in windows** of Apple Music, Deezer and YouTube Music, which
-  are the system's browser engine and follow the system's proxy settings.
-  So with a proxy set they do not open on their own: the sign-in starts
-  at the box the cookies are pasted in, and Enter on it, empty, opens the
-  window for whoever wants it anyway.
+- **The sign-in windows** of Apple Music, Deezer, SoundCloud and YouTube
+  Music, which are the system's browser engine and follow the system's
+  proxy settings. So with a proxy set they do not open on their own: the
+  sign-in starts at the box the cookies are pasted in, and Enter on it,
+  empty, opens the window for whoever wants it anyway.
+- **SoundCloud's check window**, the same engine. With a proxy set it does
+  not open, and what SoundCloud stops for a check fails, saying so.
 - **The browser**, where Plex is signed in to. With a proxy set, its page
   on plex.tv is shown on the sign-in screen rather than opened, to open in
   a browser that goes through the proxy.

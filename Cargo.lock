@@ -4906,6 +4906,7 @@ dependencies = [
  "scrobble",
  "serde",
  "serde_json",
+ "soundcloud",
  "spotify",
  "storage",
  "subsonic",
@@ -4952,6 +4953,29 @@ dependencies = [
  "tempfile",
  "tokio",
  "windows 0.62.2",
+]
+
+[[package]]
+name = "soundcloud"
+version = "0.53.0"
+source = "git+https://github.com/sonorahq/sonora?rev=63b7a6701d4a0daedf10b5952494a64d4d1a41bb#63b7a6701d4a0daedf10b5952494a64d4d1a41bb"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "bytes",
+ "engine",
+ "futures",
+ "log",
+ "music",
+ "percent-encoding",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "sound",
+ "sys-locale",
+ "tokio",
+ "widevine",
 ]
 
 [[package]]
@@ -5364,6 +5388,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
+]
+
+[[package]]
+name = "sys-locale"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8eab9a99a024a169fe8a903cf9d4a3b3601109bcc13bd9e3c6fff259138626c4"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

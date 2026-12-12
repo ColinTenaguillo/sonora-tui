@@ -1,5 +1,5 @@
 //! The service's own sign-in page, in a native window: the cookie sign-ins
-//! (Apple Music, Deezer, YouTube Music) without the devtools.
+//! (Apple Music, Deezer, SoundCloud, YouTube Music) without the devtools.
 //! And the anti-bot check a service's api may run into, DataDome's captcha
 //! on SoundCloud, which only the listener can pass, in the same window.
 //!

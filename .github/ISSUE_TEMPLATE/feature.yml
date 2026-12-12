@@ -30,6 +30,7 @@ body:
         - Spotify
         - Apple Music
         - Deezer
+        - SoundCloud
         - YouTube Music
         - Jellyfin
         - Subsonic
