@@ -1,12 +1,13 @@
 //! The Widevine module, as the screen talks about it.
 //!
-//! Apple Music's streams are encrypted, and only Google's module decrypts
-//! them. Nothing ships it: Google publishes nothing anyone may redistribute.
-//! So, once an Apple Music account is in, the machine is searched -- a
-//! browser's copy will do -- and with none found the user is asked whether
-//! to download it from Google, shown Google's terms out of the archive, and
-//! asked again before it goes into the store. Declined, Apple Music keeps
-//! its catalogue and refuses to play.
+//! Apple Music's streams and SoundCloud's label releases are encrypted, and
+//! only Google's module decrypts them. Nothing ships it: Google publishes
+//! nothing anyone may redistribute. So, once an account of either is in,
+//! the machine is searched -- a browser's copy will do -- and with none
+//! found the user is asked whether to download it from Google, shown
+//! Google's terms out of the archive, and asked again before it goes into
+//! the store. Declined, Apple Music keeps its catalogue and refuses to
+//! play, and SoundCloud plays all but those releases.
 
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Modifier, Style};
@@ -83,7 +84,12 @@ pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, cdm: &Cdm) {
     let (lines, tall): (Vec<Line>, bool) = match cdm {
         Cdm::Wanted => (
             vec![
-                Line::from("Apple Music needs Google's Widevine module to play."),
+                // Sonora's words: either service may be the one asking.
+                // No line is longer than the others, which a narrow
+                // terminal would wrap past the foot of the box.
+                Line::from("Apple Music tracks and label releases"),
+                Line::from("on SoundCloud are encrypted, and need"),
+                Line::from("Google's Widevine module to play."),
                 Line::from(""),
                 Line::from("No browser on this machine has one that can be used."),
                 Line::from("It can be downloaded from Google's update service, as"),
@@ -165,7 +171,13 @@ mod tests {
 
     #[test]
     fn the_question_and_the_terms_are_drawn_and_nothing_else_is() {
-        assert!(drawn(&Cdm::Wanted).contains("download"));
+        let wanted = drawn(&Cdm::Wanted);
+        assert!(wanted.contains("download"), "{wanted}");
+        assert!(
+            wanted.contains("Apple Music tracks and label releases")
+                && wanted.contains("on SoundCloud are encrypted"),
+            "either service may be the one asking: {wanted}"
+        );
         let offered = Cdm::Offered {
             version: "4.10.2891.0".into(),
             license: "TERMS OF SERVICE\nBy using this you agree.".into(),
@@ -179,6 +191,14 @@ mod tests {
             .trim()
             .is_empty());
         assert!(drawn(&Cdm::Unneeded).trim().is_empty());
+    }
+
+    #[test]
+    fn the_question_keeps_its_keys_in_view_on_a_narrow_terminal() {
+        let buf =
+            crate::shell::geometry::draw(58, 20, |f, area, p| render(f, area, p, &Cdm::Wanted));
+        let wanted = crate::shell::geometry::text(&buf);
+        assert!(wanted.contains("y download   n not now"), "{wanted}");
     }
 
     #[test]

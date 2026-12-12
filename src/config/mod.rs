@@ -139,6 +139,9 @@ pub enum ProviderKind {
     /// Deezer: the `arl` cookie of a signed-in deezer.com tab, pasted on
     /// the login screen.
     Deezer,
+    /// SoundCloud: signed in to on soundcloud.com in a window, or the
+    /// `Cookie` header of a signed-in tab pasted on the login screen.
+    Soundcloud,
     /// YouTube Music: as a guest, or with the `Cookie` header of a signed-in
     /// music.youtube.com tab pasted on the login screen.
     Youtube,
@@ -149,11 +152,12 @@ pub enum ProviderKind {
 
 impl ProviderKind {
     /// Every service, in the order the Settings row steps through them.
-    pub const ALL: [ProviderKind; 9] = [
+    pub const ALL: [ProviderKind; 10] = [
         ProviderKind::Tidal,
         ProviderKind::Spotify,
         ProviderKind::Apple,
         ProviderKind::Deezer,
+        ProviderKind::Soundcloud,
         ProviderKind::Youtube,
         ProviderKind::Subsonic,
         ProviderKind::Jellyfin,
@@ -182,6 +186,7 @@ impl ProviderKind {
             ProviderKind::Spotify => ["Spotify", "spotify"],
             ProviderKind::Apple => ["Apple Music", "apple"],
             ProviderKind::Deezer => ["Deezer", "deezer"],
+            ProviderKind::Soundcloud => ["SoundCloud", "soundcloud"],
             ProviderKind::Youtube => ["YouTube Music", "youtube"],
             ProviderKind::Subsonic => ["Subsonic server", "subsonic"],
             ProviderKind::Jellyfin => ["Jellyfin", "jellyfin"],

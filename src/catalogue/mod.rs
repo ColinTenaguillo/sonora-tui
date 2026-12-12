@@ -90,12 +90,13 @@ impl Provider for plex::PlexProvider {
     }
 }
 
-/// sonora has no lyrics of TIDAL's, Apple Music's or Deezer's own. A
-/// folder's and YouTube Music's, which need no sign-in, are among the
-/// sources every track is asked.
+/// sonora has no lyrics of TIDAL's, Apple Music's, Deezer's or SoundCloud's
+/// own. A folder's and YouTube Music's, which need no sign-in, are among
+/// the sources every track is asked.
 impl Provider for tidal::TidalProvider {}
 impl Provider for apple::AppleProvider {}
 impl Provider for deezer::DeezerProvider {}
+impl Provider for soundcloud::SoundCloudProvider {}
 impl Provider for youtube::YouTubeProvider {}
 impl Provider for local::LocalProvider {}
 
@@ -153,6 +154,7 @@ pub fn provider_for(config: &Config) -> anyhow::Result<Arc<dyn Provider>> {
         ProviderKind::Spotify => Arc::new(spotify::SpotifyProvider::from_env()),
         ProviderKind::Apple => Arc::new(apple::AppleProvider::new()),
         ProviderKind::Deezer => Arc::new(deezer::DeezerProvider::new()),
+        ProviderKind::Soundcloud => Arc::new(soundcloud::SoundCloudProvider::new()),
         ProviderKind::Youtube => Arc::new(youtube::YouTubeProvider::new()),
         ProviderKind::Local => Arc::new(local_files()),
     })
@@ -205,6 +207,7 @@ mod tests {
             own(&tidal::TidalProvider::new()),
             own(&apple::AppleProvider::new()),
             own(&deezer::DeezerProvider::new()),
+            own(&soundcloud::SoundCloudProvider::new()),
         ] {
             assert_eq!(none, None);
         }
@@ -222,6 +225,23 @@ mod tests {
             assert_eq!(ProviderKind::of_slug(provider.kind()), Some(kind));
         }
         assert_eq!(ProviderKind::of_slug("sample"), None);
+    }
+
+    #[test]
+    fn soundcloud_is_a_service_the_config_can_name() {
+        let config: Config =
+            toml::from_str("[provider]\nkind = \"soundcloud\"").expect("a service of the config's");
+        let provider = provider_for(&config).unwrap();
+        assert_eq!(provider.label(), "SoundCloud");
+        assert_eq!(
+            ProviderKind::of_slug(provider.kind()),
+            Some(ProviderKind::Soundcloud),
+            "among the services Settings steps through"
+        );
+        assert!(
+            provider.web_sign_in().is_some(),
+            "signed in to on its own page, in a window"
+        );
     }
 
     #[test]

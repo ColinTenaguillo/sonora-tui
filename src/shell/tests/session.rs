@@ -1076,6 +1076,21 @@ fn the_service_row_picks_a_service_and_enter_switches_to_it() {
 }
 
 #[test]
+fn soundcloud_comes_after_deezer_on_the_service_row() {
+    let mut app = signed_in(sidebar::Section::Settings);
+    app.config_path = None;
+    app.config.provider.kind = crate::config::ProviderKind::Deezer;
+    app.update(Action::CarouselNext);
+    assert_eq!(
+        app.config.provider.kind,
+        crate::config::ProviderKind::Soundcloud
+    );
+    let screen = drawn(&mut app);
+    let row = screen.lines().find(|l| l.contains("Service")).unwrap_or("");
+    assert!(row.contains("SoundCloud"), "the row names it: {row:?}");
+}
+
+#[test]
 fn the_equaliser_setting_reaches_the_shared_equaliser_at_once() {
     let mut app = signed_in(sidebar::Section::Settings);
     app.config_path = None;
