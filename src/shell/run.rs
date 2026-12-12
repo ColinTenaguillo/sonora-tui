@@ -679,6 +679,14 @@ pub async fn run(
     // Settings takes what an earlier run left.
     app.scrobble_outbox.backlog = crate::scrobble::Backlog::kept();
     resume_session(&mut app, &config).await;
+    // Once the session resumed: a check met there, before the first frame,
+    // would hold the screen and the keys until answered. Unserved, it ends
+    // the resume on the sign-in screen, where Enter tries the kept session
+    // again with the app running and the check served. Never behind a
+    // proxy, which the window would not go through.
+    if !app.behind_proxy() {
+        super::signin_window::serve_checks();
+    }
 
     let (action_tx, action_rx) = tokio::sync::mpsc::unbounded_channel::<Action>();
     // Discord, when the config names an application to show the track as.
