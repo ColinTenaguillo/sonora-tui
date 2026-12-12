@@ -44,8 +44,9 @@ pub fn draw<B: Backend>(
 /// family as each of their parts, up to six columns wide, over cells it
 /// then had no reason to send again. Sent with every frame, as ratatui
 /// sends a frame's cells in order, they are drawn back over the parts
-/// after the emoji. A cover's cells, which ratatui never sends, are left
-/// to it.
+/// after the emoji. A cover's cells are left as they are: its first,
+/// sent, has a width of its own, the others are never sent, and neither
+/// is taken for an emoji.
 fn resend_covered(buf: &mut Buffer) {
     let cells = buf.content.len();
     for at in 0..cells {
@@ -81,6 +82,15 @@ struct Columns {
 /// The columns of the emoji in `cell`, or nothing for any other cell, a
 /// cover's escape sequence among them.
 fn columns(cell: &Cell) -> Option<Columns> {
+    // Read on every frame, and a cover drawn by an image protocol, sixel,
+    // iTerm2 or kitty, can hold its whole picture in its first cell:
+    // hundreds of kilobytes walked for nothing.
+    if matches!(
+        cell.diff_option,
+        CellDiffOption::ForcedWidth(_) | CellDiffOption::Skip
+    ) {
+        return None;
+    }
     let symbol = cell.symbol();
     let joined =
         |c: char| c == '\u{FE0F}' || c == '\u{200D}' || ('\u{1F3FB}'..='\u{1F3FF}').contains(&c);
@@ -229,6 +239,8 @@ mod tests {
         joins: Joins,
         size: Size,
         cells: Vec<Cell>,
+        /// Where the last frame wrote.
+        sent: Vec<(u16, u16)>,
     }
 
     impl Fake {
@@ -287,7 +299,9 @@ mod tests {
         {
             let mut last = None;
             let mut cursor = 0;
+            self.sent.clear();
             for (x, y, cell) in content {
+                self.sent.push((x, y));
                 if last.is_none_or(|(lx, ly)| (x, y) != (lx + 1, ly)) {
                     cursor = usize::from(y) * usize::from(self.size.width) + usize::from(x);
                 }
@@ -359,6 +373,7 @@ mod tests {
             joins,
             size: Size::new(12, 2),
             cells: vec![Cell::EMPTY; 24],
+            sent: Vec::new(),
         };
         ratatui::Terminal::new(Screen::new(fake)).expect("a terminal")
     }
@@ -510,6 +525,26 @@ mod tests {
         }
         draw(&mut terminal, with_cover("ab👨\u{200D}👩\u{200D}👧text")).expect("drawn");
         assert_eq!(shown(&terminal, 0)[4..8], ["▒"; 4]);
+    }
+
+    #[test]
+    fn a_cover_is_sent_as_ratatui_sends_it_whatever_its_cells_hold() {
+        // A cover's first cell has a width of its own, and the others are
+        // never sent: neither is taken for an emoji.
+        fn cover(how: CellDiffOption) -> impl Fn(&mut Frame) {
+            move |frame| {
+                frame.render_widget(Paragraph::new("ab☀\u{FE0F}efgh"), frame.area());
+                frame.buffer_mut()[(2, 0)].set_diff_option(how);
+            }
+        }
+        let one = CellDiffOption::ForcedWidth(std::num::NonZeroU16::MIN);
+        for how in [one, CellDiffOption::Skip] {
+            let mut terminal = terminal(Joins::Nothing);
+            draw(&mut terminal, cover(how)).expect("drawn");
+            draw(&mut terminal, cover(how)).expect("drawn again");
+            let sent = &terminal.backend().terminal.sent;
+            assert_eq!(sent, &[], "nothing is sent again, {how:?}");
+        }
     }
 
     #[test]
