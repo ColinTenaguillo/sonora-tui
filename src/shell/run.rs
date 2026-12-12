@@ -9150,6 +9150,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn replies_listed_among_the_comments_sit_under_the_comment_they_answer() {
+        // SoundCloud's way: no count and no thread, the reply naming its
+        // comment and listed after it, the second on the next page.
+        let asked = "Fan: Who plays the bridge?";
+        let mut answer = comment("Singer", "Our drummer");
+        answer.by_artist = true;
+        answer.parent = Some(asked.to_owned());
+        let mut thanks = comment("Lurker", "Thanks");
+        thanks.parent = Some(asked.to_owned());
+        let first = vec![comment("Fan", "Who plays the bridge?"), answer];
+        let mut looped = commented(Some(vec![first, vec![thanks, comment("Other", "Hi")]])).await;
+        looped.press('W').await;
+        let closed = ["Fan", "Who plays the bridge?", "    2 replies", "", "Other"];
+        assert_eq!(comments_pane(&mut looped)[..5], closed);
+
+        key(&mut looped, KeyCode::Char('l')).await;
+        let thread = [
+            "Fan",
+            "Who plays the bridge?",
+            "    Singer · Artist",
+            "    Our drummer",
+            "    Lurker",
+            "    Thanks",
+            "    Hide replies",
+            "",
+            "Other",
+        ];
+        assert_eq!(comments_pane(&mut looped)[..thread.len()], thread);
+        assert_eq!(comments_read(&looped), ["comments on song"]);
+    }
+
+    #[tokio::test]
     async fn replies_that_could_not_be_read_are_asked_for_again_the_next_time_they_are_shown() {
         let shelf = crate::catalogue::Shelf {
             comments: Some(vec![vec![answered("Fan", "Anyone?", 2, "unreachable")]]),
