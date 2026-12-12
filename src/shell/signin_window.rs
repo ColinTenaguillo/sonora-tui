@@ -1,5 +1,7 @@
 //! The service's own sign-in page, in a native window: the cookie sign-ins
 //! (Apple Music, Deezer, YouTube Music) without the devtools.
+//! And the anti-bot check a service's api may run into, DataDome's captcha
+//! on SoundCloud, which only the listener can pass, in the same window.
 //!
 //! sonora's `webview` opens a `WKWebView` over a throwaway data store, and
 //! hands back the `Cookie` header once the service's proof cookies are in.
@@ -50,14 +52,100 @@ fn settled(poll: webview::Poll) -> Option<Outcome> {
     }
 }
 
-/// Ask the main thread for a window on `sign_in`. `None` where there is no
-/// main-thread host to open one, as in a test.
-#[cfg(target_os = "macos")]
+/// What `webview` is asked to open for a check a service's api ran into,
+/// as Sonora titles it.
+fn check_target(challenge: music::challenge::Challenge) -> webview::Target {
+    webview::Target {
+        url: challenge.url,
+        landing: challenge.landing,
+        domain: challenge.domain,
+        proof: vec![challenge.proof],
+        title: format!("Show {} you are not a robot", challenge.provider),
+        agent: challenge.agent,
+        script: challenge.script,
+        style: None,
+        shown: true,
+        sign_in: false,
+    }
+}
+
+/// How often a check's window is looked at for the service having stopped
+/// waiting on it.
+const LOOK: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// Puts each check a service files in front of the listener, one at a
+/// time, for as long as the app runs.
+pub fn serve_checks() {
+    serve(window);
+}
+
+/// Until sonora is told so, it fails a check at once, as a run with no
+/// window to show it in must.
+fn serve(
+    open: impl Fn(webview::Target) -> Option<tokio::sync::oneshot::Receiver<Outcome>> + Send + 'static,
+) {
+    music::challenge::serve();
+    tokio::spawn(checks(open));
+}
+
+/// Hands each check filed what its window, opened by `open`, ends with.
+async fn checks(open: impl Fn(webview::Target) -> Option<tokio::sync::oneshot::Receiver<Outcome>>) {
+    loop {
+        music::challenge::asked().await;
+        let Some((challenge, answer)) = music::challenge::wanted() else {
+            continue;
+        };
+        // Given up already, it would only flash a window open and shut.
+        let cookies = match answer.abandoned() {
+            true => None,
+            false => match open(check_target(challenge)) {
+                Some(window) => answered(window, &answer).await,
+                None => None,
+            },
+        };
+        answer.give(cookies);
+    }
+}
+
+/// The cookies the window ends with, or none: closed, failed to open, or
+/// given up by the service, which drops `window` and so closes it.
+async fn answered(
+    mut window: tokio::sync::oneshot::Receiver<Outcome>,
+    answer: &music::challenge::Answer,
+) -> Option<String> {
+    loop {
+        tokio::select! {
+            outcome = &mut window => return match outcome {
+                Ok(Outcome::Cookies(header)) => Some(header),
+                // The service only says its check went unanswered.
+                Ok(Outcome::Failed(why)) => {
+                    tracing::warn!("no window to show the check in: {why}");
+                    None
+                }
+                _ => None,
+            },
+            () = tokio::time::sleep(LOOK) => {
+                if answer.abandoned() {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+/// Ask for a window on `sign_in`. `None` where there is none to open, as
+/// in a test.
 pub fn open(
     sign_in: &music::WebSignIn,
     service: &str,
 ) -> Option<tokio::sync::oneshot::Receiver<Outcome>> {
-    let target = target(sign_in, service);
+    window(target(sign_in, service))
+}
+
+/// Ask the main thread for a window on `target`. `None` where there is no
+/// main-thread host to open one, as in a test.
+#[cfg(target_os = "macos")]
+fn window(target: webview::Target) -> Option<tokio::sync::oneshot::Receiver<Outcome>> {
     let (reply, outcome) = tokio::sync::oneshot::channel();
     mac::REQUESTS
         .get()?
@@ -68,13 +156,9 @@ pub fn open(
     Some(outcome)
 }
 
-/// Open a window on `sign_in`, driven by a thread of its own.
+/// Open a window on `target`, driven by a thread of its own.
 #[cfg(not(target_os = "macos"))]
-pub fn open(
-    sign_in: &music::WebSignIn,
-    service: &str,
-) -> Option<tokio::sync::oneshot::Receiver<Outcome>> {
-    let target = target(sign_in, service);
+fn window(target: webview::Target) -> Option<tokio::sync::oneshot::Receiver<Outcome>> {
     let (reply, outcome) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
         .name("sign-in window".into())
@@ -227,6 +311,10 @@ mod mac {
         }
 
         fn start(&mut self, request: Request) {
+            // Waited behind another window, and given up meanwhile.
+            if request.reply.is_closed() {
+                return;
+            }
             // A terminal process is no app to AppKit until it says so; an
             // accessory one has no Dock icon, and still takes the keyboard.
             let app = app(self.mtm);
@@ -298,7 +386,7 @@ mod mac {
 
 #[cfg(test)]
 mod tests {
-    use super::{settled, target, Outcome};
+    use super::{check_target, serve, settled, target, Outcome};
 
     #[test]
     fn the_window_opens_on_the_services_page_and_waits_for_its_proof() {
@@ -321,6 +409,141 @@ mod tests {
             "a sign-in window is put on the screen, and loaded again if its hand-off skips the proof"
         );
         assert_eq!(target.script, None, "a sign-in window is never scripted");
+    }
+
+    fn check() -> music::challenge::Challenge {
+        music::challenge::Challenge {
+            url: "https://geo.captcha-delivery.com/captcha/?initialCid=x".into(),
+            landing: "geo.captcha-delivery.com".into(),
+            domain: "captcha-delivery.com".into(),
+            proof: "passed".into(),
+            script: Some("window.android = {}".into()),
+            agent: Some("Safari".into()),
+            provider: "SoundCloud",
+        }
+    }
+
+    #[test]
+    fn a_check_opens_on_its_page_as_the_service_asks_and_is_never_a_sign_in() {
+        let target = check_target(check());
+        assert_eq!(
+            target.url,
+            "https://geo.captcha-delivery.com/captcha/?initialCid=x"
+        );
+        assert_eq!(target.landing, "geo.captcha-delivery.com");
+        assert_eq!(target.domain, "captcha-delivery.com");
+        assert_eq!(target.proof, ["passed"]);
+        assert_eq!(target.title, "Show SoundCloud you are not a robot");
+        assert_eq!(target.script.as_deref(), Some("window.android = {}"));
+        assert_eq!(target.agent.as_deref(), Some("Safari"));
+        assert_eq!(target.style, None);
+        assert!(target.shown, "the listener has to see it to answer it");
+        assert!(!target.sign_in, "its hand-off is a cookie, not a session");
+    }
+
+    /// One test for every way a check ends: they share the one process-wide
+    /// place a service files its checks in. Served once, it stays served
+    /// for the whole test binary, and nothing serves it after this test:
+    /// no other test may reach `music::challenge::pass`, or it waits five
+    /// minutes for a window.
+    #[tokio::test]
+    async fn a_check_hands_the_service_what_its_window_ends_with() {
+        use std::sync::{Arc, Mutex};
+        use tokio::sync::oneshot;
+
+        /// What the checks write to the log.
+        struct Log(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Log {
+            fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().write(line)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let log: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let sink = log.clone();
+        let logger = tracing_subscriber::fmt().with_writer(move || Log(sink.clone()));
+        let _logging = tracing::subscriber::set_default(logger.finish());
+
+        // What each window does, in turn: `None` is one that cannot be
+        // asked for, a failure one the engine could not open.
+        let windows: Arc<Mutex<Vec<Option<Outcome>>>> = Arc::default();
+        let held: Arc<Mutex<Option<oneshot::Sender<Outcome>>>> = Arc::default();
+        let titles: Arc<Mutex<Vec<String>>> = Arc::default();
+        let open = {
+            let (windows, held, titles) = (windows.clone(), held.clone(), titles.clone());
+            move |target: webview::Target| {
+                titles.lock().unwrap().push(target.title);
+                let ends = windows.lock().unwrap().remove(0)?;
+                let (tx, rx) = oneshot::channel();
+                match ends {
+                    // Left open, held here to see whether it gets closed.
+                    Outcome::Failed(why) if why == "left open" => {
+                        *held.lock().unwrap() = Some(tx);
+                    }
+                    ends => tx.send(ends).unwrap(),
+                }
+                Some(rx)
+            }
+        };
+        serve(open);
+        let pass = || {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                music::challenge::pass(check()),
+            )
+        };
+
+        windows.lock().unwrap().extend([
+            Some(Outcome::Cookies("datadome=passed".into())),
+            Some(Outcome::Closed),
+            None,
+            Some(Outcome::Failed("no webkit".into())),
+        ]);
+        assert_eq!(pass().await, Ok(Some("datadome=passed".into())));
+        assert_eq!(pass().await, Ok(None), "closed unanswered");
+        assert_eq!(pass().await, Ok(None), "no window to show it in");
+        assert_eq!(pass().await, Ok(None), "the window failed");
+        let logged = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+        assert!(logged.contains("no webkit"), "why it failed: {logged}");
+        assert_eq!(
+            *titles.lock().unwrap(),
+            ["Show SoundCloud you are not a robot"; 4]
+        );
+
+        // The service gives up while the window is still up.
+        windows
+            .lock()
+            .unwrap()
+            .push(Some(Outcome::Failed("left open".into())));
+        let gave_up = tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            music::challenge::pass(check()),
+        );
+        assert!(gave_up.await.is_err(), "still waiting on the listener");
+        let closed = async {
+            while !held.lock().unwrap().as_ref().is_some_and(|w| w.is_closed()) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), closed)
+            .await
+            .expect("the window is closed once the service stops waiting");
+    }
+
+    #[test]
+    fn checks_are_served_once_the_session_resumed_and_never_behind_a_proxy() {
+        // `run` needs a terminal to start, so this reads the source. A
+        // check met while the session resumes, before the first frame,
+        // would hold the screen and the keys until answered: it fails
+        // instead, and Enter tries again with the app running. A Windows
+        // checkout ends its lines in "\r\n", which the pattern does not.
+        let source = include_str!("run.rs").replace("\r\n", "\n");
+        let serve =
+            source.find("if !app.behind_proxy() {\n        super::signin_window::serve_checks();");
+        let resume = source.find("resume_session(&mut app, &config).await");
+        assert!(resume.expect("the session resumes") < serve.expect("checks are served"));
     }
 
     #[test]
