@@ -72,7 +72,8 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
 - Smart playlists, which a Navidrome or Plex server fills from rules on
   the tracks' fields, made and changed from the keyboard
 - Synced lyrics, following the track
-- What listeners wrote about the song playing, on YouTube Music
+- What listeners wrote about the song playing, on YouTube Music and
+  SoundCloud
 - Scrobbling to Last.fm, Libre.fm, ListenBrainz, Maloja and teal.fm, and
   play counts and now playing kept on your Plex, Subsonic or Jellyfin server
 - Discord Rich Presence
@@ -401,7 +402,7 @@ Press `?` in the app for the full list.
 | `r` | Repeat: off, all, one |
 | `S` | Sleep timer: 15, 30, 45, 60 minutes, end of track, off |
 | `L` | The lyrics, synced where they are — `j`/`k` to scroll, `Esc` to close |
-| `W` | YouTube Music: what listeners wrote about the song playing — `j`/`k` to move, `l`/`h` to show and hide the replies, `Enter` to play from the moment a comment was left at, `Esc` to close |
+| `W` | YouTube Music, SoundCloud: what listeners wrote about the song playing — `j`/`k` to move, `l`/`h` to show and hide the replies, `Enter` to play from the moment a comment was left at, `Esc` to close |
 | `Z` | Zen: the playing track's cover alone over the bar — `Z` or `Esc` to leave |
 | `?` | The key list; `j`/`k` scroll it on a short terminal, `/` searches it |
 | `q` | Quit |
@@ -534,18 +535,19 @@ who submitted them to Unison.
 
 ## Comments
 
-On YouTube Music, `W` opens what listeners wrote about the song playing,
-in the order the service ranks them: who wrote each, the artist's own
-marked, how long ago, how many liked it, whether the artist did, and how
-many replied. They are read a page at a time as the cursor nears the end
-of what is in hand, and the lyrics and the comments take turns over the
-main pane. `l` shows the replies to the comment picked under it, and
-more of them when they show already; `h` hides them. A comment left at
-a moment of the song says when, and `Enter` on it plays the song from
-there. While the pane is open, those comments pop up at its foot as
-playback passes them, as in Sonora: the first three of each stretch of
-two seconds, three at most at once, for five seconds each, and a jump
-along the song takes them down.
+On YouTube Music and SoundCloud, `W` opens what listeners wrote about
+the song playing, in the order the service ranks them: who wrote each,
+the artist's own marked, how long ago, how many liked it, whether the
+artist did, and how many replied. They are read a page at a time as the
+cursor nears the end of what is in hand, and the lyrics and the comments
+take turns over the main pane. `l` shows the replies to the comment
+picked under it, and more of them when they show already; `h` hides
+them. SoundCloud lists the replies among the comments, so they come with
+them. A comment left at a moment of the song says when, and `Enter` on
+it plays the song from there. While the pane is open, those comments pop
+up at its foot as playback passes them, as in Sonora: the first three of
+each stretch of two seconds, three at most at once, for five seconds
+each, and a jump along the song takes them down.
 
 ## Scrobbling
 

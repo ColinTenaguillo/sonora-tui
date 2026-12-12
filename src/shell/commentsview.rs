@@ -1,6 +1,6 @@
 //! The comments pane: what listeners wrote about the song playing, over
 //! the main pane, on `W`, where the service keeps comments, as YouTube
-//! Music does.
+//! Music and SoundCloud do.
 //!
 //! As Sonora's Comments panel reads them: a page at a time as the cursor
 //! nears the end of what is in hand, and forgotten when the song changes.
@@ -99,12 +99,30 @@ enum State {
 }
 
 impl State {
-    fn ready(comments: Vec<music::Comment>, next: Next) -> Self {
-        let threads = HashMap::new();
+    fn ready(page: Vec<music::Comment>, next: Next) -> Self {
+        let (mut comments, mut threads) = (Vec::new(), HashMap::new());
+        file(&mut comments, &mut threads, page);
         Self::Ready {
             comments,
             next,
             threads,
+        }
+    }
+}
+
+/// A page put away as Sonora puts it: a reply listed among the comments,
+/// as SoundCloud lists them, in the thread of the comment it answers. So
+/// only the comments pop up as playback passes them, as in Sonora, and
+/// not the replies, left at the moment of the comment they answer.
+fn file(
+    comments: &mut Vec<music::Comment>,
+    threads: &mut HashMap<String, Thread>,
+    page: Vec<music::Comment>,
+) {
+    for comment in page {
+        match comment.parent.clone() {
+            Some(parent) => threads.entry(parent).or_default().replies.push(comment),
+            None => comments.push(comment),
         }
     }
 }
@@ -283,8 +301,15 @@ impl Pane {
             (State::Loading, Read::Page(comments, feed)) => {
                 self.state = State::ready(comments, Next::Waiting(feed));
             }
-            (State::Ready { comments, next, .. }, Read::Page(more, feed)) => {
-                comments.extend(more);
+            (
+                State::Ready {
+                    comments,
+                    next,
+                    threads,
+                },
+                Read::Page(more, feed),
+            ) => {
+                file(comments, threads, more);
                 *next = Next::Waiting(feed);
             }
             (State::Ready { next, .. }, Read::End | Read::Failed) => *next = Next::End,
