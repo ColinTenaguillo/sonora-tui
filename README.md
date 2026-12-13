@@ -359,7 +359,7 @@ Press `?` in the app for the full list.
 | `Esc`, `[` | Back one view, or out of the filter or the bio; on the sign-in screen, out of the sign-in under way |
 | `]` | Forward again, through views and sections |
 | `/` | Filter the current view: case and accents ignored, words in any order, letters in order will do ("kdl" finds Kendrick Lamar, below exact hits) |
-| `O` / `I` | Sort a track list by the next of the columns it draws — title, artist, album, date added (newest first, as in Sonora), plays, time, then back to its own order — or reverse the sort. Reversed, it stays reversed as you move on. Works on top of `/`, and on an album's page `/` shows in the Tracks heading |
+| `O` / `I` | Sort a track list by the next of the columns it draws — title, artist, album, date added (newest first, as in Sonora), plays, time, then back to its own order — or reverse the sort. Reversed, it stays reversed as you move on. Each playlist, every album, Tracks and an artist's page open in the sort they were left in, as in Sonora, the next start too. Works on top of `/`, and on an album's page `/` shows in the Tracks heading |
 | `s` | Search the catalogue |
 | `o` | See all of a row (on Apple Music, read whole from the service where the row has more), or of a section of an artist's page |
 | `b` | Open an artist's biography |
@@ -731,7 +731,7 @@ What does not go through it:
 | Service sessions | `~/.local/share/sonora/accounts`, mode `0600` | `~/Library/Application Support/sonora/accounts`, mode `0600` | `%LOCALAPPDATA%\sonora\accounts`, under your profile's own access rules |
 | Scrobbling accounts | `scrobble.json` alongside the config, mode `0600` | same | `scrobble.json` alongside the config, under your profile's own access rules |
 | Listens not sent yet | `scrobble-backlog.json` alongside the config, mode `0600` | same | `scrobble-backlog.json` alongside the config, under your profile's own access rules |
-| How the views were left: list or covers (`v`), the tag form's Keep file date | `state.json` alongside the config | same | same |
+| How the views were left: list or covers (`v`), each list's sort (`O`, `I`), the tag form's Keep file date | `state.json` alongside the config | same | same |
 | Local-files index, Widevine module | under the cache directory | same | same |
 | Log | `~/.cache/sonora-tui/sonora-tui.log` | `~/Library/Caches/sonora-tui/sonora-tui.log` | `%LOCALAPPDATA%\sonora-tui\cache\sonora-tui.log` |
 

@@ -1,5 +1,6 @@
 pub mod card;
 pub mod section;
+pub mod sorting;
 
 pub use card::{Card, Target};
 pub use section::Section;

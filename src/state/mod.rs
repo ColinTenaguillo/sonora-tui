@@ -4,9 +4,11 @@
 //! reason: a key pressed in a list never rewrites the file someone edits
 //! by hand, keeps comments in and stores the scrobbling keys in.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::config::Config;
+use crate::domain::sorting::{SortKey, Sorting};
 
 /// How Playlists and Albums are drawn.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -39,9 +41,29 @@ pub struct State {
     /// so it keeps its place among what was added last: the box under the
     /// form, as it was last left.
     pub keep_tag_dates: bool,
+    /// Each list's sort as O and I left it, Sonora's way: by the list it
+    /// is kept for, none for one in its own order. A deleted playlist's
+    /// stays, as in Sonora: a few bytes each, against a lookup of every
+    /// playlist on every service.
+    #[serde(deserialize_with = "readable_sorts")]
+    sorting: BTreeMap<SortKey, Sorting>,
 }
 
 impl State {
+    /// The sort `key`'s list was left in.
+    pub fn sort_of(&self, key: &SortKey) -> Option<&Sorting> {
+        self.sorting.get(key)
+    }
+
+    /// Keep `sorting` as the sort of `key`'s list; none puts it back in its
+    /// own order.
+    pub fn keep_sort(&mut self, key: SortKey, sorting: Option<Sorting>) {
+        match sorting {
+            Some(sorting) => self.sorting.insert(key, sorting),
+            None => self.sorting.remove(&key),
+        };
+    }
+
     /// The state kept at `path`, or on the first start the one an older
     /// version kept in `config.toml`, written out at once: the config
     /// drops it the next time it is saved.
@@ -79,6 +101,7 @@ impl State {
                 false => CardLayout::Grid,
             },
             keep_tag_dates: config.local.keep_tag_dates,
+            sorting: BTreeMap::new(),
         }
     }
 
@@ -93,6 +116,25 @@ impl State {
         std::fs::write(&staging, text)?;
         std::fs::rename(&staging, path)
     }
+}
+
+/// The sorts in the file, less any this version cannot read, such as one
+/// by a column a later version sorts by: one is not worth all the others.
+fn readable_sorts<'de, D>(file: D) -> Result<BTreeMap<SortKey, Sorting>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let sorts: BTreeMap<String, serde_json::Value> = serde::Deserialize::deserialize(file)?;
+    let read = |(key, sorting): (String, serde_json::Value)| {
+        let read = SortKey::try_from(key.clone())
+            .ok()
+            .zip(serde_json::from_value(sorting).ok());
+        if read.is_none() {
+            tracing::warn!("ignoring the sort kept for {key:?}");
+        }
+        read
+    };
+    Ok(sorts.into_iter().filter_map(read).collect())
 }
 
 #[cfg(test)]
@@ -114,6 +156,7 @@ mod tests {
         let carried = State {
             cards: CardLayout::List,
             keep_tag_dates: true,
+            ..State::default()
         };
         assert_eq!(State::open(&path, &config), carried);
         assert_eq!(State::load(&path), Some(carried), "written at once");
@@ -148,6 +191,56 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "{ not json").unwrap();
         assert_eq!(State::load(&path), Some(State::default()));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn each_list_s_sort_is_kept_until_it_is_back_in_its_own_order() {
+        use crate::domain::sorting::{Column, Order};
+        let path = scratch("sorting");
+        let mut state = State::default();
+        let newest = Sorting::new(Column::Added, false);
+        let playlist = SortKey::Playlist("7c1f".into());
+        state.keep_sort(playlist.clone(), Some(newest));
+        state.keep_sort(SortKey::Songs, Some(Sorting::new(Column::Title, false)));
+        state.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains(r#""playlist:7c1f": {"#) && text.contains(r#""column": "added-at""#),
+            "{text}"
+        );
+        let back = State::load(&path).unwrap();
+        assert_eq!(back, state);
+        assert_eq!(
+            back.sort_of(&playlist).map(|s| s.order),
+            Some(Order::Descending)
+        );
+
+        state.keep_sort(playlist.clone(), None);
+        assert_eq!(state.sort_of(&playlist), None);
+        assert!(state.sort_of(&SortKey::Songs).is_some(), "the others stay");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_sort_this_version_cannot_read_is_dropped_alone() {
+        // A later version's column, or a list it keeps a sort for, cost
+        // every other sort and how the views were left.
+        let path = scratch("later");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let later = r#"{"cards": "list", "sorting": {
+            "songs": {"column": "genre", "order": "ascending"},
+            "mix:1": {"column": "title", "order": "ascending"},
+            "album": {"column": "title", "order": "descending"}}}"#;
+        std::fs::write(&path, later).unwrap();
+        let state = State::load(&path).unwrap();
+        assert_eq!(state.cards, CardLayout::List);
+        assert_eq!(state.sort_of(&SortKey::Songs), None);
+        let album = crate::domain::sorting::Column::Title;
+        assert_eq!(
+            state.sort_of(&SortKey::Album),
+            Some(&Sorting::new(album, true))
+        );
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

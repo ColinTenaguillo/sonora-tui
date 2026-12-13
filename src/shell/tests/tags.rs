@@ -190,7 +190,12 @@ async fn written_tags_put_the_track_as_read_again_in_every_list_and_card_held_an
 #[tokio::test]
 async fn in_a_list_in_the_order_of_its_titles_the_cursor_goes_with_the_track_its_tags_move() {
     let mut app = on_files(1);
+    // Sorted as O sorts it, which keeps the sort for Tracks.
     app.tracklist.sort = Some(crate::shell::tracklist::Column::Title);
+    app.state.keep_sort(
+        crate::domain::sorting::SortKey::Songs,
+        app.tracklist.sorting(),
+    );
     // The search results too, Beta first and lit.
     app.search = Some(SearchState {
         results: crate::search::Results {
