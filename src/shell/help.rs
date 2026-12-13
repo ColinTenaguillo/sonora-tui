@@ -67,11 +67,11 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "O",
-        what: "order a track list by the next column, title first; over the filter",
+        what: "sort a track list by the next column: title, artist, album, date added newest first, plays, time",
     },
     Binding {
         keys: "I",
-        what: "the other way round",
+        what: "reverse the sort of a track list: Z to A, oldest added first, most played first",
     },
     Binding {
         keys: "s",
@@ -450,6 +450,29 @@ mod tests {
             rows
         };
         assert_eq!(frame_rows("next"), frame_rows(""));
+    }
+
+    #[test]
+    fn a_search_for_sorting_finds_both_sort_keys() {
+        // A search shows a key without the line above it and matches words
+        // as written, so each line names what it does in the words someone
+        // looking for it would type.
+        let found = |query: &str| {
+            let search = Search {
+                query: query.into(),
+                typing: false,
+            };
+            let buf = crate::shell::geometry::draw(140, 60, |f, a, p| render(f, a, p, 0, &search));
+            crate::shell::geometry::text(&buf)
+        };
+        for query in ["sort", "sort added", "date", "newest"] {
+            let text = found(query);
+            assert!(text.contains("by the next column"), "{query}: {text}");
+        }
+        for query in ["sort", "reverse", "oldest"] {
+            let text = found(query);
+            assert!(text.contains("reverse the sort"), "{query}: {text}");
+        }
     }
 
     #[test]
