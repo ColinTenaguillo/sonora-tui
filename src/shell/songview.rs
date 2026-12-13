@@ -96,6 +96,9 @@ pub fn render<F>(
     let Some(page) = open.page.as_ref() else {
         return;
     };
+    // A column on the right for the scrollbar, taken whether or not the
+    // bar is drawn, or the page would reflow the moment it outgrew the pane.
+    let area = super::scrollbar::reserve(area);
     let top = hero(
         frame,
         area,
@@ -112,7 +115,8 @@ pub fn render<F>(
     let (lines, drawn_at) = body_lines(page, open.cursor, body.width, palette);
     let text = Paragraph::new(lines).wrap(Wrap { trim: false });
     let height = usize::from(body.height);
-    let most = text.line_count(body.width).saturating_sub(height);
+    let total = text.line_count(body.width);
+    let most = total.saturating_sub(height);
     if open.follow {
         // The cursor's credit in sight, scrolled no further than it takes;
         // the song, above the page, brings it back to its top.
@@ -125,6 +129,9 @@ pub fn render<F>(
     open.drawn_at = drawn_at;
     let scroll = u16::try_from(open.scroll).unwrap_or(u16::MAX);
     frame.render_widget(text.scroll((scroll, 0)), body);
+    // Beside the page under the hero, which stays put: the bar measures
+    // what scrolls, as the track list's does.
+    super::scrollbar::render(frame, body, palette, total, open.scroll, height);
 }
 
 /// The cover beside the song's title lines: Sonora's hero. Gives the rows

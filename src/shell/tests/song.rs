@@ -77,12 +77,17 @@ fn blank_before(screen: &str, text: &str) -> bool {
     pane(lines[at - 1])[..end].trim().is_empty()
 }
 
-/// What the screen draws in cells that `paint` picks, row by row.
-fn painted(app: &mut App, paint: impl Fn(&ratatui::buffer::Cell) -> bool) -> String {
-    let backend = ratatui::backend::TestBackend::new(120, 30);
+/// The screen drawn at `width` by `height`.
+fn buffer_in(app: &mut App, width: u16, height: u16) -> ratatui::buffer::Buffer {
+    let backend = ratatui::backend::TestBackend::new(width, height);
     let mut terminal = ratatui::Terminal::new(backend).unwrap();
     terminal.draw(|f| draw(f, app)).unwrap();
-    let buffer = terminal.backend().buffer();
+    terminal.backend().buffer().clone()
+}
+
+/// What the screen draws in cells that `paint` picks, row by row.
+fn painted(app: &mut App, paint: impl Fn(&ratatui::buffer::Cell) -> bool) -> String {
+    let buffer = buffer_in(app, 120, 30);
     let area = buffer.area;
     let mut words = String::new();
     for y in area.top()..area.bottom() {
@@ -96,10 +101,7 @@ fn painted(app: &mut App, paint: impl Fn(&ratatui::buffer::Cell) -> bool) -> Str
 }
 
 fn drawn_in(app: &mut App, width: u16, height: u16) -> String {
-    let backend = ratatui::backend::TestBackend::new(width, height);
-    let mut terminal = ratatui::Terminal::new(backend).unwrap();
-    terminal.draw(|f| draw(f, app)).unwrap();
-    geometry::text(terminal.backend().buffer())
+    geometry::text(&buffer_in(app, width, height))
 }
 
 #[test]
@@ -511,4 +513,63 @@ fn a_tiny_terminal_draws_the_page_without_a_fault() {
     for (width, height) in [(30, 3), (32, 6), (40, 8), (45, 12), (60, 2)] {
         drawn_in(&mut app, width, height);
     }
+}
+
+#[test]
+fn a_page_longer_than_the_pane_has_a_scrollbar_beside_what_scrolls() {
+    // The pane's last column, row by row, down to the rule over the player.
+    let last_column = |app: &mut App, width: u16, height: u16| {
+        let buffer = buffer_in(app, width, height);
+        let rule = (0..height)
+            .find(|&y| buffer[(0, y)].symbol() == "─")
+            .expect("the rule");
+        (0..rule)
+            .map(|y| buffer[(width - 1, y)].symbol().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let mut app = on_its_page();
+    // A biography long enough to run into the last column if it could.
+    let page = app.song.page.as_mut().expect("its page");
+    page.artist = Some(AboutArtist {
+        name: "Miles Davis".into(),
+        biography: Some("x".repeat(400)),
+    });
+    let column = last_column(&mut app, 70, 24);
+    // The hero stays put above the page, so the bar starts under it and
+    // the blank line after it.
+    assert!(column[..4].iter().all(|cell| cell == " "), "{column:?}");
+    let bar = &column[4..];
+    assert!(
+        bar.iter().all(|cell| cell == "█" || cell == "║"),
+        "only the bar in its column: {column:?}"
+    );
+    assert_eq!(bar.first().map(String::as_str), Some("█"), "at the top");
+    for _ in 0..40 {
+        press(&mut app, KeyCode::Char('j'));
+        last_column(&mut app, 70, 24);
+    }
+    let column = last_column(&mut app, 70, 24);
+    // Read down no further than the page goes: its last line on the
+    // pane's, with no blank under it.
+    let screen = drawn_in(&mut app, 70, 24);
+    let lines: Vec<&str> = screen.lines().collect();
+    let rule = lines
+        .iter()
+        .position(|l| l.starts_with('─'))
+        .expect("the rule");
+    assert!(
+        lines[rule - 1].contains("© 1959 Columbia Records"),
+        "{screen}"
+    );
+    assert_eq!(
+        column.last().map(String::as_str),
+        Some("█"),
+        "at the end: {column:?}"
+    );
+    assert_eq!(column[4], "║", "{column:?}");
+    // A page that fits has none: a bar the length of the pane would say
+    // there is more.
+    let mut app = on_its_page();
+    let column = last_column(&mut app, 160, 60);
+    assert!(column.iter().all(|cell| cell == " "), "{column:?}");
 }
