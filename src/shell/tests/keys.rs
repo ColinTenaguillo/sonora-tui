@@ -426,6 +426,41 @@ fn o_sorts_the_track_list_by_a_column_and_i_reverses_it_over_the_filter() {
 }
 
 #[test]
+fn o_orders_by_the_day_added_newest_first_and_i_turns_it_oldest_first() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.tracks = some_tracks(&["Old", "New", "Undated", "Mid"]);
+    for (track, day) in app
+        .tracks
+        .iter_mut()
+        .zip(["2019-01-01", "2024-06-01", "", "2021-03-03"])
+    {
+        track.added = (!day.is_empty()).then(|| day.into());
+    }
+    let first = |app: &App| app.selected_track().expect("a track").title;
+    // Wide enough for the ADDED column, which O walks only where drawn.
+    drawn_at(&mut app, 140);
+    for _ in tracklist::Column::ALL {
+        if app.tracklist.sort != Some(tracklist::Column::Added) {
+            key(&mut app, KeyCode::Char('O'));
+        }
+    }
+    assert_eq!(app.tracklist.sort, Some(tracklist::Column::Added));
+    let screen = drawn_at(&mut app, 140);
+    assert!(screen.contains("ADDED ▼"), "{screen}");
+    assert_eq!(first(&app), "New", "the last added first, as in Sonora");
+    app.tracklist.selected = 3;
+    assert_eq!(first(&app), "Undated", "a track with no day comes last");
+
+    key(&mut app, KeyCode::Char('I'));
+    let screen = drawn_at(&mut app, 140);
+    assert!(screen.contains("ADDED ▲"), "{screen}");
+    app.tracklist.selected = 0;
+    assert_eq!(first(&app), "Undated");
+    app.tracklist.selected = 1;
+    assert_eq!(first(&app), "Old", "then the first added");
+}
+
+#[test]
 fn o_walks_a_column_exactly_where_the_list_draws_it() {
     // A column dropped for room, or for the rows the filter keeps, and
     // then sorted by would look like a key that scrambles the list.
