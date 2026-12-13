@@ -4003,24 +4003,15 @@ impl App {
     /// A view still loading counts: `a` held down on an artist's row
     /// opened their page once per repeat, each a level and a request.
     fn already_showing(&self, target: &Collection, title: &str) -> bool {
-        use crate::library::PageKind;
-        if let Some(open) = self.open.as_ref() {
+        let opened = self.open.as_ref().is_some_and(|open| {
             // A song's page is headed by the song's title, which a title
             // track shares with its album and a song can share with its
             // band: that page is told by its target alone.
             let titled = !matches!(open.target, Some(Collection::Song(_)));
-            if open.target.as_ref() == Some(target) || (titled && open.title == title) {
-                return true;
-            }
-        }
-        self.artist.page.as_ref().is_some_and(|page| {
-            page.name == title
-                || match target {
-                    Collection::Artist(id) => page.kind == PageKind::Artist && page.id == *id,
-                    Collection::Album(id) => page.kind == PageKind::Album && page.id == *id,
-                    _ => false,
-                }
-        })
+            open.target.as_ref() == Some(target) || (titled && open.title == title)
+        });
+        let page = self.artist.page.as_ref();
+        opened || page.is_some_and(|page| page_shows(page, target, title))
     }
 
     fn heading_only(&self, title: String) -> Option<OpenCollection> {
@@ -9376,6 +9367,19 @@ impl App {
 /// arrives through the same path — and a reply for a view the user has since
 /// left is dropped by its request id rather than shown under the wrong heading.
 /// The album a track names, as something a key can open.
+/// Whether the artist's or album's `page` is `target`, or is named
+/// `title`: a page reached through a track is under a view headed by the
+/// track it looked up, so the page itself tells what is on screen.
+fn page_shows(page: &crate::library::ArtistPage, target: &Collection, title: &str) -> bool {
+    use crate::library::PageKind;
+    page.name == title
+        || match target {
+            Collection::Artist(id) => page.kind == PageKind::Artist && page.id == *id,
+            Collection::Album(id) => page.kind == PageKind::Album && page.id == *id,
+            _ => false,
+        }
+}
+
 fn album_of(track: &crate::domain::Track) -> Option<(Collection, String)> {
     Some((
         Collection::Album(track.album_id.clone()?),

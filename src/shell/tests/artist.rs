@@ -1325,3 +1325,75 @@ fn the_favourites_arriving_during_a_wait_leave_it_waiting() {
     });
     assert_eq!(app.showing(), Showing::Loading);
 }
+
+#[test]
+fn a_and_c_on_a_page_reached_through_a_track_know_it_by_its_kind_id_and_name() {
+    // A row with no id opens a wait headed by the track it looks up, so
+    // the view's heading names neither: the page that landed tells what is
+    // on screen.
+    let mut app = with_artist_open();
+    let open = app.open.as_mut().expect("open");
+    (open.title, open.target) = ("Hit".into(), Some(Collection::TrackArtist("42".into())));
+    app.artist.section = artistview::Section::Tracks.index();
+    let page = app.artist.page.as_mut().expect("open");
+    let me = crate::domain::Credit {
+        id: page.id.clone(),
+        name: page.name.clone(),
+    };
+    let hit = crate::domain::Track {
+        id: crate::domain::TrackId::from(1),
+        artist: me.name.clone(),
+        // Spelt otherwise than the page: told by its id.
+        artists: vec![crate::domain::Credit {
+            id: me.id.clone(),
+            name: me.name.to_uppercase(),
+        }],
+        album: "Discovery".into(),
+        album_id: Some(me.id.clone()),
+        ..crate::domain::Track::sample("Hit", "x", std::time::Duration::from_secs(1))
+    };
+    page.top_tracks = vec![hit.clone()];
+    // An artist's page: their own track's artist is up, its album is not,
+    // nor another artist's.
+    assert!(key(&mut app, KeyCode::Char('a')).is_none());
+    let page = app.artist.page.as_mut().expect("open");
+    page.top_tracks[0].artists[0].id = "someone-else".into();
+    let a = key(&mut app, KeyCode::Char('a'));
+    assert!(matches!(a, Some(Action::OpenArtist)), "{a:?}");
+    let page = app.artist.page.as_mut().expect("open");
+    page.top_tracks[0].artists[0].id = page.id.clone();
+    let c = key(&mut app, KeyCode::Char('c'));
+    assert!(matches!(c, Some(Action::OpenTrackAlbum)), "{c:?}");
+    // An album's page of the same id: the album is up.
+    let page = app.artist.page.as_mut().expect("open");
+    page.kind = crate::library::PageKind::Album;
+    assert!(key(&mut app, KeyCode::Char('c')).is_none());
+    // A track naming its artist without an id: told by the page's name.
+    let page = app.artist.page.as_mut().expect("open");
+    page.kind = crate::library::PageKind::Artist;
+    page.top_tracks[0].artists.clear();
+    assert!(key(&mut app, KeyCode::Char('a')).is_none());
+    let page = app.artist.page.as_mut().expect("open");
+    page.top_tracks[0].artist = "Someone else".into();
+    let a = key(&mut app, KeyCode::Char('a'));
+    assert!(matches!(a, Some(Action::FetchTrackArtist(_))), "{a:?}");
+}
+
+#[test]
+fn c_on_a_track_of_the_album_shown_does_nothing_told_by_its_id_or_by_its_title() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    let mut track = some_tracks(&["Aerodynamic"]).remove(0);
+    (track.album, track.album_id) = ("Discovery".into(), Some("al-1".into()));
+    app.tracks = vec![track];
+    // Under a heading of its own, by its id.
+    app.open = app.heading_only("Discovery (2001 edition)".into());
+    app.open.as_mut().expect("open").target = Some(Collection::Album("al-1".into()));
+    assert!(key(&mut app, KeyCode::Char('c')).is_none());
+    // Opened with no id to go by, by its title.
+    app.open = app.heading_only("Discovery".into());
+    assert!(key(&mut app, KeyCode::Char('c')).is_none());
+    // Neither: another album is shown.
+    app.open = app.heading_only("Homework".into());
+    let c = key(&mut app, KeyCode::Char('c'));
+    assert!(matches!(c, Some(Action::OpenTrackAlbum)), "{c:?}");
+}
