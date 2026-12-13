@@ -472,6 +472,16 @@ fn restore_history(app: &mut App) {
     }
 }
 
+/// How the views were left, from beside the config. Here and not in
+/// `app_for`, which tests call: opening it writes it on a first start, and
+/// on Windows the tests run in the user's own home.
+fn restore_state(app: &mut App, config: &crate::config::Config) {
+    app.state_path = crate::config::paths::state_file();
+    if let Some(path) = &app.state_path {
+        app.state = crate::state::State::open(path, config);
+    }
+}
+
 /// The scrobbling services, linked off the main thread: Last.fm and
 /// Libre.fm wait on the browser the first time.
 fn link_scrobblers(
@@ -660,6 +670,7 @@ pub async fn run(
     app.apply_equalizer();
     choose_output(&config.audio);
     restore_history(&mut app);
+    restore_state(&mut app, &config);
     // Kept whether or not an account is linked yet: one linked later from
     // Settings takes what an earlier run left.
     app.scrobble_outbox.backlog = crate::scrobble::Backlog::kept();
@@ -1649,7 +1660,7 @@ fn write_tags(
         return;
     };
     let folders = app.config.local.folders();
-    let keep_dates = app.config.local.keep_tag_dates;
+    let keep_dates = app.state.keep_tag_dates;
     let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
     let (id, title, tags) = (id.clone(), title.to_owned(), tags.clone());
     tokio::spawn(async move {
@@ -4995,7 +5006,7 @@ mod tests {
         let drawn = self::screen(&mut looped);
         assert!(drawn.contains("↥ Beta"), "{drawn}");
         assert!(drawn.find("Beta") < drawn.find("Alpha"), "{drawn}");
-        looped.app.config.ui.list_view = true;
+        looped.app.state.cards = crate::state::CardLayout::List;
         let drawn = self::screen(&mut looped);
         assert!(drawn.contains("TITLE"), "{drawn}");
         assert!(drawn.contains("↥ Beta"), "{drawn}");
@@ -8094,8 +8105,8 @@ mod tests {
             ..Default::default()
         };
         let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
-        let config = std::env::temp_dir().join(format!("dates-{}.toml", std::process::id()));
-        looped.app.config_path = Some(config.clone());
+        let kept = std::env::temp_dir().join(format!("dates-{}.json", std::process::id()));
+        looped.app.state_path = Some(kept.clone());
         let key = |looped: &mut Looped, code: KeyCode| {
             looped.app.on_key(KeyEvent::new(code, KeyModifiers::NONE))
         };
@@ -8104,11 +8115,11 @@ mod tests {
         // The last line, ticked.
         assert!(key(&mut looped, KeyCode::Up).is_none());
         assert!(key(&mut looped, KeyCode::Char(' ')).is_none());
-        let saved = std::fs::read_to_string(&config).unwrap_or_default();
-        let _ = std::fs::remove_file(&config);
+        let saved = std::fs::read_to_string(&kept).unwrap_or_default();
+        let _ = std::fs::remove_file(&kept);
         assert!(screen(&mut looped).contains("› [x] Keep file date"));
-        let saved: crate::config::Config = toml::from_str(&saved).expect("the config written");
-        assert!(saved.local.keep_tag_dates, "remembered as soon as ticked");
+        let saved: crate::state::State = serde_json::from_str(&saved).expect("the state written");
+        assert!(saved.keep_tag_dates, "remembered as soon as ticked");
         assert!(key(&mut looped, KeyCode::Down).is_none());
         for c in " (live)".chars() {
             assert!(
@@ -8538,6 +8549,9 @@ mod tests {
         config.ui.colors.insert("accent".into(), "#ff0000".into());
         let app = super::app_for(&config);
         assert_eq!(app.config.keys, config.keys, "the config is kept to edit");
+        // Opened by `run` alone: tests call this, and on Windows they run
+        // in the user's own home.
+        assert_eq!(app.state_path, None);
         assert_eq!(app.keymap.resolve(KeyCode::Char('J')), KeyCode::Char('j'));
         assert_eq!(app.palette.accent, ratatui::style::Color::Rgb(255, 0, 0));
     }

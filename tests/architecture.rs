@@ -226,6 +226,7 @@ fn components_never_import_the_shell() {
         "src/presence",
         "src/scrobble",
         "src/search",
+        "src/state",
         "src/domain",
     ] {
         for (path, text) in sources_in(dir) {

@@ -1930,6 +1930,11 @@ pub struct App {
     /// Where the settings are written. `None` in tests, which must not
     /// touch the real file — one that did left this machine on LOW.
     pub config_path: Option<std::path::PathBuf>,
+    /// How the views were last left, kept between starts apart from the
+    /// settings.
+    pub state: crate::state::State,
+    /// Where the state is written. `None` in tests, as `config_path` is.
+    pub state_path: Option<std::path::PathBuf>,
     /// What the account has favourited, by kind.
     pub favourites: Favourites,
     pub now_playing: nowplaying::NowPlaying,
@@ -2644,6 +2649,16 @@ impl App {
         }
     }
 
+    /// Write the state where it was read from, the same way.
+    fn save_state(&mut self) {
+        if let Some(path) = self.state_path.as_ref() {
+            if let Err(e) = self.state.save(path) {
+                tracing::warn!("the state could not be saved: {e}");
+                self.say(format!("could not save how the views were left: {e}"));
+            }
+        }
+    }
+
     /// Step `which` in the config. The output steps through the list the
     /// system gave, which the config does not hold.
     fn step_setting(&mut self, which: settings::Setting, forward: bool) {
@@ -2761,6 +2776,8 @@ impl App {
         *self = App {
             config: kept.config,
             config_path: kept.config_path,
+            state: kept.state,
+            state_path: kept.state_path,
             keymap: kept.keymap,
             palette: kept.palette,
             artwork: kept.artwork,
@@ -4070,7 +4087,7 @@ impl App {
             sidebar::Section::Playlists | sidebar::Section::Albums
         );
         let opened = self.opened_grid();
-        match self.config.ui.list_view && listable && !opened {
+        match self.state.cards == crate::state::CardLayout::List && listable && !opened {
             true => grid::Shape::List,
             false => grid::Shape::Cards(self.grid_lines(section)),
         }
@@ -4370,7 +4387,7 @@ impl App {
             Action::RulesRead { from, playlist } => self.on_rules_read(&from, *playlist),
             Action::TagsRead { id, title, tags } => {
                 let file = crate::catalogue::Session::file_of(&id).to_owned();
-                let keep = self.config.local.keep_tag_dates;
+                let keep = self.state.keep_tag_dates;
                 self.tag_form = Some(form::TagForm::tags(id, title, file, *tags, keep));
                 None
             }
@@ -7365,8 +7382,8 @@ impl App {
             // Remembered at once, as Sonora does, whether or not the tags
             // are written: it is how the next file is written too.
             form::Outcome::Checked(keep) => {
-                self.config.local.keep_tag_dates = keep;
-                self.save_config();
+                self.state.keep_tag_dates = keep;
+                self.save_state();
                 return None;
             }
             form::Outcome::Closed => None,
@@ -8626,8 +8643,8 @@ impl App {
                     Showing::Section(sidebar::Section::Playlists | sidebar::Section::Albums)
                 ) =>
             {
-                self.config.ui.list_view = !self.config.ui.list_view;
-                self.save_config();
+                self.state.cards = self.state.cards.toggled();
+                self.save_state();
                 // The covers the grid drew are images, which the list's
                 // text does not write over.
                 self.repaint = Repaint::Wipe;

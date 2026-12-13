@@ -15,6 +15,7 @@ pub mod presence;
 pub mod scrobble;
 pub mod search;
 pub mod shell;
+pub mod state;
 
 /// Every test runs in a home folder of its own, named before the first
 /// test thread starts, so the environment is written while nothing reads

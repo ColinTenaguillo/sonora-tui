@@ -298,9 +298,6 @@ kind = "local"
 
 [local]
 folders = ["~/Music", "/media/flac"]
-# Tags written with `T` leave each file the date it had (the box under
-# the form's fields, which ticks it).
-keep_tag_dates = false
 ```
 
 ### Apple Music and Widevine
@@ -668,7 +665,6 @@ nerd_font = false   # plain glyphs for the icons, for a font that is not a Nerd 
                     # on by default, since a terminal cannot be asked
 halfblocks = true   # covers as half blocks, for a terminal that claims an image
                     # protocol and draws it wrong; read at start
-list_view = true    # Playlists and Albums as a list rather than covers; `v`
 notifications = true   # a desktop notification when a track starts; off by default
 ```
 
@@ -735,6 +731,7 @@ What does not go through it:
 | Service sessions | `~/.local/share/sonora/accounts`, mode `0600` | `~/Library/Application Support/sonora/accounts`, mode `0600` | `%LOCALAPPDATA%\sonora\accounts`, under your profile's own access rules |
 | Scrobbling accounts | `scrobble.json` alongside the config, mode `0600` | same | `scrobble.json` alongside the config, under your profile's own access rules |
 | Listens not sent yet | `scrobble-backlog.json` alongside the config, mode `0600` | same | `scrobble-backlog.json` alongside the config, under your profile's own access rules |
+| How the views were left: list or covers (`v`), the tag form's Keep file date | `state.json` alongside the config | same | same |
 | Local-files index, Widevine module | under the cache directory | same | same |
 | Log | `~/.cache/sonora-tui/sonora-tui.log` | `~/Library/Caches/sonora-tui/sonora-tui.log` | `%LOCALAPPDATA%\sonora-tui\cache\sonora-tui.log` |
 
@@ -745,6 +742,11 @@ is moved there on the first start.
 
 A config or a cache left by ratidal, this app's earlier name, is moved
 under the new name on the first start.
+
+`config.toml` holds what you set, in Settings or by hand; `state.json`
+holds how you left the views, so leaving one a way or another never
+rewrites `config.toml`. A `list_view` or `keep_tag_dates` an earlier version wrote into
+`config.toml` moves into `state.json` on the first start.
 
 ## Known limits
 
