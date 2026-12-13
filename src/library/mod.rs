@@ -5,8 +5,10 @@ use crate::domain::{Credit, Track};
 
 pub mod outline;
 mod releases;
+mod song;
 pub use outline::{Filed, Folder};
 pub use releases::{months_before, Heard, Release, Releases};
+pub use song::{AboutArtist, CreditGroup, CreditRow, Day, Position, SongPage};
 
 #[derive(Debug, Clone)]
 pub struct Playlist {

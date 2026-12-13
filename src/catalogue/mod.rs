@@ -13,6 +13,7 @@ pub(crate) mod ahead;
 mod carried;
 mod sample;
 pub(crate) mod session;
+mod song;
 mod tidal_extras;
 
 use std::sync::Arc;

@@ -104,6 +104,15 @@ pub struct Shelf {
     /// A cover given is taken without the service saying which it shows
     /// now, as one whose write answers nothing may.
     pub covers_unsaid: bool,
+    /// Who is credited on each track, by its id; none, and asking for
+    /// them fails. The credits of the track "stalled" never come, as a
+    /// service that hangs.
+    pub credits: HashMap<String, Vec<music::Credit>>,
+    /// What each album says of itself, by its id: its name, label,
+    /// copyright and day. One not here says nothing of itself.
+    pub albums: HashMap<String, Album>,
+    /// Each artist's profile, by their id; none, and asking for it fails.
+    pub profiles: HashMap<String, ArtistProfile>,
     /// The sections marked as no music in each track, by its id: a shelf
     /// with any makes the service one that marks them, as YouTube Music's
     /// does. Each lookup is written down in `listed` as "sections of
@@ -330,11 +339,17 @@ const LEVELS: &[music::Offer] = &[
 ];
 
 impl Sample {
-    fn tracks_under(&self, id: &str) -> Result<Vec<Track>> {
-        match self.shelf.as_ref().and_then(|shelf| shelf.tracks.get(id)) {
-            Some(tracks) => Ok(tracks.clone()),
+    /// What the shelf keeps where `kept` looks, and nothing where it keeps
+    /// none, as a service with no such thing answers.
+    fn kept<T: Clone>(&self, kept: impl Fn(&Shelf) -> Option<&T>) -> Result<T> {
+        match self.shelf.as_deref().and_then(kept) {
+            Some(found) => Ok(found.clone()),
             None => nothing!(),
         }
+    }
+
+    fn tracks_under(&self, id: &str) -> Result<Vec<Track>> {
+        self.kept(|shelf| shelf.tracks.get(id))
     }
 
     fn listed(&self, listing: &str) {
@@ -457,8 +472,11 @@ impl MusicApi for Sample {
         self.links
             .then(|| format!("https://sample.test/{kind}/{id}"))
     }
-    async fn credits(&self, _: &str) -> Result<Vec<music::Credit>> {
-        nothing!()
+    async fn credits(&self, id: &str) -> Result<Vec<music::Credit>> {
+        if id == "stalled" {
+            std::future::pending::<()>().await;
+        }
+        self.kept(|shelf| shelf.credits.get(id))
     }
     async fn profile(&self) -> Result<UserProfile> {
         nothing!()
@@ -475,8 +493,8 @@ impl MusicApi for Sample {
         self.listed("the artist's tracks");
         self.tracks_under(id)
     }
-    async fn artist_profile(&self, _: &str) -> Result<ArtistProfile> {
-        nothing!()
+    async fn artist_profile(&self, id: &str) -> Result<ArtistProfile> {
+        self.kept(|shelf| shelf.profiles.get(id))
     }
     async fn artist_images(&self, wanted: Vec<String>) -> Result<HashMap<String, String>> {
         let Some(known) = self
@@ -645,7 +663,9 @@ impl MusicApi for Sample {
             std::future::pending::<()>().await;
         }
         let tracks = self.tracks_under(id)?;
+        let album = self.shelf.as_ref().and_then(|s| s.albums.get(id).cloned());
         Ok(AlbumDetail {
+            album: album.unwrap_or_default(),
             tracks,
             ..Default::default()
         })
