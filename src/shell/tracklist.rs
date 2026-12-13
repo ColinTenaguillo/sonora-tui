@@ -127,11 +127,13 @@ impl TrackListState {
         };
     }
 
-    /// Flip the direction. With no column chosen yet, it is the title
-    /// reversed rather than nothing.
+    /// Flip the direction. With no column chosen, it is the title Z to A
+    /// rather than nothing, even reversed already by an I that O walked
+    /// back past.
     pub fn reverse_sort(&mut self) {
         if self.sort.is_none() {
             self.sort = Some(Column::Title);
+            self.reversed = false;
         }
         self.reversed = !self.reversed;
     }
@@ -2472,6 +2474,25 @@ mod tests {
         assert!(s.reversed);
         s.next_sort(&Column::ALL);
         assert!(s.reversed, "moving on keeps the direction");
+    }
+
+    #[test]
+    fn i_on_the_list_own_order_sorts_by_title_z_to_a_even_after_an_earlier_i() {
+        let all = vec![
+            Track::sample("Beta", "x", Duration::from_secs(1)),
+            Track::sample("Alpha", "x", Duration::from_secs(1)),
+            Track::sample("Gamma", "x", Duration::from_secs(1)),
+        ];
+        let mut s = TrackListState::default();
+        s.reverse_sort();
+        assert_eq!(titles(&visible(&all, &s)), ["Gamma", "Beta", "Alpha"]);
+        // Walked back to the list's own order, still reversed.
+        while s.sort.is_some() {
+            s.next_sort(&Column::ALL);
+        }
+        assert_eq!(titles(&visible(&all, &s)), ["Beta", "Alpha", "Gamma"]);
+        s.reverse_sort();
+        assert_eq!(titles(&visible(&all, &s)), ["Gamma", "Beta", "Alpha"]);
     }
 
     #[test]
