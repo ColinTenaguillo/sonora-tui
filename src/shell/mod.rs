@@ -63,6 +63,7 @@ pub mod sidebar;
 pub mod signin_window;
 pub mod skips;
 pub mod smartedit;
+pub mod songview;
 pub mod theme;
 pub mod tracklist;
 pub mod waiting;
@@ -347,6 +348,10 @@ pub enum Action {
     JumpInQueue(usize),
     /// Open the album of the selected track.
     OpenTrackAlbum,
+    /// Open the selected track's own page.
+    OpenSong,
+    /// Open the page of the credit under the cursor on a song's page.
+    OpenCredit,
     /// Open the artist of the selected track or album card, or ask which.
     OpenArtist,
     /// The radio built around the track that is playing.
@@ -524,6 +529,11 @@ pub enum Action {
     ArtistLoaded {
         request: RequestId,
         page: Box<crate::library::ArtistPage>,
+    },
+    /// A song's own page.
+    SongLoaded {
+        request: RequestId,
+        page: Box<crate::library::SongPage>,
     },
     ArtistLeft,
     ArtistRight,
@@ -843,6 +853,8 @@ impl App {
         match self.showing() {
             // Nothing is listed there but the track that plays.
             Showing::Zen => self.now_playing.track.clone(),
+            // The song the page is about, wherever its cursor is.
+            Showing::Song => self.song.page.as_ref().map(|page| page.track.clone()),
             Showing::Queue => self
                 .queue
                 .entries()
@@ -911,6 +923,7 @@ impl App {
         match self.showing() {
             // Enter is the list's own key there, and never reaches this.
             Showing::Queue | Showing::History | Showing::Zen => (Vec::new(), 0, None),
+            Showing::Song => self.song.queued(),
             Showing::Artist => {
                 let Some(page) = self.artist.page.as_ref() else {
                     return (Vec::new(), 0, None);
@@ -1363,6 +1376,7 @@ impl Favourable {
             | Collection::ArtistTracks(_)
             | Collection::TrackAlbum(_)
             | Collection::TrackArtist(_)
+            | Collection::Song(_)
             | Collection::Folder(_) => None,
         }
     }
@@ -1436,6 +1450,8 @@ pub enum Collection {
     /// and what it names comes back as `OpenTarget` and takes the view.
     TrackAlbum(crate::domain::TrackId),
     TrackArtist(crate::domain::TrackId),
+    /// A song's own page.
+    Song(crate::domain::TrackId),
     /// A folder of the account's playlists, by its id: drawn from the
     /// folders in hand, so it waits on no request.
     Folder(String),
@@ -1652,6 +1668,7 @@ pub struct Level {
     search: Option<SearchState>,
     open: Option<OpenCollection>,
     artist: artistview::Open,
+    song: songview::Open,
     tracks: LevelTracks,
     tracklist: tracklist::TrackListState,
     open_cards: Vec<carousel::Card>,
@@ -1706,6 +1723,8 @@ pub enum List {
 pub enum Showing {
     /// An artist's page, which stacks card sections over a track list.
     Artist,
+    /// A song's own page: what is known about it and who is credited.
+    Song,
     /// The search results, on whichever tab.
     Search(searchview::Tab),
     /// A page of card rows: the home page, Explore, or a genre opened from
@@ -1972,6 +1991,8 @@ pub struct App {
     pub picks_waiting: bool,
     /// The artist page that is open, if one is, and where the user is on it.
     pub artist: artistview::Open,
+    /// The song's page that is open, if one is, and where the user is on it.
+    pub song: songview::Open,
     /// Where the history is kept between runs. Set by `run` alone, so a
     /// test that plays a track writes nothing to the user's cache.
     pub history_file: Option<std::path::PathBuf>,
@@ -3726,6 +3747,7 @@ impl App {
             }
             Showing::Search(_) => self.search_move(dir),
             Showing::Artist => self.artist_move(dir),
+            Showing::Song => self.song.step(down),
             _ if self.on_grid() => self.grid_move(dir),
             _ => self.list_move(down),
         }
@@ -3797,6 +3819,7 @@ impl App {
             search: self.search.take(),
             open: self.open.take(),
             artist: std::mem::take(&mut self.artist),
+            song: std::mem::take(&mut self.song),
             tracks,
             tracklist: std::mem::take(&mut self.tracklist),
             open_cards: std::mem::take(&mut self.open_cards),
@@ -3814,6 +3837,7 @@ impl App {
         self.search = level.search;
         self.open = level.open;
         self.artist = level.artist;
+        self.song = level.song;
         self.tracklist = level.tracklist;
         self.open_cards = level.open_cards;
         self.open_grid = level.open_grid;
@@ -3981,7 +4005,11 @@ impl App {
     fn already_showing(&self, target: &Collection, title: &str) -> bool {
         use crate::library::PageKind;
         if let Some(open) = self.open.as_ref() {
-            if open.target.as_ref() == Some(target) || open.title == title {
+            // A song's page is headed by the song's title, which a title
+            // track shares with its album and a song can share with its
+            // band: that page is told by its target alone.
+            let titled = !matches!(open.target, Some(Collection::Song(_)));
+            if open.target.as_ref() == Some(target) || (titled && open.title == title) {
                 return true;
             }
         }
@@ -4062,6 +4090,7 @@ impl App {
         self.open_cards.clear();
         self.open_grid = grid::GridState::default();
         self.artist.page = None;
+        self.song = songview::Open::default();
     }
 
     /// Columns and visible rows of the current grid, measured from the pane
@@ -4138,6 +4167,9 @@ impl App {
         if self.artist.page.is_some() {
             return Showing::Artist;
         }
+        if self.song.page.is_some() {
+            return Showing::Song;
+        }
         // A list is a level of its own: opening anything from it puts it on
         // the stack and takes it off the screen, so while it shows it is
         // the top -- only the search box, which is not a level, opens over
@@ -4203,6 +4235,7 @@ impl App {
             // Nothing to move around in until the reply lands. The queue
             // is a list, and drives its own cursor.
             Showing::Tracks
+            | Showing::Song
             | Showing::Rows
             | Showing::Loading
             | Showing::Queue
@@ -4268,6 +4301,7 @@ impl App {
             a @ (Action::TracksLoaded { .. }
             | Action::CollectionLoaded { .. }
             | Action::ArtistLoaded { .. }
+            | Action::SongLoaded { .. }
             | Action::PageLoaded { .. }
             | Action::OpenTarget { .. }
             | Action::ArtistsCredited { .. }
@@ -4301,9 +4335,11 @@ impl App {
             | Action::SearchRight
             | Action::SearchLeft) => self.on_sideways_action(a),
             a @ Action::SeeAll => self.on_see_all_action(a),
-            a @ (Action::ActivateSelection | Action::OpenTrackAlbum | Action::OpenArtist) => {
-                self.on_open_action(a)
-            }
+            a @ (Action::ActivateSelection
+            | Action::OpenTrackAlbum
+            | Action::OpenSong
+            | Action::OpenCredit
+            | Action::OpenArtist) => self.on_open_action(a),
             a @ (Action::FetchTrackAlbum(..)
             | Action::FetchTrackArtist(..)
             | Action::GoToSection(..)
@@ -4373,10 +4409,7 @@ impl App {
                 self.say(format!("deleting {title}…"));
                 None
             }
-            Action::FileDeleted { id, title } => {
-                self.on_file_deleted(&id, &title);
-                None
-            }
+            Action::FileDeleted { id, title } => self.on_file_deleted(&id, &title),
             Action::EditStation(edit) => {
                 self.say(edit.said(false));
                 None
@@ -4615,6 +4648,7 @@ impl App {
                 self.on_collection_loaded(request, tracks)
             }
             Action::ArtistLoaded { request, page } => self.on_artist_loaded(request, *page),
+            Action::SongLoaded { request, page } => self.on_song_loaded(request, *page),
             Action::PageLoaded {
                 request,
                 title,
@@ -4898,6 +4932,8 @@ impl App {
             // came back and was dropped as "no longer open". The loop reads
             // the target before this runs, so it sees the same selection.
             Action::OpenTrackAlbum => self.open_track_album(),
+            Action::OpenSong => self.open_song(),
+            Action::OpenCredit => self.open_credit(),
             Action::OpenArtist => self.open_selected_artist(),
             other => unreachable!("{other:?} is routed elsewhere by update"),
         }
@@ -5610,6 +5646,22 @@ impl App {
                 self.artist.page = Some(page);
             }
             _ => tracing::info!("dropping the page for {:?}", page.name),
+        }
+        None
+    }
+
+    fn on_song_loaded(
+        &mut self,
+        request: RequestId,
+        page: crate::library::SongPage,
+    ) -> Option<Action> {
+        // Same rule as any other reply.
+        match self.open.as_ref() {
+            Some(open) if open.request == request => {
+                self.awaiting = false;
+                self.song = songview::Open::of(page);
+            }
+            _ => tracing::info!("dropping the page of {:?}", page.track.title),
         }
         None
     }
@@ -6784,6 +6836,26 @@ impl App {
         None
     }
 
+    /// The selected track's own page, headed by what the row knows of it
+    /// until the page lands.
+    fn open_song(&mut self) -> Option<Action> {
+        let track = self.selected_track()?;
+        let target = Collection::Song(track.id);
+        self.open_for(Some(target), false, track.title, track.artist, track.cover);
+        None
+    }
+
+    /// The artist page of the credit under the cursor on a song's page.
+    fn open_credit(&mut self) -> Option<Action> {
+        let row = self.song.credit()?;
+        let artist = crate::domain::Credit {
+            id: row.artist.clone()?,
+            name: row.name.clone(),
+        };
+        self.open_artist(artist);
+        None
+    }
+
     fn open_selected_artist(&mut self) -> Option<Action> {
         let mut artists = match self.selected_track() {
             Some(track) => track.artists,
@@ -7946,7 +8018,7 @@ impl App {
     fn on_command_key(&mut self, code: KeyCode) -> Option<Action> {
         match code {
             KeyCode::Esc | KeyCode::Char('[' | '/') => self.on_back_key(code),
-            KeyCode::Char('e' | 'E' | 'c' | 'a' | 'R') => self.on_track_key(code),
+            KeyCode::Char('e' | 'E' | 'c' | 'a' | 'R' | 'w') => self.on_track_key(code),
             KeyCode::Char('h' | 'l') | KeyCode::Left | KeyCode::Right => self.on_sideways_key(code),
             KeyCode::Char('b' | 'O' | 'I' | 'x' | 'u' | 'F' | '!' | 't' | '.' | ',')
             | KeyCode::Tab => self.on_view_key(code),
@@ -8006,6 +8078,7 @@ impl App {
             KeyCode::Char('e' | 'E') => self.queue_collection_key(code == KeyCode::Char('e')),
             KeyCode::Char('c') => self.album_key(),
             KeyCode::Char('a') => self.artist_key(),
+            KeyCode::Char('w') => self.song_key(),
             KeyCode::Char('R') => self.radio_key(),
             _ => None,
         }
@@ -8055,6 +8128,31 @@ impl App {
         let target = Collection::TrackArtist(track.id.clone());
         (!self.already_showing(&target, &first_artist(&track.artist)))
             .then_some(Action::FetchTrackArtist(track.id))
+    }
+
+    /// `w` on a track: its own page. Not the page already on screen, which
+    /// is told by the song and not by its title, as a title track is named
+    /// as the album it is on; and not a radio station's, which has none.
+    fn song_key(&self) -> Option<Action> {
+        let track = self.selected_track()?;
+        let target = Collection::Song(track.id.clone());
+        let shown = self.open.as_ref().and_then(|open| open.target.as_ref()) == Some(&target);
+        let station = crate::catalogue::Session::is_station(&track.id);
+        (!shown && !station).then_some(Action::OpenSong)
+    }
+
+    /// Enter on a song's page: the song plays, and a credit opens its
+    /// artist's page where it has one.
+    fn song_enter_key(&self) -> Option<Action> {
+        match self.song.cursor {
+            0 => Some(Action::ActivateSelection),
+            _ => self
+                .song
+                .credit()?
+                .artist
+                .is_some()
+                .then_some(Action::OpenCredit),
+        }
     }
 
     /// `a` on an album's card: the artist it is credited to, or which of
@@ -8803,6 +8901,7 @@ impl App {
             // it is a shortcut people learn and then rely on.
             KeyCode::Char('J') => Some(Action::SidebarNext),
             KeyCode::Char('K') => Some(Action::SidebarPrevious),
+            KeyCode::Enter if self.showing() == Showing::Song => self.song_enter_key(),
             KeyCode::Enter => Some(Action::ActivateSelection),
             KeyCode::Char(' ') => Some(Action::TogglePause),
             _ => None,
@@ -9159,7 +9258,7 @@ impl App {
     /// the search results and the artist page on screen, and from the views
     /// back and forward, which would show it again. The session leaves it
     /// out of what it reads from now on.
-    fn on_file_deleted(&mut self, id: &crate::domain::TrackId, title: &str) {
+    fn on_file_deleted(&mut self, id: &crate::domain::TrackId, title: &str) -> Option<Action> {
         self.say(format!("{title} deleted from the disk"));
         let left: Vec<_> = self
             .tracks
@@ -9179,6 +9278,14 @@ impl App {
             },
             &mut |page| without_card(id, page),
         );
+        // The page of the song deleted closes, as a playlist deleted while
+        // open does: enter there played a file that is gone.
+        let shown = self
+            .song
+            .page
+            .as_ref()
+            .is_some_and(|page| page.track.id == *id);
+        shown.then_some(Action::CloseCollection)
     }
 
     /// Every list of tracks held beside the pane's own, and every page of

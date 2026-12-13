@@ -138,6 +138,10 @@ async fn opened(
         // and, under them, the rows the web draws -- more by the
         // artist, other versions, related records.
         Collection::Album(id) => client.album_page(id, title).await.map(page),
+        Collection::Song(id) => client.song(id).await.map(|page| {
+            let page = Box::new(page);
+            vec![Action::SongLoaded { request, page }]
+        }),
         // An artist is a page of its own — three sections rather than
         // one list — so it comes back as its own reply.
         Collection::Artist(id) => client.artist_page(id).await.map(page),
@@ -3191,6 +3195,13 @@ mod tests {
             super::opened(&client, &album, "Discovery", asked, false).await.as_slice(),
             [Action::ArtistLoaded { request, page }]
                 if *request == asked && page.name == "Discovery" && page.top_tracks.len() == 2
+        ));
+        // A song's own page, the song as the service reads it.
+        let song = Collection::Song(crate::domain::TrackId("1".into()));
+        assert!(matches!(
+            super::opened(&client, &song, "", asked, false).await.as_slice(),
+            [Action::SongLoaded { request, page }]
+                if *request == asked && page.track.title == "Track 1"
         ));
         // An artist is one, its top tracks the ones the sample keeps under it.
         let artist = Collection::Artist("8847".into());

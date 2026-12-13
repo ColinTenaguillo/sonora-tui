@@ -280,7 +280,7 @@ fn plays_width(tracks: &[&Track]) -> u16 {
 }
 
 /// A count in threes, "1,234,567", as Sonora writes it.
-fn grouped(n: u64) -> String {
+pub(super) fn grouped(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, d) in digits.chars().enumerate() {

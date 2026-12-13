@@ -13,6 +13,7 @@ mod playlistfiles;
 mod search;
 mod session;
 mod share;
+mod song;
 mod sorting;
 mod tags;
 mod zen;
