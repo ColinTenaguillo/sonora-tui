@@ -127,6 +127,17 @@ fn draw_main(
     match showing {
         Showing::Search(_) => draw_search(frame, app, area),
         Showing::Artist => draw_artist(frame, app, area),
+        Showing::Song => {
+            let mut art = app.artwork.take();
+            songview::render(
+                frame,
+                area,
+                &app.palette,
+                &mut app.song,
+                cover_drawer(&mut art),
+            );
+            app.artwork = art;
+        }
         // A view opened but not yet filled: its name and a line saying it is
         // on its way. Drawn here rather than by a section's renderer because
         // what it becomes is not known until the reply lands.

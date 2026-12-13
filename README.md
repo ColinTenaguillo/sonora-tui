@@ -364,6 +364,7 @@ Press `?` in the app for the full list.
 | `o` | See all of a row (on Apple Music, read whole from the service where the row has more), or of a section of an artist's page |
 | `b` | Open an artist's biography |
 | `a` / `c` | Open the artist of the selected track or album (picked from a list when it credits several), or the album whose cover you are looking at |
+| `w` | Open the selected track's own page, as in Sonora: its album, release day, plays, label, genres and the rest the service knows, who is credited on it (performers, writing, production, sources), its artist and the copyright. `j` and `k` walk the song and its credits; enter plays the song, or opens a credit's artist page |
 | `R` | Radio from the selected track, album, playlist or artist, or from the track playing. The service's own radio of an album, playlist or artist where it has one, else a mix of the radios of a few of its songs |
 | `t`, `Tab` | Next tab in search; on the sign-in screen, the next service |
 | `v` | Playlists and Albums as covers, or as rows like a track list's (year, or count, and length beside each); kept for next time |
@@ -416,7 +417,7 @@ queue_previous = "P"
 
 The names are `down`, `up`, `left`, `right`, `sidebar_next`,
 `sidebar_previous`, `back`, `forward`, `filter`, `sort`, `sort_reverse`,
-`search`, `see_all`, `biography`, `open_album`, `open_artist`,
+`search`, `see_all`, `biography`, `open_album`, `open_artist`, `song`,
 `track_radio`, `sleep`, `lyrics`, `comments`, `zen`, `next_tab`, `play_pause`,
 `favourite`, `share`, `queue_next`, `queue_previous`, `seek_forward`,
 `seek_back`, `shuffle`, `repeat`, `queue`, `history`, `queue_track_next`,

@@ -141,6 +141,7 @@ pub const ACTIONS: &[(&str, char)] = &[
     ("biography", 'b'),
     ("open_album", 'c'),
     ("open_artist", 'a'),
+    ("song", 'w'),
     ("track_radio", 'R'),
     ("sleep", 'S'),
     ("lyrics", 'L'),
