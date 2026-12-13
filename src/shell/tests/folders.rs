@@ -72,7 +72,10 @@ fn written(asked: Option<Action>) -> FolderEdit {
 fn playlists_lists_its_folders_first_and_leaves_the_playlists_filed_in_them_to_their_folders() {
     let mut app = with_folders();
     for list_view in [false, true] {
-        app.config.ui.list_view = list_view;
+        app.state.cards = [
+            crate::state::CardLayout::Grid,
+            crate::state::CardLayout::List,
+        ][list_view as usize];
         let text = drawn(&mut app);
         let at = |title| {
             text.find(title)
@@ -978,7 +981,7 @@ fn f_says_why_when_what_is_in_hand_cannot_go_in_a_folder() {
 #[test]
 fn a_playlist_deleted_or_unfollowed_leaves_its_folder_though_a_reading_still_files_it() {
     let mut app = with_folders();
-    app.config.ui.list_view = true;
+    app.state.cards = crate::state::CardLayout::List;
     // In no folder: nothing to keep for the readings, which never file it.
     app.update(Action::PlaylistEdited {
         message: "Road deleted".into(),

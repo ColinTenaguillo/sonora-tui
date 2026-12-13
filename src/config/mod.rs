@@ -36,6 +36,12 @@ pub mod paths {
         project().map(|p| p.config_dir().join("token.json"))
     }
 
+    /// What the app keeps between starts on its own account, beside the
+    /// token for the same reason.
+    pub fn state_file() -> Option<PathBuf> {
+        project().map(|p| p.config_dir().join("state.json"))
+    }
+
     /// The scrobbling accounts, beside the token for the same reason.
     pub fn scrobble_file() -> Option<PathBuf> {
         project().map(|p| p.config_dir().join("scrobble.json"))
@@ -364,9 +370,10 @@ pub struct LocalConfig {
     /// `~` stands for the home directory, as it does in the shell, before
     /// either `/` or `\`.
     pub folders: Vec<String>,
-    /// Tags written with `T` give each file back the date it had, so it
-    /// keeps its place among what was added last: the box under the form.
-    pub keep_tag_dates: bool,
+    /// Where an older version kept the box under the tag form, read once
+    /// into the state and never written: see [`crate::state::State`].
+    #[serde(skip_serializing)]
+    pub(crate) keep_tag_dates: bool,
 }
 
 impl LocalConfig {
@@ -546,9 +553,10 @@ pub struct UiConfig {
     /// Read once at startup: the protocol is probed before the terminal is
     /// put into raw mode, so this takes effect at the next start.
     pub halfblocks: bool,
-    /// Whether Playlists and Albums are a list, a line each, rather than a
-    /// grid of covers. What `v` toggles there.
-    pub list_view: bool,
+    /// Where an older version kept what `v` toggles, read once into the
+    /// state and never written: see [`crate::state::State`].
+    #[serde(skip_serializing)]
+    pub(crate) list_view: bool,
     /// Whether the desktop is notified when the track changes. Off by
     /// default: a notification nobody asked for is the kind that gets a
     /// program muted.

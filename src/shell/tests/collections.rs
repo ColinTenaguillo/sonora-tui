@@ -45,6 +45,8 @@ fn every_card_a_grid_counts_as_visible_is_drawn() {
 #[test]
 fn v_shows_the_albums_and_playlists_as_a_list_and_back() {
     let mut app = with_albums(30);
+    let kept = std::env::temp_dir().join(format!("cards-{}.json", std::process::id()));
+    app.state_path = Some(kept.clone());
     // A column that says the same on every row is dropped, as an album's
     // own track list drops ALBUM.
     app.albums[1].year = Some("1999".into());
@@ -65,7 +67,14 @@ fn v_shows_the_albums_and_playlists_as_a_list_and_back() {
         .count();
 
     press(&mut app, 'v');
-    assert!(app.config.ui.list_view, "kept in the config for next time");
+    let written = std::fs::read_to_string(&kept).unwrap_or_default();
+    let _ = std::fs::remove_file(&kept);
+    let written: crate::state::State = serde_json::from_str(&written).expect("the state written");
+    assert_eq!(
+        written.cards,
+        crate::state::CardLayout::List,
+        "kept for next time"
+    );
     let text = shown(&mut app);
     // The rows every track list draws: numbered, title, artist and year
     // side by side, under the columns they are.
@@ -119,7 +128,7 @@ fn v_shows_the_albums_and_playlists_as_a_list_and_back() {
     };
     app.playlists = vec![playlist("Road trip", 12), playlist("Focus", 30)];
     press(&mut app, '3');
-    assert!(app.config.ui.list_view);
+    assert_eq!(app.state.cards, crate::state::CardLayout::List);
     let text = shown(&mut app);
     let row = text
         .lines()
@@ -131,7 +140,11 @@ fn v_shows_the_albums_and_playlists_as_a_list_and_back() {
     );
 
     press(&mut app, 'v');
-    assert!(!app.config.ui.list_view, "and back to covers");
+    assert_eq!(
+        app.state.cards,
+        crate::state::CardLayout::Grid,
+        "and back to covers"
+    );
 }
 
 #[test]
@@ -170,7 +183,7 @@ fn an_opened_playlist_gives_the_list_its_length_and_a_reload_keeps_it() {
 
     // And the list draws it, on that row alone.
     app.open = None;
-    app.config.ui.list_view = true;
+    app.state.cards = crate::state::CardLayout::List;
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
     terminal.draw(|f| draw(f, &mut app)).unwrap();
     let text = geometry::text(terminal.backend().buffer());
@@ -948,7 +961,7 @@ fn v_makes_your_playlist_private_or_public_and_the_list_says_which() {
         private("shared", "Shared", false),
         on_disk,
     ];
-    app.config.ui.list_view = true;
+    app.state.cards = crate::state::CardLayout::List;
     let text = drawn(&mut app);
     let row = |name: &str| {
         text.lines()

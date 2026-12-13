@@ -1046,7 +1046,15 @@ fn the_service_row_picks_a_service_and_enter_switches_to_it() {
     assert!(matches!(next, Some(Action::SwitchProvider)), "got {next:?}");
     // Stamped a few opens on the old service.
     app.requests = 7;
+    let kept = std::env::temp_dir().join(format!("switch-{}.json", std::process::id()));
+    app.state.cards = crate::state::CardLayout::List;
+    app.state_path = Some(kept.clone());
     let next = app.update(Action::SwitchProvider);
+    assert_eq!(
+        (app.state.cards, app.state_path.as_ref()),
+        (crate::state::CardLayout::List, Some(&kept)),
+        "how the views were left is the app's, not the service's"
+    );
     assert!(
         app.requests >= 7,
         "the request counter survives the switch: the loop drops any open stamped below what it last fetched"
