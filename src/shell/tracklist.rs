@@ -12,6 +12,7 @@ use ratatui::Frame;
 
 use super::carousel::truncate;
 use super::theme::Palette;
+use crate::domain::sorting::Sorting;
 use crate::domain::Track;
 
 /// Three rows so the text has a row exactly at the thumbnail's middle — two
@@ -56,35 +57,7 @@ const RING_WIDTH: u16 = 1;
 /// 16 columns it spans, plus a blank line under it.
 const BANNER_ROWS: u16 = 9;
 
-/// A column the rows can be ordered by, in the order the sort key walks
-/// them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Column {
-    Title,
-    Artist,
-    Album,
-    Added,
-    Plays,
-    Duration,
-}
-
-impl Column {
-    /// Every column, in the order the sort key walks them.
-    pub const ALL: [Column; 6] = [
-        Column::Title,
-        Column::Artist,
-        Column::Album,
-        Column::Added,
-        Column::Plays,
-        Column::Duration,
-    ];
-
-    /// Whether O orders by it highest first, as Sonora's first click on a
-    /// column does: the day added reads best newest first.
-    fn descends(self) -> bool {
-        self == Column::Added
-    }
-}
+pub use crate::domain::sorting::Column;
 
 #[derive(Debug, Default)]
 pub struct TrackListState {
@@ -99,8 +72,13 @@ pub struct TrackListState {
     pub reversed: bool,
     /// Which of `Column::ALL` the list was last drawn with, which alone
     /// knows: the width, the page around it and the rows the filter
-    /// kept each drop some.
+    /// kept each drop some. None while it has no rows, whose heading
+    /// alone would settle a kept sort on the two columns it keeps.
     pub(super) drawn: std::cell::Cell<[bool; Column::ALL.len()]>,
+    /// Whether it took up the sort kept for it once it was drawn. From
+    /// then on the sort is O and I's alone: a pane narrowed or widened,
+    /// or a way back to it, leaves the rows under the cursor as they are.
+    pub recalled: bool,
 }
 
 impl TrackListState {
@@ -141,6 +119,29 @@ impl TrackListState {
     /// Whether the rows run from `column`'s highest down.
     fn descends(&self, column: Column) -> bool {
         column.descends() != self.reversed
+    }
+
+    /// The sort to keep for it; none in the list's own order.
+    pub fn sorting(&self) -> Option<Sorting> {
+        self.sort.map(|column| Sorting::new(column, self.reversed))
+    }
+
+    /// Take up the sort `kept`: the list's own order for none, or for a
+    /// column it does not draw, as O walks only those. Before it is first
+    /// drawn every column counts, and it is taken up again once it is;
+    /// after that, never. The own order leaves the direction be, as O
+    /// walking back to it does.
+    pub fn recall(&mut self, kept: Option<&Sorting>) {
+        if self.recalled {
+            return;
+        }
+        let drawn = self.sortable();
+        self.recalled = !drawn.is_empty();
+        let kept = kept.filter(|k| drawn.is_empty() || drawn.contains(&k.column));
+        self.sort = kept.map(|k| k.column);
+        if let Some(kept) = kept {
+            self.reversed = kept.reversed();
+        }
     }
 
     pub fn step(&mut self, down: bool, len: usize, visible: usize) {
@@ -480,7 +481,10 @@ pub fn render<F>(
         plays_width(tracks),
         any_timed(tracks),
     );
-    list.state.drawn.set(cols.drawn());
+    list.state.drawn.set(match tracks.is_empty() {
+        true => [false; Column::ALL.len()],
+        false => cols.drawn(),
+    });
     let columns_y = render_heading(frame, area, palette, &list, &mut draw_cover);
     if columns_y < bottom {
         render_header(
@@ -2493,6 +2497,49 @@ mod tests {
         assert_eq!(titles(&visible(&all, &s)), ["Beta", "Alpha", "Gamma"]);
         s.reverse_sort();
         assert_eq!(titles(&visible(&all, &s)), ["Gamma", "Beta", "Alpha"]);
+    }
+
+    #[test]
+    fn a_kept_sort_is_taken_up_once_the_list_is_drawn_and_left_be_after() {
+        let newest = Sorting::new(Column::Added, false);
+        let mut s = TrackListState::default();
+        // Not drawn yet: every column counts, and it is not settled.
+        s.recall(Some(&newest));
+        assert_eq!(s.sort, Some(Column::Added));
+        // Drawn without ADDED: its own order, settled.
+        s.drawn.set(Column::ALL.map(|c| c != Column::Added));
+        s.recall(Some(&newest));
+        assert_eq!(s.sort, None);
+        // From then on it is O and I's: a wider pane, a way back.
+        s.drawn.set([true; Column::ALL.len()]);
+        s.recall(Some(&newest));
+        assert_eq!(s.sort, None);
+    }
+
+    #[test]
+    fn a_kept_sort_comes_back_as_it_was_left() {
+        for column in Column::ALL {
+            for reversed in [false, true] {
+                let left = TrackListState {
+                    sort: Some(column),
+                    reversed,
+                    ..Default::default()
+                };
+                let mut back = TrackListState::default();
+                back.recall(left.sorting().as_ref());
+                assert_eq!((back.sort, back.reversed), (Some(column), reversed));
+            }
+        }
+        // Its own order keeps nothing, and taking it up leaves I's
+        // direction be, as O walking back to it does.
+        assert_eq!(TrackListState::default().sorting(), None);
+        let mut s = TrackListState {
+            sort: Some(Column::Title),
+            reversed: true,
+            ..Default::default()
+        };
+        s.recall(None);
+        assert_eq!((s.sort, s.reversed), (None, true));
     }
 
     #[test]

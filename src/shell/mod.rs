@@ -74,6 +74,8 @@ use futures::StreamExt as _;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 
+use crate::domain::sorting::SortKey;
+
 pub use draw::draw;
 pub use run::run;
 
@@ -4221,9 +4223,12 @@ impl App {
     /// once the chain settles, the engine is told of any change to what
     /// follows the track playing.
     pub fn update(&mut self, action: Action) -> Option<Action> {
-        self.route(action)
+        let next = self
+            .route(action)
             .or_else(|| self.sift_queue())
-            .or_else(|| self.reline())
+            .or_else(|| self.reline());
+        self.recall_sort();
+        next
     }
 
     /// Only routes: each action goes to the handler for its concern, below,
@@ -8495,14 +8500,62 @@ impl App {
     }
 
     fn sort_key(&mut self, reverse: bool) -> Option<Action> {
-        if let Some(list) = self.sort_target() {
-            if reverse {
-                list.reverse_sort();
-            } else {
-                list.next_sort(&list.sortable());
-            }
+        // Read before the search can hide what it is over: a sort of the
+        // results is theirs alone, as in Sonora.
+        let kept_as = match self.showing() {
+            Showing::Artist => self.page_kept_as(),
+            Showing::Search(_) => None,
+            _ => self.list_kept_as(),
+        };
+        let list = self.sort_target()?;
+        if reverse {
+            list.reverse_sort();
+        } else {
+            list.next_sort(&list.sortable());
+        }
+        let sorting = list.sorting();
+        if let Some(key) = kept_as {
+            self.state.keep_sort(key, sorting);
+            self.save_state();
         }
         None
+    }
+
+    /// The list the main track list's sort is kept for, Sonora's: each
+    /// playlist its own, Tracks its own. None for one Sonora keeps none
+    /// for, a station or an artist's songs. An album is a page.
+    fn list_kept_as(&self) -> Option<SortKey> {
+        let Some(open) = self.open.as_ref() else {
+            return (self.sidebar.section() == sidebar::Section::Tracks).then_some(SortKey::Songs);
+        };
+        match open.target.as_ref()? {
+            Collection::Playlist(id) => Some(SortKey::Playlist(id.clone())),
+            _ => None,
+        }
+    }
+
+    /// The list the sort of the page up is kept for, Sonora's: one for
+    /// every album, another for every artist.
+    fn page_kept_as(&self) -> Option<SortKey> {
+        Some(match self.artist.page.as_ref()?.kind {
+            crate::library::PageKind::Album => SortKey::Album,
+            crate::library::PageKind::Artist => SortKey::Artist,
+        })
+    }
+
+    /// Put the lists in the sort kept for them. After every action, so a
+    /// list is in the sort it was left in however it was reached: opened,
+    /// gone back to, its section entered, its page landed after the view
+    /// was up, the pane grown wide enough for its column. O and I keep
+    /// each sort as they make it, so a list already showing is left as it
+    /// is.
+    fn recall_sort(&mut self) {
+        if let Some(key) = self.list_kept_as() {
+            self.tracklist.recall(self.state.sort_of(&key));
+        }
+        if let Some(key) = self.page_kept_as() {
+            self.artist.tracks.recall(self.state.sort_of(&key));
+        }
     }
 
     /// `<` and `>` move the highlighted track up or down a playlist that
