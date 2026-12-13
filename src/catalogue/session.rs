@@ -564,7 +564,7 @@ fn track(t: music::Track) -> Track {
         duration: t.duration,
         cover: t.cover.as_deref().map(str::to_owned),
         tags: t.meta.tags.clone(),
-        added: t.added_at.map(iso_date),
+        added: t.added_at.map(iso_time),
         explicit: t.explicit,
         ai: t.meta.ai,
         unavailable: !t.playable,
@@ -1139,9 +1139,11 @@ fn page(id: &str, a: music::Artist) -> ArtistPage {
     }
 }
 
-/// `YYYY-MM-DD` from unix seconds: what the ADDED column reads, as TIDAL's
-/// ISO timestamps gave it. Days to a civil date, after Howard Hinnant.
-fn iso_date(epoch: i64) -> String {
+/// `YYYY-MM-DDTHH:MM:SS` in UTC from unix seconds. The ADDED column shows
+/// the day and sorts to the second, as Sonora does, or the songs liked on
+/// one day would keep the service's order whichever way the column runs.
+/// Days to a civil date, after Howard Hinnant.
+fn iso_time(epoch: i64) -> String {
     let days = epoch.div_euclid(86_400);
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -1153,7 +1155,13 @@ fn iso_date(epoch: i64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}-{m:02}-{d:02}")
+    let s = epoch.rem_euclid(86_400);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}",
+        s / 3600,
+        s / 60 % 60,
+        s % 60
+    )
 }
 
 impl Session {
@@ -3412,11 +3420,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unix_seconds_become_the_day_the_column_shows() {
-        assert_eq!(iso_date(0), "1970-01-01");
-        assert_eq!(iso_date(1_616_247_907), "2021-03-20");
-        assert_eq!(iso_date(951_782_400), "2000-02-29", "a leap day");
-        assert_eq!(iso_date(-86_400), "1969-12-31", "before the epoch");
+    fn unix_seconds_become_the_moment_the_column_sorts_by() {
+        assert_eq!(iso_time(0), "1970-01-01T00:00:00");
+        assert_eq!(iso_time(3_600), "1970-01-01T01:00:00", "on the hour");
+        assert_eq!(iso_time(1_616_247_907), "2021-03-20T13:45:07");
+        assert_eq!(iso_time(951_782_400), "2000-02-29T00:00:00", "a leap day");
+        assert_eq!(iso_time(-1), "1969-12-31T23:59:59", "before the epoch");
+        assert!(
+            iso_time(1_616_247_907) < iso_time(1_616_247_908),
+            "a second apart on the same day, still in order"
+        );
     }
 
     fn a_track(id: &str) -> music::Track {
@@ -3456,7 +3469,7 @@ mod tests {
             "a opens the artist"
         );
         assert_eq!(t.album_id.as_deref(), Some("al-1"), "c opens the album");
-        assert_eq!(t.added.as_deref(), Some("2021-03-20"));
+        assert_eq!(t.added.as_deref(), Some("2021-03-20T13:45:07"));
         assert_eq!(t.isrc, None);
         assert_eq!(t.plays, None);
 
