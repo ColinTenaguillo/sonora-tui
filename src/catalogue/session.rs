@@ -25,6 +25,7 @@ use crate::domain::{Credit, Track, TrackId};
 use crate::library::outline::Entry;
 use crate::library::{
     Album, Artist, ArtistPage, FavouriteIds, Filed, Folder, Heard, PageKind, Playlist, Release,
+    SongPage,
 };
 use crate::search::Results;
 
@@ -539,6 +540,10 @@ fn tracks(found: anyhow::Result<Vec<music::Track>>) -> Result<Vec<Track>> {
     Ok(found.map_err(error)?.into_iter().map(track).collect())
 }
 
+/// How long a song's credits are waited for, as Sonora waits: a service
+/// can take its time over them, and the page shows without.
+const CREDITS_DEADLINE: Duration = Duration::from_secs(10);
+
 /// The credited artists who have a page to open: a credit with no id
 /// names someone without one, and so does a video channel's, as YouTube
 /// credits a fan upload.
@@ -554,7 +559,7 @@ fn credits(refs: &[music::ArtistRef]) -> Vec<Credit> {
         .collect()
 }
 
-fn track(t: music::Track) -> Track {
+pub(super) fn track(t: music::Track) -> Track {
     let artists = credits(&t.artist_refs);
     Track {
         id: track_id(t.id.unwrap_or_default()),
@@ -1970,6 +1975,47 @@ impl Session {
         Ok(track(self.api.track(&id.0).await.map_err(error)?))
     }
 
+    /// A song's own page, read as Sonora's song page reads it: the song
+    /// and who is credited on it, then its album and its first artist.
+    /// Only the song is needed: what else fails leaves its part of the
+    /// page out.
+    pub async fn song(&self, id: &TrackId) -> Result<SongPage> {
+        let credits = tokio::time::timeout(CREDITS_DEADLINE, self.api.credits(&id.0));
+        let (song, credits) = tokio::join!(self.api.track(&id.0), credits);
+        let song = song.map_err(error)?;
+        let credits = match credits {
+            Ok(Ok(credits)) => credits,
+            Ok(Err(e)) => {
+                tracing::warn!("no credits for {}: {e:#}", id.0);
+                Vec::new()
+            }
+            Err(_) => {
+                tracing::warn!("the credits for {} took too long", id.0);
+                Vec::new()
+            }
+        };
+        let album = async {
+            match &song.album_id {
+                Some(album) => self.api.album(album.as_str()).await.ok(),
+                None => None,
+            }
+        };
+        let lead = song.artist_refs.first().and_then(|a| a.id.clone());
+        let artist = async {
+            match lead {
+                Some(artist) => self.api.artist_profile(artist.as_str()).await.ok(),
+                None => None,
+            }
+        };
+        let (album, artist) = tokio::join!(album, artist);
+        Ok(super::song::song_page(
+            song,
+            &credits,
+            album.as_ref(),
+            artist,
+        ))
+    }
+
     /// Portraits for the artists shown without a picture: no request at all
     /// when none lacks one, and none at all when the lookup fails.
     async fn portraits(&self, wanted: Vec<String>) -> std::collections::HashMap<String, String> {
@@ -2558,6 +2604,69 @@ mod tests {
             refused.as_deref(),
             Some("this service keeps no playlists in files")
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_s_page_is_read_with_its_credits_its_album_and_its_artist_or_without_them() {
+        let composer = music::Credit {
+            name: "Bill Evans".into(),
+            role: "Composer".into(),
+            ..Default::default()
+        };
+        let album = music::Album {
+            name: "Kind of Blue".into(),
+            label: "Columbia".into(),
+            ..Default::default()
+        };
+        let profile = music::ArtistProfile {
+            name: "Miles Davis".into(),
+            biography: Some("Born in Alton.".into()),
+            ..Default::default()
+        };
+        let shelf = Arc::new(super::super::Shelf {
+            tracks: [(
+                "al-1".to_owned(),
+                vec![a_track("1"), a_track("2"), a_track("stalled")],
+            )]
+            .into(),
+            credits: [("1".to_owned(), vec![composer])].into(),
+            albums: [("al-1".to_owned(), album)].into(),
+            profiles: [("ar-1".to_owned(), profile)].into(),
+            ..Default::default()
+        });
+        let session = super::Session::sample_with(shelf);
+        let credited = |page: &crate::library::SongPage| {
+            let rows = page.credits.iter();
+            rows.map(|row| format!("{}: {}", row.name, row.roles))
+                .collect::<Vec<_>>()
+        };
+        let page = session.song(&TrackId("1".into())).await.expect("its page");
+        assert_eq!(page.track.title, "So What");
+        assert_eq!(
+            credited(&page),
+            ["Miles Davis: Main artist", "Bill Evans: Composer"]
+        );
+        assert_eq!(page.label.as_deref(), Some("Columbia"));
+        let about = page.artist.map(|artist| (artist.name, artist.biography));
+        assert_eq!(
+            about,
+            Some(("Miles Davis".into(), Some("Born in Alton.".into())))
+        );
+        // Credits that do not come are waited for ten seconds, as Sonora
+        // waits, and the page shows without them.
+        let started = tokio::time::Instant::now();
+        let page = session.song(&TrackId("stalled".into())).await;
+        let page = page.expect("its page without its credits");
+        assert_eq!(started.elapsed(), Duration::from_secs(10));
+        assert_eq!(credited(&page), ["Miles Davis: Performed by"]);
+        // Nor where the service fails to give them.
+        let page = session.song(&TrackId("2".into())).await;
+        assert_eq!(
+            credited(&page.expect("its page")),
+            ["Miles Davis: Performed by"]
+        );
+        // A song the service does not have has no page.
+        assert!(session.song(&TrackId("gone".into())).await.is_err());
     }
 
     #[tokio::test]
