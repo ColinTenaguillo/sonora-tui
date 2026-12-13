@@ -175,7 +175,12 @@ fn press(app: &mut App, code: KeyCode) {
 }
 
 fn drawn(app: &mut App) -> String {
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    drawn_at(app, 100)
+}
+
+fn drawn_at(app: &mut App, width: u16) -> String {
+    let mut terminal =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 30)).unwrap();
     terminal.draw(|f| draw(f, app)).unwrap();
     geometry::text(terminal.backend().buffer())
 }

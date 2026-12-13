@@ -78,6 +78,12 @@ impl Column {
         Column::Plays,
         Column::Duration,
     ];
+
+    /// Whether O orders by it highest first, as Sonora's first click on a
+    /// column does: the day added reads best newest first.
+    fn descends(self) -> bool {
+        self == Column::Added
+    }
 }
 
 #[derive(Debug, Default)]
@@ -89,7 +95,8 @@ pub struct TrackListState {
     /// The column the rows are ordered by, or none for the order the list
     /// came in: an album's track numbers, a playlist's own sequence.
     pub sort: Option<Column>,
-    pub descending: bool,
+    /// Whether I turned the columns the other way from how O orders them.
+    pub reversed: bool,
     /// Which of `Column::ALL` the list was last drawn with, which alone
     /// knows: the width, the page around it and the rows the filter
     /// kept each drop some.
@@ -126,7 +133,12 @@ impl TrackListState {
         if self.sort.is_none() {
             self.sort = Some(Column::Title);
         }
-        self.descending = !self.descending;
+        self.reversed = !self.reversed;
+    }
+
+    /// Whether the rows run from `column`'s highest down.
+    fn descends(&self, column: Column) -> bool {
+        column.descends() != self.reversed
     }
 
     pub fn step(&mut self, down: bool, len: usize, visible: usize) {
@@ -200,7 +212,7 @@ pub fn visible<'a>(tracks: &'a [Track], state: &TrackListState) -> Vec<&'a Track
                 Column::Plays => a.plays.cmp(&b.plays),
                 Column::Duration => a.duration.cmp(&b.duration),
             };
-            if state.descending {
+            if state.descends(column) {
                 order.reverse()
             } else {
                 order
@@ -686,7 +698,7 @@ fn render_header(
     // The sorted column says so, and which way.
     let label = |text: &str, column: Column| match state.sort {
         Some(sorted) if sorted == column => {
-            format!("{text} {}", if state.descending { '▼' } else { '▲' })
+            format!("{text} {}", if state.descends(column) { '▼' } else { '▲' })
         }
         _ => text.to_string(),
     };
@@ -2444,7 +2456,7 @@ mod tests {
         for want in walk {
             s.next_sort(&Column::ALL);
             assert_eq!(s.sort, want);
-            assert!(!s.descending, "nothing has reversed it yet");
+            assert!(!s.reversed, "nothing has reversed it yet");
         }
         s.reverse_sort();
         assert_eq!(
@@ -2452,14 +2464,14 @@ mod tests {
             Some(Column::Title),
             "reversing nothing sorts by title"
         );
-        assert!(s.descending);
+        assert!(s.reversed);
         s.reverse_sort();
-        assert!(!s.descending);
+        assert!(!s.reversed);
         s.next_sort(&Column::ALL);
         s.reverse_sort();
-        assert!(s.descending);
+        assert!(s.reversed);
         s.next_sort(&Column::ALL);
-        assert!(s.descending, "moving on keeps the direction");
+        assert!(s.reversed, "moving on keeps the direction");
     }
 
     #[test]
@@ -2497,7 +2509,7 @@ mod tests {
         let text = crate::shell::geometry::text(&draw(&state));
         assert!(text.contains("TITLE ▲"), "{text}");
 
-        state.descending = true;
+        state.reversed = true;
         let text = crate::shell::geometry::text(&draw(&state));
         assert!(text.contains("TITLE ▼"), "{text}");
 
