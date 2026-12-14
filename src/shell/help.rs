@@ -115,7 +115,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "^a",
-        what: "pick every row of a track list, for e E and P to act on them all",
+        what: "pick every row of a track list, for e E P and < > to act on them all",
     },
     Binding {
         keys: "u",
@@ -136,7 +136,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "< >",
-        what: "in an editable playlist, in its own order: move the track up / down",
+        what: "move the track, or those picked, up / down an editable playlist in its own order, or the queue",
     },
     Binding {
         keys: "i",

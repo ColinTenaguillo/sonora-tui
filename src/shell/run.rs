@@ -3930,6 +3930,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_row_moved_up_the_queue_to_play_next_is_lined_up_in_place_of_the_one_that_was() {
+        let mut looped = playing(&["1", "2", "3", "4"]).await;
+        let (j, up) = (KeyCode::Char('j'), KeyCode::Char('<'));
+        // Song 4, a row up: Song 2 is next still.
+        keys(&mut looped, &[KeyCode::Char('Q'), j, j, j, up]).await;
+        assert!(looped.line_up().is_empty());
+        // To the top of what is to come, it is what plays next.
+        key(&mut looped, up).await;
+        assert_eq!(looped.line_up(), ["unline", "preload 4"]);
+        key(&mut looped, KeyCode::Esc).await;
+        let songs = ["Song 1", "Song 4", "Song 2", "Song 3"];
+        assert_eq!(queue_drawn(&mut looped, &songs).await, songs);
+    }
+
+    #[tokio::test]
     async fn play_after_x_stopped_the_music_starts_the_queue_again_rather_than_silence() {
         let mut looped = playing(&["1", "2"]).await;
         let j = KeyCode::Char('j');

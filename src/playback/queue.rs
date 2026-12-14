@@ -634,6 +634,90 @@ impl Queue {
         }
     }
 
+    /// The rows `rows` of the queue's list moved together to `gap`, the
+    /// gap before the row at that index as the list stood, in the order
+    /// they had. Says the row the first of them lands at, or nothing where
+    /// none moves. Only what is still to come moves, and stays among what
+    /// is to come.
+    ///
+    /// The rules are Sonora's. A run that lands in the stretch asked for
+    /// by hand, or right after it, joins it, and one moved out of it is
+    /// the album's again. A run holding a track that was asked for stops
+    /// where autoplay's begin, which a new album drops; an autoplay moved
+    /// ahead of one that was asked for is kept as the album's own.
+    pub fn move_rows(&mut self, rows: &[usize], gap: usize) -> Option<usize> {
+        let first = self.at + 1;
+        let to_come = first..self.order.len();
+        let mut rows = rows.to_vec();
+        rows.retain(|row| to_come.contains(row));
+        rows.sort_unstable();
+        rows.dedup();
+        let asked_for = |row: &usize| self.source_at(*row) != Some(Source::Autoplay);
+        let gap = match rows.iter().any(asked_for) {
+            true => gap.min(
+                to_come
+                    .clone()
+                    .rfind(asked_for)
+                    .map_or(first, |row| row + 1),
+            ),
+            false => gap,
+        };
+        let landed = music::order::move_items(&mut self.order, &rows, gap.max(first))?;
+        self.count_as_moved(landed..landed + rows.len());
+        if !self.shuffled {
+            self.lay_out_as_played();
+        }
+        Some(landed)
+    }
+
+    /// Where the rows of `run`, just moved there, count as from. Asked
+    /// for by hand, all of them, where the run landed among those that
+    /// were, right after the last of them, or with none at the top of
+    /// what is to come: the rows around the gap decide, the run is not
+    /// part of the stretch it joins.
+    fn count_as_moved(&mut self, run: std::ops::Range<usize>) {
+        let first = self.at + 1;
+        let others = (first..self.order.len()).filter(|row| !run.contains(row));
+        let by_hand = |(_, row): &(usize, usize)| self.source_at(*row) == Some(Source::User);
+        let mut by_hand = others.enumerate().filter(by_hand).map(|(place, _)| place);
+        let stretch = by_hand
+            .next()
+            .map(|from| (from, by_hand.last().unwrap_or(from)));
+        let place = run.start - first;
+        let joins = match stretch {
+            Some((from, to)) => (from..=to + 1).contains(&place),
+            None => place == 0,
+        };
+        for row in run {
+            let followed = (row + 1..self.order.len()).any(|later| asked_for_at(self, later));
+            let Some(source) = self.order.get(row).and_then(|i| self.sources.get_mut(*i)) else {
+                continue;
+            };
+            *source = match (joins, *source) {
+                (true, _) => Source::User,
+                (false, Source::User) => Source::Context,
+                (false, Source::Autoplay) if followed => Source::Context,
+                (false, kept) => kept,
+            };
+        }
+    }
+
+    /// Where the track at `row` of the list came from.
+    fn source_at(&self, row: usize) -> Option<Source> {
+        self.sources.get(*self.order.get(row)?).copied()
+    }
+
+    /// The tracks put in the order they play in, which `order` then counts
+    /// through: shuffle off, the list is its own order, and a track put in
+    /// by hand goes by its place in it.
+    fn lay_out_as_played(&mut self) {
+        let mut tracks: Vec<Option<Track>> = self.tracks.drain(..).map(Some).collect();
+        let sources = std::mem::take(&mut self.sources);
+        let played = |i: &usize| Some((tracks.get_mut(*i)?.take()?, *sources.get(*i)?));
+        (self.tracks, self.sources) = self.order.iter().filter_map(played).unzip();
+        self.order = (0..self.tracks.len()).collect();
+    }
+
     /// Every queued track's id, in play order.
     pub fn ids(&self) -> Vec<TrackId> {
         let entries = self.entries().into_iter();
@@ -789,6 +873,12 @@ impl Queue {
     pub fn contains(&self, id: TrackId) -> bool {
         self.tracks.iter().any(|t| t.id == id)
     }
+}
+
+/// Whether the track at `row` of the queue's list was asked for, by hand
+/// or with its album, rather than found by autoplay.
+fn asked_for_at(queue: &Queue, row: usize) -> bool {
+    queue.source_at(row) != Some(Source::Autoplay)
 }
 
 /// `items` in a random order: Fisher-Yates, with the caller's source of
@@ -1724,6 +1814,118 @@ mod tests {
         assert_eq!(Repeat::One.cycle(), Repeat::Off, "and back round");
     }
 
+    /// The queue's rows as its list shows them: each title, `Track 3`
+    /// as `3`, with `+` where it was asked for by hand and `~` where
+    /// autoplay found it.
+    fn rows(q: &Queue) -> Vec<String> {
+        let mark = |source| match source {
+            Source::User => "+",
+            Source::Context => "",
+            Source::Autoplay => "~",
+        };
+        let row = |(track, source): &(&Track, Source)| {
+            let title = track.title.strip_prefix("Track ").unwrap_or(&track.title);
+            format!("{title}{}", mark(*source))
+        };
+        q.entries().iter().map(row).collect()
+    }
+
+    #[test]
+    fn rows_to_come_move_together_in_the_order_they_had() {
+        let mut q = Queue::new(tracks(6), 0);
+        // The second and the fourth, to before the last.
+        assert_eq!(q.move_rows(&[3, 1], 5), Some(3));
+        assert_eq!(rows(&q), ["0", "2", "4", "1", "3", "5"]);
+        assert_eq!(q.current().map(|t| t.title.as_str()), Some("Track 0"));
+        // What plays next is what the list shows next.
+        assert_eq!(q.next().map(|t| t.title.as_str()), Some("Track 2"));
+        // Where they are already, nothing moves.
+        assert_eq!(q.move_rows(&[3, 4], 5), None);
+        assert_eq!(q.move_rows(&[9], 2), None, "no such row");
+    }
+
+    #[test]
+    fn what_plays_and_what_was_played_stay_where_they_are() {
+        let mut q = Queue::new(tracks(5), 2);
+        assert_eq!(q.move_rows(&[0, 2], 5), None, "neither is to come");
+        // A row to come goes no further up than right after what plays.
+        assert_eq!(q.move_rows(&[4], 0), Some(3));
+        assert_eq!(rows(&q), ["0", "1", "2", "4+", "3"]);
+        assert_eq!(q.current().map(|t| t.title.as_str()), Some("Track 2"));
+    }
+
+    #[test]
+    fn a_run_landing_in_the_stretch_asked_for_by_hand_or_right_after_it_joins_it() {
+        let mut q = Queue::new(tracks(4), 0);
+        q.play_next(named("Hand", 9));
+        assert_eq!(rows(&q), ["0", "Hand+", "1", "2", "3"]);
+        assert_eq!(q.move_rows(&[3, 4], 2), Some(2));
+        assert_eq!(rows(&q), ["0", "Hand+", "2+", "3+", "1"]);
+        // One moved out of it is the album's again.
+        assert_eq!(q.move_rows(&[1], 5), Some(4));
+        assert_eq!(rows(&q), ["0", "2+", "3+", "1", "Hand"]);
+        // With none asked for by hand, the top of what is to come is where
+        // one starts.
+        let mut q = Queue::new(tracks(3), 0);
+        assert_eq!(q.move_rows(&[2], 1), Some(1));
+        assert_eq!(rows(&q), ["0", "2+", "1"]);
+        // And a track put next by hand goes after it, not before.
+        q.play_next(named("Hand", 9));
+        assert_eq!(rows(&q), ["0", "2+", "Hand+", "1"]);
+    }
+
+    #[test]
+    fn the_stretch_asked_for_by_hand_is_where_it_is_not_only_right_after_what_plays() {
+        // Asked for last, they wait behind the album.
+        let mut q = Queue::new(tracks(3), 0);
+        q.play_last(named("A", 50));
+        q.play_last(named("B", 51));
+        q.play_last(named("C", 52));
+        assert_eq!(rows(&q), ["0", "1", "2", "A+", "B+", "C+"]);
+        // One moved among them is asked for still.
+        assert_eq!(q.move_rows(&[5], 4), Some(4));
+        assert_eq!(rows(&q), ["0", "1", "2", "A+", "C+", "B+"]);
+        // The album's, moved in among them or right after, joins them.
+        assert_eq!(q.move_rows(&[1], 5), Some(4));
+        assert_eq!(rows(&q), ["0", "2", "A+", "C+", "1+", "B+"]);
+        // Above the album's own that come before them it is not among
+        // them, and is the album's again: the top is where one starts only
+        // with none asked for.
+        assert_eq!(q.move_rows(&[5], 1), Some(1));
+        assert_eq!(rows(&q), ["0", "B", "2", "A+", "C+", "1+"]);
+    }
+
+    #[test]
+    fn a_track_asked_for_stops_where_autoplays_begin_and_an_autoplay_moved_up_is_kept() {
+        let mut q = Queue::new(tracks(3), 0);
+        q.append_autoplay(vec![named("A", 50), named("B", 51)]);
+        assert_eq!(rows(&q), ["0", "1", "2", "A~", "B~"]);
+        assert_eq!(q.move_rows(&[1], 5), Some(2));
+        assert_eq!(rows(&q), ["0", "2", "1", "A~", "B~"]);
+        // Among themselves, autoplay's stay autoplay's.
+        assert_eq!(q.move_rows(&[4], 3), Some(3));
+        assert_eq!(rows(&q), ["0", "2", "1", "B~", "A~"]);
+        // Ahead of one that was asked for, it is the album's.
+        assert_eq!(q.move_rows(&[3], 2), Some(2));
+        assert_eq!(rows(&q), ["0", "2", "B", "1", "A~"]);
+    }
+
+    #[test]
+    fn a_shuffled_queue_moves_in_the_order_it_plays_in_and_keeps_the_one_it_was_queued_in() {
+        let mut q = Queue::new(tracks(4), 0);
+        q.set_shuffled(true, &mut fixed(vec![3, 2, 1, 0]));
+        let shuffled = rows(&q);
+        let last = shuffled[3].clone();
+        assert_eq!(q.move_rows(&[3], 1), Some(1));
+        let moved = rows(&q);
+        assert_eq!(moved[0], shuffled[0], "what plays stays");
+        assert_eq!(moved[1], format!("{last}+"), "the last plays next");
+        assert_eq!(moved[2..], shuffled[1..3], "the rest follow as they did");
+        q.set_shuffled(false, &mut fixed(vec![]));
+        let queued: Vec<String> = rows(&q).iter().map(|r| r.replace('+', "")).collect();
+        assert_eq!(queued, ["0", "1", "2", "3"]);
+    }
+
     #[test]
     fn any_sequence_of_operations_keeps_the_queue_consistent() {
         // A random evening: tracks queued by hand, radios appended, skips,
@@ -1740,7 +1942,7 @@ mod tests {
             let mut q = Queue::default();
             let mut next_id = round * 100_000;
             for step in 0..300 {
-                let op = rng() % 11;
+                let op = rng() % 12;
                 let fresh = |n: usize, next_id: &mut u64| -> Vec<Track> {
                     (0..n)
                         .map(|_| {
@@ -1789,6 +1991,11 @@ mod tests {
                         let on = rng() % 2 == 0;
                         let mut r = |n: usize| (rng() % n as u64) as usize;
                         q.set_shuffled(on, &mut r);
+                    }
+                    10 => {
+                        let n = q.len() as u64 + 2;
+                        let rows = [(rng() % n) as usize, (rng() % n) as usize];
+                        q.move_rows(&rows, (rng() % n) as usize);
                     }
                     _ => {
                         q.repeat = q.repeat.cycle();

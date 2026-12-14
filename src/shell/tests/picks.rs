@@ -24,6 +24,11 @@ fn queued(app: &App) -> Vec<String> {
     app.queue.entries().iter().map(title).collect()
 }
 
+/// The open list's tracks, by title.
+fn titles(app: &App) -> Vec<String> {
+    app.tracks.iter().map(|track| track.title.clone()).collect()
+}
+
 /// The title of the highlighted row as drawn, numbered or picked.
 fn cursor(app: &mut App) -> String {
     let text = drawn(app);
@@ -37,6 +42,14 @@ fn cursor(app: &mut App) -> String {
     };
     let found = text.lines().find_map(title);
     found.unwrap_or_else(|| panic!("no row highlighted\n{text}"))
+}
+
+/// A queue of four open, the first playing and the cursor on it.
+fn with_the_queue_open() -> App {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.queue = crate::playback::Queue::new(titled(&["Playing", "One", "Two", "Three"]), 0);
+    press(&mut app, KeyCode::Char('Q'));
+    app
 }
 
 /// The first and the third of Mine's three tracks picked, the cursor on
@@ -225,4 +238,111 @@ fn p_adds_every_picked_track_once_to_the_playlist_chosen() {
         "{made:?}"
     );
     assert!(picked(&mut app).is_empty());
+}
+
+#[test]
+fn angle_brackets_move_the_picked_rows_of_a_playlist_together_and_the_service_hears_the_order() {
+    let mut app = with_mine_holding(&["One", "Two", "Three", "Four", "Five"]);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('v'));
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('v'));
+    assert_eq!(picked(&mut app), ["Two", "Four"]);
+
+    // Down: together, a row below where the last of them was.
+    let asked = key(&mut app, KeyCode::Char('>'));
+    let down = ["One", "Three", "Five", "Two", "Four"];
+    assert!(
+        matches!(&asked, Some(Action::ReorderPlaylist { seen, wanted, .. })
+            if seen[..] == ["One", "Two", "Three", "Four", "Five"] && wanted[..] == down),
+        "{asked:?}"
+    );
+    assert_eq!(titles(&app), down);
+    assert_eq!(picked(&mut app), ["Two", "Four"], "picked still, there");
+    assert_eq!(cursor(&mut app), "Four", "the cursor on the one ahead");
+
+    // Up: a row above where the first of them is. The service has the
+    // last order to answer before it hears the next.
+    assert!(key(&mut app, KeyCode::Char('<')).is_none());
+    assert_eq!(titles(&app), ["One", "Three", "Two", "Four", "Five"]);
+    assert_eq!(cursor(&mut app), "Two");
+    key(&mut app, KeyCode::Char('<'));
+    key(&mut app, KeyCode::Char('<'));
+    let top = ["Two", "Four", "One", "Three", "Five"];
+    assert_eq!(titles(&app), top);
+    // At the top there is nowhere further up to go.
+    key(&mut app, KeyCode::Char('<'));
+    assert_eq!(titles(&app), top);
+    assert_eq!(picked(&mut app), ["Two", "Four"]);
+
+    // The answer to the first sends the last made, from what it took.
+    let then = app.update(Action::PlaylistReordered {
+        uuid: "mine".into(),
+        wanted: down.map(String::from).to_vec(),
+        refused: None,
+    });
+    assert!(
+        matches!(&then, Some(Action::ReorderPlaylist { seen, wanted, .. })
+            if seen[..] == down && wanted[..] == top),
+        "{then:?}"
+    );
+}
+
+#[test]
+fn angle_brackets_move_the_highlighted_row_of_the_queue_or_those_picked_among_what_is_to_come() {
+    let mut app = with_the_queue_open();
+    // What plays stays where it plays, and the key says so.
+    press(&mut app, KeyCode::Char('>'));
+    assert_eq!(queued(&app), ["Playing", "One", "Two", "Three"]);
+    assert_eq!(said(&app), "only what is still to come moves");
+
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('>'));
+    assert_eq!(queued(&app), ["Playing", "Two", "One", "Three"]);
+    assert_eq!(cursor(&mut app), "One", "the cursor goes with it");
+
+    // Two and Three, to the top of what is to come and no higher.
+    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Char('v'));
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('v'));
+    assert_eq!(picked(&mut app), ["Two", "Three"]);
+    press(&mut app, KeyCode::Char('<'));
+    assert_eq!(queued(&app), ["Playing", "Two", "Three", "One"]);
+    assert_eq!(picked(&mut app), ["Two", "Three"], "picked still, there");
+    assert_eq!(cursor(&mut app), "Two");
+    press(&mut app, KeyCode::Char('<'));
+    assert_eq!(queued(&app), ["Playing", "Two", "Three", "One"]);
+}
+
+#[test]
+fn a_copy_of_a_song_moved_past_the_other_is_the_one_picked_still() {
+    let mut app = with_mine_holding(&["Twice", "Other", "Twice"]);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('v'));
+    key(&mut app, KeyCode::Char('<'));
+    key(&mut app, KeyCode::Char('<'));
+    assert_eq!(titles(&app), ["Twice", "Twice", "Other"]);
+    // The one that moved is the first of the two now, and the marked one.
+    let text = drawn(&mut app);
+    let marked: Vec<bool> = (text.lines().filter(|line| line.contains("Twice")))
+        .map(|line| line.contains(icons::picked()))
+        .collect();
+    assert_eq!(marked, [true, false], "{text}");
+}
+
+#[test]
+fn a_row_picked_that_cannot_move_stays_and_the_others_go_one_step() {
+    let mut app = with_the_queue_open();
+    // What plays, picked with the last row.
+    press(&mut app, KeyCode::Char('v'));
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('v'));
+    assert_eq!(picked(&mut app), ["Playing", "Three"]);
+    press(&mut app, KeyCode::Char('<'));
+    // One row up, not to the top of what is to come.
+    assert_eq!(queued(&app), ["Playing", "One", "Three", "Two"]);
+    assert_eq!(picked(&mut app), ["Playing", "Three"], "both picked still");
 }
