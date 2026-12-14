@@ -105,6 +105,25 @@ fn yours_alone_stands_beside_the_column_that_leads() {
 }
 
 #[test]
+fn a_file_on_disk_is_shown_in_its_folder_from_its_page_and_no_other_song_is() {
+    let mut app = on_its_page();
+    assert!(!drawn(&mut app).contains("Show in folder"));
+    let page = app.song.page.as_mut().expect("its page");
+    page.track.id = "local:/music/a b.flac".into();
+    assert!(drawn(&mut app).contains("Show in folder"));
+    down(&mut app, 1);
+    let selection = app.palette.selection;
+    let lit = painted(&mut app, |cell| cell.bg == selection);
+    assert_eq!(lit.trim(), "Show in folder");
+    let enter = key(&mut app, KeyCode::Enter);
+    let file = std::path::Path::new("/music/a b.flac");
+    assert!(
+        matches!(&enter, Some(Action::ShowInFolder(shown)) if shown == file),
+        "{enter:?}"
+    );
+}
+
+#[test]
 fn yours_stands_between_the_credits_and_the_fans_with_every_playlist_holding_the_song() {
     let mut app = with_credits(2);
     let list = |uuid: &str, title: &str| crate::library::Playlist {

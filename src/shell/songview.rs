@@ -31,6 +31,9 @@ pub enum Item {
     Song,
     /// How loud it is along its length, and the moment picked there.
     Wave,
+    /// What shows its file in the system's file manager, where it is one
+    /// on disk.
+    Folder,
     /// A song of its album, by its place there.
     OnAlbum(usize),
     /// A web address or a moment in its description, counted from the
@@ -143,6 +146,7 @@ impl Open {
         let moments = (0..self.comments.len()).filter(timed);
         std::iter::once(Item::Song)
             .chain(self.wave(page).map(|_| Item::Wave))
+            .chain(self.file().map(|_| Item::Folder))
             .chain(on_album.map(Item::OnAlbum))
             .chain((0..said).map(Item::Said))
             .chain(reads_on.then_some(Item::ReadOn))
@@ -153,6 +157,13 @@ impl Open {
             .chain((0..self.yours.playlists.len()).map(Item::Playlist))
             .chain((0..self.like.len()).map(Item::Like))
             .collect()
+    }
+
+    /// The file the song is, where it is one on disk.
+    pub fn file(&self) -> Option<std::path::PathBuf> {
+        let id = &self.page.as_ref()?.track.id;
+        let id = music::TrackId::from(id.as_str());
+        id.local().map(Into::into)
     }
 
     /// The waveform where there is a length to lay it along.
@@ -590,6 +601,7 @@ fn body_lines(open: &Open, page: &SongPage, width: u16, clock: Clock, palette: &
     rail.section(fan_lines(audience, side, palette));
     let mut body = listener_lines(audience, width, palette);
     body.section(wave_lines(open, page, clock.played, width, palette));
+    body.section(folder_line(open, on, palette));
     body.section(match beside {
         true => leading.beside(rail, main),
         false => {
@@ -830,6 +842,18 @@ fn played(count: u64) -> String {
         1 => "Played once".to_owned(),
         count => format!("Played {count} times"),
     }
+}
+
+/// What shows the song's file in its folder, where it is one on disk.
+fn folder_line(open: &Open, on: Item, palette: &Palette) -> Column {
+    let mut column = Column::default();
+    if open.file().is_some() {
+        let lit = on == Item::Folder;
+        let link = Style::default().fg(palette.accent);
+        let said = Line::styled("Show in folder", lit_or(link, lit, palette));
+        column.item(said, lit);
+    }
+    column
 }
 
 /// Who played the song the most, of all time and in its first days out,
