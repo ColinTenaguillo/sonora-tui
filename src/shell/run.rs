@@ -2273,7 +2273,8 @@ fn read_comments(
     let Some(session) = app.session.clone() else {
         return;
     };
-    let track = app.now_playing.track.clone().filter(|t| t.id == ask.id);
+    let of = app.comments.song(app.now_playing.track.as_ref());
+    let track = of.filter(|t| t.id == ask.id).cloned();
     let (round, feed, tx) = (ask.round, ask.feed.clone(), action_tx.clone());
     let (id, replies) = (ask.id.clone(), ask.replies.clone());
     tokio::spawn(async move {
@@ -2300,9 +2301,9 @@ fn read_comments(
 }
 
 /// What a song's page shows beyond the page itself, each read on its
-/// own so the slower holds the other back from nothing: what listeners
-/// made of it, and the songs it offers after it, which a service that
-/// builds no station leaves out.
+/// own so the slower holds the others back from nothing: what listeners
+/// made of it, the first comments on it, and the songs it offers after
+/// it, which a service that builds no station leaves out.
 fn read_listening(
     app: &App,
     request: RequestId,
@@ -2317,6 +2318,13 @@ fn read_listening(
         let audience = Box::new(client.audience(&id).await);
         let _ = tx.send(Action::SongAudience { request, audience });
     });
+    if let Some(song) = app.song.page.as_ref().map(|page| page.track.clone()) {
+        let (client, tx) = (session.clone(), action_tx.clone());
+        tokio::spawn(async move {
+            let comments = client.first_comments(&song).await;
+            let _ = tx.send(Action::SongComments { request, comments });
+        });
+    }
     let (seed, tx) = (seed.clone(), action_tx.clone());
     let skip_ai = !app.config.playback.ai;
     tokio::spawn(async move {
@@ -9739,6 +9747,72 @@ mod tests {
         radio.press('W').await;
         assert_eq!(said(&mut radio).as_deref(), Some(nothing));
         assert!(comments_read(&radio).is_empty());
+    }
+
+    #[tokio::test]
+    async fn w_shows_the_first_comments_on_the_song_opened_and_show_all_lists_them_in_the_pane() {
+        let song = |id: &str| music::Track {
+            id: Some(id.into()),
+            name: format!("Song {id}"),
+            playable: true,
+            duration: Duration::from_secs(240),
+            ..Default::default()
+        };
+        let mut bridge = comment("Fan", "That bridge");
+        bridge.at = Some(Duration::from_secs(83));
+        let mut reply = comment("Other", "Agreed");
+        reply.parent = Some(bridge.id.clone());
+        let page = vec![
+            comment("Singer", "Thanks"),
+            bridge,
+            reply,
+            comment("Lurker", "Words"),
+            comment("Fourth", "More"),
+        ];
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(["a", "b"].map(song).to_vec()),
+            comments: Some(vec![page]),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        // Another song plays.
+        play_on(&mut looped, "song");
+        looped.press('w').await;
+        let drawn = screen(&mut looped);
+        for said in ["COMMENTS", "Singer", "Fan at 1:23", "That bridge", "Lurker"] {
+            assert!(drawn.contains(said), "{said}: {drawn}");
+        }
+        assert!(
+            !drawn.contains("Fourth") && !drawn.contains("Agreed"),
+            "{drawn}"
+        );
+        assert_eq!(comments_read(&looped), ["comments on a"]);
+        // Past the moment, what opens them all: in the pane, on this
+        // song, with the fourth.
+        looped.press('j').await;
+        looped.press('j').await;
+        looped.press_code(KeyCode::Enter).await;
+        let pane = comments_pane(&mut looped);
+        assert!(pane.iter().any(|row| row == "Fourth"), "{pane:#?}");
+        assert_eq!(comments_read(&looped), ["comments on a", "comments on a"]);
+        // What plays going on changes nothing of it.
+        let started = crate::playback::PlaybackEvent::Started {
+            bit_depth: None,
+            sample_rate: 44_100,
+            delivered: crate::domain::Quality::Lossless,
+        };
+        looped.carry_out(Action::Playback(started)).await;
+        assert_eq!(comments_read(&looped).len(), 2);
+        assert!(comments_pane(&mut looped).iter().any(|row| row == "Fourth"));
+        // Shut and opened again, the pane is on the song playing, from
+        // its first comment.
+        key(&mut looped, KeyCode::Char('j')).await;
+        assert_eq!(picked(&mut looped), ["Fan at 1:23"]);
+        looped.press_code(KeyCode::Esc).await;
+        looped.press('W').await;
+        assert_eq!(comments_read(&looped)[2..], ["comments on song"]);
+        assert_eq!(picked(&mut looped), ["Singer"]);
     }
 
     #[tokio::test]

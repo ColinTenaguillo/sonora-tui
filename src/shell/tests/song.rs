@@ -987,6 +987,242 @@ fn a_song_on_no_album_leads_with_its_description_over_the_songs_like_it() {
     assert_eq!(line.trim().chars().count(), 18 * 5 - 1, "{line:?}");
 }
 
+/// A comment by `name` saying `body`, left at `at` seconds into the song
+/// where it is pinned to a moment.
+fn comment(name: &str, body: &str, at: Option<u64>) -> music::Comment {
+    music::Comment {
+        id: format!("{name}: {body}"),
+        author: music::Contributor {
+            name: name.to_owned(),
+            ..Default::default()
+        },
+        body: body.to_owned(),
+        at: at.map(std::time::Duration::from_secs),
+        ..Default::default()
+    }
+}
+
+/// The first comments on the page's song let in.
+fn commented(app: &mut App, comments: Vec<music::Comment>) {
+    let request = open_request(app);
+    app.update(Action::SongComments { request, comments });
+}
+
+/// A singer's, a fan's left at 1:23 and a lurker's left at 0:07.
+fn three_comments() -> Vec<music::Comment> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = now.map_or(0, |now| now.as_secs() as i64);
+    let mut thanks = comment("Singer", "Thanks for listening\nSee you on tour\n\n", None);
+    thanks.by_artist = true;
+    thanks.likes = Some(12_345);
+    thanks.posted = Some(now - 3 * 3600 - 30);
+    let long = format!("One\nTwo\n{}\nFour", "x".repeat(57));
+    let bridge = comment("Fan", &long, Some(83));
+    let quiet = comment("Lurker", "Just\nthree\nlines", Some(7));
+    vec![thanks, bridge, quiet]
+}
+
+#[test]
+fn the_first_comments_on_the_song_stand_under_the_album_s_songs_three_lines_of_each() {
+    let mut app = on_its_page();
+    let before = drawn_in(&mut app, 120, 40);
+    assert!(!before.contains("COMMENTS"), "{before}");
+    heard(
+        &mut app,
+        Audience {
+            comments: Some(2_700),
+            ..Default::default()
+        },
+    );
+    commented(&mut app, three_comments());
+    let screen = drawn_in(&mut app, 120, 40);
+    let lines: Vec<&str> = screen.lines().map(pane).collect();
+    let row = |text: &str| lines.iter().position(|l| l.contains(text)).expect(text);
+    let first = row("COMMENTS");
+    assert_eq!(first, row("Cut 3") + 2, "{screen}");
+    let cut = format!("{}…", "x".repeat(56));
+    // The column that leads, whatever the bytes of its letters.
+    let lead = |line: &str| line.chars().take(58).collect::<String>().trim().to_owned();
+    let said: Vec<String> = (first..first + 16).map(|at| lead(lines[at])).collect();
+    assert_eq!(
+        said,
+        [
+            "COMMENTS  2.7K",
+            "Singer · Artist",
+            "Thanks for listening",
+            "See you on tour",
+            "3 hours ago · 12K likes",
+            "",
+            "Fan at 1:23",
+            "One",
+            "Two",
+            cut.as_str(),
+            "",
+            "Lurker at 0:07",
+            "Just",
+            "three",
+            "lines",
+            "",
+        ],
+        "{screen}"
+    );
+    assert_eq!(lead(lines[first + 16]), "Show all", "{screen}");
+    // How many there are in all is said quietly beside the heading, as
+    // it is among the counts under the song's name.
+    let dim = app.palette.dim;
+    let quiet = painted_in(&mut app, 120, 40, |cell| {
+        cell.fg == dim && !cell.modifier.contains(ratatui::style::Modifier::BOLD)
+    });
+    assert_eq!(quiet.matches("2.7K").count(), 2, "{quiet}");
+    // Beside the credits, in the column that leads.
+    assert!(lines[row("CREDITS")].find("CREDITS") > Some(58), "{screen}");
+    // The moments stand out as what plays the song from them, and the
+    // artist's own comment is marked.
+    let accent = app.palette.accent;
+    let underlined = |cell: &ratatui::buffer::Cell| {
+        cell.fg == accent && cell.modifier.contains(ratatui::style::Modifier::UNDERLINED)
+    };
+    assert_eq!(painted_in(&mut app, 120, 40, underlined), "1:230:07");
+    let marked = painted_in(&mut app, 120, 40, |cell| {
+        cell.fg == accent && cell.modifier.is_empty()
+    });
+    assert!(marked.contains("Artist"), "{marked}");
+    // Without a count from the service the heading stands alone; a long
+    // name gives way to what follows it, and nothing runs past the
+    // column.
+    heard(&mut app, Audience::default());
+    let mut loud = comment(&"N".repeat(80), "Hi", Some(5));
+    loud.by_artist = true;
+    loud.artist_liked = Some(music::Contributor {
+        name: "M".repeat(80),
+        ..Default::default()
+    });
+    commented(&mut app, vec![loud]);
+    let screen = drawn_in(&mut app, 120, 40);
+    let lines: Vec<&str> = screen.lines().map(pane).collect();
+    let row = |text: &str| lines.iter().position(|l| l.contains(text)).expect(text);
+    assert_eq!(lead(lines[row("COMMENTS")]), "COMMENTS");
+    let head = format!("{}… · Artist at 0:05", "N".repeat(39));
+    assert_eq!(lead(lines[row("NNN")]), head, "{screen}");
+    let liked = format!("Liked by {}…", "M".repeat(47));
+    assert_eq!(lead(lines[row("MMM")]), liked, "{screen}");
+}
+
+#[test]
+fn enter_on_a_comment_s_moment_plays_the_song_from_it_and_on_show_all_opens_its_comments() {
+    let mut app = on_its_page();
+    commented(&mut app, three_comments());
+    let song = app.song.page.as_ref().expect("its page").track.clone();
+    drawn_in(&mut app, 120, 40);
+    let selection = app.palette.selection;
+    let lit = |app: &mut App| painted_in(app, 120, 40, |cell| cell.bg == selection);
+    // After the album's songs: the moments, the comment pinned to none
+    // being no stop, then what opens them all, then the credits.
+    down(&mut app, 4);
+    assert_eq!(lit(&mut app), "1:23");
+    let enter = key(&mut app, KeyCode::Enter);
+    let at = std::time::Duration::from_secs(83);
+    assert!(
+        matches!(enter, Some(Action::StartFrom(from)) if from == at),
+        "{enter:?}"
+    );
+    down(&mut app, 1);
+    assert_eq!(lit(&mut app), "0:07");
+    app.now_playing.track = Some(song.clone());
+    let enter = key(&mut app, KeyCode::Enter);
+    let at = std::time::Duration::from_secs(7);
+    assert!(
+        matches!(enter, Some(Action::PlayFrom(to)) if to == at),
+        "{enter:?}"
+    );
+    down(&mut app, 1);
+    assert_eq!(lit(&mut app).trim(), "Show all");
+    down(&mut app, 1);
+    assert_eq!(lit(&mut app).trim(), "Miles Davis");
+    press(&mut app, KeyCode::Char('k'));
+    // Another song plays: the pane opens on the page's all the same, the
+    // lyrics shut under it.
+    let mut other = song.clone();
+    other.id = crate::domain::TrackId::from(42);
+    app.now_playing.track = Some(other.clone());
+    app.lyrics.open = true;
+    let enter = key(&mut app, KeyCode::Enter);
+    assert!(matches!(enter, Some(Action::ToggleComments)), "{enter:?}");
+    let read = app.update(Action::ToggleComments);
+    assert!(app.comments.open && !app.lyrics.open);
+    // No service is signed in to here, so nothing is read: the pane
+    // says of which song it would be.
+    assert!(read.is_none(), "{read:?}");
+    let of = app.comments.song(app.now_playing.track.as_ref());
+    assert_eq!(of.map(|song| &song.id), Some(&song.id));
+    // Shut, it is back on the song playing.
+    app.update(Action::ToggleComments);
+    let of = app.comments.song(app.now_playing.track.as_ref());
+    assert_eq!(of.map(|song| &song.id), Some(&other.id));
+}
+
+#[test]
+fn the_cursor_stays_on_what_it_is_on_as_the_rest_of_the_page_lands_or_is_laid_out_anew() {
+    let mut app = on_its_page();
+    down(&mut app, 4);
+    assert_eq!(app.song.on(), songview::Item::Credit(0));
+    commented(&mut app, three_comments());
+    assert_eq!(app.song.on(), songview::Item::Credit(0));
+    // Seven moments on lines of their own where the page is narrow, four
+    // of them under the fold; all in sight where it is wide.
+    let long = (1..=9).map(|n| format!("{} 0:0{n}", "word ".repeat(5)));
+    let audience = Audience {
+        description: Some(long.collect::<Vec<_>>().join(" ")),
+        ..Default::default()
+    };
+    heard(&mut app, audience);
+    for width in [120, 100, 200, 120] {
+        drawn_in(&mut app, width, 40);
+        assert_eq!(app.song.on(), songview::Item::Credit(0), "{width} wide");
+    }
+    let request = open_request(&app);
+    let tracks = songs_like(&["Delta"]);
+    app.update(Action::SongsLike { request, tracks });
+    assert_eq!(app.song.on(), songview::Item::Credit(0));
+}
+
+#[test]
+fn credits_unfolded_once_read_on_past_scroll_back_to_what_unfolded_them() {
+    let mut app = with_credits(40);
+    let (width, height) = (70, 16);
+    drawn_in(&mut app, width, height);
+    // To "Show all", the last stop, then on down the page.
+    while app.song.on() != songview::Item::Fold {
+        down(&mut app, 1);
+    }
+    down(&mut app, 30);
+    let screen = drawn_in(&mut app, width, height);
+    assert!(!screen.contains("Show all"), "read past: {screen}");
+    press(&mut app, KeyCode::Enter);
+    let screen = drawn_in(&mut app, width, height);
+    assert!(screen.contains("Show less"), "{screen}");
+}
+
+#[test]
+fn the_first_comments_read_for_a_page_that_was_left_are_dropped() {
+    let mut app = on_its_page();
+    let stale = open_request(&app);
+    press(&mut app, KeyCode::Esc);
+    app.tracks = some_tracks(&["Beta", "Gamma", "Alpha"]);
+    let beta = app.tracks[0].clone();
+    press(&mut app, KeyCode::Char('w'));
+    let request = open_request(&app);
+    let page = Box::new(page_of(beta));
+    app.update(Action::SongLoaded { request, page });
+    let comments = three_comments();
+    app.update(Action::SongComments {
+        request: stale,
+        comments,
+    });
+    let screen = drawn_in(&mut app, 120, 40);
+    assert!(!screen.contains("COMMENTS"), "{screen}");
+}
+
 #[test]
 fn a_song_s_page_that_lands_after_it_was_left_is_dropped() {
     let mut app = signed_in(sidebar::Section::Tracks);

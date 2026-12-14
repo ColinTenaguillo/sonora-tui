@@ -559,6 +559,11 @@ pub enum Action {
         request: RequestId,
         audience: Box<crate::library::Audience>,
     },
+    /// The first comments on the song, for the page that asked.
+    SongComments {
+        request: RequestId,
+        comments: Vec<music::Comment>,
+    },
     ArtistLeft,
     ArtistRight,
     /// Fetch the Explore page. Its own request, since nothing else needs it.
@@ -3062,14 +3067,14 @@ impl App {
         (!station).then_some(Action::LoadLyrics(id))
     }
 
-    /// The read the comments pane waits on, open on the song playing.
+    /// The read the comments pane waits on, open on the song playing or
+    /// on the one chosen from its page.
     fn comments_wanted(&mut self) -> Option<Action> {
-        let playing = self.now_playing.track.as_ref().map(|t| &t.id);
+        let of = self.comments.song(self.now_playing.track.as_ref());
+        let of = of.map(|song| song.id.clone());
         let session = self.session.as_ref();
-        let offering = playing
-            .zip(session)
-            .is_some_and(|(id, s)| s.offers_comments(id));
-        let ask = self.comments.wanted(playing, offering)?;
+        let offering = (of.as_ref().zip(session)).is_some_and(|(id, s)| s.offers_comments(id));
+        let ask = self.comments.wanted(of.as_ref(), offering)?;
         Some(Action::ReadComments(ask))
     }
 
@@ -4424,7 +4429,8 @@ impl App {
             | Action::CdmFailed(..)) => self.on_cdm_action(a),
             a @ (Action::SongLoaded { .. }
             | Action::SongsLike { .. }
-            | Action::SongAudience { .. }) => self.on_song_reply(a),
+            | Action::SongAudience { .. }
+            | Action::SongComments { .. }) => self.on_song_reply(a),
             a @ (Action::TracksLoaded { .. }
             | Action::CollectionLoaded { .. }
             | Action::ArtistLoaded { .. }
@@ -5326,6 +5332,10 @@ impl App {
             }
             Action::ToggleComments => {
                 self.comments.toggle();
+                // Shut on a song chosen from its page, it is back on the
+                // one playing; opened on one, it holds nothing of it yet.
+                let playing = self.now_playing.track.as_ref().map(|t| &t.id);
+                self.comments.follow(playing);
                 // One pane at a time, as Sonora's sidebar shows one tab.
                 self.lyrics.open &= !self.comments.open;
                 self.repaint = self.repaint.max(Repaint::Redraw);
@@ -5832,8 +5842,15 @@ impl App {
     fn on_song_reply(&mut self, action: Action) -> Option<Action> {
         match action {
             Action::SongLoaded { request, page } => self.on_song_loaded(request, *page),
-            Action::SongsLike { request, tracks } => self.on_songs_like(request, tracks),
-            Action::SongAudience { request, audience } => self.on_song_audience(request, *audience),
+            Action::SongsLike { request, tracks } => {
+                self.let_into_song(request, |song| song.like = tracks)
+            }
+            Action::SongAudience { request, audience } => {
+                self.let_into_song(request, |song| song.audience = *audience)
+            }
+            Action::SongComments { request, comments } => {
+                self.let_into_song(request, |song| song.comments = comments)
+            }
             other => unreachable!("{other:?} is routed elsewhere by update"),
         }
     }
@@ -5862,28 +5879,15 @@ impl App {
         }
     }
 
-    /// The songs like a page's own, let into the page they were read for
+    /// What was read for the song's page `request` opened let into it,
     /// where it is still the one open.
-    fn on_songs_like(
+    fn let_into_song(
         &mut self,
         request: RequestId,
-        tracks: Vec<crate::domain::Track>,
+        change: impl FnOnce(&mut songview::Open),
     ) -> Option<Action> {
         if self.open.as_ref().is_some_and(|o| o.request == request) {
-            self.song.like = tracks;
-        }
-        None
-    }
-
-    /// What listeners made of a page's song, let into the page it was
-    /// read for where it is still the one open.
-    fn on_song_audience(
-        &mut self,
-        request: RequestId,
-        audience: crate::library::Audience,
-    ) -> Option<Action> {
-        if self.open.as_ref().is_some_and(|o| o.request == request) {
-            self.song.audience = audience;
+            self.song.let_in(change);
         }
         None
     }
@@ -8582,8 +8586,9 @@ impl App {
     }
 
     /// Enter on a song's page: the song plays, or its album from the
-    /// song of it the cursor is on; a credit opens its artist's page where
-    /// it has one; and the credits unfold, or fold again.
+    /// song of it the cursor is on; what its description or a comment
+    /// names opens or plays; a credit opens its artist's page where it has
+    /// one; "Show all" opens the comments, or unfolds what it stands under.
     fn song_enter_key(&mut self) -> Option<Action> {
         match self.song.on() {
             songview::Item::Song | songview::Item::OnAlbum(_) | songview::Item::Like(_) => {
@@ -8601,12 +8606,20 @@ impl App {
                 self.song.read_on();
                 None
             }
-            songview::Item::Said(_) => self.said_key(),
+            songview::Item::Said(_) | songview::Item::Moment(_) => self.said_key(),
+            songview::Item::Comments => {
+                // The pane is shut, or it would have taken the key: it
+                // opens on this song's comments.
+                let song = self.song.page.as_ref()?.track.clone();
+                self.comments.choose(song);
+                Some(Action::ToggleComments)
+            }
         }
     }
 
-    /// Enter on what the description of the page's song names: the web
-    /// address opens in the browser, the moment plays the song from there.
+    /// Enter on what the description of the page's song names, or on the
+    /// moment a comment was left at: the web address opens in the browser,
+    /// the moment plays the song from there.
     fn said_key(&self) -> Option<Action> {
         match self.song.pressed()? {
             songwords::Pressed::Link(address) => Some(Action::OpenInBrowser(address)),
@@ -8614,8 +8627,8 @@ impl App {
         }
     }
 
-    /// The page's song from `at`, a moment its description names: on from
-    /// there where it is the one playing, started there where not, as
+    /// The page's song from `at`, a moment its description or a comment
+    /// on it names: on from there where it is the one playing, started there where not, as
     /// Sonora's page plays it.
     fn play_song_from(&self, at: std::time::Duration) -> Option<Action> {
         let song = &self.song.page.as_ref()?.track.id;
