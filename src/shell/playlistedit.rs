@@ -83,12 +83,14 @@ pub enum Prompt {
         replacing: bool,
     },
     /// The picture the playlist `uuid` takes as its cover; none takes its
-    /// cover off. `before` is the cover it shows as it is asked.
+    /// cover off, unless `kept` says why it cannot come off. `before` is
+    /// the cover it shows as it is asked.
     Cover {
         uuid: String,
         title: String,
         path: String,
         before: Option<String>,
+        kept: Option<&'static str>,
     },
     /// Whether the file of the track `id` goes from the disk, `file`
     /// being where it is.
@@ -247,8 +249,12 @@ pub fn on_key(prompt: &mut Prompt, key: KeyCode, takers: &[Playlist]) -> Outcome
         }
         Prompt::Folder(ask) => folder_key(ask, key),
         Prompt::Cover {
-            uuid, path, before, ..
-        } => cover_key(uuid, path, before, key),
+            uuid,
+            path,
+            before,
+            kept,
+            ..
+        } => cover_key(uuid, path, before, kept.is_none(), key),
         Prompt::DeleteFile { id, title, .. } => yes(key, || Outcome::DeleteFile {
             id: id.clone(),
             title: title.clone(),
@@ -273,8 +279,15 @@ fn new_playlist(name: &str, within: &Option<(String, String)>) -> Outcome {
 }
 
 /// A key into the path of a cover. Enter with nothing typed takes the
-/// cover off, where any other field waits for something.
-fn cover_key(uuid: &str, path: &mut String, before: &Option<String>, key: KeyCode) -> Outcome {
+/// cover off when it `comes_off`, where any other field waits for
+/// something.
+fn cover_key(
+    uuid: &str,
+    path: &mut String,
+    before: &Option<String>,
+    comes_off: bool,
+    key: KeyCode,
+) -> Outcome {
     let cover = |image| {
         Outcome::Done(Edit::Cover {
             uuid: uuid.to_owned(),
@@ -283,7 +296,7 @@ fn cover_key(uuid: &str, path: &mut String, before: &Option<String>, key: KeyCod
         })
     };
     match key {
-        KeyCode::Enter if path.trim().is_empty() => cover(None),
+        KeyCode::Enter if comes_off && path.trim().is_empty() => cover(None),
         _ => field_key(path, key, |path| {
             cover(Some(crate::config::home_path(path)))
         }),
@@ -772,19 +785,35 @@ fn question(prompt: &Prompt, palette: &Palette) -> Vec<Line<'static>> {
                 palette.subtitle(),
             ),
         ],
-        Prompt::Cover { title, path, .. } => vec![
-            Line::from(format!("A cover for \"{title}\"")),
-            Line::from(""),
-            field("picture", path),
-            Line::from(""),
-            Line::styled(
-                "A JPEG, PNG or WebP file. With none, the cover goes.",
-                palette.subtitle(),
-            ),
-            Line::styled("Enter to set it, Esc to close.", palette.subtitle()),
-        ],
+        Prompt::Cover {
+            title, path, kept, ..
+        } => cover_question(title, path, *kept, palette),
         Prompt::AddTo { .. } => unreachable!("drawn by render_list"),
     }
+}
+
+/// What the prompt for a cover asks. Why the cover cannot come off, when
+/// it cannot, has a line of its own: the box cuts a longer one.
+fn cover_question(
+    title: &str,
+    path: &str,
+    kept: Option<&'static str>,
+    palette: &Palette,
+) -> Vec<Line<'static>> {
+    let said = |text: &'static str| Line::styled(text, palette.subtitle());
+    let taking_off = match kept {
+        Some(why) => vec![said("A JPEG, PNG or WebP file."), said(why)],
+        None => vec![said("A JPEG, PNG or WebP file. With none, the cover goes.")],
+    };
+    let mut lines = vec![
+        Line::from(format!("A cover for \"{title}\"")),
+        Line::from(""),
+        field_line("picture", path, palette),
+        Line::from(""),
+    ];
+    lines.extend(taking_off);
+    lines.push(said("Enter to set it, Esc to close."));
+    lines
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1077,6 +1106,7 @@ mod tests {
             title: "Mine".into(),
             path: path.into(),
             before: Some("old".into()),
+            kept: None,
         };
         let mut p = cover("~/Pictures/sleeve.pn");
         on_key(&mut p, KeyCode::Char('g'), &[]);
@@ -1107,6 +1137,31 @@ mod tests {
         ] {
             assert!(text.contains(line), "{line}: {text}");
         }
+    }
+
+    #[test]
+    fn a_cover_that_cannot_come_off_waits_for_a_path_and_says_why() {
+        let kept = "This playlist has no cover of yours to take off.";
+        let mut p = Prompt::Cover {
+            uuid: "a".into(),
+            title: "Mine".into(),
+            path: " ".into(),
+            before: None,
+            kept: Some(kept),
+        };
+        let waited = on_key(&mut p, KeyCode::Enter, &[]);
+        assert!(matches!(waited, Outcome::Kept), "{waited:?}");
+        let buf =
+            crate::shell::geometry::draw(90, 30, |f, a, pal| render(f, a, pal, &p, &[], None));
+        let text = crate::shell::geometry::text(&buf);
+        for line in ["A JPEG, PNG or WebP file.", kept, "Enter to set it"] {
+            assert!(text.contains(line), "{line}: {text}");
+        }
+        assert!(!text.contains("the cover goes"), "{text}");
+        on_key(&mut p, KeyCode::Char('x'), &[]);
+        let set = on_key(&mut p, KeyCode::Enter, &[]);
+        let given = matches!(&set, Outcome::Done(Edit::Cover { image: Some(_), .. }));
+        assert!(given, "a picture still replaces it: {set:?}");
     }
 
     #[test]

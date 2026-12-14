@@ -9,9 +9,9 @@ use std::time::{Duration, SystemTime};
 use anyhow::{bail, Result};
 use async_trait::async_trait;
 use music::features::{
-    AiMarks, Comments, EditorsPicks, FileDeletion, FolderEdits, NewReleases, Pins, PlaylistCovers,
-    PlaylistFiles, PlaylistFolders, PlaylistOrder, PlaylistVisibility, Qualities, Radio,
-    RadioStations, ServerShares, ShelfPages, SkipSegments, SmartPlaylists, TagEditing,
+    AiMarks, Comments, EditorsPicks, FileDeletion, FixedCovers, FolderEdits, NewReleases, Pins,
+    PlaylistCovers, PlaylistFiles, PlaylistFolders, PlaylistOrder, PlaylistVisibility, Qualities,
+    Radio, RadioStations, ServerShares, ShelfPages, SkipSegments, SmartPlaylists, TagEditing,
 };
 use music::{
     Album, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, Catalog, Features, InputSource,
@@ -104,6 +104,9 @@ pub struct Shelf {
     /// A cover given is taken without the service saying which it shows
     /// now, as one whose write answers nothing may.
     pub covers_unsaid: bool,
+    /// A cover given can be replaced but not taken off again, as
+    /// SoundCloud's.
+    pub covers_fixed: bool,
     /// Who is credited on each track, by its id; none, and asking for
     /// them fails. The credits of the track "stalled" never come, as a
     /// service that hangs.
@@ -282,6 +285,7 @@ impl Sample {
         let picks = shelf.as_ref().is_some_and(|s| s.picks.is_some());
         let shelves = shelf.as_ref().is_some_and(|s| s.shelves.is_some());
         let comments = shelf.as_ref().is_some_and(|s| s.comments.is_some());
+        let fixed = shelf.as_ref().is_some_and(|s| s.covers_fixed);
         let api = Arc::new(Sample {
             shelf,
             links: false,
@@ -294,6 +298,7 @@ impl Sample {
             .with_if::<dyn FileDeletion>(files, || api.clone())
             .with_if::<dyn TagEditing>(files, || api.clone())
             .with_if::<dyn PlaylistCovers>(files, || api.clone())
+            .with_if::<FixedCovers>(fixed, || Arc::new(FixedCovers))
             .with_if::<dyn SkipSegments>(marks, || api.clone())
             .with_if::<dyn RadioStations>(stations, || api.clone())
             .with_if::<dyn AiMarks>(ai, || api.clone())

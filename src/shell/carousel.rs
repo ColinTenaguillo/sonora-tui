@@ -1588,6 +1588,7 @@ mod tests {
             duration: Some(std::time::Duration::from_secs(41 * 60 + 1)),
             creator: "Someone".into(),
             cover: None,
+            cover_origin: music::CoverOrigin::Unknown,
             owned: false,
             takes_tracks: false,
             public: Some(true),

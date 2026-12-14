@@ -302,6 +302,7 @@ fn some_results() -> crate::search::Results {
                 duration: None,
                 creator: "TIDAL".into(),
                 cover: None,
+                cover_origin: music::CoverOrigin::Unknown,
                 owned: false,
                 takes_tracks: false,
                 public: Some(true),

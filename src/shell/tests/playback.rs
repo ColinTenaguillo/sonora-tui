@@ -31,6 +31,7 @@ fn no_view_paints_under_the_now_playing_bar() {
                     duration: None,
                     creator: "TIDAL".into(),
                     cover: None,
+                    cover_origin: music::CoverOrigin::Unknown,
                     owned: false,
                     takes_tracks: false,
                     public: Some(true),
