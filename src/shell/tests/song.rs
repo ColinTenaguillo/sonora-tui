@@ -886,7 +886,7 @@ fn enter_on_what_a_description_names_opens_the_address_or_plays_the_song_from_th
     let enter = key(&mut app, KeyCode::Enter);
     let at = std::time::Duration::from_secs(65);
     assert!(
-        matches!(enter, Some(Action::PlayFrom(to)) if to == at),
+        matches!(enter, Some(Action::ResumeFrom(to)) if to == at),
         "{enter:?}"
     );
     down(&mut app, 1);
@@ -1132,7 +1132,7 @@ fn enter_on_a_comment_s_moment_plays_the_song_from_it_and_on_show_all_opens_its_
     let enter = key(&mut app, KeyCode::Enter);
     let at = std::time::Duration::from_secs(7);
     assert!(
-        matches!(enter, Some(Action::PlayFrom(to)) if to == at),
+        matches!(enter, Some(Action::ResumeFrom(to)) if to == at),
         "{enter:?}"
     );
     down(&mut app, 1);
@@ -1201,6 +1201,188 @@ fn credits_unfolded_once_read_on_past_scroll_back_to_what_unfolded_them() {
     press(&mut app, KeyCode::Enter);
     let screen = drawn_in(&mut app, width, height);
     assert!(screen.contains("Show less"), "{screen}");
+}
+
+/// The page with its song drawn along its length, quiet but for a loud
+/// middle, and three comments pinned along it.
+fn with_a_waveform() -> App {
+    let mut app = on_its_page();
+    let mut levels = vec![0.2; 100];
+    levels[40..60].fill(1.);
+    let wave = Box::new(crate::catalogue::Waveform {
+        levels,
+        pinned: vec![
+            comment("Ana", "What an\nintro", Some(10)),
+            comment("Ben", "Same", Some(11)),
+            comment("Cy", "The drop", Some(50)),
+        ],
+    });
+    let request = open_request(&app);
+    app.update(Action::SongWaveform { request, wave });
+    app
+}
+
+/// The pane's `count` lines under the song's name, from the waveform's
+/// first.
+fn waveform_rows(app: &mut App, count: usize) -> Vec<String> {
+    let screen = drawn_in(app, 120, 40);
+    let lines: Vec<&str> = screen.lines().map(pane).collect();
+    let first = lines.iter().position(|l| l.contains('█')).expect("bars");
+    let row = |line: &&str| line.trim_end().to_owned();
+    lines[first..first + count].iter().map(row).collect()
+}
+
+#[test]
+fn how_loud_the_song_is_stands_under_its_name_with_a_mark_where_someone_commented() {
+    let mut app = on_its_page();
+    assert!(!drawn_in(&mut app, 120, 40).contains('█'));
+    let mut app = with_a_waveform();
+    let rows = waveform_rows(&mut app, 6);
+    let at = |row: &str, c: char| row.chars().position(|x| x == c);
+    let count = |row: &str, c: char| row.chars().filter(|x| *x == c).count();
+    // 91 columns for 1:40: the loud fifth stands two rows tall, the rest
+    // keeps the share a quiet stretch has.
+    assert!(count(&rows[0], '█') == 18, "{rows:#?}");
+    assert_eq!(count(&rows[1], '█'), count(&rows[0], '█'));
+    assert_eq!(count(&rows[1], '▃') + count(&rows[1], '█'), 91, "{rows:#?}");
+    // A mark under each moment, 0:10 and 0:11 being two columns.
+    assert_eq!(count(&rows[2], '•'), 3, "{rows:#?}");
+    let (mark, loud) = (at(&rows[2], '•'), at(&rows[0], '█'));
+    assert_eq!(mark, Some(1 + 9), "a tenth of the way: {rows:#?}");
+    assert_eq!(loud, Some(1 + 37), "{rows:#?}");
+    // Nothing is said until it plays, its row left for that.
+    assert_eq!(rows[3], "");
+    assert_eq!(rows[4], "");
+    assert!(rows[5].contains("ON KIND OF BLUE"), "{rows:#?}");
+    // A song of unknown length has nothing to lay it along.
+    app.song.page.as_mut().expect("its page").track.duration = std::time::Duration::ZERO;
+    assert!(!drawn_in(&mut app, 120, 40).contains('█'));
+    down(&mut app, 1);
+    assert_eq!(app.song.on(), songview::Item::OnAlbum(0));
+}
+
+#[test]
+fn the_waveform_fills_as_the_song_plays_and_says_what_was_commented_at_that_moment() {
+    let mut app = with_a_waveform();
+    let accent = app.palette.accent;
+    let filled = |app: &mut App| {
+        let bar =
+            |cell: &ratatui::buffer::Cell| cell.fg == accent && matches!(cell.symbol(), "▃" | "█");
+        painted_in(app, 120, 40, bar).chars().count()
+    };
+    assert_eq!(filled(&mut app), 0, "it is not the song playing");
+    let playing = |app: &mut App, seconds| {
+        app.now_playing.track = app.song.page.as_ref().map(|page| page.track.clone());
+        app.now_playing.position = std::time::Duration::from_secs(seconds);
+    };
+    playing(&mut app, 25);
+    assert_eq!(filled(&mut app), 23, "a quarter of 91 and the one it is in");
+    assert_eq!(waveform_rows(&mut app, 4)[3], "", "no one commented there");
+    // The first of two a second apart, for five seconds.
+    for (at, said) in [
+        (9, ""),
+        (10, " Ana: What an intro"),
+        (12, " Ana: What an intro"),
+        (14, " Ana: What an intro"),
+        (15, ""),
+        (50, " Cy: The drop"),
+    ] {
+        playing(&mut app, at);
+        assert_eq!(waveform_rows(&mut app, 4)[3], said, "at {at} seconds");
+    }
+    // Past the song's end the last bar is lit, and no further.
+    playing(&mut app, 400);
+    assert_eq!(filled(&mut app), 91 + 18);
+}
+
+#[test]
+fn h_and_l_on_the_waveform_pick_a_moment_and_enter_plays_the_song_from_it() {
+    let mut app = with_a_waveform();
+    let selection = app.palette.selection;
+    // The picked column lit over both rows of bars.
+    let lit = |app: &mut App| {
+        let bar = |cell: &ratatui::buffer::Cell| cell.bg == selection && cell.symbol() != "━";
+        painted_in(app, 120, 40, bar)
+    };
+    // Off it, the keys pick nothing.
+    press(&mut app, KeyCode::Char('l'));
+    down(&mut app, 1);
+    assert_eq!(app.song.on(), songview::Item::Wave);
+    assert_eq!(waveform_rows(&mut app, 4)[3], " 0:00");
+    assert_eq!(lit(&mut app).trim(), "▃");
+    // Its bar stands out where it is full, over ground it covers.
+    let text = app.palette.text;
+    let bar = |cell: &ratatui::buffer::Cell| cell.bg == selection && cell.fg == text;
+    assert_eq!(painted_in(&mut app, 120, 40, bar).trim(), "▃");
+    press(&mut app, KeyCode::Char('l'));
+    assert_eq!(waveform_rows(&mut app, 4)[3], " 0:05");
+    press(&mut app, KeyCode::Right);
+    // What was said on the way there.
+    assert_eq!(waveform_rows(&mut app, 4)[3], " 0:10  Ana: What an intro");
+    press(&mut app, KeyCode::Char('l'));
+    assert_eq!(waveform_rows(&mut app, 4)[3], " 0:15  Ben: Same");
+    press(&mut app, KeyCode::Char('h'));
+    press(&mut app, KeyCode::Left);
+    assert_eq!(waveform_rows(&mut app, 4)[3], " 0:05");
+    let enter = key(&mut app, KeyCode::Enter);
+    let at = std::time::Duration::from_secs(5);
+    assert!(
+        matches!(enter, Some(Action::StartFrom(from)) if from == at),
+        "{enter:?}"
+    );
+    // Playing, the moment is the one playing until a key moves from it,
+    // and again once it was played from.
+    app.now_playing.track = app.song.page.as_ref().map(|page| page.track.clone());
+    app.now_playing.position = std::time::Duration::from_secs(40);
+    assert_eq!(waveform_rows(&mut app, 4)[3], " 0:40");
+    press(&mut app, KeyCode::Char('l'));
+    app.now_playing.position = std::time::Duration::from_secs(41);
+    assert_eq!(waveform_rows(&mut app, 4)[3], " 0:45");
+    let enter = key(&mut app, KeyCode::Enter);
+    let at = std::time::Duration::from_secs(45);
+    assert!(
+        matches!(enter, Some(Action::ResumeFrom(to)) if to == at),
+        "{enter:?}"
+    );
+    assert_eq!(waveform_rows(&mut app, 4)[3], " 0:41");
+    // Two said within a step: the last of them. One said a whole step
+    // before was told at that step.
+    for (at, said) in [(12, " 0:12  Ben: Same"), (55, " 0:55")] {
+        app.now_playing.position = std::time::Duration::from_secs(at);
+        assert_eq!(waveform_rows(&mut app, 4)[3], said);
+    }
+    app.now_playing.position = std::time::Duration::from_secs(41);
+    // Left for another row, a moment picked is let go of.
+    press(&mut app, KeyCode::Char('l'));
+    down(&mut app, 1);
+    press(&mut app, KeyCode::Char('k'));
+    assert_eq!(waveform_rows(&mut app, 4)[3], " 0:41");
+    // Another song playing has no moment in this one.
+    if let Some(playing) = app.now_playing.track.as_mut() {
+        playing.id = crate::domain::TrackId::from(42);
+    }
+    assert_eq!(waveform_rows(&mut app, 4)[3], " 0:00");
+    // To the song's end, its last column, where one can be marked too.
+    for _ in 0..21 {
+        press(&mut app, KeyCode::Char('l'));
+    }
+    if let Some(wave) = app.song.wave.as_mut() {
+        wave.pinned.push(comment("Di", "Encore", Some(100)));
+    }
+    let rows = waveform_rows(&mut app, 4);
+    assert_eq!(rows[3], " 1:40  Di: Encore");
+    assert_eq!(rows[2].chars().count(), 1 + 91, "{rows:#?}");
+    assert_eq!(lit(&mut app).trim(), "▃");
+    app.now_playing.track = app.song.page.as_ref().map(|page| page.track.clone());
+    app.song.let_go();
+    // What was said is cut to the pane.
+    if let Some(wave) = app.song.wave.as_mut() {
+        wave.pinned[2].body = "x".repeat(200);
+    }
+    app.now_playing.position = std::time::Duration::from_secs(50);
+    let said = waveform_rows(&mut app, 4).remove(3);
+    assert_eq!(said.chars().count(), 1 + 91, "{said}");
+    assert!(said.ends_with('…'), "{said}");
 }
 
 #[test]

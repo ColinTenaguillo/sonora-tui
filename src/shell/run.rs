@@ -1024,6 +1024,12 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         }
         Action::LoadSkips(id) => load_skips(app, id, action_tx),
         Action::SkipTo(to) | Action::PlayFrom(to) => seek_to(app, *to, cmd_tx),
+        Action::ResumeFrom(to) => {
+            seek_to(app, *to, cmd_tx);
+            if !app.now_playing.playing {
+                let _ = cmd_tx.send(crate::playback::Cmd::Resume);
+            }
+        }
         Action::RestartEngine => restart_engine(app, cmd_tx),
         Action::Retune(which) => retune(app, *which, cmd_tx),
         Action::ReloadTrack => reload_track(app, cmd_tx),
@@ -2302,8 +2308,8 @@ fn read_comments(
 
 /// What a song's page shows beyond the page itself, each read on its
 /// own so the slower holds the others back from nothing: what listeners
-/// made of it, the first comments on it, and the songs it offers after
-/// it, which a service that builds no station leaves out.
+/// made of it, how loud it is along its length, the first comments on it,
+/// and the songs it offers after it, which a service that builds no station leaves out.
 fn read_listening(
     app: &App,
     request: RequestId,
@@ -2320,9 +2326,16 @@ fn read_listening(
     });
     if let Some(song) = app.song.page.as_ref().map(|page| page.track.clone()) {
         let (client, tx) = (session.clone(), action_tx.clone());
+        let asked = song.clone();
         tokio::spawn(async move {
-            let comments = client.first_comments(&song).await;
+            let comments = client.first_comments(&asked).await;
             let _ = tx.send(Action::SongComments { request, comments });
+        });
+        let (client, tx) = (session.clone(), action_tx.clone());
+        tokio::spawn(async move {
+            if let Some(wave) = client.waveform(&song).await.map(Box::new) {
+                let _ = tx.send(Action::SongWaveform { request, wave });
+            }
         });
     }
     let (seed, tx) = (seed.clone(), action_tx.clone());
@@ -7942,6 +7955,13 @@ mod tests {
             "{} told",
             told.len()
         );
+        // Paused, it starts again from there.
+        looped.press(' ').await;
+        assert_eq!(self::told(&looped), ["pause"]);
+        looped.press_code(KeyCode::Enter).await;
+        assert_eq!(self::told(&looped), ["seek", "resume"]);
+        assert_eq!(looped.app.now_playing.position.as_secs(), 83);
+        assert!(looped.app.now_playing.playing);
     }
 
     #[tokio::test]
@@ -9747,6 +9767,32 @@ mod tests {
         radio.press('W').await;
         assert_eq!(said(&mut radio).as_deref(), Some(nothing));
         assert!(comments_read(&radio).is_empty());
+    }
+
+    #[tokio::test]
+    async fn w_draws_how_loud_the_song_opened_is_along_its_length_once_that_is_read() {
+        let song = |id: &str| music::Track {
+            id: Some(id.into()),
+            name: format!("Song {id}"),
+            playable: true,
+            duration: Duration::from_secs(240),
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(["a", "b"].map(song).to_vec()),
+            waveforms: [("a".to_owned(), vec![0.1, 1.])].into(),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        looped.press('w').await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("▃▃██"), "{drawn}");
+        looped.press_code(KeyCode::Esc).await;
+        looped.press('j').await;
+        looped.press('w').await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Song b") && !drawn.contains("██"), "{drawn}");
     }
 
     #[tokio::test]

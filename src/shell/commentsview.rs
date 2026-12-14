@@ -556,6 +556,28 @@ fn runs(timed: &[&music::Comment]) -> Vec<usize> {
     runs
 }
 
+/// The comment playback at `position` is passing, for as long as one that
+/// popped up stays: the first of the last run begun.
+pub(super) fn passing(comments: &[music::Comment], position: Duration) -> Option<&music::Comment> {
+    let timed = timed(comments);
+    let first = |run: usize| timed[run];
+    let runs = runs(&timed).into_iter().map(first);
+    let mut begun = runs.filter(|first| first.at.is_some_and(|at| at <= position));
+    let last = begun.next_back()?;
+    (position - last.at? < LINGER).then_some(last)
+}
+
+/// The last comment left at `position` or within `reach` before it.
+pub(super) fn latest(
+    comments: &[music::Comment],
+    position: Duration,
+    reach: Duration,
+) -> Option<&music::Comment> {
+    let within = |at: Duration| at <= position && position - at < reach;
+    let mut timed = timed(comments).into_iter().rev();
+    timed.find(|comment| comment.at.is_some_and(within))
+}
+
 /// What the run `run` of `timed` pops up: its first few.
 fn first_of<'a>(
     timed: &[&'a music::Comment],

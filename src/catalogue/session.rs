@@ -13,6 +13,7 @@ use music::features::{
     AiMarks, CollectionRadio, Comments, EditorsPicks, FileDeletion, FolderEdits, NewReleases, Pins,
     PlaylistCovers, PlaylistFiles, PlaylistFolders, PlaylistOrder, PlaylistVisibility, Radio,
     RadioStations, ServerShares, ShelfPages, SkipSegments, SmartPlaylists, SongPages, TagEditing,
+    Waveforms,
 };
 use music::{GenreItem, GenreSection, MusicApi, ProviderSession, ReleaseType};
 
@@ -52,6 +53,14 @@ impl std::fmt::Debug for CommentFeed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("CommentFeed")
     }
+}
+
+/// How loud a song is along its length, each moment from 0 to 1, and the
+/// comments its service pins along that, in the song's order.
+#[derive(Debug, Clone, Default)]
+pub struct Waveform {
+    pub levels: Vec<f32>,
+    pub pinned: Vec<music::Comment>,
 }
 
 /// How many comments a song's page shows, as Sonora's does, and how many
@@ -1427,6 +1436,37 @@ impl Session {
         shown
     }
 
+    /// How loud `track` is along its length and the comments pinned along
+    /// that: none where its service draws no waveform, or not of this one.
+    /// Comments that fail to come leave the waveform bare.
+    pub async fn waveform(&self, track: &Track) -> Option<Waveform> {
+        if music::TrackId::from(track.id.as_str()).is_local() {
+            return None;
+        }
+        let waveforms = self.features.get::<dyn Waveforms>()?;
+        let (comments, asked) = (self.features.get::<dyn Comments>(), asked(track));
+        let pinned = async {
+            match comments {
+                Some(comments) => comments.timed_comments(&asked).await,
+                None => Ok(None),
+            }
+        };
+        let (levels, pinned) = tokio::join!(waveforms.waveform(&track.id.0), pinned);
+        let levels = levels.unwrap_or_else(|error| {
+            tracing::info!(%error, "waveform not read");
+            None
+        });
+        let pinned = pinned.unwrap_or_else(|error| {
+            tracing::info!(%error, "waveform's comments not read");
+            None
+        });
+        let mut pinned = pinned.unwrap_or_default();
+        pinned.retain(|comment| comment.at.is_some());
+        pinned.sort_by_key(|comment| comment.at);
+        let levels = levels.filter(|levels| !levels.is_empty())?;
+        Some(Waveform { levels, pinned })
+    }
+
     /// The replies to a comment on the song `id`, read a page at a time
     /// from the `thread` the comment carries.
     pub async fn comment_replies(&self, id: &TrackId, thread: &str) -> Result<CommentFeed> {
@@ -2790,6 +2830,48 @@ mod tests {
         // Comments that cannot be read are none.
         assert!(read(Some(pages.clone()), "unreachable").await.0.is_empty());
         assert!(read(Some(pages), "unreadable").await.0.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_song_s_waveform_is_read_with_the_comments_pinned_along_it_in_the_song_s_order() {
+        let said = |id: &str, at: Option<u64>| music::Comment {
+            id: id.into(),
+            at: at.map(Duration::from_secs),
+            ..Default::default()
+        };
+        let shelf = |pinned: Vec<music::Comment>| {
+            let levels = [
+                ("1", vec![0.5, 1.]),
+                ("silent", Vec::new()),
+                ("local:/music/a.flac", vec![1.]),
+            ];
+            Arc::new(super::super::Shelf {
+                waveforms: levels.map(|(id, levels)| (id.to_owned(), levels)).into(),
+                comments: Some(Vec::new()),
+                pinned,
+                ..Default::default()
+            })
+        };
+        let pinned = vec![said("b", Some(9)), said("none", None), said("a", Some(2))];
+        let session = super::Session::sample_with(shelf(pinned));
+        let wave = session.waveform(&track(a_track("1"))).await.expect("one");
+        assert_eq!(wave.levels, [0.5, 1.]);
+        let ids: Vec<&str> = wave.pinned.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b"]);
+        // None drawn, none to read, and none for a file.
+        for id in ["silent", "unknown", "local:/music/a.flac"] {
+            assert!(
+                session.waveform(&track(a_track(id))).await.is_none(),
+                "{id}"
+            );
+        }
+        // Comments that fail to come leave it bare.
+        let session = super::Session::sample_with(shelf(Vec::new()));
+        let wave = session.waveform(&track(a_track("1"))).await.expect("one");
+        assert!(wave.pinned.is_empty());
+        // A service that draws none.
+        let session = super::Session::sample_with(Arc::default());
+        assert!(session.waveform(&track(a_track("1"))).await.is_none());
     }
 
     #[tokio::test]
