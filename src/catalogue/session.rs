@@ -1992,9 +1992,8 @@ impl Session {
     }
 
     /// A song's own page, read as Sonora's song page reads it: the song
-    /// and who is credited on it, then its album and its first artist.
-    /// Only the song is needed: what else fails leaves its part of the
-    /// page out.
+    /// and who is credited on it, then its album. Only the song is
+    /// needed: what else fails leaves its part of the page out.
     pub async fn song(&self, id: &TrackId) -> Result<SongPage> {
         let credits = tokio::time::timeout(CREDITS_DEADLINE, self.api.credits(&id.0));
         let (song, credits) = tokio::join!(self.api.track(&id.0), credits);
@@ -2010,26 +2009,11 @@ impl Session {
                 Vec::new()
             }
         };
-        let album = async {
-            match &song.album_id {
-                Some(album) => self.api.album(album.as_str()).await.ok(),
-                None => None,
-            }
+        let album = match &song.album_id {
+            Some(album) => self.api.album(album.as_str()).await.ok(),
+            None => None,
         };
-        let lead = song.artist_refs.first().and_then(|a| a.id.clone());
-        let artist = async {
-            match lead {
-                Some(artist) => self.api.artist_profile(artist.as_str()).await.ok(),
-                None => None,
-            }
-        };
-        let (album, artist) = tokio::join!(album, artist);
-        Ok(super::song::song_page(
-            song,
-            &credits,
-            album.as_ref(),
-            artist,
-        ))
+        Ok(super::song::song_page(song, &credits, album.as_ref()))
     }
 
     /// Portraits for the artists shown without a picture: no request at all
@@ -2623,7 +2607,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_song_s_page_is_read_with_its_credits_its_album_and_its_artist_or_without_them() {
+    async fn a_song_s_page_is_read_with_its_credits_and_its_album_or_without_them() {
         let composer = music::Credit {
             name: "Bill Evans".into(),
             role: "Composer".into(),
@@ -2634,11 +2618,6 @@ mod tests {
             label: "Columbia".into(),
             ..Default::default()
         };
-        let profile = music::ArtistProfile {
-            name: "Miles Davis".into(),
-            biography: Some("Born in Alton.".into()),
-            ..Default::default()
-        };
         let shelf = Arc::new(super::super::Shelf {
             tracks: [(
                 "al-1".to_owned(),
@@ -2647,40 +2626,36 @@ mod tests {
             .into(),
             credits: [("1".to_owned(), vec![composer])].into(),
             albums: [("al-1".to_owned(), album)].into(),
-            profiles: [("ar-1".to_owned(), profile)].into(),
             ..Default::default()
         });
         let session = super::Session::sample_with(shelf);
         let credited = |page: &crate::library::SongPage| {
-            let rows = page.credits.iter();
-            rows.map(|row| format!("{}: {}", row.name, row.roles))
-                .collect::<Vec<_>>()
+            let named = |group: &crate::library::CreditGroup| {
+                let people: Vec<&str> = group.people.iter().map(|p| p.name.as_str()).collect();
+                format!("{}: {}", group.roles, people.join(", "))
+            };
+            page.credits.iter().map(named).collect::<Vec<_>>()
         };
         let page = session.song(&TrackId("1".into())).await.expect("its page");
         assert_eq!(page.track.title, "So What");
         assert_eq!(
             credited(&page),
-            ["Miles Davis: Main artist", "Bill Evans: Composer"]
+            ["Main artist: Miles Davis", "Composer: Bill Evans"]
         );
         assert_eq!(page.label.as_deref(), Some("Columbia"));
-        let about = page.artist.map(|artist| (artist.name, artist.biography));
-        assert_eq!(
-            about,
-            Some(("Miles Davis".into(), Some("Born in Alton.".into())))
-        );
+        // Where it stands among its album's songs.
+        let place = page.place.expect("on its album");
+        assert_eq!((place.at, place.tracks.len()), (0, 3));
         // Credits that do not come are waited for ten seconds, as Sonora
         // waits, and the page shows without them.
         let started = tokio::time::Instant::now();
         let page = session.song(&TrackId("stalled".into())).await;
         let page = page.expect("its page without its credits");
         assert_eq!(started.elapsed(), Duration::from_secs(10));
-        assert_eq!(credited(&page), ["Miles Davis: Performed by"]);
+        assert!(page.credits.is_empty() && page.place.is_some());
         // Nor where the service fails to give them.
         let page = session.song(&TrackId("2".into())).await;
-        assert_eq!(
-            credited(&page.expect("its page")),
-            ["Miles Davis: Performed by"]
-        );
+        assert!(page.expect("its page").credits.is_empty());
         // A song the service does not have has no page.
         assert!(session.song(&TrackId("gone".into())).await.is_err());
     }

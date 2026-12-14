@@ -370,7 +370,7 @@ Press `?` in the app for the full list.
 | `o` | See all of a row (on Apple Music, read whole from the service where the row has more), or of a section of an artist's page |
 | `b` | Open an artist's biography |
 | `a` / `c` | Open the artist of the selected track or album (picked from a list when it credits several), or the album whose cover you are looking at |
-| `w` | Open the selected track's own page, as in Sonora: its album, release day, plays, label, genres and the rest the service knows, who is credited on it (performers, writing, production, sources), its artist and the copyright. `j` and `k` walk the song and its credits; enter plays the song, or opens a credit's artist page |
+| `w` | Open the selected track's own page, as in Sonora: who it is by, its album, release day, length and streams; the songs of its album around it; who is credited on it, each once, under what they did (past seven, the first five until "Show all"); then what kind of song it is and, as small print, its label, tempo, language, ISRC and copyright. `j` and `k` walk the song, the songs of its album and its credits; enter plays the song, or the album from the row it is on, opens a credit's artist page, or unfolds the credits. On a row of the album the track keys are that song's |
 | `R` | Radio from the selected track, album, playlist or artist, or from the track playing. The service's own radio of an album, playlist or artist where it has one, else a mix of the radios of a few of its songs |
 | `t`, `Tab` | Next tab in search; on the sign-in screen, the next service |
 | `v` | Playlists and Albums as covers, or as rows like a track list's (year, or count, and length beside each); kept for next time |

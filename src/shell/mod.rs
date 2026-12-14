@@ -859,8 +859,9 @@ impl App {
         match self.showing() {
             // Nothing is listed there but the track that plays.
             Showing::Zen => self.now_playing.track.clone(),
-            // The song the page is about, wherever its cursor is.
-            Showing::Song => self.song.page.as_ref().map(|page| page.track.clone()),
+            // The song of its album the cursor is on, else the one the
+            // page is about.
+            Showing::Song => self.song.track(),
             Showing::Queue => self
                 .queue
                 .entries()
@@ -8512,17 +8513,20 @@ impl App {
         (!shown).then_some(Action::OpenSong)
     }
 
-    /// Enter on a song's page: the song plays, and a credit opens its
-    /// artist's page where it has one.
-    fn song_enter_key(&self) -> Option<Action> {
-        match self.song.cursor {
-            0 => Some(Action::ActivateSelection),
-            _ => self
-                .song
-                .credit()?
-                .artist
-                .is_some()
-                .then_some(Action::OpenCredit),
+    /// Enter on a song's page: the song plays, or its album from the
+    /// song of it the cursor is on; a credit opens its artist's page where
+    /// it has one; and the credits unfold, or fold again.
+    fn song_enter_key(&mut self) -> Option<Action> {
+        match self.song.on() {
+            songview::Item::Song | songview::Item::OnAlbum(_) => Some(Action::ActivateSelection),
+            songview::Item::Credit(_) => {
+                let linked = self.song.credit()?.artist.is_some();
+                linked.then_some(Action::OpenCredit)
+            }
+            songview::Item::Fold => {
+                self.song.fold();
+                None
+            }
         }
     }
 

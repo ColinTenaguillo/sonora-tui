@@ -99,7 +99,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "w",
-        what: "open the selected track's own page: its facts and who is credited on it",
+        what: "open the selected track's own page: its album's songs, its credits, its small print",
     },
     Binding {
         keys: "R",

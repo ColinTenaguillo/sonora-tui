@@ -1,20 +1,42 @@
-//! A song's own page, on `w`: what is known about it, who is credited on
-//! it, and the artist who made it, as Sonora's song page shows them.
+//! A song's own page, on `w`, as Sonora's song page lays it out: under
+//! the song's name one column leads with the album it stands on, a
+//! narrower one beside it names who made it, and the facts few look for
+//! close the page as small print.
 //!
-//! The cursor walks the song, then its credits: enter plays the one and
-//! opens the artist page of the other. Past the last credit, `j` reads on
-//! down the page.
+//! The cursor walks the song, the songs of its album, then its credits:
+//! enter plays the first two and opens the artist page of the last. Past
+//! the last of them, `j` reads on down the page.
 
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
 use super::carousel::{self, truncate};
 use super::nowplaying::format_time;
 use super::theme::Palette;
-use crate::library::{CreditGroup, CreditRow, SongPage};
+use crate::domain::Track;
+use crate::library::{Person, SongPage};
+
+/// What the cursor stops on, down the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Item {
+    /// The song the page is about.
+    Song,
+    /// A song of its album, by its place there.
+    OnAlbum(usize),
+    /// Someone credited, counted down the groups.
+    Credit(usize),
+    /// What lists every credit where they are folded, or folds them again.
+    Fold,
+}
+
+/// How many credits show until all of them are asked for.
+const CREDITS_SHOWN: usize = 5;
+/// How many past those the credits hold before they fold, so that "Show
+/// all" never stands in for a row or two it could have shown in its place.
+const CREDITS_SPARE: usize = 2;
 
 /// The song's page as the pane holds it, and where the user is on it.
 /// Goes onto the history whole, so coming back lands where it was left.
@@ -22,14 +44,16 @@ use crate::library::{CreditGroup, CreditRow, SongPage};
 pub struct Open {
     /// The page, once its reply has landed.
     pub page: Option<SongPage>,
-    /// The song itself at 0, then each credit in turn.
-    pub cursor: usize,
+    /// Where the cursor is among `items`.
+    cursor: usize,
+    /// Whether every credit is listed, where they are many enough to fold.
+    unfolded: bool,
     /// Lines of the page under its heading scrolled off the top.
     scroll: usize,
     /// Whether the next frame scrolls to the cursor: after the cursor
     /// moved, and not after `j` read on past it.
     follow: bool,
-    /// The line the cursor's credit was drawn on, under the heading.
+    /// The line the cursor's item was drawn on, under the heading.
     drawn_at: Option<usize>,
 }
 
@@ -42,11 +66,41 @@ impl Open {
         }
     }
 
-    /// `j` and `k`: down the song and its credits, then on down the page;
+    /// Everything the cursor stops on, in the order the page reads in one
+    /// column.
+    fn items(&self) -> Vec<Item> {
+        let Some(page) = &self.page else {
+            return Vec::new();
+        };
+        let on_album = page.place.iter().flat_map(|place| place.shown());
+        let (shown, folds) = self.credits_shown(page);
+        std::iter::once(Item::Song)
+            .chain(on_album.map(Item::OnAlbum))
+            .chain((0..shown).map(Item::Credit))
+            .chain(folds.then_some(Item::Fold))
+            .collect()
+    }
+
+    /// How many of the credits are listed, and whether they fold.
+    fn credits_shown(&self, page: &SongPage) -> (usize, bool) {
+        let total: usize = page.credits.iter().map(|group| group.people.len()).sum();
+        let folds = total > CREDITS_SHOWN + CREDITS_SPARE;
+        match folds && !self.unfolded {
+            true => (CREDITS_SHOWN, folds),
+            false => (total, folds),
+        }
+    }
+
+    /// What the cursor is on.
+    pub fn on(&self) -> Item {
+        let items = self.items();
+        items.get(self.cursor).copied().unwrap_or(Item::Song)
+    }
+
+    /// `j` and `k`: down what the cursor stops on, then on down the page;
     /// and back up, to the cursor first where it was read past.
     pub fn step(&mut self, down: bool) {
-        let Some(page) = &self.page else { return };
-        let last = page.credits.len();
+        let last = self.items().len().saturating_sub(1);
         let read_past = self.drawn_at.is_some_and(|line| line < self.scroll);
         self.follow = true;
         match down {
@@ -60,29 +114,58 @@ impl Open {
         }
     }
 
-    /// What enter on the song plays: the song alone, as Sonora's play
-    /// button starts it.
-    pub fn queued(&self) -> (Vec<crate::domain::Track>, usize, Option<String>) {
-        let song = self.page.as_ref().map(|page| page.track.clone());
-        let title = song.as_ref().map(|track| track.title.clone());
-        (song.into_iter().collect(), 0, title)
+    /// Every credit listed, or folded again, the cursor still on what
+    /// asked for it.
+    pub fn fold(&mut self) {
+        self.unfolded = !self.unfolded;
+        let fold = self.items().iter().position(|item| *item == Item::Fold);
+        self.cursor = fold.unwrap_or_default();
+        self.follow = true;
     }
 
-    /// The credit the cursor is on, none on the song itself.
-    pub fn credit(&self) -> Option<&CreditRow> {
-        let at = self.cursor.checked_sub(1)?;
-        self.page.as_ref()?.credits.get(at)
+    /// The song the keys act on: the one of its album the cursor is on,
+    /// else the page's own.
+    pub fn track(&self) -> Option<Track> {
+        let page = self.page.as_ref()?;
+        let listed = match (self.on(), &page.place) {
+            (Item::OnAlbum(at), Some(place)) => place.tracks.get(at),
+            _ => None,
+        };
+        Some(listed.unwrap_or(&page.track).clone())
+    }
+
+    /// What enter plays: the album from the song of it the cursor is on,
+    /// so the queue runs on as it would from the album's own page, else
+    /// the page's song alone, as Sonora's play button starts it.
+    pub fn queued(&self) -> (Vec<Track>, usize, Option<String>) {
+        let Some(page) = &self.page else {
+            return (Vec::new(), 0, None);
+        };
+        match (self.on(), &page.place) {
+            (Item::OnAlbum(at), Some(place)) => (place.tracks.clone(), at, page.album.clone()),
+            _ => (vec![page.track.clone()], 0, Some(page.track.title.clone())),
+        }
+    }
+
+    /// The credit the cursor is on.
+    pub fn credit(&self) -> Option<&Person> {
+        let Item::Credit(at) = self.on() else {
+            return None;
+        };
+        let mut people = (self.page.as_ref()?.credits.iter()).flat_map(|group| &group.people);
+        people.nth(at)
     }
 }
 
 /// The cover's rows beside the song's name.
 const COVER_ROWS: u16 = 6;
-/// The narrowest the facts and the credits are drawn side by side.
-const COLUMN: u16 = 34;
+/// The narrowest the leading column is drawn with another beside it.
+const MAIN: u16 = 40;
+/// The narrowest that other column is drawn, and its share of the page in
+/// hundredths, as Sonora's.
+const SIDE: u16 = 28;
+const SIDE_SHARE: u16 = 36;
 const GAP: u16 = 3;
-/// A song with no more facts and details than these lists them all under
-/// one heading, as Sonora does.
-const FEW_FACTS: usize = 6;
 
 pub fn render<F>(
     frame: &mut Frame,
@@ -99,12 +182,13 @@ pub fn render<F>(
     // A column on the right for the scrollbar, taken whether or not the
     // bar is drawn, or the page would reflow the moment it outgrew the pane.
     let area = super::scrollbar::reserve(area);
+    let on = open.on();
     let top = hero(
         frame,
         area,
         palette,
         page,
-        open.cursor == 0,
+        on == Item::Song,
         &mut draw_cover,
     );
     let body = Rect {
@@ -112,23 +196,24 @@ pub fn render<F>(
         height: area.height.saturating_sub(top),
         ..area
     };
-    let (lines, drawn_at) = body_lines(page, open.cursor, body.width, palette);
-    let text = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let (shown, folds) = open.credits_shown(page);
+    let fold = folds.then_some(open.unfolded);
+    let drawn = body_lines(page, on, (shown, fold), body.width, palette);
     let height = usize::from(body.height);
-    let total = text.line_count(body.width);
+    let total = drawn.lines.len();
     let most = total.saturating_sub(height);
     if open.follow {
-        // The cursor's credit in sight, scrolled no further than it takes;
+        // The cursor's row in sight, scrolled no further than it takes;
         // the song, above the page, brings it back to its top.
-        open.scroll = match drawn_at {
+        open.scroll = match drawn.lit {
             Some(line) => open.scroll.min(line).max((line + 1).saturating_sub(height)),
             None => 0,
         };
     }
     open.scroll = open.scroll.min(most);
-    open.drawn_at = drawn_at;
+    open.drawn_at = drawn.lit;
     let scroll = u16::try_from(open.scroll).unwrap_or(u16::MAX);
-    frame.render_widget(text.scroll((scroll, 0)), body);
+    frame.render_widget(Paragraph::new(drawn.lines).scroll((scroll, 0)), body);
     // Beside the page under the hero, which stays put: the bar measures
     // what scrolls, as the track list's does.
     super::scrollbar::render(frame, body, palette, total, open.scroll, height);
@@ -175,7 +260,8 @@ where
 }
 
 /// "Song", the name with E when explicit, lit when the cursor is on the
-/// song, and what it is by, when and how long.
+/// song, and what Sonora's hero says of it: who it is by, the album it is
+/// on, when it came out, how long it runs and how often it was played.
 fn title_lines(page: &SongPage, lit: bool, width: u16, palette: &Palette) -> Vec<Line<'static>> {
     let track = &page.track;
     let dim = Style::default().fg(palette.dim);
@@ -193,170 +279,304 @@ fn title_lines(page: &SongPage, lit: bool, width: u16, palette: &Palette) -> Vec
     if track.explicit {
         title.push(Span::styled(" E", dim));
     }
-    let by = [
+    let streams = page.plays.map(|plays| match plays {
+        1 => "1 stream".to_owned(),
+        plays => format!("{} streams", super::commentsview::short(plays)),
+    });
+    let meta = [
         Some(track.artist.clone()),
+        page.album.clone(),
         page.released.map(|day| day.to_string()),
+        Some(format_time(track.duration)),
+        streams,
     ]
     .into_iter()
     .flatten()
-    .chain([format_time(track.duration)])
     .filter(|part| !part.is_empty())
     .collect::<Vec<_>>()
     .join(" · ");
     vec![
         Line::styled("SONG", dim.add_modifier(Modifier::BOLD)),
         Line::from(title),
-        Line::styled(truncate(&by, width), dim),
+        Line::styled(truncate(&meta, width), dim),
     ]
 }
 
-/// The page under its hero: the facts beside the credits where there is
-/// room for both, under them where not, then the artist and the
-/// copyright. Gives the line the cursor's credit is on.
-fn body_lines(
-    page: &SongPage,
-    cursor: usize,
-    width: u16,
-    palette: &Palette,
-) -> (Vec<Line<'static>>, Option<usize>) {
-    let side_by_side = width >= COLUMN * 2 + GAP;
-    let column = match side_by_side {
-        true => (width - GAP) / 2,
-        false => width,
-    };
-    let facts = fact_lines(page, column, palette);
-    let (credits, at) = credit_lines(page, cursor, column, palette);
-    let (mut lines, drawn_at) = match side_by_side {
-        true => {
-            let rows = facts.len().max(credits.len());
-            let mut left = facts.into_iter();
-            let mut right = credits.into_iter();
-            let beside = (0..rows).map(|_| {
-                let left = left.next().unwrap_or_default();
-                let pad = usize::from(column + GAP).saturating_sub(left.width());
-                let mut spans = left.spans;
-                spans.push(Span::raw(" ".repeat(pad)));
-                spans.extend(right.next().unwrap_or_default().spans);
-                Line::from(spans)
-            });
-            (beside.collect::<Vec<_>>(), at)
-        }
-        false => {
-            let below = facts.len() + 1;
-            let mut lines = facts;
-            lines.push(Line::default());
-            lines.extend(credits);
-            (lines, at.map(|line| line + below))
-        }
-    };
-    if let Some(artist) = &page.artist {
-        lines.push(Line::default());
-        lines.push(heading("About the artist", palette));
-        let name = Style::default()
-            .fg(palette.text)
-            .add_modifier(Modifier::BOLD);
-        lines.push(Line::styled(truncate(&artist.name, width), name));
-        let biography = artist.biography.as_deref().unwrap_or_default().trim();
-        let biography = match biography.is_empty() {
-            true => "Explore the artist's popular songs and releases.",
-            false => biography,
-        };
-        let text = Style::default().fg(palette.text);
-        lines.extend(
-            biography
-                .lines()
-                .map(|line| Line::styled(line.to_owned(), text)),
-        );
-    }
-    if let Some(copyright) = &page.copyright {
-        lines.push(Line::default());
-        lines.push(Line::styled(
-            truncate(copyright, width),
-            Style::default().fg(palette.dim),
-        ));
-    }
-    (lines, drawn_at)
+/// A column of the page as it is built: its lines, and the one the
+/// cursor's item is on.
+#[derive(Default)]
+struct Column {
+    lines: Vec<Line<'static>>,
+    lit: Option<usize>,
 }
 
-fn heading(text: &str, palette: &Palette) -> Line<'static> {
+impl Column {
+    /// A row the cursor stops on, `lit` when it is there.
+    fn item(&mut self, line: Line<'static>, lit: bool) {
+        if lit {
+            self.lit = Some(self.lines.len());
+        }
+        self.lines.push(line);
+    }
+
+    /// `section` under what the column holds, a blank line between them.
+    fn section(&mut self, section: Column) {
+        if section.lines.is_empty() {
+            return;
+        }
+        if !self.lines.is_empty() {
+            self.lines.push(Line::default());
+        }
+        let above = self.lines.len();
+        self.lit = self.lit.or(section.lit.map(|line| line + above));
+        self.lines.extend(section.lines);
+    }
+
+    /// `side` to the right of this one, which is `width` wide, line for
+    /// line.
+    fn beside(self, side: Column, width: u16) -> Column {
+        let rows = self.lines.len().max(side.lines.len());
+        let mut left = self.lines.into_iter();
+        let mut right = side.lines.into_iter();
+        // A line's own style goes with its spans: joined to another's,
+        // the line they make has none.
+        let spans = |line: Line<'static>| {
+            let whole = line.style;
+            let styled = |span: Span<'static>| {
+                let style = whole.patch(span.style);
+                span.style(style)
+            };
+            line.spans.into_iter().map(styled).collect::<Vec<_>>()
+        };
+        let lines = (0..rows).map(|_| {
+            let left = left.next().unwrap_or_default();
+            let pad = usize::from(width + GAP).saturating_sub(left.width());
+            let mut joined = spans(left);
+            joined.push(Span::raw(" ".repeat(pad)));
+            joined.extend(spans(right.next().unwrap_or_default()));
+            Line::from(joined)
+        });
+        Column {
+            lines: lines.collect(),
+            lit: self.lit.or(side.lit),
+        }
+    }
+}
+
+/// The page under its hero: the column that leads beside the narrower
+/// one where there is room for both, over it where not, then the small
+/// print. `credits` is how many of them show and, where they fold, whether
+/// they are unfolded.
+fn body_lines(
+    page: &SongPage,
+    on: Item,
+    credits: (usize, Option<bool>),
+    width: u16,
+    palette: &Palette,
+) -> Column {
+    let side = (width.saturating_sub(GAP) * SIDE_SHARE / 100).max(SIDE);
+    let main = width.saturating_sub(GAP + side);
+    let filled = page.place.is_some() && !page.credits.is_empty();
+    let beside = filled && main >= MAIN;
+    let (main, side) = match beside {
+        true => (main, side),
+        false => (width, width),
+    };
+    let leading = place_lines(page, on, main, palette);
+    let rail = credit_lines(page, on, credits, side, palette);
+    let mut body = match beside {
+        true => leading.beside(rail, main),
+        false => {
+            let mut column = leading;
+            column.section(rail);
+            column
+        }
+    };
+    body.section(fine_print(page, width, palette));
+    body
+}
+
+fn heading(text: &str, width: u16, palette: &Palette) -> Line<'static> {
     let style = Style::default()
         .fg(palette.heading)
         .add_modifier(Modifier::BOLD);
-    Line::styled(text.to_uppercase(), style)
+    Line::styled(truncate(&text.to_uppercase(), width), style)
 }
 
-/// The facts and the details, each under its heading, or all under the
-/// first where they are few.
-fn fact_lines(page: &SongPage, width: u16, palette: &Palette) -> Vec<Line<'static>> {
-    let facts = facts(page);
-    let details = details(page);
-    let (facts, details) = match facts.len() + details.len() <= FEW_FACTS {
-        true => (facts.into_iter().chain(details).collect(), Vec::new()),
-        false => (facts, details),
+/// A row's style, on the selection where the cursor is on it.
+fn lit_or(style: Style, lit: bool, palette: &Palette) -> Style {
+    match lit {
+        true => style.bg(palette.selection),
+        false => style,
+    }
+}
+
+/// The songs of the album around the page's own, which is marked, under
+/// "On" and the album's name: Sonora's place of a song on its album.
+fn place_lines(page: &SongPage, on: Item, width: u16, palette: &Palette) -> Column {
+    let mut column = Column::default();
+    let (Some(place), Some(album)) = (&page.place, &page.album) else {
+        return column;
     };
-    let mut lines = Vec::new();
-    for (title, rows) in [("About this song", facts), ("Genres & details", details)] {
-        if rows.is_empty() {
+    column
+        .lines
+        .push(heading(&format!("On {album}"), width, palette));
+    for at in place.shown() {
+        let (Some(track), Some(number)) = (place.tracks.get(at), place.numbers.get(at)) else {
             continue;
+        };
+        let lit = on == Item::OnAlbum(at);
+        let time = format_time(track.duration);
+        // The number, the name and the time, each a gap from the next.
+        let taken = u16::try_from(3 + 2 + 2 + time.chars().count()).unwrap_or(u16::MAX);
+        let room = usize::from(width.saturating_sub(taken));
+        let name = match track.explicit {
+            true => format!(
+                "{} E",
+                truncate(&track.title, (room as u16).saturating_sub(2))
+            ),
+            false => truncate(&track.title, room as u16),
+        };
+        let own = at == place.at;
+        let named = match (own, track.unavailable) {
+            (true, _) => Style::default()
+                .fg(palette.accent)
+                .add_modifier(Modifier::BOLD),
+            (false, true) => Style::default().fg(palette.dim),
+            (false, false) => Style::default().fg(palette.text),
+        };
+        let dim = Style::default().fg(palette.dim);
+        let line = Line::from(vec![
+            Span::styled(format!("{number:>3}  "), lit_or(dim, lit, palette)),
+            Span::styled(format!("{name:room$}  "), lit_or(named, lit, palette)),
+            Span::styled(time, lit_or(dim, lit, palette)),
+        ]);
+        column.item(line, lit);
+    }
+    column
+}
+
+/// Who made the song, under what they did on it, the first of them where
+/// they fold, over what unfolds them. A credit with a page reads as a
+/// link; the cursor's is lit.
+fn credit_lines(
+    page: &SongPage,
+    on: Item,
+    (shown, fold): (usize, Option<bool>),
+    width: u16,
+    palette: &Palette,
+) -> Column {
+    let mut column = Column::default();
+    if page.credits.is_empty() {
+        return column;
+    }
+    column.lines.push(heading("Credits", width, palette));
+    let mut at = 0;
+    for group in &page.credits {
+        if at >= shown {
+            break;
         }
+        if at > 0 {
+            column.lines.push(Line::default());
+        }
+        let roles = Style::default().fg(palette.dim);
+        column
+            .lines
+            .push(Line::styled(truncate(&group.roles, width), roles));
+        for person in group.people.iter().take(shown - at) {
+            let lit = on == Item::Credit(at);
+            let name = match person.artist.is_some() {
+                true => Style::default().fg(palette.accent),
+                false => Style::default().fg(palette.text),
+            };
+            let name = lit_or(name, lit, palette);
+            column.item(Line::styled(truncate(&person.name, width), name), lit);
+            at += 1;
+        }
+    }
+    if let Some(unfolded) = fold {
+        column.lines.push(Line::default());
+        let lit = on == Item::Fold;
+        column.item(fold_line(unfolded, lit, palette), lit);
+    }
+    column
+}
+
+/// What unfolds the credits, or folds them again once `unfolded`.
+fn fold_line(unfolded: bool, lit: bool, palette: &Palette) -> Line<'static> {
+    let said = match unfolded {
+        true => "Show less",
+        false => "Show all",
+    };
+    let style = Style::default()
+        .fg(palette.dim)
+        .add_modifier(Modifier::UNDERLINED);
+    Line::styled(said, lit_or(style, lit, palette))
+}
+
+/// The foot of the page: what kind of song it is, then under a rule the
+/// facts few look for, each a name and its value, and the copyright
+/// notice last. A page with none of it has no foot.
+fn fine_print(page: &SongPage, width: u16, palette: &Palette) -> Column {
+    let dim = Style::default().fg(palette.dim);
+    let text = Style::default().fg(palette.text);
+    let chips = page.chips.iter().map(|chip| {
+        let chip = truncate(chip, width.saturating_sub(2));
+        vec![Span::styled(format!(" {chip} "), text.bg(palette.surface))]
+    });
+    let mut lines = wrapped(chips.collect(), 1, width);
+    let facts = facts(page).into_iter().map(|(name, value)| {
+        let room = width.saturating_sub(u16::try_from(name.len() + 1).unwrap_or(u16::MAX));
+        vec![
+            Span::styled(format!("{name} "), dim),
+            Span::styled(truncate(&value, room), text),
+        ]
+    });
+    let mut small = wrapped(facts.collect(), 3, width);
+    if let Some(notice) = &page.copyright {
+        small.push(Line::styled(truncate(notice, width), dim));
+    }
+    if !small.is_empty() {
         if !lines.is_empty() {
             lines.push(Line::default());
         }
-        lines.push(heading(title, palette));
-        let names = rows
-            .iter()
-            .map(|(name, _)| name.len() + 2)
-            .max()
-            .unwrap_or_default();
-        let room = usize::from(width).saturating_sub(names);
-        for (name, value) in rows {
-            let room = u16::try_from(room).unwrap_or(u16::MAX);
-            lines.push(Line::from(vec![
-                Span::styled(format!("{name:names$}"), Style::default().fg(palette.dim)),
-                Span::styled(truncate(&value, room), Style::default().fg(palette.text)),
-            ]));
+        let rule = Style::default().fg(palette.border);
+        lines.push(Line::styled("─".repeat(usize::from(width)), rule));
+        lines.extend(small);
+    }
+    Column { lines, lit: None }
+}
+
+/// `units` laid out on lines no wider than `width`, `gap` blanks between
+/// two on a line: each stays whole, and starts a line where it does not
+/// fit the one before.
+fn wrapped(units: Vec<Vec<Span<'static>>>, gap: usize, width: u16) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for unit in units {
+        let wide: usize = unit.iter().map(Span::width).sum();
+        match lines.last_mut() {
+            Some(line) if line.width() + gap + wide <= usize::from(width) => {
+                line.spans.push(Span::raw(" ".repeat(gap)));
+                line.spans.extend(unit);
+            }
+            _ => lines.push(Line::from(unit)),
         }
     }
     lines
 }
 
-/// What is known about the song, in Sonora's order.
+/// The small print's facts, in Sonora's order, those the service gave.
 fn facts(page: &SongPage) -> Vec<(&'static str, String)> {
-    let isrc = page.track.isrc.clone();
+    let languages: Vec<&str> = page.languages.iter().map(|code| language(code)).collect();
     [
-        ("Album", page.album.clone()),
-        ("Released", page.released.map(|day| day.to_string())),
-        ("Streams", page.plays.map(super::tracklist::grouped)),
-        ("Position", page.position.map(|at| at.to_string())),
         ("Label", page.label.clone()),
-        ("Popularity", page.popularity.map(|n| format!("{n}%"))),
         ("Album artist", page.album_artist.clone()),
-        ("ISRC", isrc),
-    ]
-    .into_iter()
-    .filter_map(|(name, value)| Some((name, value?)))
-    .collect()
-}
-
-/// What kind of song it is, and always whether it is explicit.
-fn details(page: &SongPage) -> Vec<(&'static str, String)> {
-    let listed = |values: &[String]| (!values.is_empty()).then(|| values.join(", "));
-    let languages: Vec<String> = page
-        .languages
-        .iter()
-        .map(|code| language(code).to_owned())
-        .collect();
-    let content = match page.track.explicit {
-        true => "Explicit",
-        false => "Clean",
-    };
-    [
-        ("Genres", listed(&page.genres)),
         ("Tempo", page.tempo.map(|bpm| format!("{bpm} BPM"))),
-        ("Tags", listed(&page.tags)),
-        ("Moods", listed(&page.moods)),
-        ("Language", listed(&languages)),
-        ("Content", Some(content.to_owned())),
+        (
+            "Language",
+            (!languages.is_empty()).then(|| languages.join(", ")),
+        ),
+        ("ISRC", page.track.isrc.clone()),
     ]
     .into_iter()
     .filter_map(|(name, value)| Some((name, value?)))
@@ -386,99 +606,4 @@ const LANGUAGES: &[(&str, &str)] = &[
 fn language(code: &str) -> &str {
     let known = LANGUAGES.iter().find(|(known, _)| *known == code);
     known.map_or(code, |(_, name)| name)
-}
-
-/// The credits under their heading, grouped where any is not a
-/// performer's. A credit with a page reads as a link; the cursor's is lit.
-/// Gives the line the cursor's credit is on.
-fn credit_lines(
-    page: &SongPage,
-    cursor: usize,
-    width: u16,
-    palette: &Palette,
-) -> (Vec<Line<'static>>, Option<usize>) {
-    let mut lines = vec![heading("Credits", palette)];
-    let grouped = page
-        .credits
-        .iter()
-        .any(|row| row.group != CreditGroup::Performance);
-    let mut drawn_at = None;
-    let mut previous = None;
-    for (at, row) in page.credits.iter().enumerate() {
-        if grouped && previous != Some(row.group) {
-            lines.push(Line::styled(
-                group_heading(row.group),
-                Style::default().fg(palette.dim),
-            ));
-        }
-        previous = Some(row.group);
-        let lit = cursor == at + 1;
-        if lit {
-            drawn_at = Some(lines.len());
-        }
-        lines.push(credit_line(row, lit, width, palette));
-    }
-    (lines, drawn_at)
-}
-
-/// A group's heading, as Sonora names it.
-fn group_heading(group: CreditGroup) -> &'static str {
-    match group {
-        CreditGroup::Performance => "Performers",
-        CreditGroup::Writing => "Composition & lyrics",
-        CreditGroup::Production => "Production & engineering",
-        CreditGroup::Source => "Sources",
-    }
-}
-
-fn credit_line(row: &CreditRow, lit: bool, width: u16, palette: &Palette) -> Line<'static> {
-    let name = match row.artist.is_some() {
-        true => Style::default().fg(palette.accent),
-        false => Style::default().fg(palette.text),
-    };
-    let roles = Style::default().fg(palette.dim);
-    let (name, roles) = match lit {
-        true => (name.bg(palette.selection), roles.bg(palette.selection)),
-        false => (name, roles),
-    };
-    let shown = truncate(&row.name, width);
-    let room = width.saturating_sub(u16::try_from(shown.chars().count()).unwrap_or(u16::MAX));
-    let after = truncate(&format!("  {}", row.roles), room);
-    Line::from(vec![Span::styled(shown, name), Span::styled(after, roles)])
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_credits_stand_beside_the_facts_from_two_columns_of_34_and_their_gap() {
-        let track = crate::domain::Track::sample("So What", "Miles Davis", Default::default());
-        let page = SongPage {
-            album: Some("Kind of Blue".into()),
-            released: None,
-            plays: None,
-            position: None,
-            label: None,
-            popularity: None,
-            album_artist: None,
-            genres: Vec::new(),
-            tempo: None,
-            tags: Vec::new(),
-            moods: Vec::new(),
-            languages: Vec::new(),
-            credits: Vec::new(),
-            artist: None,
-            copyright: None,
-            track,
-        };
-        let palette = Palette::default();
-        let first = |width| {
-            let (lines, _) = body_lines(&page, 0, width, &palette);
-            lines[0].to_string()
-        };
-        // Each column half of what the gap leaves.
-        assert_eq!(first(71).find("CREDITS"), Some(37), "{:?}", first(71));
-        assert_eq!(first(70).find("CREDITS"), None, "{:?}", first(70));
-    }
 }
