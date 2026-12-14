@@ -141,7 +141,7 @@ impl Session {
     }
 
     /// Whether the library is the whole catalogue rather than the stars.
-    fn whole(&self) -> bool {
+    pub fn whole(&self) -> bool {
         self.shape.is_catalog()
     }
 

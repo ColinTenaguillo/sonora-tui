@@ -449,7 +449,7 @@ pub fn render<F>(
     // the same column off, so the keys count beside it too.
     // What the filter keeps, in the sort's order: the list drawn, and what
     // the sections under it are laid out against.
-    let shown = tracklist::visible(&view.page.top_tracks, view.tracks);
+    let shown = tracklist::visible(&view.page.top_tracks, view.tracks, view.favourites);
     let laid = layout(
         view.page,
         shown.len(),

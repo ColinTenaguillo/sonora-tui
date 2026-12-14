@@ -542,7 +542,7 @@ fn draw_records(
 }
 
 fn draw_tracks(frame: &mut ratatui::Frame, app: &mut App, area: ratatui::layout::Rect) {
-    let visible = tracklist::visible(&app.tracks, &app.tracklist);
+    let visible = tracklist::visible(&app.tracks, &app.tracklist, &app.favourites.tracks);
     let mut art = app.artwork.take();
     tracklist::render(
         frame,

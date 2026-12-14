@@ -260,7 +260,7 @@ pub fn render<F>(
         }
         // The app's own track list, without the heading and filter box it
         // draws for the Tracks section — this view has its own.
-        let refs = tracklist::visible(&tracks, view.tracks);
+        let refs = tracklist::visible(&tracks, view.tracks, view.favourites);
         tracklist::render(
             frame,
             body,
@@ -415,7 +415,7 @@ fn render_top_tracks<F>(
         false,
     );
     let tracks = track_rows(view.results, Tab::Top);
-    let refs = tracklist::visible(&tracks, view.tracks);
+    let refs = tracklist::visible(&tracks, view.tracks, view.favourites);
     tracklist::render(
         frame,
         Rect {

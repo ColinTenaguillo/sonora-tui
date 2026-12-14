@@ -217,7 +217,7 @@ async fn in_a_list_in_the_order_of_its_titles_the_cursor_goes_with_the_track_its
         track: Box::new(fresh),
     });
     let lit = |tracks: &[crate::domain::Track], list: &tracklist::TrackListState| {
-        let shown = tracklist::visible(tracks, list);
+        let shown = tracklist::visible(tracks, list, &Default::default());
         shown.get(list.selected).map(|t| t.title.clone())
     };
     assert_eq!(lit(&app.tracks, &app.tracklist).as_deref(), Some("Zulu"));
