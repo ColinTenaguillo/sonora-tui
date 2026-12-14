@@ -58,9 +58,12 @@ fn notice(
 /// then it is checking its own copy rather than the UI.
 pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
     let showing = app.showing();
-    let regions = match showing {
-        Showing::Zen => layout::without_sidebar(frame.area()),
-        _ => layout::split(frame.area()),
+    let regions = match (showing == Showing::Zen, app.state.sidebar_hidden) {
+        (true, _) => layout::without_sidebar(frame.area(), 0),
+        // The column a selected card's shade takes before the card, as
+        // beside the rule.
+        (false, true) => layout::without_sidebar(frame.area(), layout::MAIN_GUTTER),
+        (false, false) => layout::split(frame.area()),
     };
     let palette = app.palette;
     app.last_main_width = regions.main.width;

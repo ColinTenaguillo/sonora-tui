@@ -11,6 +11,35 @@ fn r_does_nothing_where_there_is_no_track() {
 }
 
 #[test]
+fn b_puts_the_sidebar_away_and_brings_it_back() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.tracks = vec![crate::domain::Track::sample(
+        "A Song",
+        "Someone",
+        std::time::Duration::ZERO,
+    )];
+    // Where a line of the screen has the song, and whether the sidebar
+    // names its sections beside it.
+    let song_at = |app: &mut App| {
+        let screen = drawn(app);
+        let line = screen.lines().find(|l| l.contains("A Song"));
+        let at = line
+            .and_then(|l| l.find("A Song"))
+            .expect("the song is drawn");
+        (at, screen.contains("Playlists"))
+    };
+    let (beside, listed) = song_at(&mut app);
+    assert!(listed, "the sidebar lists the sections");
+    assert!(key(&mut app, KeyCode::Char('B')).is_none());
+    let (alone, listed) = song_at(&mut app);
+    assert!(!listed, "put away");
+    assert!(alone < beside, "the pane has its width: {alone} < {beside}");
+    assert!(app.state.sidebar_hidden, "kept for the next start");
+    key(&mut app, KeyCode::Char('B'));
+    assert_eq!(song_at(&mut app), (beside, true));
+}
+
+#[test]
 fn a_key_that_cannot_act_says_why() {
     // R where the service has no radio.
     let mut app = signed_in(sidebar::Section::Tracks);

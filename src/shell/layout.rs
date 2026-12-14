@@ -77,19 +77,20 @@ pub fn split(area: Rect) -> Regions {
 }
 
 /// As [`split`], with no sidebar: the pane takes the whole width above the
-/// bar.
-pub fn without_sidebar(area: Rect) -> Regions {
+/// bar, past the `gutter` columns left clear before it.
+pub fn without_sidebar(area: Rect, gutter: u16) -> Regions {
     let full = split(area);
     let none = Rect {
         width: 0,
         ..full.sidebar
     };
+    let gutter = gutter.min(area.width);
     Regions {
         sidebar: none,
         divider: none,
         main: Rect {
-            x: area.x,
-            width: area.width,
+            x: area.x + gutter,
+            width: area.width - gutter,
             ..full.main
         },
         now_playing: full.now_playing,
