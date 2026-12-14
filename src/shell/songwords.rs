@@ -5,7 +5,7 @@
 use std::ops::Range;
 use std::time::Duration;
 
-use super::carousel::truncate;
+use super::carousel::{fitting, truncate, wide};
 
 /// Something in a description that enter acts on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,8 +30,9 @@ pub struct Run {
 }
 
 /// `text` on lines no wider than `width`, a blank between two words, each
-/// line of its own starting one: a word is never cut across two lines,
-/// and one too long for a line is cut short. With them, what in it enter
+/// line of its own starting one: a word is cut across lines only where
+/// it is wider than one, as a sentence without blanks is in Japanese,
+/// and a web address that is wider is cut short. With them, what in it enter
 /// acts on, in order: every web address and, given the song's `length`,
 /// every moment within it.
 pub fn laid(text: &str, length: Option<Duration>, width: u16) -> (Vec<Vec<Run>>, Vec<Pressed>) {
@@ -43,21 +44,22 @@ pub fn laid(text: &str, length: Option<Duration>, width: u16) -> (Vec<Vec<Run>>,
         for (at, word) in words(said) {
             let span = from + at..from + at + word.len();
             // At most one in a word, and found in the order they stand.
-            let hit = found.get(next).map(|(range, _)| range.clone());
+            let hit = found.get(next).map(|(range, _)| range);
             let hit = hit.filter(|range| span.start <= range.start && range.end <= span.end);
-            let runs = word_runs(text, span, hit.as_ref().map(|hit| (hit, next)), width);
             next += usize::from(hit.is_some());
-            let wide = word.chars().count().min(room);
-            if !line.is_empty() && used + 1 + wide > room {
-                lines.push(std::mem::take(&mut line));
-                used = 0;
+            for runs in units(text, span, hit.map(|range| (range, next - 1)), width) {
+                let taken: usize = runs.iter().map(|run| wide(&run.text)).sum();
+                if !line.is_empty() && used + 1 + taken > room {
+                    lines.push(std::mem::take(&mut line));
+                    used = 0;
+                }
+                if !line.is_empty() {
+                    line.push(plain(" "));
+                    used += 1;
+                }
+                line.extend(runs);
+                used += taken;
             }
-            if !line.is_empty() {
-                line.push(plain(" "));
-                used += 1;
-            }
-            line.extend(runs);
-            used += wide;
         }
         lines.push(line);
         from += said.len() + 1;
@@ -74,34 +76,57 @@ fn plain(text: &str) -> Run {
     }
 }
 
-/// The word of `text` at `span` as runs: plain, or around what of it
-/// enter acts on, `hit` being where that stands in `text` and which of
-/// the description's it is. A word wider than `width` is one run, cut to
-/// it.
-fn word_runs(
+/// What of the word of `text` at `span` stays on one line each: the parts of
+/// a plain one, the whole of one enter acts on at `hit`.
+fn units(
     text: &str,
     span: Range<usize>,
     hit: Option<(&Range<usize>, usize)>,
     width: u16,
-) -> Vec<Run> {
-    let word = &text[span.clone()];
-    if word.chars().count() > usize::from(width) {
-        return vec![Run {
-            text: truncate(word, width),
-            pressed: hit.map(|(_, which)| which),
-        }];
-    }
+) -> Vec<Vec<Run>> {
     match hit {
-        None => vec![plain(word)],
-        Some((range, which)) => vec![
-            plain(&text[span.start..range.start]),
-            Run {
-                text: text[range.clone()].to_owned(),
-                pressed: Some(which),
-            },
-            plain(&text[range.end..span.end]),
-        ],
+        None => (cut(&text[span], usize::from(width)))
+            .map(|part| vec![plain(part)])
+            .collect(),
+        Some(hit) => vec![word_runs(text, span, hit, width)],
     }
+}
+
+/// `word` in parts no wider than `room`, each as much of it as fits: the
+/// whole of most words. A letter wider than that is a part by itself.
+fn cut(word: &str, room: usize) -> impl Iterator<Item = &str> {
+    let mut rest = word;
+    std::iter::from_fn(move || {
+        let letter = rest.chars().next()?.len_utf8();
+        let (part, left) = rest.split_at(fitting(rest, room).len().max(letter));
+        rest = left;
+        Some(part)
+    })
+}
+
+/// The word of `text` at `span` as runs around what of it enter acts on,
+/// `range` being where that stands in `text` and `which` of the
+/// description's it is. A word wider than `width` is one run, cut to it.
+fn word_runs(
+    text: &str,
+    span: Range<usize>,
+    (range, which): (&Range<usize>, usize),
+    width: u16,
+) -> Vec<Run> {
+    let pressed = Some(which);
+    let word = &text[span.clone()];
+    if wide(word) > usize::from(width) {
+        let text = truncate(word, width);
+        return vec![Run { text, pressed }];
+    }
+    vec![
+        plain(&text[span.start..range.start]),
+        Run {
+            text: text[range.clone()].to_owned(),
+            pressed,
+        },
+        plain(&text[range.end..span.end]),
+    ]
 }
 
 /// Where `text` holds something to press: every web address, and with
@@ -312,5 +337,20 @@ mod tests {
         // Runs of blanks are one, and those at a line's ends none.
         let (lines, _) = laid("  a   b  ", None, 5);
         assert_eq!(drawn(&lines), ["a b"]);
+    }
+
+    #[test]
+    fn a_sentence_without_blanks_goes_on_over_lines_its_letters_two_columns_wide() {
+        let (lines, _) = laid("夜に駆ける新曲です new", None, 7);
+        assert_eq!(drawn(&lines), ["夜に駆", "ける新", "曲です", "new"]);
+        let (lines, _) = laid("新曲 new", None, 8);
+        assert_eq!(drawn(&lines), ["新曲 new"]);
+        // No room for one of its letters: each is a line still.
+        let (lines, _) = laid("夜に", None, 1);
+        assert_eq!(drawn(&lines), ["夜", "に"]);
+        // An address after it is cut with it, and still opens whole.
+        let (lines, pressed) = laid("詳細https://example.com/shop", None, 10);
+        assert_eq!(drawn(&lines), ["[0:詳細https…]"]);
+        assert_eq!(pressed, [Pressed::Link("https://example.com/shop".into())]);
     }
 }

@@ -1648,6 +1648,25 @@ fn on_a_title_track_s_page_c_and_a_open_what_share_its_name() {
 }
 
 #[test]
+fn names_two_columns_a_letter_keep_the_plays_in_their_column() {
+    let mut app = on_its_page();
+    let fan = |name: &str| Fan {
+        name: name.into(),
+        plays: 4,
+        verified: false,
+    };
+    app.song.audience.top_fans = vec![fan("Ada"), fan("夜に駆ける")];
+    let buffer = buffer_in(&mut app, 120, 40);
+    let column = |row: u16| {
+        let cell = |x: u16| buffer[(x, row)].symbol();
+        (0..114).find(|x| (0..7).map(|n| cell(x + n)).collect::<String>() == "4 plays")
+    };
+    let columns: Vec<u16> = (0..40).filter_map(column).collect();
+    assert_eq!(columns.len(), 2);
+    assert_eq!(columns[0], columns[1]);
+}
+
+#[test]
 fn a_song_s_page_closes_once_its_file_is_deleted() {
     let mut app = on_its_page();
     let id = app.song.page.as_ref().expect("its page").track.id.clone();
