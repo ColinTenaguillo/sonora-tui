@@ -192,7 +192,7 @@ fn esc_closes_an_open_bio_before_leaving_the_artist() {
     // the key everything else answers with "back" landed two views
     // away, on whatever the artist was opened from.
     for code in [KeyCode::Esc, KeyCode::Char('[')] {
-        let mut app = with_artist_open();
+        let mut app = with_a_bio_to_open();
         let depth = app.back.len();
         key(&mut app, KeyCode::Char('b'));
         assert!(app.artist.bio_open, "b opens the bio");

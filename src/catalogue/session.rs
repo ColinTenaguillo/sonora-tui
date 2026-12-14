@@ -380,7 +380,7 @@ impl Session {
 }
 
 /// What a radio asked of a service without one fails with.
-const NO_RADIO: &str = "the service has no radio";
+pub const NO_RADIO: &str = "the service has no radio";
 
 /// What asking a service that marks no songs made by AI fails with.
 const NO_AI_MARKS: &str = "the service marks no songs made by AI";

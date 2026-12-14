@@ -11,6 +11,53 @@ fn r_does_nothing_where_there_is_no_track() {
 }
 
 #[test]
+fn a_key_that_cannot_act_says_why() {
+    // R where the service has no radio.
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.session = Some(crate::catalogue::Session::sample_without_radio());
+    app.tracks = vec![crate::domain::Track::sample(
+        "A Song",
+        "Someone",
+        std::time::Duration::ZERO,
+    )];
+    assert!(key(&mut app, KeyCode::Char('R')).is_none());
+    assert_eq!(app.status.as_deref(), Some("the service has no radio"));
+    // Signed out, there is no service to say it of.
+    app.status = None;
+    app.session = None;
+    assert!(key(&mut app, KeyCode::Char('R')).is_none());
+    assert_eq!(app.status, None);
+
+    // w on a radio station, which has no page.
+    let mut app = signed_in(sidebar::Section::Tracks);
+    let station = music::RadioStation {
+        id: "st-1".into(),
+        name: "FIP".into(),
+        ..Default::default()
+    };
+    app.tracks = vec![crate::catalogue::Session::station_track(&station)];
+    assert!(key(&mut app, KeyCode::Char('w')).is_none());
+    assert_eq!(
+        app.status.as_deref(),
+        Some("a radio station has no page of its own")
+    );
+
+    // b on an artist the service wrote nothing about: nothing opens, so
+    // Esc leaves the page at once.
+    let mut app = with_artist_open();
+    if let Some(page) = app.artist.page.as_mut() {
+        page.bio = None;
+    }
+    assert!(key(&mut app, KeyCode::Char('b')).is_none());
+    assert!(!app.artist.bio_open);
+    assert_eq!(
+        app.status.as_deref(),
+        Some("the service wrote nothing about this one")
+    );
+    assert!(matches!(key(&mut app, KeyCode::Esc), Some(Action::GoBack)));
+}
+
+#[test]
 fn h_does_not_shut_a_see_all_that_is_still_arriving() {
     // The window between pressing `o` and the reply landing: the view
     // is open and carries no cards, which reads as a track list. `h`
