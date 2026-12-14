@@ -65,11 +65,17 @@ pub enum Source {
     Autoplay,
 }
 
+/// One track queued: a track queued twice is two of these.
+#[derive(Debug, Clone)]
+struct Entry {
+    track: Track,
+    source: Source,
+}
+
 /// A track taken out of the queue, and where it sat, for putting back.
 #[derive(Debug, Clone)]
 pub struct Taken {
-    track: Track,
-    source: Source,
+    entry: Entry,
     /// Its index in the queue's tracks, and its place in play order.
     index: usize,
     place: usize,
@@ -86,7 +92,7 @@ enum Was {
 
 impl Taken {
     pub fn track(&self) -> &Track {
-        &self.track
+        &self.entry.track
     }
 
     /// Whether it was the track playing, which the player has to leave.
@@ -102,12 +108,10 @@ impl Taken {
 /// work on indices, and three of everything would mean three of those too.
 #[derive(Debug, Default, Clone)]
 pub struct Queue {
-    tracks: Vec<Track>,
-    /// Where each track came from, one per entry of `tracks`.
-    sources: Vec<Source>,
-    /// Position in `order`, not in `tracks` — with shuffle on they differ.
+    list: Vec<Entry>,
+    /// Position in `order`, not in `list` — with shuffle on they differ.
     at: usize,
-    /// The order to play in. Indices into `tracks`.
+    /// The order to play in. Indices into `list`.
     order: Vec<usize>,
     shuffled: bool,
     pub repeat: Repeat,
@@ -148,8 +152,7 @@ impl Queue {
         let mut q = Queue {
             at: start.min(tracks.len().saturating_sub(1)),
             order: (0..tracks.len()).collect(),
-            sources: vec![Source::Context; tracks.len()],
-            tracks,
+            list: queued(tracks, Source::Context),
             shuffled: false,
             repeat: Repeat::Off,
             context: None,
@@ -192,8 +195,8 @@ impl Queue {
         playlist: Option<String>,
     ) {
         let played = self.at;
-        let mut kept: Vec<Track> = Vec::new();
-        for (i, track) in self.tracks.drain(..).enumerate() {
+        let mut all: Vec<Entry> = Vec::new();
+        for (i, entry) in self.list.drain(..).enumerate() {
             // Only what is still ahead: a hand-queued track already played
             // is as done as any other.
             let ahead = self
@@ -201,29 +204,25 @@ impl Queue {
                 .iter()
                 .position(|o| *o == i)
                 .is_some_and(|p| p > played);
-            if self.sources.get(i) == Some(&Source::User) && ahead {
-                kept.push(track);
+            if entry.source == Source::User && ahead {
+                all.push(entry);
             }
         }
 
-        let kept_len = kept.len();
-        let mut all = kept;
-        all.extend(tracks);
+        let kept_len = all.len();
+        all.extend(queued(tracks, Source::Context));
         // The new context's own starting track, shifted past what was kept.
         let at = kept_len + start;
 
-        self.sources = std::iter::repeat_n(Source::User, kept_len)
-            .chain(std::iter::repeat_n(Source::Context, all.len() - kept_len))
-            .collect();
         self.order = (0..all.len()).collect();
-        self.tracks = all;
+        self.list = all;
         self.shuffled = false;
-        self.at = at.min(self.tracks.len().saturating_sub(1));
+        self.at = at.min(self.list.len().saturating_sub(1));
         self.context = named;
         self.playlist = playlist;
         self.dead_end = None;
         tracing::debug!(
-            tracks = self.tracks.len(),
+            tracks = self.list.len(),
             kept = kept_len,
             at = self.at,
             context = ?self.context,
@@ -258,16 +257,14 @@ impl Queue {
     /// Put several tracks last, in their order, and say where the first
     /// went.
     pub fn play_last_all(&mut self, tracks: Vec<Track>) -> usize {
-        let at = self.tracks.len();
+        let at = self.list.len();
         self.insert_by_hand(at, tracks);
         at
     }
 
     fn insert_by_hand(&mut self, at: usize, tracks: Vec<Track>) {
         let added = tracks.len();
-        self.tracks.splice(at..at, tracks);
-        self.sources
-            .splice(at..at, std::iter::repeat_n(Source::User, added));
+        self.list.splice(at..at, queued(tracks, Source::User));
         self.reindex(at, added);
     }
 
@@ -276,10 +273,14 @@ impl Queue {
     fn insert_point(&self) -> usize {
         let playing = self.order.get(self.at).copied().unwrap_or(0);
         let mut at = playing + 1;
-        while self.sources.get(at) == Some(&Source::User) {
+        while self.source(at) == Some(Source::User) {
             at += 1;
         }
-        at.min(self.tracks.len())
+        at.min(self.list.len())
+    }
+
+    fn source(&self, at: usize) -> Option<Source> {
+        self.list.get(at).map(|entry| entry.source)
     }
 
     /// Rebuild `order` after `added` tracks went in at `at`, keeping the
@@ -290,7 +291,7 @@ impl Queue {
     /// one. The alternative is silently playing the wrong track.
     fn reindex(&mut self, at: usize, added: usize) {
         let playing = self.order.get(self.at).copied();
-        self.order = (0..self.tracks.len()).collect();
+        self.order = (0..self.list.len()).collect();
         self.shuffled = false;
         if let Some(track) = playing {
             // Everything at or past the insert shifted up.
@@ -313,16 +314,18 @@ impl Queue {
         let mut known: std::collections::HashSet<TrackId> = self
             .history
             .iter()
-            .chain(self.tracks.iter())
+            .chain(self.list.iter().map(|entry| &entry.track))
             .map(|t| t.id.clone())
             .collect();
         for track in tracks {
             if !known.insert(track.id.clone()) {
                 continue;
             }
-            self.order.push(self.tracks.len());
-            self.tracks.push(track);
-            self.sources.push(Source::Autoplay);
+            self.order.push(self.list.len());
+            self.list.push(Entry {
+                track,
+                source: Source::Autoplay,
+            });
         }
     }
 
@@ -349,7 +352,7 @@ impl Queue {
     /// into what is still to play rather than lined up at the end.
     pub fn extend_context(&mut self, tracks: Vec<Track>, rng: &mut impl FnMut(usize) -> usize) {
         let mut known: std::collections::HashSet<TrackId> =
-            self.tracks.iter().map(|t| t.id.clone()).collect();
+            self.list.iter().map(|e| e.track.id.clone()).collect();
         let new: Vec<Track> = tracks
             .into_iter()
             .filter(|t| known.insert(t.id.clone()))
@@ -360,15 +363,15 @@ impl Queue {
         // Physically before the first autoplay track, so `insert_point`'s
         // walk from the playing track still finds the user's tracks first.
         let at = self
-            .sources
+            .list
             .iter()
-            .position(|s| *s == Source::Autoplay)
-            .unwrap_or(self.tracks.len());
+            .position(|entry| entry.source == Source::Autoplay)
+            .unwrap_or(self.list.len());
         // In play order, where the autoplay starts -- or the end.
         let end = self
             .order
             .iter()
-            .position(|o| self.sources[*o] == Source::Autoplay)
+            .position(|o| self.list[*o].source == Source::Autoplay)
             .unwrap_or(self.order.len());
         let n = new.len();
         // An empty queue has no playing track for the cursor to follow: it
@@ -380,9 +383,7 @@ impl Queue {
                 *o += n;
             }
         }
-        self.sources
-            .splice(at..at, std::iter::repeat_n(Source::Context, n));
-        self.tracks.splice(at..at, new);
+        self.list.splice(at..at, queued(new, Source::Context));
         for (k, track) in (at..at + n).enumerate() {
             let last = end + k;
             let first = self.at + 1;
@@ -402,13 +403,13 @@ impl Queue {
     /// that is playing -- which `drop` must not name.
     fn drop_tracks(&mut self, mut drop: impl FnMut(usize, Source) -> bool) {
         let playing = self.order.get(self.at).copied();
-        let gone: Vec<bool> = (0..self.tracks.len())
-            .map(|i| drop(i, self.sources[i]))
+        let gone: Vec<bool> = (self.list.iter().enumerate())
+            .map(|(i, entry)| drop(i, entry.source))
             .collect();
         if !gone.iter().any(|g| *g) {
             return;
         }
-        let mut new_index = vec![0usize; self.tracks.len()];
+        let mut new_index = vec![0usize; self.list.len()];
         let mut kept = 0;
         for (i, gone) in gone.iter().enumerate() {
             if !gone {
@@ -417,12 +418,7 @@ impl Queue {
             }
         }
         let mut i = 0;
-        self.tracks.retain(|_| {
-            i += 1;
-            !gone[i - 1]
-        });
-        let mut i = 0;
-        self.sources.retain(|_| {
+        self.list.retain(|_| {
             i += 1;
             !gone[i - 1]
         });
@@ -441,7 +437,11 @@ impl Queue {
     /// What is still to come, in play order: the track playing left out,
     /// and those already played in when the whole queue repeats.
     pub fn coming(&self) -> impl Iterator<Item = &Track> {
-        self.to_come().filter_map(|i| self.tracks.get(*i))
+        self.to_come().filter_map(|i| self.track(*i))
+    }
+
+    fn track(&self, at: usize) -> Option<&Track> {
+        self.list.get(at).map(|entry| &entry.track)
     }
 
     fn to_come(&self) -> impl Iterator<Item = &usize> {
@@ -458,7 +458,7 @@ impl Queue {
     /// track playing kept, and answer where the list's `row` now is: on
     /// its track, or on the one that took its place.
     pub fn leave_out(&mut self, ids: &std::collections::HashSet<TrackId>, row: usize) -> usize {
-        let named = |i: &&usize| self.tracks.get(**i).is_some_and(|t| ids.contains(&t.id));
+        let named = |i: &&usize| self.track(**i).is_some_and(|t| ids.contains(&t.id));
         let gone: std::collections::HashSet<usize> =
             self.to_come().filter(named).copied().collect();
         let above = self
@@ -479,9 +479,9 @@ impl Queue {
     /// The playlist `id` was queued from, while it is the track playing and
     /// came with the context: not one queued by hand or by autoplay.
     pub fn playlist_of(&self, id: &TrackId) -> Option<&str> {
-        let at = *self.order.get(self.at)?;
-        let from_context = self.sources.get(at) == Some(&Source::Context);
-        let playing = self.tracks.get(at).is_some_and(|t| t.id == *id);
+        let entry = self.list.get(*self.order.get(self.at)?)?;
+        let from_context = entry.source == Source::Context;
+        let playing = entry.track.id == *id;
         self.playlist.as_deref().filter(|_| from_context && playing)
     }
 
@@ -512,7 +512,8 @@ impl Queue {
     /// `fresh` in place of every copy queued or played, as its file reads
     /// after its tags were written.
     pub fn retag(&mut self, fresh: &Track) {
-        let copies = self.tracks.iter_mut().chain(&mut self.history);
+        let queued = self.list.iter_mut().map(|entry| &mut entry.track);
+        let copies = queued.chain(&mut self.history);
         copies
             .filter(|t| t.id == fresh.id)
             .for_each(|t| t.retag(fresh));
@@ -573,13 +574,12 @@ impl Queue {
             std::cmp::Ordering::Greater => Was::Coming,
         };
         let taken = Taken {
-            track: self.tracks.remove(track),
-            source: self.sources.remove(track),
+            entry: self.list.remove(track),
             index: track,
             place: at,
             was,
         };
-        // `order` holds indices into `tracks`, so everything past the hole
+        // `order` holds indices into `list`, so everything past the hole
         // shifts down with it.
         self.order.remove(at);
         for i in self.order.iter_mut() {
@@ -617,12 +617,11 @@ impl Queue {
             let place = place.min(self.order.len());
             // In play order, `order` is every index in turn, and keeps so.
             let index = match self.shuffled {
-                true => taken.index.min(self.tracks.len()),
+                true => taken.index.min(self.list.len()),
                 false => place,
             };
             let behind = !self.order.is_empty() && place <= self.at;
-            self.tracks.insert(index, taken.track);
-            self.sources.insert(index, taken.source);
+            self.list.insert(index, taken.entry);
             self.order
                 .iter_mut()
                 .filter(|i| **i >= index)
@@ -690,10 +689,10 @@ impl Queue {
         };
         for row in run {
             let followed = (row + 1..self.order.len()).any(|later| asked_for_at(self, later));
-            let Some(source) = self.order.get(row).and_then(|i| self.sources.get_mut(*i)) else {
+            let Some(entry) = self.order.get(row).and_then(|i| self.list.get_mut(*i)) else {
                 continue;
             };
-            *source = match (joins, *source) {
+            entry.source = match (joins, entry.source) {
                 (true, _) => Source::User,
                 (false, Source::User) => Source::Context,
                 (false, Source::Autoplay) if followed => Source::Context,
@@ -704,18 +703,19 @@ impl Queue {
 
     /// Where the track at `row` of the list came from.
     fn source_at(&self, row: usize) -> Option<Source> {
-        self.sources.get(*self.order.get(row)?).copied()
+        self.list
+            .get(*self.order.get(row)?)
+            .map(|entry| entry.source)
     }
 
     /// The tracks put in the order they play in, which `order` then counts
     /// through: shuffle off, the list is its own order, and a track put in
     /// by hand goes by its place in it.
     fn lay_out_as_played(&mut self) {
-        let mut tracks: Vec<Option<Track>> = self.tracks.drain(..).map(Some).collect();
-        let sources = std::mem::take(&mut self.sources);
-        let played = |i: &usize| Some((tracks.get_mut(*i)?.take()?, *sources.get(*i)?));
-        (self.tracks, self.sources) = self.order.iter().filter_map(played).unzip();
-        self.order = (0..self.tracks.len()).collect();
+        let mut list: Vec<Option<Entry>> = self.list.drain(..).map(Some).collect();
+        let played = |i: &usize| list.get_mut(*i)?.take();
+        self.list = self.order.iter().filter_map(played).collect();
+        self.order = (0..self.list.len()).collect();
     }
 
     /// Every queued track's id, in play order.
@@ -728,7 +728,8 @@ impl Queue {
     pub fn entries(&self) -> Vec<(&Track, Source)> {
         self.order
             .iter()
-            .filter_map(|i| Some((self.tracks.get(*i)?, *self.sources.get(*i)?)))
+            .filter_map(|i| self.list.get(*i))
+            .map(|entry| (&entry.track, entry.source))
             .collect()
     }
 
@@ -753,11 +754,11 @@ impl Queue {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.tracks.is_empty()
+        self.list.is_empty()
     }
 
     pub fn len(&self) -> usize {
-        self.tracks.len()
+        self.list.len()
     }
 
     pub fn shuffled(&self) -> bool {
@@ -766,7 +767,7 @@ impl Queue {
 
     /// The track playing now.
     pub fn current(&self) -> Option<&Track> {
-        self.tracks.get(*self.order.get(self.at)?)
+        self.track(*self.order.get(self.at)?)
     }
 
     /// Step forward, honouring repeat. `None` means the queue is finished.
@@ -803,7 +804,7 @@ impl Queue {
     /// Where `next` goes: the track after this one, or the first when the
     /// whole queue repeats.
     fn after(&self) -> Option<usize> {
-        if self.tracks.is_empty() {
+        if self.list.is_empty() {
             None
         } else if self.at + 1 < self.order.len() {
             Some(self.at + 1)
@@ -815,7 +816,7 @@ impl Queue {
     /// Where `previous` goes: the track before this one, or the last when
     /// the whole queue repeats.
     fn before(&self) -> Option<usize> {
-        if self.tracks.is_empty() {
+        if self.list.is_empty() {
             None
         } else if self.at > 0 {
             Some(self.at - 1)
@@ -838,7 +839,7 @@ impl Queue {
     /// What `advance` will answer, without moving: the track to fetch
     /// ahead so it starts at once when this one ends.
     pub fn upcoming(&self) -> Option<&Track> {
-        if self.tracks.is_empty() {
+        if self.list.is_empty() {
             return None;
         }
         let at = match self.repeat {
@@ -847,7 +848,7 @@ impl Queue {
             Repeat::All => 0,
             Repeat::Off => return None,
         };
-        self.tracks.get(*self.order.get(at)?)
+        self.track(*self.order.get(at)?)
     }
 
     /// Turn shuffle on or off, keeping the current track under the cursor.
@@ -861,7 +862,7 @@ impl Queue {
         }
         let playing = self.order.get(self.at).copied();
         self.shuffled = on;
-        self.order = (0..self.tracks.len()).collect();
+        self.order = (0..self.list.len()).collect();
         if on {
             shuffle(&mut self.order, rng);
         }
@@ -871,7 +872,7 @@ impl Queue {
     }
 
     pub fn contains(&self, id: TrackId) -> bool {
-        self.tracks.iter().any(|t| t.id == id)
+        self.list.iter().any(|entry| entry.track.id == id)
     }
 }
 
@@ -879,6 +880,12 @@ impl Queue {
 /// or with its album, rather than found by autoplay.
 fn asked_for_at(queue: &Queue, row: usize) -> bool {
     queue.source_at(row) != Some(Source::Autoplay)
+}
+
+/// `tracks`, each queued from `source`.
+fn queued(tracks: Vec<Track>, source: Source) -> Vec<Entry> {
+    let entry = |track| Entry { track, source };
+    tracks.into_iter().map(entry).collect()
 }
 
 /// `items` in a random order: Fisher-Yates, with the caller's source of
@@ -2010,13 +2017,8 @@ mod tests {
                 seen.sort_unstable();
                 assert_eq!(
                     seen,
-                    (0..q.tracks.len()).collect::<Vec<_>>(),
+                    (0..q.list.len()).collect::<Vec<_>>(),
                     "round {round} step {step} op {op}: order is not a permutation"
-                );
-                assert_eq!(
-                    q.sources.len(),
-                    q.tracks.len(),
-                    "round {round} step {step} op {op}"
                 );
                 assert!(
                     q.order.is_empty() || q.at < q.order.len(),
