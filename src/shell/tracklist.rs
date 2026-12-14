@@ -65,6 +65,9 @@ pub struct TrackListState {
     /// First visible track.
     pub offset: usize,
     pub filter: String,
+    /// Whether the rows are kept to the favourites among what the filter
+    /// box keeps: Sonora's "Favorites only".
+    pub favourites_only: bool,
     /// The column the rows are ordered by, or none for the order the list
     /// came in: an album's track numbers, a playlist's own sequence.
     pub sort: Option<Column>,
@@ -199,11 +202,19 @@ pub fn filter<'a>(tracks: &'a [Track], needle: &str) -> Vec<&'a Track> {
     .collect()
 }
 
-/// The rows the list shows: what the filter keeps, in the order the sort
-/// asks for. Every reader of the list goes through here, or the keys would
+/// The rows the list shows: what the filter keeps, the `favourites` alone
+/// among them where the list is kept to those, in the order the sort asks
+/// for. Every reader of the list goes through here, or the keys would
 /// move through one order while the screen showed another.
-pub fn visible<'a>(tracks: &'a [Track], state: &TrackListState) -> Vec<&'a Track> {
+pub fn visible<'a>(
+    tracks: &'a [Track],
+    state: &TrackListState,
+    favourites: &std::collections::HashSet<crate::domain::TrackId>,
+) -> Vec<&'a Track> {
     let mut kept = filter(tracks, &state.filter);
+    if state.favourites_only {
+        kept.retain(|t| favourites.contains(&t.id));
+    }
     if let Some(column) = state.sort {
         let text = |s: &str| super::fuzzy::fold(s);
         kept.sort_by(|a, b| {
@@ -717,7 +728,12 @@ fn render_header(
     let (left, centre, right) = (Alignment::Left, Alignment::Center, Alignment::Right);
     put(frame, "#", cols.number, left);
     put(frame, "", cols.thumb, left);
-    put(frame, &label("TITLE", Column::Title), cols.title, left);
+    // Said over the rows it shortens, on every page that lists tracks.
+    let title = match state.favourites_only {
+        true => format!("{} · favourites only", label("TITLE", Column::Title)),
+        false => label("TITLE", Column::Title),
+    };
+    put(frame, &title, cols.title, left);
     put(
         frame,
         &label(labels.artist, Column::Artist),
@@ -2412,26 +2428,32 @@ mod tests {
         ];
         let mut s = TrackListState::default();
         assert_eq!(
-            titles(&visible(&all, &s)),
+            titles(&visible(&all, &s, &Default::default())),
             ["Beta", "Alpha", "Gamma", "Other"],
             "until a sort is asked for, the list keeps its own order"
         );
         s.next_sort(&Column::ALL);
         assert_eq!(
-            titles(&visible(&all, &s)),
+            titles(&visible(&all, &s, &Default::default())),
             ["Alpha", "Beta", "Gamma", "Other"]
         );
         s.reverse_sort();
         assert_eq!(
-            titles(&visible(&all, &s)),
+            titles(&visible(&all, &s, &Default::default())),
             ["Other", "Gamma", "Beta", "Alpha"]
         );
         // The filter narrows, then the sort orders what is left.
         s.filter = "a".into();
-        assert_eq!(titles(&visible(&all, &s)), ["Gamma", "Beta", "Alpha"]);
+        assert_eq!(
+            titles(&visible(&all, &s, &Default::default())),
+            ["Gamma", "Beta", "Alpha"]
+        );
         // Duration, descending: the longest first.
         s.sort = Some(Column::Duration);
-        assert_eq!(titles(&visible(&all, &s)), ["Gamma", "Alpha", "Beta"]);
+        assert_eq!(
+            titles(&visible(&all, &s, &Default::default())),
+            ["Gamma", "Alpha", "Beta"]
+        );
 
         // Plays, descending: the most played first, the uncounted last.
         let mut counted = all.clone();
@@ -2441,7 +2463,7 @@ mod tests {
         s.filter.clear();
         s.sort = Some(Column::Plays);
         assert_eq!(
-            titles(&visible(&counted, &s)),
+            titles(&visible(&counted, &s, &Default::default())),
             ["Alpha", "Other", "Beta", "Gamma"]
         );
     }
@@ -2489,14 +2511,23 @@ mod tests {
         ];
         let mut s = TrackListState::default();
         s.reverse_sort();
-        assert_eq!(titles(&visible(&all, &s)), ["Gamma", "Beta", "Alpha"]);
+        assert_eq!(
+            titles(&visible(&all, &s, &Default::default())),
+            ["Gamma", "Beta", "Alpha"]
+        );
         // Walked back to the list's own order, still reversed.
         while s.sort.is_some() {
             s.next_sort(&Column::ALL);
         }
-        assert_eq!(titles(&visible(&all, &s)), ["Beta", "Alpha", "Gamma"]);
+        assert_eq!(
+            titles(&visible(&all, &s, &Default::default())),
+            ["Beta", "Alpha", "Gamma"]
+        );
         s.reverse_sort();
-        assert_eq!(titles(&visible(&all, &s)), ["Gamma", "Beta", "Alpha"]);
+        assert_eq!(
+            titles(&visible(&all, &s, &Default::default())),
+            ["Gamma", "Beta", "Alpha"]
+        );
     }
 
     #[test]

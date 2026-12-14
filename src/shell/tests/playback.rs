@@ -1482,6 +1482,24 @@ fn a_sorted_or_filtered_playlist_is_not_reordered() {
 }
 
 #[test]
+fn a_playlist_kept_to_its_favourites_is_not_reordered() {
+    // Its rows are not the playlist's: the second that shows moved down
+    // would have moved the playlist's second, one that does not show.
+    let mut app = with_own_playlist_open();
+    let id = crate::domain::TrackId("Charlie".into());
+    app.update(Action::FavouriteChanged {
+        id,
+        favourite: true,
+    });
+    press(&mut app, KeyCode::Char('*'));
+    assert!(key(&mut app, KeyCode::Char('<')).is_none());
+    assert!(key(&mut app, KeyCode::Char('>')).is_none());
+    assert_eq!(order(&app), "ABC");
+    let said = app.status.clone().unwrap_or_default();
+    assert!(said.contains("every track"), "{said}");
+}
+
+#[test]
 fn a_service_that_keeps_its_own_order_says_so() {
     let mut app = with_own_playlist_open();
     app.session = Some(crate::catalogue::Session::sample_in_fixed_order());

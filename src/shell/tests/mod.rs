@@ -4,6 +4,7 @@ mod artist;
 mod collections;
 mod deletion;
 mod draw;
+mod favouritesonly;
 mod folders;
 mod keys;
 mod misc;

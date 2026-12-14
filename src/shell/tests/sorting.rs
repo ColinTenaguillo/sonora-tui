@@ -230,7 +230,7 @@ fn back_on_an_album_it_is_as_it_was_left_though_another_was_sorted_since() {
     drawn(&mut app);
     app.update(Action::Tick);
     let page = app.artist.page.as_ref().expect("the first album's page");
-    let tracks = tracklist::visible(&page.top_tracks, &app.artist.tracks);
+    let tracks = tracklist::visible(&page.top_tracks, &app.artist.tracks, &app.favourites.tracks);
     let titles: Vec<_> = tracks.iter().map(|t| t.title.as_str()).collect();
     assert_eq!(titles, ["One More Time", "Aerodynamic"], "its own order");
     assert_eq!(tracks[app.artist.tracks.selected].title, "Aerodynamic");

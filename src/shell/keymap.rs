@@ -136,6 +136,7 @@ pub const ACTIONS: &[(&str, char)] = &[
     ("filter", '/'),
     ("sort", 'O'),
     ("sort_reverse", 'I'),
+    ("favourites_only", '*'),
     ("search", 's'),
     ("see_all", 'o'),
     ("biography", 'b'),

@@ -874,9 +874,13 @@ impl App {
                 if artistview::Section::from_index(self.artist.section)
                     == artistview::Section::Tracks
                 {
-                    tracklist::visible(&page.top_tracks, &self.artist.tracks)
-                        .get(self.artist.tracks.selected)
-                        .map(|t| (*t).clone())
+                    tracklist::visible(
+                        &page.top_tracks,
+                        &self.artist.tracks,
+                        &self.favourites.tracks,
+                    )
+                    .get(self.artist.tracks.selected)
+                    .map(|t| (*t).clone())
                 } else {
                     self.selected_card_track()
                 }
@@ -888,7 +892,7 @@ impl App {
                 let in_tracks = state.in_tracks(tab);
                 if in_tracks {
                     let rows = searchview::track_rows(&state.results, tab);
-                    tracklist::visible(&rows, &state.tracks)
+                    tracklist::visible(&rows, &state.tracks, &self.favourites.tracks)
                         .get(state.tracks.selected)
                         .map(|t| (*t).clone())
                 } else {
@@ -896,7 +900,7 @@ impl App {
                 }
             }
             Showing::Tracks | Showing::Section(sidebar::Section::Tracks) => {
-                tracklist::visible(&self.tracks, &self.tracklist)
+                tracklist::visible(&self.tracks, &self.tracklist, &self.favourites.tracks)
                     .get(self.tracklist.selected)
                     .map(|t| (*t).clone())
             }
@@ -936,10 +940,14 @@ impl App {
                     == artistview::Section::Tracks
                 {
                     (
-                        tracklist::visible(&page.top_tracks, &self.artist.tracks)
-                            .into_iter()
-                            .cloned()
-                            .collect(),
+                        tracklist::visible(
+                            &page.top_tracks,
+                            &self.artist.tracks,
+                            &self.favourites.tracks,
+                        )
+                        .into_iter()
+                        .cloned()
+                        .collect(),
                         self.artist.tracks.selected,
                         Some(page.name.clone()),
                     )
@@ -957,7 +965,7 @@ impl App {
                     // selection on another track than the one a sort lit.
                     let rows = searchview::track_rows(&state.results, tab);
                     (
-                        tracklist::visible(&rows, &state.tracks)
+                        tracklist::visible(&rows, &state.tracks, &self.favourites.tracks)
                             .into_iter()
                             .cloned()
                             .collect(),
@@ -969,7 +977,7 @@ impl App {
                 }
             }
             Showing::Tracks | Showing::Section(sidebar::Section::Tracks) => (
-                tracklist::visible(&self.tracks, &self.tracklist)
+                tracklist::visible(&self.tracks, &self.tracklist, &self.favourites.tracks)
                     .into_iter()
                     .cloned()
                     .collect(),
@@ -1625,19 +1633,41 @@ fn copies(list: &[&crate::domain::Track], id: &crate::domain::TrackId) -> usize 
     list.iter().filter(|t| t.id == *id).count()
 }
 
+/// The favourite tracks, as a list of tracks reads them.
+type Kept = std::collections::HashSet<crate::domain::TrackId>;
+
 /// The track under the cursor of `list` over `tracks`, as they are shown.
-fn lit_in(tracks: &[crate::domain::Track], list: &tracklist::TrackListState) -> Option<Lit> {
-    let shown = tracklist::visible(tracks, list);
+fn lit_in(
+    tracks: &[crate::domain::Track],
+    list: &tracklist::TrackListState,
+    hearts: &Kept,
+) -> Option<Lit> {
+    let shown = tracklist::visible(tracks, list, hearts);
     let id = shown.get(list.selected)?.id.clone();
     let copies = copies(&shown, &id);
     Some(Lit { id, copies })
 }
 
+/// The cursor of `list` on one of the `len` rows it shows, and its window,
+/// `rows` tall, over rows it has: a list may have moved under the window
+/// drawn, a track put back near the top, or be shorter now than where it
+/// was scrolled to, which would leave rows blank under its end.
+fn settle(list: &mut tracklist::TrackListState, len: usize, rows: usize) {
+    list.clamp(len);
+    list.scroll_into_view(rows);
+    list.offset = list.offset.min(len.saturating_sub(rows));
+}
+
 /// The cursor of `list` on the copy of `lit` nearest its row in `tracks`,
 /// or on its row, kept within them, where it is gone.
-fn follow(tracks: &[crate::domain::Track], list: &mut tracklist::TrackListState, lit: Option<Lit>) {
+fn follow(
+    tracks: &[crate::domain::Track],
+    list: &mut tracklist::TrackListState,
+    lit: Option<Lit>,
+    hearts: &Kept,
+) {
     let at = list.selected;
-    let shown = tracklist::visible(tracks, list);
+    let shown = tracklist::visible(tracks, list, hearts);
     let len = shown.len();
     let found = lit
         .filter(|l| copies(&shown, &l.id) >= l.copies)
@@ -2340,7 +2370,8 @@ impl App {
             // and the page never read it.
             self.artist.tracks.filter = text;
             let len = self.artist.page.as_ref().map_or(0, |p| {
-                tracklist::visible(&p.top_tracks, &self.artist.tracks).len()
+                tracklist::visible(&p.top_tracks, &self.artist.tracks, &self.favourites.tracks)
+                    .len()
             });
             self.artist.tracks.clamp(len);
         } else {
@@ -3702,7 +3733,7 @@ impl App {
     /// keys moved through the unfiltered list, so with a filter typed the
     /// selection could walk onto tracks that were not on screen.
     fn list_len(&self) -> usize {
-        tracklist::visible(&self.tracks, &self.tracklist).len()
+        tracklist::visible(&self.tracks, &self.tracklist, &self.favourites.tracks).len()
     }
 
     /// The cards a home row's selection may land on: the renderer draws the
@@ -5505,6 +5536,7 @@ impl App {
             let awaited = self.awaited.take();
             self.take_tracks_read_again(tracks, awaited);
         }
+        self.keep_cursors_within();
         None
     }
 
@@ -5573,21 +5605,50 @@ impl App {
 
     /// The track under the cursor of the list in the pane.
     fn lit(&self) -> Option<Lit> {
-        lit_in(&self.tracks, &self.tracklist)
+        lit_in(&self.tracks, &self.tracklist, &self.favourites.tracks)
     }
 
     /// The cursor back on `lit` in the tracks as they are now, the copy
     /// nearest the row it was on; on the same row, kept within the list,
     /// where it is gone or has lost a copy.
     fn find_again(&mut self, lit: Option<Lit>) {
-        follow(&self.tracks, &mut self.tracklist, lit);
-        let len = tracklist::visible(&self.tracks, &self.tracklist).len();
-        // The list may have moved under the window drawn: a track put back
-        // near the top, or a list now shorter than where it was scrolled
-        // to, which would leave rows blank under its end.
-        let visible = self.list_visible();
-        self.tracklist.scroll_into_view(visible);
-        self.tracklist.offset = self.tracklist.offset.min(len.saturating_sub(visible));
+        follow(
+            &self.tracks,
+            &mut self.tracklist,
+            lit,
+            &self.favourites.tracks,
+        );
+        let (len, rows) = (self.list_len(), self.list_visible());
+        settle(&mut self.tracklist, len, rows);
+    }
+
+    /// The rows of its track list the page on screen draws at this size,
+    /// which the keys scroll it against.
+    fn page_list_rows(&self) -> usize {
+        let Some(page) = self.artist.page.as_ref() else {
+            return 0;
+        };
+        let shown = self.page_list_len(page);
+        let (scroll, bio) = (self.artist.scroll, self.artist.bio_open);
+        let (width, height) = (self.last_main_width, self.last_main_height);
+        let height = artistview::tracks_height(page, shown, scroll, bio, width, height);
+        tracklist::visible_rows_of(height, None, tracklist::Chrome::Bare)
+    }
+
+    /// How many of its tracks `page`'s list shows.
+    fn page_list_len(&self, page: &crate::library::ArtistPage) -> usize {
+        let (list, hearts) = (&self.artist.tracks, &self.favourites.tracks);
+        tracklist::visible(&page.top_tracks, list, hearts).len()
+    }
+
+    /// The cursor and the window of the page's track list within the rows
+    /// it shows.
+    fn settle_page_list(&mut self) {
+        let rows = self.page_list_rows();
+        let len = self.artist.page.as_ref().map(|p| self.page_list_len(p));
+        if let Some(len) = len {
+            settle(&mut self.artist.tracks, len, rows);
+        }
     }
 
     /// The length of a playlist whose `held` tracks have arrived, kept on its
@@ -6316,6 +6377,7 @@ impl App {
         favourite: bool,
     ) -> Option<Action> {
         self.favourites.tracks.mark(id, favourite);
+        self.keep_cursors_within();
         None
     }
 
@@ -7210,19 +7272,8 @@ impl App {
         let at = present.iter().position(|s| *s == current).unwrap_or(0);
         // The rows the renderer gives the list at this size, so the keys
         // scroll it where it is drawn.
-        let shown = tracklist::visible(&page.top_tracks, &self.artist.tracks).len();
-        let tracks_visible = tracklist::visible_rows_of(
-            artistview::tracks_height(
-                page,
-                shown,
-                self.artist.scroll,
-                self.artist.bio_open,
-                width,
-                height,
-            ),
-            None,
-            tracklist::Chrome::Bare,
-        );
+        let shown = self.page_list_len(page);
+        let tracks_visible = self.page_list_rows();
         // Asked of the same function the renderer draws from, so a section
         // added to one is not missed by the other.
         let cards = artistview::cards(page, current).len();
@@ -8055,7 +8106,7 @@ impl App {
             KeyCode::Esc | KeyCode::Char('[' | '/') => self.on_back_key(code),
             KeyCode::Char('e' | 'E' | 'c' | 'a' | 'R' | 'w') => self.on_track_key(code),
             KeyCode::Char('h' | 'l') | KeyCode::Left | KeyCode::Right => self.on_sideways_key(code),
-            KeyCode::Char('b' | 'O' | 'I' | 'x' | 'u' | 'F' | '!' | 't' | '.' | ',')
+            KeyCode::Char('b' | 'O' | 'I' | '*' | 'x' | 'u' | 'F' | '!' | 't' | '.' | ',')
             | KeyCode::Tab => self.on_view_key(code),
             KeyCode::Char('<') | KeyCode::Char('>') => self.move_track(code == KeyCode::Char('>')),
             KeyCode::Char('q') => Some(Action::Quit),
@@ -8614,6 +8665,7 @@ impl App {
             // Order a track list by the next column, or the other way round.
             // On top of the filter: it orders what the filter kept.
             KeyCode::Char('O') | KeyCode::Char('I') => self.sort_key(code == KeyCode::Char('I')),
+            KeyCode::Char('*') => self.favourites_only_key(),
             KeyCode::Char('x') => self.remove_key(),
             KeyCode::Char('u') => self.refresh_key(),
             // The collections' own `A`: the artist, album, playlist or mix
@@ -8630,6 +8682,76 @@ impl App {
             }
             _ => None,
         }
+    }
+
+    /// Keep the list on screen to its favourites, or show all of it
+    /// again. The cursor stays on its track, or within the rows left
+    /// where that one goes.
+    fn favourites_only_key(&mut self) -> Option<Action> {
+        if !self.sieves_favourites() {
+            return None;
+        }
+        match self.artist.page.as_ref() {
+            Some(page) => {
+                let (list, hearts) = (&mut self.artist.tracks, &self.favourites.tracks);
+                let lit = lit_in(&page.top_tracks, list, hearts);
+                list.favourites_only = !list.favourites_only;
+                follow(&page.top_tracks, list, lit, hearts);
+                self.settle_page_list();
+            }
+            None => {
+                let lit = self.lit();
+                self.tracklist.favourites_only = !self.tracklist.favourites_only;
+                self.find_again(lit);
+            }
+        }
+        None
+    }
+
+    /// Whether the list on screen is one Sonora offers "Favorites only"
+    /// on: an album's, a playlist's, or Tracks where they are every song
+    /// of the library. Where they are its favourites, the filter would
+    /// drop none.
+    fn sieves_favourites(&self) -> bool {
+        match self.showing() {
+            Showing::Artist => {
+                let page = self.artist.page.as_ref();
+                let album = page.is_some_and(|p| p.kind == crate::library::PageKind::Album);
+                album && self.on_page_tracks()
+            }
+            Showing::Tracks => {
+                let target = self.open.as_ref().and_then(|o| o.target.as_ref());
+                matches!(target, Some(Collection::Playlist(_)))
+            }
+            Showing::Section(sidebar::Section::Tracks) => {
+                self.session.as_ref().is_some_and(|s| s.whole())
+            }
+            _ => false,
+        }
+    }
+
+    /// The cursor of every list back within its rows, and the window of
+    /// those on screen over them: one kept to its favourites has lost the
+    /// row of each track that is no longer one.
+    fn keep_cursors_within(&mut self) {
+        // Empty, the pane's list is waiting to be read again, and is
+        // found again from where it was left.
+        if !self.tracks.is_empty() {
+            let (len, rows) = (self.list_len(), self.list_visible());
+            settle(&mut self.tracklist, len, rows);
+        }
+        // One that shows every track has lost none, and its window is
+        // the page's to move: scrolled off the page, it has no row.
+        if self.artist.tracks.favourites_only {
+            self.settle_page_list();
+        }
+        // Off screen, its size is not known: the cursor's row at least.
+        let within = &mut |held: HeldList<'_>| {
+            let len = tracklist::visible(held.tracks, held.cursor, held.hearts).len();
+            held.cursor.clamp(len);
+            held.cursor.offset = held.cursor.offset.min(held.cursor.selected);
+        };
+        self.each_held(within, &mut |_| {});
     }
 
     fn sort_key(&mut self, reverse: bool) -> Option<Action> {
@@ -8745,7 +8867,11 @@ impl App {
         if !self.session.as_ref().is_some_and(|s| s.can_reorder()) {
             return Some("this service keeps playlists in its own order");
         }
-        let sorted = self.tracklist.sort.is_some() || !self.tracklist.filter.is_empty();
+        let list = &self.tracklist;
+        if list.favourites_only {
+            return Some("a track moves with every track showing: * shows them all again");
+        }
+        let sorted = list.sort.is_some() || !list.filter.is_empty();
         sorted.then_some("a track moves in the playlist's own order: clear the sort and the filter")
     }
 
@@ -9282,9 +9408,9 @@ impl App {
         self.find_again(lit);
         retag(self.now_playing.track.as_mut_slice());
         let lists = &mut |held: HeldList<'_>| {
-            let lit = lit_in(held.tracks, held.cursor);
+            let lit = lit_in(held.tracks, held.cursor, held.hearts);
             retag(held.tracks);
-            follow(held.tracks, held.cursor, lit);
+            follow(held.tracks, held.cursor, lit, held.hearts);
         };
         self.each_held(lists, &mut |page| recard(fresh, page));
         Some(Action::LoadFavourites)
@@ -9315,7 +9441,7 @@ impl App {
         self.take_tracks_read_again(left, None);
         self.each_held(
             &mut |held| {
-                if without(id, held.tracks, held.cursor) {
+                if without(id, held.tracks, held.cursor, held.hearts) {
                     retally(held.tracks, held.banner);
                 }
             },
@@ -9338,7 +9464,8 @@ impl App {
         lists: &mut dyn FnMut(HeldList<'_>),
         pages: &mut dyn FnMut(&mut home::HomeState),
     ) {
-        found(&mut self.search, &mut self.artist, lists);
+        let hearts: &Kept = &self.favourites.tracks;
+        found(&mut self.search, &mut self.artist, hearts, lists);
         let held = [&mut self.home, &mut self.explore].into_iter();
         held.chain(&mut self.opened_page).for_each(&mut *pages);
         for level in self.back.iter_mut().chain(&mut self.forward) {
@@ -9346,10 +9473,11 @@ impl App {
                 lists(HeldList {
                     tracks,
                     cursor: &mut level.tracklist,
+                    hearts,
                     banner: level.open.as_mut(),
                 });
             }
-            found(&mut level.search, &mut level.artist, lists);
+            found(&mut level.search, &mut level.artist, hearts, lists);
             if let Some(page) = &mut level.opened_page {
                 pages(page);
             }
@@ -9520,10 +9648,11 @@ fn without(
     id: &crate::domain::TrackId,
     tracks: &mut Vec<crate::domain::Track>,
     list: &mut tracklist::TrackListState,
+    hearts: &Kept,
 ) -> bool {
     let held = tracks.len();
     tracks.retain(|t| t.id != *id);
-    list.clamp(tracklist::visible(tracks, list).len());
+    list.clamp(tracklist::visible(tracks, list, hearts).len());
     tracks.len() < held
 }
 
@@ -9577,6 +9706,8 @@ fn recard(fresh: &crate::domain::Track, page: &mut home::HomeState) {
 struct HeldList<'a> {
     tracks: &'a mut Vec<crate::domain::Track>,
     cursor: &'a mut tracklist::TrackListState,
+    /// The favourite tracks, which a list kept to them shows alone.
+    hearts: &'a Kept,
     banner: Option<&'a mut OpenCollection>,
 }
 
@@ -9584,12 +9715,14 @@ struct HeldList<'a> {
 fn found(
     search: &mut Option<SearchState>,
     artist: &mut artistview::Open,
+    hearts: &Kept,
     lists: &mut dyn FnMut(HeldList<'_>),
 ) {
     if let Some(search) = search {
         lists(HeldList {
             tracks: &mut search.results.tracks,
             cursor: &mut search.tracks,
+            hearts,
             banner: None,
         });
     }
@@ -9597,6 +9730,7 @@ fn found(
         lists(HeldList {
             tracks: &mut page.top_tracks,
             cursor: &mut artist.tracks,
+            hearts,
             banner: None,
         });
     }

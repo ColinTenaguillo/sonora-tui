@@ -365,6 +365,7 @@ Press `?` in the app for the full list.
 | `]` | Forward again, through views and sections |
 | `/` | Filter the current view: case and accents ignored, words in any order, letters in order will do ("kdl" finds Kendrick Lamar, below exact hits) |
 | `O` / `I` | Sort a track list by the next of the columns it draws — title, artist, album, date added (newest first, as in Sonora), plays, time, then back to its own order — or reverse the sort. Reversed, it stays reversed as you move on. Each playlist, every album, Tracks and an artist's page open in the sort they were left in, as in Sonora, the next start too. Works on top of `/`, and on an album's page `/` shows in the Tracks heading |
+| `*` | Keep a playlist's or an album's tracks to your favourites, as Sonora's "Favorites only" does, and `*` again to show them all; the column headers say so while it is on. On Tracks too where the library lists every song — a server, a folder of files — rather than your favourites alone. A track taken out of the favourites meanwhile leaves the list at once. Works on top of `/` and under the sort |
 | `s` | Search the catalogue |
 | `o` | See all of a row (on Apple Music, read whole from the service where the row has more), or of a section of an artist's page |
 | `b` | Open an artist's biography |
@@ -422,7 +423,7 @@ queue_previous = "P"
 
 The names are `down`, `up`, `left`, `right`, `sidebar_next`,
 `sidebar_previous`, `back`, `forward`, `filter`, `sort`, `sort_reverse`,
-`search`, `see_all`, `biography`, `open_album`, `open_artist`, `song`,
+`favourites_only`, `search`, `see_all`, `biography`, `open_album`, `open_artist`, `song`,
 `track_radio`, `sleep`, `lyrics`, `comments`, `zen`, `next_tab`, `play_pause`,
 `favourite`, `share`, `queue_next`, `queue_previous`, `seek_forward`,
 `seek_back`, `shuffle`, `repeat`, `queue`, `history`, `queue_track_next`,
