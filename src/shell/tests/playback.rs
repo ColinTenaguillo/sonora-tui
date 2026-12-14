@@ -3906,7 +3906,7 @@ fn a_track_still_starting_jumps_nowhere_from_the_position_of_the_one_before() {
     let mut app = skipping(true);
     app.update(at(65));
     play(&mut app, 2);
-    app.starting = true;
+    app.starting = Some(Duration::ZERO);
     let asked = app.update(at(65));
     assert!(matches!(asked, Some(Action::LoadSkips(_))), "{asked:?}");
     assert!(
