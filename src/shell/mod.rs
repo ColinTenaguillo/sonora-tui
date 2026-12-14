@@ -59,6 +59,7 @@ pub mod playlistedit;
 pub mod scrollbar;
 pub mod searchview;
 pub mod settings;
+pub mod sharing;
 pub mod sidebar;
 pub mod signin_window;
 pub mod skips;
@@ -1049,17 +1050,30 @@ impl App {
         }
     }
 
-    /// The playlist whose tracks the list under the selection is: an opened
-    /// one, for the service to file what plays from it under it.
-    fn selected_playlist(&self) -> Option<String> {
-        let open = self
-            .open
-            .as_ref()
-            .filter(|_| self.showing() == Showing::Tracks)?;
-        match &open.target {
-            Some(Collection::Playlist(id)) => Some(id.clone()),
-            _ => None,
-        }
+    /// The opened album or playlist whose tracks the list under the
+    /// selection is, for the service to file or show what plays from it
+    /// under it.
+    fn selected_origin(&self, list: &[crate::domain::Track]) -> Option<crate::playback::Origin> {
+        let all = match self.showing() {
+            Showing::Tracks => &self.tracks,
+            // An album is drawn as an artist's page is.
+            Showing::Artist => {
+                let section = artistview::Section::from_index(self.artist.section);
+                let page = self.artist.page.as_ref();
+                &page
+                    .filter(|_| section == artistview::Section::Tracks)?
+                    .top_tracks
+            }
+            _ => return None,
+        };
+        let from = match self.open.as_ref()?.target.clone()? {
+            Collection::Playlist(id) => music::connect::Collection::Playlist(id),
+            Collection::Album(id) => music::connect::Collection::Album(id),
+            _ => return None,
+        };
+        // Neither filtered nor sorted another way.
+        let whole = list.iter().map(|t| &t.id).eq(all.iter().map(|t| &t.id));
+        Some(crate::playback::Origin { from, whole })
     }
 
     /// The tracks of the row the selected card sits in, and where the card
@@ -2034,6 +2048,9 @@ pub struct App {
     /// the end of the queue leaves the last, or the end-of-track sleep timer
     /// the next: play loads it, and there is nothing to pause or seek in.
     pub unloaded: bool,
+    /// What the service's player was told of the queue, where it has a use
+    /// for it.
+    pub sharing: sharing::Sharing,
     /// The sections marked in the track playing, once it was asked about.
     pub skips: Option<skips::Skips>,
     /// What the service said of the songs to come, where AI music is not
@@ -7244,6 +7261,19 @@ impl App {
         }
         let next = self.queue.upcoming()?;
         self.why_blocked(next).is_none().then(|| next.id.clone())
+    }
+
+    /// What to tell the service's player of the queue, where it shows it to
+    /// the account's other apps and it changed. Nothing is said to follow
+    /// the track playing with the sleep timer set to its end, or the player
+    /// would go on to it by itself.
+    pub fn queue_to_share(&mut self) -> Option<crate::playback::Shared> {
+        self.session.as_ref().filter(|s| s.shares_queue())?;
+        let mut now = self.queue.shared(|t| self.why_blocked(t).is_none());
+        if self.sleep == Some(Sleep::EndOfTrack) {
+            now.queue.upcoming.clear();
+        }
+        self.sharing.tell(now)
     }
 
     /// Takes the songs the service marks as made by AI out of what is still

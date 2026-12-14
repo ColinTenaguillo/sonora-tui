@@ -9,6 +9,10 @@
 //! alternative, shuffling the list in place, loses the original order, so
 //! turning shuffle off afterwards cannot put it back.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use music::connect::{self, Collection, QueuedTrack};
+
 use crate::domain::{Track, TrackId};
 
 /// What happens at the end of the queue.
@@ -45,6 +49,42 @@ impl Repeat {
     }
 }
 
+impl From<Repeat> for connect::Repeat {
+    fn from(mode: Repeat) -> Self {
+        match mode {
+            Repeat::Off => Self::Off,
+            Repeat::All => Self::All,
+            Repeat::One => Self::One,
+        }
+    }
+}
+
+/// What a service's own player is told of the queue, so the account's other
+/// apps show it as it is here.
+#[derive(Clone, Default, PartialEq)]
+pub struct Shared {
+    pub queue: connect::QueueWindow,
+    /// The album or playlist playing in its own order.
+    pub within: Option<Collection>,
+    pub repeat: connect::Repeat,
+}
+
+/// The queue as how long it is each way: `Action` prints itself to the log.
+impl std::fmt::Debug for Shared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (past, ahead) = (self.queue.previous.len(), self.queue.upcoming.len());
+        write!(f, "{past} played, {ahead} to come, in {:?}", self.within)
+    }
+}
+
+/// The album or playlist a list played from comes from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Origin {
+    pub from: Collection,
+    /// Whether the list is all of it, in its own order.
+    pub whole: bool,
+}
+
 /// Where a queued track came from, which decides what outlives what.
 ///
 /// Every player worth copying keeps these apart. Apple Music draws "Playing
@@ -70,6 +110,28 @@ pub enum Source {
 struct Entry {
     track: Track,
     source: Source,
+    /// What tells this one from every other queued since the app started,
+    /// another copy of its track included, wherever it moves to.
+    uid: u64,
+}
+
+impl Entry {
+    fn new(track: Track, source: Source) -> Self {
+        static QUEUED: AtomicU64 = AtomicU64::new(0);
+        let uid = QUEUED.fetch_add(1, Ordering::Relaxed);
+        Self { track, source, uid }
+    }
+
+    /// The same for the service's player. None for a file or a station,
+    /// which the service does not have.
+    fn shared(&self) -> Option<QueuedTrack> {
+        let id = music::TrackId::from(self.track.id.as_str());
+        Some(QueuedTrack {
+            uid: self.uid.to_string(),
+            suggested: self.source == Source::Autoplay,
+            ..QueuedTrack::new(id.provider()?.to_owned(), self.source == Source::User)
+        })
+    }
 }
 
 /// A track taken out of the queue, and where it sat, for putting back.
@@ -120,9 +182,13 @@ pub struct Queue {
     /// than a bare heading, which is the difference between knowing what
     /// is coming and knowing why.
     context: Option<String>,
-    /// The playlist the context was started from, told to the service as
-    /// each of its tracks begins: Apple Music files a play under it.
-    playlist: Option<String>,
+    /// The album or playlist the context was started from, told to the
+    /// service as its tracks play: Apple Music files a play under its
+    /// playlist, and Spotify's other apps show what it plays from.
+    origin: Option<Collection>,
+    /// The entries that are all of `origin` in its order, by their uids,
+    /// where it was started so.
+    whole: Vec<u64>,
     /// What has been played, newest first.
     ///
     /// Kept rather than dropped so the user can see what a track was --
@@ -156,7 +222,8 @@ impl Queue {
             shuffled: false,
             repeat: Repeat::Off,
             context: None,
-            playlist: None,
+            origin: None,
+            whole: Vec::new(),
             history: std::collections::VecDeque::new(),
             dead_end: None,
         };
@@ -192,7 +259,7 @@ impl Queue {
         tracks: Vec<Track>,
         start: usize,
         named: Option<String>,
-        playlist: Option<String>,
+        origin: Option<Origin>,
     ) {
         let played = self.at;
         let mut all: Vec<Entry> = Vec::new();
@@ -211,6 +278,12 @@ impl Queue {
 
         let kept_len = all.len();
         all.extend(queued(tracks, Source::Context));
+        // Its entries by name: they are numbered from a count every queue
+        // shares, so another one filled meanwhile leaves gaps between them.
+        self.whole = match &origin {
+            Some(Origin { whole: true, .. }) => all[kept_len..].iter().map(|e| e.uid).collect(),
+            _ => Vec::new(),
+        };
         // The new context's own starting track, shifted past what was kept.
         let at = kept_len + start;
 
@@ -219,14 +292,14 @@ impl Queue {
         self.shuffled = false;
         self.at = at.min(self.list.len().saturating_sub(1));
         self.context = named;
-        self.playlist = playlist;
+        self.origin = origin.map(|origin| origin.from);
         self.dead_end = None;
         tracing::debug!(
             tracks = self.list.len(),
             kept = kept_len,
             at = self.at,
             context = ?self.context,
-            playlist = ?self.playlist,
+            origin = ?self.origin,
             "queue: context started"
         );
     }
@@ -322,10 +395,7 @@ impl Queue {
                 continue;
             }
             self.order.push(self.list.len());
-            self.list.push(Entry {
-                track,
-                source: Source::Autoplay,
-            });
+            self.list.push(Entry::new(track, Source::Autoplay));
         }
     }
 
@@ -479,10 +549,59 @@ impl Queue {
     /// The playlist `id` was queued from, while it is the track playing and
     /// came with the context: not one queued by hand or by autoplay.
     pub fn playlist_of(&self, id: &TrackId) -> Option<&str> {
-        let entry = self.list.get(*self.order.get(self.at)?)?;
-        let from_context = entry.source == Source::Context;
-        let playing = entry.track.id == *id;
-        self.playlist.as_deref().filter(|_| from_context && playing)
+        match self.origin_of(self.playing()?)? {
+            Collection::Playlist(uuid) => (self.current()?.id == *id).then_some(uuid),
+            _ => None,
+        }
+    }
+
+    /// What `entry` was queued from, where it came with the context.
+    fn origin_of(&self, entry: &Entry) -> Option<&Collection> {
+        let origin = self.origin.as_ref();
+        origin.filter(|_| entry.source == Source::Context)
+    }
+
+    /// The queue around the track playing as a service's player is told of
+    /// it: the last few played and those to come which `plays` allows, up
+    /// to the first one the service does not have.
+    pub fn shared(&self, plays: impl Fn(&Track) -> bool) -> Shared {
+        let entries = |order: &[usize]| -> Vec<&Entry> {
+            order.iter().filter_map(|i| self.list.get(*i)).collect()
+        };
+        let (before, ahead) = self.order.split_at(self.at.min(self.order.len()));
+        // One not allowed is no track to go back to either.
+        let mut previous = entries(before);
+        previous.retain(|entry| plays(&entry.track));
+        let recent = previous.len().saturating_sub(connect::RECENT_QUEUE_LIMIT);
+        let previous = previous.split_off(recent);
+        let upcoming = entries(ahead.get(1..).unwrap_or_default());
+        let playing = self.playing();
+        let in_order = playing.filter(|_| self.follows_origin());
+        Shared {
+            queue: connect::QueueWindow {
+                previous: previous.into_iter().filter_map(Entry::shared).collect(),
+                current_uid: playing.map(|entry| entry.uid.to_string()),
+                upcoming: (upcoming.into_iter())
+                    .filter(|entry| plays(&entry.track))
+                    .map_while(Entry::shared)
+                    .take(connect::UPCOMING_QUEUE_LIMIT)
+                    .collect(),
+            },
+            within: in_order.and_then(|e| self.origin_of(e)).cloned(),
+            repeat: self.repeat.into(),
+        }
+    }
+
+    /// Whether the context still plays as its album or playlist does: all
+    /// of it, in its order. A player told it plays inside one goes on to
+    /// the songs of it the queue leaves out.
+    fn follows_origin(&self) -> bool {
+        let context = self.list.iter().filter(|e| e.source == Source::Context);
+        !self.shuffled && context.map(|e| e.uid).eq(self.whole.iter().copied())
+    }
+
+    fn playing(&self) -> Option<&Entry> {
+        self.list.get(*self.order.get(self.at)?)
     }
 
     /// What has been played, newest first.
@@ -767,7 +886,7 @@ impl Queue {
 
     /// The track playing now.
     pub fn current(&self) -> Option<&Track> {
-        self.track(*self.order.get(self.at)?)
+        self.playing().map(|entry| &entry.track)
     }
 
     /// Step forward, honouring repeat. `None` means the queue is finished.
@@ -884,7 +1003,7 @@ fn asked_for_at(queue: &Queue, row: usize) -> bool {
 
 /// `tracks`, each queued from `source`.
 fn queued(tracks: Vec<Track>, source: Source) -> Vec<Entry> {
-    let entry = |track| Entry { track, source };
+    let entry = |track| Entry::new(track, source);
     tracks.into_iter().map(entry).collect()
 }
 
@@ -1049,7 +1168,10 @@ mod tests {
         let mut q = Queue::new(tracks(3), 0);
         assert_eq!(q.playlist_of(&TrackId::from(0)), None, "no playlist");
 
-        let road = Some("pl-9".to_owned());
+        let road = Some(Origin {
+            from: Collection::Playlist("pl-9".into()),
+            whole: false,
+        });
         q.start_context(tracks(2), 0, Some("Road".into()), road);
         assert_eq!(q.playlist_of(&TrackId::from(0)), Some("pl-9"));
         assert_eq!(q.playlist_of(&TrackId::from(1)), None, "not playing");
@@ -1064,6 +1186,101 @@ mod tests {
 
         q.start_context(tracks(1), 0, Some("An album".into()), None);
         assert_eq!(q.playlist_of(&TrackId::from(0)), None, "another context");
+    }
+
+    /// The queue as a service's player is told of it: the tracks played,
+    /// then those to come, `+` before one queued by hand and `~` before
+    /// one autoplay found.
+    fn told(q: &Queue) -> (Vec<String>, Vec<String>) {
+        let name = |track: QueuedTrack| match (track.queued, track.suggested) {
+            (true, _) => format!("+{}", track.id),
+            (_, true) => format!("~{}", track.id),
+            _ => track.id,
+        };
+        let queue = q.shared(|track| track.title != "Not allowed").queue;
+        let [previous, upcoming] = [queue.previous, queue.upcoming]
+            .map(|list| list.into_iter().map(name).collect::<Vec<_>>());
+        (previous, upcoming)
+    }
+
+    #[test]
+    fn a_service_s_player_is_told_of_the_tracks_around_the_one_playing() {
+        assert!(Queue::default().shared(|_| true) == Shared::default());
+        let mut q = Queue::new(tracks(100), 12);
+        let ids = |range: std::ops::Range<u64>| range.map(|i| i.to_string()).collect::<Vec<_>>();
+        assert_eq!(told(&q), (ids(2..12), ids(13..93)));
+
+        // One not allowed is not gone back to, nor counted among the last.
+        q.list[11].track.title = "Not allowed".into();
+        assert_eq!(told(&q).0, ids(1..11));
+
+        // Up to the first the service does not have, past one not allowed.
+        q = Queue::new(tracks(2), 1);
+        q.play_next_all(vec![named("By hand", 7), named("Not allowed", 8)]);
+        let mut file = named("A file", 10);
+        file.id = TrackId("local:/music/a.flac".into());
+        q.append_autoplay(vec![named("Radio", 9), file, named("Radio", 11)]);
+        let of = |list: &[&str]| list.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+        assert_eq!(told(&q), (of(&["0"]), of(&["+7", "~9"])));
+    }
+
+    #[test]
+    fn a_queued_track_is_told_apart_from_its_copies_wherever_it_moves() {
+        let uids = |q: &Queue| -> Vec<String> {
+            let queue = q.shared(|_| true).queue;
+            let uid = |track: QueuedTrack| track.uid;
+            (queue.previous.into_iter().map(uid))
+                .chain(queue.current_uid)
+                .chain(queue.upcoming.into_iter().map(uid))
+                .collect()
+        };
+        let mut q = Queue::new(tracks(3), 1);
+        let before = uids(&q);
+        q.play_next(named("Track 0", 0));
+        let with_copy = uids(&q);
+        assert_eq!([&with_copy[..2], &with_copy[3..]].concat(), before);
+        assert!(!before.contains(&with_copy[2]), "another play of its own");
+        // Out and put back, it is the same one.
+        let taken = q.take(3).expect("the last");
+        q.put_back(vec![taken]);
+        q.next();
+        assert_eq!(uids(&q), with_copy);
+        // A list started over is of other plays.
+        q.start_context(tracks(3), 1, None, None);
+        assert!(uids(&q).iter().all(|uid| !with_copy.contains(uid)));
+    }
+
+    #[test]
+    fn a_track_plays_within_its_album_while_in_the_album_s_order() {
+        let album = || Some(Collection::Album("al-1".into()));
+        let of = |whole| album().map(|from| Origin { from, whole });
+        let within = |q: &Queue| q.shared(|_| true).within;
+        let mut q = Queue::default();
+        // A filter left some of it out: the player would go on to those.
+        q.start_context(tracks(3), 0, None, of(false));
+        assert_eq!(within(&q), None);
+        q.start_context(tracks(1), 0, None, of(true));
+        assert_eq!(within(&q), album());
+        q.start_context(tracks(3), 0, None, of(true));
+        assert_eq!(within(&q), album());
+        assert_eq!(q.playlist_of(&TrackId::from(0)), None, "no playlist");
+        q.play_next(named("By hand", 99));
+        q.next();
+        assert_eq!(within(&q), None, "queued by hand");
+        q.next();
+        assert_eq!(within(&q), album());
+        q.set_shuffled(true, &mut clock_rng());
+        assert_eq!(within(&q), None);
+        q.set_shuffled(false, &mut clock_rng());
+        assert_eq!(within(&q), album());
+        q.remove(3);
+        assert_eq!(within(&q), None, "one of it taken out");
+        let modes = [Repeat::Off, Repeat::All, Repeat::One].map(|mode| {
+            q.repeat = mode;
+            q.shared(|_| true).repeat
+        });
+        use connect::Repeat as Shown;
+        assert_eq!(modes, [Shown::Off, Shown::All, Shown::One]);
     }
 
     #[test]

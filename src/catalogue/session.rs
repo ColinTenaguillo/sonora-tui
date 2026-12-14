@@ -365,6 +365,12 @@ impl Session {
         self.playback.clone()
     }
 
+    /// Whether the service has a player of its own to play through, which
+    /// shows the queue to the account's other apps: Spotify's Soloist.
+    pub fn shares_queue(&self) -> bool {
+        self.provider.soloist()
+    }
+
     /// The tracks a station built on `seed` plays, for the radio key and
     /// autoplay, without the songs the service marks as made by AI where
     /// `skip_ai` asks for that. A service without radio answers with an

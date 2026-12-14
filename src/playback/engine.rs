@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use crate::catalogue::Session;
 use crate::domain::TrackId;
+use crate::playback::Shared;
 
 /// What a stream turned out to be, as the quality badge reads it: the
 /// depth and the tier from the encoding the service named, the rate from
@@ -120,6 +121,9 @@ pub enum Cmd {
     Preload(TrackId),
     /// Take back the track lined up: what follows the one playing changed.
     Unline,
+    /// The queue, for an engine that shows it to the service's other apps.
+    /// Kept for the engines to come, and sent before the track it is of.
+    Share(Shared),
     Pause,
     Resume,
     Seek(Duration),
@@ -317,6 +321,8 @@ struct Commands {
     /// session, and a fresh engine starts at full.
     volume: f32,
     segue: SharedSegue,
+    /// The queue as the shell last told of it.
+    shared: Shared,
     events: tokio::sync::mpsc::UnboundedSender<PlaybackEvent>,
 }
 
@@ -329,6 +335,7 @@ impl Commands {
             stations: crate::catalogue::station_engine(),
             volume: 1.0,
             segue: Arc::default(),
+            shared: Shared::default(),
             events,
         }
     }
@@ -341,6 +348,10 @@ impl Commands {
             }
             Cmd::Retune(options) => self.retune(options),
             Cmd::Stop => self.engine = None,
+            Cmd::Share(shared) => {
+                let told = std::mem::replace(&mut self.shared, shared);
+                self.share(&told);
+            }
             // Lined up on one engine, a track would never join one
             // playing on the other.
             Cmd::Preload(id) if Session::is_station(&id) != self.tuned_in => {}
@@ -352,6 +363,11 @@ impl Commands {
                     if self.engine.is_none() {
                         self.engine = self.start(station);
                         self.tuned_in = station;
+                        self.share(&Shared::default());
+                    }
+                    // Told before each load, as it is of that one alone.
+                    if let Some(player) = &self.engine {
+                        player.within(self.shared.within.as_ref());
                     }
                 }
                 let gapless = self.attached.as_ref().is_some_and(|a| a.options.gapless);
@@ -365,6 +381,19 @@ impl Commands {
                     &self.events,
                 );
             }
+        }
+    }
+
+    /// What of the queue the engine running was not `told` yet.
+    fn share(&self, told: &Shared) {
+        let Some(player) = &self.engine else {
+            return;
+        };
+        if told.queue != self.shared.queue {
+            player.lineup(self.shared.queue.clone());
+        }
+        if told.repeat != self.shared.repeat {
+            player.repeat(self.shared.repeat);
         }
     }
 
@@ -475,7 +504,7 @@ fn command(
     };
     match cmd {
         // Taken by `Commands::handle` before it gets here.
-        Cmd::Attach { .. } | Cmd::Retune(_) | Cmd::Stop => {}
+        Cmd::Attach { .. } | Cmd::Retune(_) | Cmd::Stop | Cmd::Share(_) => {}
         Cmd::Play(id) => {
             let seamless = lock(segue).seamless(&id);
             if let Err(error) = player.load(&engine_id(&id), Duration::ZERO, seamless) {
@@ -1280,6 +1309,18 @@ mod tests {
         fn unline(&self) {
             self.note("unline".into());
         }
+        fn within(&self, collection: Option<&music::connect::Collection>) {
+            if let Some(collection) = collection {
+                self.note(format!("within {collection:?}"));
+            }
+        }
+        fn lineup(&self, queue: music::connect::QueueWindow) {
+            let ahead: Vec<String> = queue.upcoming.into_iter().map(|t| t.id).collect();
+            self.note(format!("then {}", ahead.join(" ")));
+        }
+        fn repeat(&self, mode: music::connect::Repeat) {
+            self.note(format!("repeat {mode:?}"));
+        }
         fn play(&self) {
             self.note("play".into());
         }
@@ -1364,6 +1405,45 @@ mod tests {
                 "end",
             ]
         );
+    }
+
+    #[test]
+    fn the_queue_is_told_to_the_engine_before_its_track_and_to_the_next_engine_as_it_starts() {
+        use music::connect::{Collection, QueuedTrack, Repeat};
+        let engine = Recorder::default();
+        let mut commands = Commands::new(tokio::sync::mpsc::unbounded_channel().0);
+        let shared = |ahead: &[&str], repeat| {
+            let mut shared = Shared {
+                within: Some(Collection::Album("al".into())),
+                repeat,
+                ..Shared::default()
+            };
+            let ahead = ahead.iter().map(|id| QueuedTrack::new((*id).into(), false));
+            shared.queue.upcoming = ahead.collect();
+            Cmd::Share(shared)
+        };
+        let play = |id: &str| Cmd::Play(TrackId::from(id));
+        let mut asked = |cmds: Vec<Cmd>| {
+            cmds.into_iter().for_each(|cmd| commands.handle(cmd));
+            std::mem::take(&mut *engine.0.lock().unwrap())
+        };
+        let attach = Cmd::Attach {
+            factory: Arc::new(engine.clone()),
+            options: Options::default(),
+        };
+        let heard = asked(vec![attach, shared(&["b", "c"], Repeat::All), play("a")]);
+        let within = r#"within Album("al")"#;
+        let load = "load a 0s seamless=false";
+        let start = ["start hi-res", "gain 1", "then b c", "repeat All"];
+        assert_eq!(heard, [&start[..], &[within, load]].concat());
+        // Each change by itself, as it plays.
+        assert_eq!(asked(vec![shared(&["c"], Repeat::All)]), ["then c"]);
+        assert_eq!(asked(vec![shared(&["c"], Repeat::One)]), ["repeat One"]);
+        // What it plays inside is of one load: said again before the next.
+        assert_eq!(asked(vec![play("a")]), [within, load]);
+        let heard = asked(vec![Cmd::Stop, play("a")]);
+        let again = ["end", "start hi-res", "gain 1", "then c", "repeat One"];
+        assert_eq!(heard, [&again[..], &[within, load]].concat());
     }
 
     #[test]
