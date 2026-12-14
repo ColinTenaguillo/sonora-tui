@@ -1265,8 +1265,46 @@ fn session_ready(app: &App, out: &Outlets) {
             options: app.playback_options(),
         });
         load_collection(std::sync::Arc::clone(session), out.action_tx.clone());
+        if session.shares_queue() {
+            update_soloist(out.action_tx.clone());
+        }
     }
     list_libraries(app, &out.action_tx);
+}
+
+/// Soloist, where Sonora set it up and it is switched on, brought to the
+/// build Spotify publishes now, as Sonora does.
+fn update_soloist(action_tx: tokio::sync::mpsc::UnboundedSender<Action>) {
+    static CHECKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    tokio::spawn(async move {
+        if soloist::set_up() && soloist::enabled() {
+            let update = async { soloist::update().await.map(|newer| newer.is_some()) };
+            update_once(&CHECKED, update, &action_tx).await;
+        }
+    });
+}
+
+/// `update` run once a run, and again at the next sign-in after a failure.
+/// The engine starts over on a newer build.
+async fn update_once(
+    checked: &std::sync::atomic::AtomicBool,
+    update: impl std::future::Future<Output = anyhow::Result<bool>>,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    use std::sync::atomic::Ordering;
+    if checked.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    match update.await {
+        Ok(true) => {
+            let _ = action_tx.send(Action::RestartEngine);
+        }
+        Ok(false) => {}
+        Err(e) => {
+            tracing::warn!("could not update Soloist: {e:#}");
+            checked.store(false, Ordering::Relaxed);
+        }
+    }
 }
 
 /// The server's libraries, for the Library row, when the account can be
@@ -8378,6 +8416,21 @@ mod tests {
         assert!(looped.app.queue.shuffled());
         // Nothing of this is a device of its own.
         looped.carry_out(asked(Command::Released)).await;
+    }
+
+    #[tokio::test]
+    async fn a_newer_soloist_starts_the_engine_over_and_is_looked_for_again_only_after_a_failure() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let checked = std::sync::atomic::AtomicBool::new(false);
+        let mut restarts = Vec::new();
+        for answer in [Err(anyhow::anyhow!("offline")), Ok(true), Ok(true)] {
+            super::update_once(&checked, async { answer }, &tx).await;
+            restarts.push(matches!(rx.try_recv(), Ok(Action::RestartEngine)));
+        }
+        assert_eq!(restarts, [false, true, false]);
+        let unchecked = std::sync::atomic::AtomicBool::new(false);
+        super::update_once(&unchecked, async { Ok(false) }, &tx).await;
+        assert!(rx.try_recv().is_err(), "the build there is");
     }
 
     #[tokio::test]

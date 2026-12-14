@@ -4906,6 +4906,7 @@ dependencies = [
  "scrobble",
  "serde",
  "serde_json",
+ "soloist",
  "soundcloud",
  "spotify",
  "storage",
