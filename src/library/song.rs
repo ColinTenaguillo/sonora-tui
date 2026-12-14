@@ -116,6 +116,9 @@ pub struct Audience {
     pub likes: Option<u64>,
     pub reposts: Option<u64>,
     pub comments: Option<u64>,
+    /// What whoever uploaded it wrote about it, where the service keeps
+    /// that.
+    pub description: Option<String>,
     /// The record label the song names as its own, for one out on no
     /// album that names one.
     pub label: Option<String>,

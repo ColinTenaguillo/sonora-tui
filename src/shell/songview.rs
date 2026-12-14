@@ -15,6 +15,7 @@ use ratatui::Frame;
 
 use super::carousel::{self, truncate};
 use super::nowplaying::format_time;
+use super::songwords::{self, Pressed, Run};
 use super::theme::Palette;
 use crate::domain::Track;
 use crate::library::{Audience, Fan, Person, SongPage};
@@ -26,12 +27,31 @@ pub enum Item {
     Song,
     /// A song of its album, by its place there.
     OnAlbum(usize),
+    /// A web address or a moment in its description, counted from the
+    /// description's start.
+    Said(usize),
+    /// What shows all of a description folded to its first lines, or
+    /// folds it again.
+    ReadOn,
     /// Someone credited, counted down the groups.
     Credit(usize),
     /// What lists every credit where they are folded, or folds them again.
     Fold,
     /// One of the songs like the page's, by its place among them.
     Like(usize),
+}
+
+/// How many lines of a description show until all of it is asked for,
+/// as on Sonora's page.
+const SAID: usize = 6;
+
+/// A song's description as its column shows it: the lines of it that
+/// show, what enter acts on in them, and whether it runs long enough to
+/// fold.
+struct Described {
+    lines: Vec<Vec<Run>>,
+    pressed: Vec<Pressed>,
+    folds: bool,
 }
 
 /// How many credits show until all of them are asked for.
@@ -55,6 +75,12 @@ pub struct Open {
     cursor: usize,
     /// Whether every credit is listed, where they are many enough to fold.
     unfolded: bool,
+    /// Whether all of a description that folds is shown.
+    said_all: bool,
+    /// How wide the page under its heading was last drawn: what its
+    /// description's lines, and so what the cursor stops on in them, are
+    /// laid out for. None before it is drawn.
+    width: u16,
     /// Lines of the page under its heading scrolled off the top.
     scroll: usize,
     /// Whether the next frame scrolls to the cursor: after the cursor
@@ -81,8 +107,13 @@ impl Open {
         };
         let on_album = page.place.iter().flat_map(|place| place.shown());
         let (shown, folds) = self.credits_shown(page);
+        let described = self.described(page, self.width);
+        let said = described.as_ref().map_or(0, |said| said.pressed.len());
+        let reads_on = described.is_some_and(|said| said.folds);
         std::iter::once(Item::Song)
             .chain(on_album.map(Item::OnAlbum))
+            .chain((0..said).map(Item::Said))
+            .chain(reads_on.then_some(Item::ReadOn))
             .chain((0..shown).map(Item::Credit))
             .chain(folds.then_some(Item::Fold))
             .chain((0..self.like.len()).map(Item::Like))
@@ -97,6 +128,47 @@ impl Open {
             true => (CREDITS_SHOWN, folds),
             false => (total, folds),
         }
+    }
+
+    /// How wide the column that leads and the narrower one are on a page
+    /// `width` wide, and whether they stand side by side: where each has
+    /// something to show and there is room.
+    fn columns(&self, page: &SongPage, width: u16) -> (u16, u16, bool) {
+        let leads =
+            page.place.is_some() || !self.like.is_empty() || self.audience.description.is_some();
+        let railed = !page.credits.is_empty() || self.audience.has_fans();
+        columns(width, leads && railed)
+    }
+
+    /// The song's description as a page `width` wide shows it, folded to
+    /// its first lines until all of it is asked for. None where the song
+    /// has none, or before the page was drawn.
+    fn described(&self, page: &SongPage, width: u16) -> Option<Described> {
+        let text = self.audience.description.as_deref().filter(|_| width > 0)?;
+        let (main, _, _) = self.columns(page, width);
+        // A song of unknown length runs for none, so no moment is in it.
+        let length = Some(page.track.duration);
+        let (mut lines, mut pressed) = songwords::laid(text, length, main);
+        let folds = lines.len() > SAID;
+        if folds && !self.said_all {
+            lines.truncate(SAID);
+            let shown = lines.iter().flatten().filter_map(|run| run.pressed).max();
+            pressed.truncate(shown.map_or(0, |last| last + 1));
+        }
+        Some(Described {
+            lines,
+            pressed,
+            folds,
+        })
+    }
+
+    /// What of the description enter would act on, the cursor on it.
+    pub fn pressed(&self) -> Option<Pressed> {
+        let Item::Said(at) = self.on() else {
+            return None;
+        };
+        let described = self.described(self.page.as_ref()?, self.width)?;
+        described.pressed.get(at).cloned()
     }
 
     /// What the cursor is on.
@@ -126,8 +198,21 @@ impl Open {
     /// asked for it.
     pub fn fold(&mut self) {
         self.unfolded = !self.unfolded;
-        let fold = self.items().iter().position(|item| *item == Item::Fold);
-        self.cursor = fold.unwrap_or_default();
+        self.rest_on(Item::Fold);
+    }
+
+    /// All of the description shown, or folded again, the cursor still on
+    /// what asked for it.
+    pub fn read_on(&mut self) {
+        self.said_all = !self.said_all;
+        self.rest_on(Item::ReadOn);
+    }
+
+    /// The cursor on `item`, wherever what was just folded or unfolded
+    /// above it has put that.
+    fn rest_on(&mut self, item: Item) {
+        let at = self.items().iter().position(|other| *other == item);
+        self.cursor = at.unwrap_or_default();
         self.follow = true;
     }
 
@@ -210,6 +295,7 @@ pub fn render<F>(
         height: area.height.saturating_sub(top),
         ..area
     };
+    open.width = body.width;
     let drawn = body_lines(open, page, body.width, palette);
     let height = usize::from(body.height);
     let total = drawn.lines.len();
@@ -385,13 +471,14 @@ fn body_lines(open: &Open, page: &SongPage, width: u16, palette: &Palette) -> Co
     let (shown, folds) = open.credits_shown(page);
     let credits = (shown, folds.then_some(open.unfolded));
     let placed = page.place.is_some();
-    let railed = !page.credits.is_empty() || audience.has_fans();
-    let filled = (placed || !like.is_empty()) && railed;
-    let (main, side, beside) = columns(width, filled);
-    let leading = match placed {
-        true => place_lines(page, on, main, palette),
-        false => like_lines(like, on, main, palette),
-    };
+    let (main, side, beside) = open.columns(page, width);
+    let mut leading = place_lines(page, on, main, palette);
+    if let Some(described) = open.described(page, width) {
+        leading.section(said_lines(&described, on, open.said_all, palette));
+    }
+    if !placed {
+        leading.section(like_lines(like, on, main, palette));
+    }
     let mut rail = credit_lines(page, on, credits, side, palette);
     rail.section(fan_lines(audience, side, palette));
     let mut body = listener_lines(audience, width, palette);
@@ -409,6 +496,32 @@ fn body_lines(open: &Open, page: &SongPage, width: u16, palette: &Palette) -> Co
     let label = page.label.as_ref().or(audience.label.as_ref());
     body.section(fine_print(page, label, width, palette));
     body
+}
+
+/// What whoever uploaded the song wrote about it, without a heading, as
+/// the first thing said about it: its lines, a web address or a moment of
+/// the song standing out in them, then what shows all of it where it
+/// folds. The cursor's is lit.
+fn said_lines(described: &Described, on: Item, all: bool, palette: &Palette) -> Column {
+    let mut column = Column::default();
+    let text = Style::default().fg(palette.text);
+    let link = Style::default()
+        .fg(palette.accent)
+        .add_modifier(Modifier::UNDERLINED);
+    for line in &described.lines {
+        let lit = |run: &Run| run.pressed.is_some_and(|at| on == Item::Said(at));
+        let span = |run: &Run| match run.pressed {
+            Some(_) => Span::styled(run.text.clone(), lit_or(link, lit(run), palette)),
+            None => Span::styled(run.text.clone(), text),
+        };
+        let spans: Vec<Span<'static>> = line.iter().map(span).collect();
+        column.item(Line::from(spans), line.iter().any(lit));
+    }
+    if described.folds {
+        let lit = on == Item::ReadOn;
+        column.item(fold_line(all, lit, palette), lit);
+    }
+    column
 }
 
 /// So many of `one`, as Sonora counts them: "1 like", "2.7K likes".
