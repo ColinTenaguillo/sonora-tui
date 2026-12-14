@@ -8498,13 +8498,17 @@ impl App {
 
     /// `w` on a track: its own page. Not the page already on screen, which
     /// is told by the song and not by its title, as a title track is named
-    /// as the album it is on; and not a radio station's, which has none.
-    fn song_key(&self) -> Option<Action> {
+    /// as the album it is on; and not a radio station's, which has none
+    /// and says so, as Sonora says why a control of its own is off.
+    fn song_key(&mut self) -> Option<Action> {
         let track = self.selected_track()?;
+        if crate::catalogue::Session::is_station(&track.id) {
+            self.say("a radio station has no page of its own");
+            return None;
+        }
         let target = Collection::Song(track.id.clone());
         let shown = self.open.as_ref().and_then(|open| open.target.as_ref()) == Some(&target);
-        let station = crate::catalogue::Session::is_station(&track.id);
-        (!shown && !station).then_some(Action::OpenSong)
+        (!shown).then_some(Action::OpenSong)
     }
 
     /// Enter on a song's page: the song plays, and a credit opens its
@@ -8868,10 +8872,13 @@ impl App {
     /// The radio of what is under the selection: an album, a playlist or
     /// an artist's card, as `e` and `F` take it, else the selected track,
     /// or whatever is playing. `R` reaches this from anywhere, which is
-    /// where the user is when the thought occurs. Nothing on a service
-    /// with no radio, where all it could open is a page saying so.
-    fn radio_key(&self) -> Option<Action> {
-        if !self.session.as_ref().is_some_and(|s| s.has_radio()) {
+    /// where the user is when the thought occurs. A service with no
+    /// radio says so on the status line: all the key could open there is
+    /// a page saying it.
+    fn radio_key(&mut self) -> Option<Action> {
+        // Signed out, there is no service to say it of.
+        if !self.session.as_ref()?.has_radio() {
+            self.say(crate::catalogue::NO_RADIO);
             return None;
         }
         if self.selected_collection_radio().is_some() {
@@ -8936,12 +8943,7 @@ impl App {
     fn on_view_key(&mut self, code: KeyCode) -> Option<Action> {
         match code {
             // Only on an artist's page, where there is a blurb to open.
-            KeyCode::Char('b') if self.on_artist() => {
-                self.artist.bio_open = !self.artist.bio_open;
-                // From the top each time it opens, as a page would.
-                self.artist.bio_scroll = 0;
-                None
-            }
+            KeyCode::Char('b') if self.on_artist() => self.bio_key(),
             // Order a track list by the next column, or the other way round.
             // On top of the filter: it orders what the filter kept.
             KeyCode::Char('O') | KeyCode::Char('I') => self.sort_key(code == KeyCode::Char('I')),
@@ -9032,6 +9034,21 @@ impl App {
             held.cursor.offset = held.cursor.offset.min(held.cursor.selected);
         };
         self.each_held(within, &mut |_| {});
+    }
+
+    /// `b` opens what the service wrote about the artist or the album,
+    /// and closes it. Where it wrote nothing the key says so: an opened
+    /// nothing took the next Esc for itself.
+    fn bio_key(&mut self) -> Option<Action> {
+        let written = |page: &crate::library::ArtistPage| page.bio.is_some();
+        if !self.artist.page.as_ref().is_some_and(written) {
+            self.say("the service wrote nothing about this one");
+            return None;
+        }
+        self.artist.bio_open = !self.artist.bio_open;
+        // From the top each time it opens, as a page would.
+        self.artist.bio_scroll = 0;
+        None
     }
 
     fn sort_key(&mut self, reverse: bool) -> Option<Action> {

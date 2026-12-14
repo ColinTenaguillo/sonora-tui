@@ -553,7 +553,7 @@ fn keys_that_share_a_letter_do_what_the_screen_on_top_says() {
 
     // An artist's page: h and l move on the page, and back closes the
     // bio before it leaves the page.
-    let mut app = with_artist_open();
+    let mut app = with_a_bio_to_open();
     assert!(matches!(
         key(&mut app, KeyCode::Right),
         Some(Action::ArtistRight)

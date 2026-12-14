@@ -424,6 +424,15 @@ fn prompted(app: &mut App, prompt: music::SignInPrompt) -> Option<Action> {
     app.update(Action::LoginPrompt { sign_in, prompt })
 }
 
+/// An artist's page open, the service having written about the artist.
+fn with_a_bio_to_open() -> App {
+    let mut app = with_artist_open();
+    if let Some(page) = app.artist.page.as_mut() {
+        page.bio = Some("Two words.".into());
+    }
+    app
+}
+
 fn with_artist_open() -> App {
     let mut app = signed_in(sidebar::Section::Profiles);
     app.open = Some(OpenCollection {
