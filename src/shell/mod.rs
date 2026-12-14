@@ -7850,6 +7850,10 @@ impl App {
                 self.comments.fold();
                 return Some(None);
             }
+            KeyCode::Char('m') => {
+                self.comments.read_more();
+                return Some(None);
+            }
             KeyCode::Char('j') | KeyCode::Down => true,
             KeyCode::Char('k') | KeyCode::Up => false,
             _ => return None,
