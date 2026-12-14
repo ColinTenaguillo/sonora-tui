@@ -5364,7 +5364,9 @@ impl App {
             }
             Action::ToggleLyrics => {
                 self.lyrics.toggle();
-                self.comments.open &= !self.lyrics.open;
+                if self.lyrics.open && self.comments.open {
+                    self.comments.toggle();
+                }
                 // The pane goes over cells the image protocols skip, so
                 // every cell is written again -- but over what is up,
                 // without a clear: a wipe blanked the cover until the
