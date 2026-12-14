@@ -898,7 +898,7 @@ fn replies(count: usize) -> String {
 
 /// A count as Sonora shortens it: in full under a thousand, else in
 /// thousands or millions, with a tenth under ten of them, as in 2.7K.
-fn short(count: u64) -> String {
+pub(super) fn short(count: u64) -> String {
     let tenths = |unit: u64| {
         let scaled = count * 10 / unit;
         match scaled.is_multiple_of(10) || scaled >= 100 {

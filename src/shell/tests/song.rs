@@ -1,15 +1,35 @@
-//! A song's own page, on `w`: what is known about it and who is credited
-//! on it, as Sonora's song page shows them.
+//! A song's own page, on `w`: the album it stands on, who is credited on
+//! it and its small print, as Sonora's song page shows them.
 
 use super::*;
-use crate::library::{AboutArtist, CreditGroup, CreditRow, Day, Position, SongPage};
+use crate::library::{CreditGroup, Day, Person, Place, SongPage};
 
-fn credit(group: CreditGroup, name: &str, roles: &str, artist: Option<&str>) -> CreditRow {
-    CreditRow {
-        group,
-        name: name.into(),
-        roles: roles.into(),
+/// A group of the credits: its roles, and who holds them with the page
+/// each has.
+fn group(roles: &str, people: &[(&str, Option<&str>)]) -> CreditGroup {
+    let person = |(name, artist): &(&str, Option<&str>)| Person {
+        name: (*name).into(),
         artist: artist.map(str::to_owned),
+    };
+    CreditGroup {
+        roles: roles.into(),
+        people: people.iter().map(person).collect(),
+    }
+}
+
+/// An album of `count` songs with `track` at `at`, numbered from one.
+fn on_an_album_of(count: usize, at: usize, track: &crate::domain::Track) -> Place {
+    let titles: Vec<String> = (1..=count).map(|n| format!("Cut {n}")).collect();
+    let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+    let mut tracks = some_tracks(&titles);
+    for (n, listed) in tracks.iter_mut().enumerate() {
+        listed.id = crate::domain::TrackId::from(900 + n as u64);
+    }
+    tracks[at] = track.clone();
+    Place {
+        numbers: (1..=count as u32).collect(),
+        tracks,
+        at,
     }
 }
 
@@ -23,28 +43,16 @@ fn page_of(track: crate::domain::Track) -> SongPage {
             day: Some(17),
         }),
         plays: Some(1_234_567),
-        position: Some(Position { disc: 1, track: 1 }),
+        place: Some(on_an_album_of(3, 1, &track)),
         label: Some("Columbia".into()),
-        popularity: Some(87),
         album_artist: None,
-        genres: vec!["Jazz".into()],
+        chips: vec!["Jazz".into()],
         tempo: Some(136),
-        tags: Vec::new(),
-        moods: Vec::new(),
         languages: vec!["zxx".into()],
         credits: vec![
-            credit(
-                CreditGroup::Performance,
-                "Miles Davis",
-                "Main artist",
-                Some("ar-1"),
-            ),
-            credit(CreditGroup::Writing, "Bill Evans", "Composer", None),
+            group("Main artist", &[("Miles Davis", Some("ar-1"))]),
+            group("Composer", &[("Bill Evans", None)]),
         ],
-        artist: Some(AboutArtist {
-            name: "Miles Davis".into(),
-            biography: Some("Born in Alton, Illinois.".into()),
-        }),
         copyright: Some("© 1959 Columbia Records".into()),
         track,
     }
@@ -62,6 +70,13 @@ fn on_its_page() -> App {
     app.update(Action::SongLoaded { request, page });
     assert_eq!(app.showing(), Showing::Song);
     app
+}
+
+/// `j`, so many times.
+fn down(app: &mut App, steps: usize) {
+    for _ in 0..steps {
+        press(app, KeyCode::Char('j'));
+    }
 }
 
 /// The pane's part of a drawn line, right of the sidebar.
@@ -87,7 +102,16 @@ fn buffer_in(app: &mut App, width: u16, height: u16) -> ratatui::buffer::Buffer 
 
 /// What the screen draws in cells that `paint` picks, row by row.
 fn painted(app: &mut App, paint: impl Fn(&ratatui::buffer::Cell) -> bool) -> String {
-    let buffer = buffer_in(app, 120, 30);
+    painted_in(app, 120, 30, paint)
+}
+
+fn painted_in(
+    app: &mut App,
+    width: u16,
+    height: u16,
+    paint: impl Fn(&ratatui::buffer::Cell) -> bool,
+) -> String {
+    let buffer = buffer_in(app, width, height);
     let area = buffer.area;
     let mut words = String::new();
     for y in area.top()..area.bottom() {
@@ -120,76 +144,162 @@ fn w_opens_the_highlighted_song_s_page_and_escape_goes_back_to_it() {
     let screen = drawn_at(&mut app, 120);
     for shown in [
         "SONG",
-        "Gamma",
-        "An Artist · Aug 17, 1959 · 1:40",
-        "ABOUT THIS SONG",
-        "Album       Kind of Blue",
-        "Released    Aug 17, 1959",
-        "Streams     1,234,567",
-        "Position    Track 1",
-        "Label       Columbia",
-        "Popularity  87%",
-        "GENRES & DETAILS",
-        "Tempo     136 BPM",
-        "Language  No linguistic content",
-        "Content   Clean",
+        "An Artist · Kind of Blue · Aug 17, 1959 · 1:40 · 1.2M streams",
+        "ON KIND OF BLUE",
+        "  1  Cut 1",
+        "  2  Gamma",
+        "  3  Cut 3",
         "CREDITS",
-        "Performers",
-        "Miles Davis  Main artist",
-        "Composition & lyrics",
-        "Bill Evans  Composer",
-        "ABOUT THE ARTIST",
-        "Born in Alton, Illinois.",
+        "Main artist",
+        "Miles Davis",
+        "Composer",
+        "Bill Evans",
+        " Jazz ",
+        "Label Columbia   Tempo 136 BPM   Language No linguistic content",
         "© 1959 Columbia Records",
     ] {
         assert!(screen.contains(shown), "{shown:?} in\n{screen}");
     }
+    // The rule over the small print, under the kinds of song.
+    let lines: Vec<&str> = screen.lines().map(pane).collect();
+    let row = |text: &str| lines.iter().position(|l| l.contains(text)).expect(text);
+    assert!(lines[row("Label Columbia") - 1].trim().starts_with("────"));
+    assert_eq!(row(" Jazz ") + 3, row("Label Columbia"), "a blank between");
+    assert!(lines[row(" Jazz ") + 1].trim().is_empty(), "{screen}");
+    // Each time once: the song's row on its album is 1:40 too.
+    assert_eq!(screen.matches("1:40").count(), 4, "{screen}");
     press(&mut app, KeyCode::Esc);
     assert_eq!(app.showing(), Showing::Section(sidebar::Section::Tracks));
 }
 
 #[test]
-fn a_song_with_few_facts_lists_them_under_one_heading_and_a_narrow_pane_stacks_the_credits() {
+fn a_song_played_once_has_one_stream_and_one_never_counted_none() {
     let mut app = on_its_page();
+    app.song.page.as_mut().expect("its page").plays = Some(1);
+    assert!(drawn_at(&mut app, 120).contains("1:40 · 1 stream "));
     let page = app.song.page.as_mut().expect("its page");
-    (page.plays, page.popularity, page.tempo) = (None, None, None);
-    page.languages.clear();
-    // Performers alone are not headed as such.
-    page.credits.truncate(1);
-    // Album, released, position, label, genres and content: six, the
-    // most Sonora lists under one heading.
+    (page.plays, page.album, page.released) = (Some(999), None, None);
     let screen = drawn_at(&mut app, 120);
-    assert!(screen.contains("ABOUT THIS SONG"), "{screen}");
-    assert!(!screen.contains("GENRES & DETAILS"), "{screen}");
-    assert!(!screen.contains("Performers"), "{screen}");
-    assert!(screen.contains("Content   Clean"), "{screen}");
-    // Beside the facts where there is room, under them where not.
-    let beside = |screen: &str| {
-        screen
-            .lines()
-            .any(|l| l.contains("ABOUT THIS SONG") && l.contains("CREDITS"))
-    };
-    assert!(beside(&screen), "{screen}");
-    let narrow = drawn_in(&mut app, 70, 40);
-    assert!(narrow.contains("CREDITS") && !beside(&narrow), "{narrow}");
-    assert!(blank_before(&narrow, "CREDITS"), "{narrow}");
+    assert!(
+        screen.contains("An Artist · 1:40 · 999 streams"),
+        "{screen}"
+    );
+    app.song.page.as_mut().expect("its page").plays = None;
+    assert!(drawn_at(&mut app, 120).contains("An Artist · 1:40  "));
 }
 
 #[test]
-fn enter_plays_the_song_and_opens_the_page_of_a_credit_that_has_one() {
+fn the_credits_stand_beside_the_album_s_songs_where_there_is_room_and_under_them_where_not() {
+    let mut app = on_its_page();
+    let beside = |screen: &str| {
+        screen
+            .lines()
+            .any(|l| l.contains("ON KIND OF BLUE") && l.contains("CREDITS"))
+    };
+    let column = |screen: &str, text: &str| {
+        let line = pane(screen.lines().find(|l| l.contains(text)).expect(text));
+        line.find(text).map(|at| line[..at].chars().count())
+    };
+    let screen = drawn_at(&mut app, 120);
+    assert!(beside(&screen), "{screen}");
+    // The pane is 91 wide beside its scrollbar: a third and a bit of what
+    // the gap leaves for the credits, the rest for what leads.
+    assert_eq!(column(&screen, "CREDITS"), Some(1 + 57 + 3), "{screen}");
+    for text in ["Main artist", "Miles Davis", "Bill Evans"] {
+        assert_eq!(column(&screen, text), column(&screen, "CREDITS"), "{text}");
+    }
+    // A row of the album ends where its column does.
+    let row = pane(screen.lines().find(|l| l.contains("Cut 1")).expect("a row"));
+    assert_eq!(row.find("1:40"), Some(1 + 57 - 4), "{row:?}");
+
+    // Too narrow for both, the credits go under, a blank line between.
+    let narrow = drawn_in(&mut app, 100, 40);
+    assert!(beside(&narrow), "the narrowest that holds both: {narrow}");
+    let narrow = drawn_in(&mut app, 99, 40);
+    assert!(narrow.contains("CREDITS") && !beside(&narrow), "{narrow}");
+    assert!(blank_before(&narrow, "CREDITS"), "{narrow}");
+    // Those who did one thing stand apart from those who did another,
+    // under what they did.
+    assert!(blank_before(&narrow, "Composer"), "{narrow}");
+    assert!(!blank_before(&narrow, "Miles Davis"), "{narrow}");
+
+    // With no album to list, the credits take the page's width.
+    app.song.page.as_mut().expect("its page").place = None;
+    let screen = drawn_at(&mut app, 120);
+    assert!(!screen.contains("ON KIND OF BLUE"), "{screen}");
+    assert_eq!(column(&screen, "CREDITS"), Some(1), "{screen}");
+    // And a song with nobody to credit lists its album alone.
+    let mut app = on_its_page();
+    app.song.page.as_mut().expect("its page").credits.clear();
+    let screen = drawn_at(&mut app, 120);
+    assert!(screen.contains("ON KIND OF BLUE") && !screen.contains("CREDITS"));
+    // What is not there leaves no gap of its own: one blank line, then
+    // the foot.
+    let lines: Vec<&str> = screen.lines().map(pane).collect();
+    let last = lines.iter().position(|l| l.contains("Cut 3")).expect("it");
+    assert!(lines[last + 1].trim().is_empty(), "{screen}");
+    assert!(lines[last + 2].contains(" Jazz "), "{screen}");
+}
+
+#[test]
+fn a_long_album_lists_the_songs_around_the_page_s_own_and_an_unplayable_one_faded() {
+    let mut app = on_its_page();
+    let page = app.song.page.as_mut().expect("its page");
+    let mut place = on_an_album_of(20, 10, &page.track);
+    place.numbers[9] = 110;
+    place.tracks[9].explicit = true;
+    place.tracks[11].unavailable = true;
+    page.place = Some(place);
+    let screen = drawn_in(&mut app, 120, 40);
+    for shown in ["  7  Cut 7", "110  Cut 10 E", " 11  Gamma", " 15  Cut 15"] {
+        assert!(screen.contains(shown), "{shown:?} in\n{screen}");
+    }
+    assert!(
+        !screen.contains("Cut 6 ") && !screen.contains("Cut 16"),
+        "{screen}"
+    );
+    let (accent, dim) = (app.palette.accent, app.palette.dim);
+    let own = painted(&mut app, |cell| cell.fg == accent);
+    assert!(own.contains("Gamma") && !own.contains("Cut"), "{own}");
+    let faded = painted(&mut app, |cell| cell.fg == dim);
+    assert!(
+        faded.contains("Cut 12") && !faded.contains("Cut 13"),
+        "{faded}"
+    );
+}
+
+#[test]
+fn enter_plays_the_song_or_its_album_from_the_row_the_cursor_is_on_and_opens_a_credit_s_page() {
     let mut app = on_its_page();
     let request = open_request(&app);
+    let queued = |app: &App| {
+        let (list, at, title) = app.selected_list();
+        let titles: Vec<String> = list.iter().map(|t| t.title.clone()).collect();
+        (titles.join(" "), at, title)
+    };
     // On the song itself, enter plays it, and it alone.
     let enter = key(&mut app, KeyCode::Enter);
     assert!(
         matches!(enter, Some(Action::ActivateSelection)),
         "{enter:?}"
     );
-    let (list, at, _) = app.selected_list();
-    let titles: Vec<_> = list.iter().map(|t| t.title.as_str()).collect();
-    assert_eq!((titles, at), (vec!["Gamma"], 0));
+    assert_eq!(queued(&app), ("Gamma".into(), 0, Some("Gamma".into())));
+    // On a song of its album, the album from there, under its name; and
+    // the song's keys are that row's.
+    down(&mut app, 3);
+    let enter = key(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(enter, Some(Action::ActivateSelection)),
+        "{enter:?}"
+    );
+    let album = Some("Kind of Blue".to_owned());
+    assert_eq!(queued(&app), ("Cut 1 Gamma Cut 3".into(), 2, album));
+    assert_eq!(
+        app.selected_track().map(|t| t.title).as_deref(),
+        Some("Cut 3")
+    );
     // Down to a credit with a page: enter opens it.
-    press(&mut app, KeyCode::Char('j'));
+    down(&mut app, 1);
     press(&mut app, KeyCode::Enter);
     let opened = app.open.as_ref().and_then(|open| open.target.clone());
     assert_eq!(opened, Some(Collection::Artist("ar-1".into())));
@@ -199,18 +309,19 @@ fn enter_plays_the_song_and_opens_the_page_of_a_credit_that_has_one() {
     press(&mut app, KeyCode::Esc);
     assert_eq!(app.showing(), Showing::Song);
     assert_eq!(open_request(&app), request);
-    press(&mut app, KeyCode::Char('j'));
+    down(&mut app, 1);
     assert!(key(&mut app, KeyCode::Enter).is_none());
-    // The song's keys work from anywhere on its page: its album, its
+    // On a credit the song's keys are the page's song's: its album, its
     // favourite, its queue.
     assert_eq!(
         app.selected_track().map(|t| t.title).as_deref(),
         Some("Gamma")
     );
+    assert_eq!(queued(&app).0, "Gamma");
 }
 
 #[test]
-fn the_cursor_lights_the_song_or_the_credit_it_is_on() {
+fn the_cursor_lights_the_song_the_row_of_its_album_or_the_credit_it_is_on() {
     let mut app = on_its_page();
     let (selection, accent) = (app.palette.selection, app.palette.accent);
     // A credit with a page to open reads as a link.
@@ -219,42 +330,120 @@ fn the_cursor_lights_the_song_or_the_credit_it_is_on() {
         linked.contains("Miles Davis") && !linked.contains("Bill Evans"),
         "{linked}"
     );
-    assert!(painted(&mut app, |cell| cell.bg == selection).contains("Gamma"));
-    press(&mut app, KeyCode::Char('j'));
-    let shown = painted(&mut app, |cell| cell.bg == selection);
+    // The roles they stand under are said quietly.
+    let dim = app.palette.dim;
+    let quiet = painted(&mut app, |cell| cell.fg == dim);
+    assert!(quiet.contains("Main artist") && quiet.contains("Composer"));
+    let lit = |app: &mut App| painted(app, |cell| cell.bg == selection);
+    assert_eq!(lit(&mut app).trim(), "Gamma");
+    down(&mut app, 1);
+    let shown = lit(&mut app);
     assert!(
-        shown.contains("Miles Davis  Main artist") && !shown.contains("Gamma"),
+        shown.contains("1  Cut 1") && shown.contains("1:40") && !shown.contains("Gamma"),
         "{shown}"
     );
+    down(&mut app, 3);
+    assert_eq!(lit(&mut app).trim(), "Miles Davis");
+    down(&mut app, 1);
+    assert_eq!(lit(&mut app).trim(), "Bill Evans");
+}
+
+/// The page with as many people credited, each for something else.
+fn with_credits(count: usize) -> App {
+    let mut app = on_its_page();
+    let page = app.song.page.as_mut().expect("its page");
+    let names: Vec<String> = (1..=count).map(|n| format!("Player {n}")).collect();
+    page.credits = (names.iter())
+        .map(|name| group(&format!("Role of {name}"), &[(name, None)]))
+        .collect();
+    // In one group all but the first two.
+    let rest: Vec<Person> = (page.credits.drain(2..))
+        .flat_map(|group| group.people)
+        .collect();
+    if !rest.is_empty() {
+        page.credits.push(CreditGroup {
+            roles: "Strings".into(),
+            people: rest,
+        });
+    }
+    page.place = None;
+    app
+}
+
+#[test]
+fn credits_past_seven_show_five_until_enter_on_show_all_and_fold_again_on_show_less() {
+    // Seven are all listed: a button would stand where two of them can.
+    let mut app = with_credits(7);
+    let screen = drawn_in(&mut app, 120, 40);
+    assert!(
+        screen.contains("Player 7") && !screen.contains("Show"),
+        "{screen}"
+    );
+
+    let mut app = with_credits(8);
+    let page = app.song.page.as_mut().expect("its page");
+    page.credits.push(group("Brass", &[("Horn", None)]));
+    let selection = app.palette.selection;
+    let screen = drawn_in(&mut app, 120, 40);
+    assert!(
+        screen.contains("Player 5") && !screen.contains("Player 6"),
+        "{screen}"
+    );
+    assert!(screen.contains("Show all"), "{screen}");
+    // A group none of which shows is not named either.
+    assert!(!screen.contains("Brass"), "{screen}");
+    // The song, the five, then what unfolds them.
+    down(&mut app, 6);
+    let lit = painted(&mut app, |cell| cell.bg == selection);
+    assert_eq!(lit.trim(), "Show all");
+    assert!(key(&mut app, KeyCode::Enter).is_none());
+    let screen = drawn_in(&mut app, 120, 40);
+    assert!(
+        screen.contains("Player 8") && !screen.contains("Show all"),
+        "{screen}"
+    );
+    assert!(screen.contains("Brass"), "{screen}");
+    // The cursor is on it still, under the four more.
+    let lit = painted_in(&mut app, 120, 40, |cell| cell.bg == selection);
+    assert_eq!(lit.trim(), "Show less");
+    press(&mut app, KeyCode::Char('k'));
+    let lit = painted_in(&mut app, 120, 40, |cell| cell.bg == selection);
+    assert_eq!(lit.trim(), "Horn");
+    down(&mut app, 1);
+    press(&mut app, KeyCode::Enter);
+    let screen = drawn_in(&mut app, 120, 40);
+    assert!(
+        screen.contains("Show all") && !screen.contains("Player 6"),
+        "{screen}"
+    );
+    let lit = painted(&mut app, |cell| cell.bg == selection);
+    assert_eq!(lit.trim(), "Show all");
+    // A group cut by the fold keeps its heading over those of it shown.
+    assert!(screen.contains("Strings"), "{screen}");
 }
 
 #[test]
 fn j_reads_on_past_the_last_credit_and_k_comes_back_to_it() {
     let mut app = on_its_page();
-    let page = app.song.page.as_mut().expect("its page");
-    let born = (1..=30)
-        .map(|n| format!("Line {n} of the life."))
-        .collect::<Vec<_>>();
-    page.artist.as_mut().expect("its artist").biography = Some(born.join("\n"));
-    let screen = drawn_in(&mut app, 120, 30);
+    let screen = drawn_in(&mut app, 70, 16);
     assert!(!screen.contains("© 1959"), "{screen}");
-    for _ in 0..60 {
+    for _ in 0..30 {
         press(&mut app, KeyCode::Char('j'));
-        drawn_in(&mut app, 120, 30);
+        drawn_in(&mut app, 70, 16);
     }
-    let screen = drawn_in(&mut app, 120, 30);
+    let screen = drawn_in(&mut app, 70, 16);
     assert!(
-        screen.contains("© 1959") && screen.contains("Line 30"),
+        screen.contains("© 1959") && !screen.contains("Bill Evans"),
         "{screen}"
     );
-    assert_eq!(app.song.cursor, 2, "on the last credit");
+    assert_eq!(app.song.on(), songview::Item::Credit(1), "the last credit");
     // Up again: back to the credit read past, then on up from it.
     press(&mut app, KeyCode::Char('k'));
-    let screen = drawn_in(&mut app, 120, 30);
+    let screen = drawn_in(&mut app, 70, 16);
     assert!(screen.contains("Bill Evans"), "{screen}");
-    assert_eq!(app.song.cursor, 2);
+    assert_eq!(app.song.on(), songview::Item::Credit(1));
     press(&mut app, KeyCode::Char('k'));
-    assert_eq!(app.song.cursor, 1);
+    assert_eq!(app.song.on(), songview::Item::Credit(0));
 }
 
 #[test]
@@ -303,59 +492,62 @@ fn a_song_s_page_that_lands_after_it_was_left_is_dropped() {
 }
 
 #[test]
-fn every_fact_the_service_gives_is_listed_and_every_group_of_credits_headed() {
+fn the_small_print_lists_what_the_service_gave_and_wraps_it_whole_fact_by_fact() {
     let mut app = on_its_page();
     let page = app.song.page.as_mut().expect("its page");
     page.track.explicit = true;
     page.track.isrc = Some("USSM15900113".into());
     page.album_artist = Some("The Miles Davis Sextet".into());
-    page.tags = vec!["modal".into(), "cool".into()];
-    page.moods = vec!["calm".into()];
+    page.chips = ["Jazz", "modal", "cool", "calm"].map(String::from).to_vec();
     page.languages = vec!["fr".into(), "xx".into()];
-    page.album =
-        Some("Kind of Blue (Legacy Edition, remastered in 2008 from the session tapes)".into());
-    page.credits.extend([
-        credit(CreditGroup::Production, "Teo Macero", "Producer", None),
-        credit(
-            CreditGroup::Production,
-            "Fred Plaut",
-            "Recording engineer",
-            None,
-        ),
-        credit(CreditGroup::Source, "Sony", "Publisher", None),
-    ]);
-    // No biography: Sonora points at the artist's releases instead.
-    page.artist.as_mut().expect("its artist").biography = Some(" ".into());
     let screen = drawn_in(&mut app, 120, 40);
     for shown in [
         "Gamma E",
-        "Album artist  The Miles Davis Sextet",
-        "ISRC          USSM15900113",
-        "Tags      modal, cool",
-        "Moods     calm",
-        "Language  French, xx",
-        "Content   Explicit",
-        "Production & engineering",
-        "Teo Macero  Producer",
-        "Sources",
-        "Sony  Publisher",
-        "Explore the artist's popular songs and releases.",
+        " Jazz   modal   cool   calm ",
+        "Label Columbia   Album artist The Miles Davis Sextet   Tempo 136 BPM   Language French, xx",
+        "ISRC USSM15900113",
+        "© 1959 Columbia Records",
     ] {
         assert!(screen.contains(shown), "{shown:?} in\n{screen}");
     }
-    assert_eq!(screen.matches("Production & engineering").count(), 1);
-    assert!(blank_before(&screen, "GENRES & DETAILS"), "{screen}");
-    // The album's long name is cut where the credits begin, which stand in
-    // a column of their own.
-    let column = |text: &str| {
-        let line = pane(screen.lines().find(|l| l.contains(text)).expect(text));
-        line.find(text).map(|at| line[..at].chars().count())
-    };
-    assert!(screen.contains("Kind of Blue (Legacy"), "{screen}");
-    assert!(!screen.contains("session tapes"), "{screen}");
-    for text in ["Performers", "Miles Davis", "Teo Macero", "Sony"] {
-        assert_eq!(column(text), column("CREDITS"), "{text} in\n{screen}");
+    // Each kind of song on a ground of its own, the blank between them not.
+    let surface = app.palette.surface;
+    let chips = painted_in(&mut app, 120, 40, |cell| cell.bg == surface);
+    assert!(chips.contains(" Jazz  modal  cool  calm "), "{chips:?}");
+    // A fact that does not fit the line starts the next one whole.
+    let narrow = drawn_in(&mut app, 70, 60);
+    let lines: Vec<&str> = narrow.lines().map(|line| pane(line).trim()).collect();
+    for whole in [
+        "Label Columbia",
+        "Album artist The Miles Davis Sextet",
+        "Tempo 136 BPM   Language French, xx",
+        "ISRC USSM15900113",
+    ] {
+        assert!(lines.contains(&whole), "{whole:?} in\n{narrow}");
     }
+
+    // Nothing but what kind of song it is: no rule under it.
+    let page = app.song.page.as_mut().expect("its page");
+    (page.label, page.album_artist, page.tempo) = (None, None, None);
+    (page.track.isrc, page.copyright) = (None, None);
+    page.languages.clear();
+    let screen = drawn_in(&mut app, 120, 40);
+    let foot: Vec<&str> = screen.lines().map(pane).collect();
+    let chips = foot
+        .iter()
+        .position(|l| l.contains(" Jazz "))
+        .expect("chips");
+    assert!(foot[chips + 1].trim().is_empty(), "{screen}");
+    // And a copyright alone under its rule, no blank line over that.
+    let page = app.song.page.as_mut().expect("its page");
+    page.chips.clear();
+    page.copyright = Some("© 1959 Columbia Records".into());
+    let screen = drawn_in(&mut app, 120, 40);
+    let foot: Vec<&str> = screen.lines().map(pane).collect();
+    let notice = foot.iter().position(|l| l.contains("© 1959")).expect("it");
+    assert!(foot[notice - 1].trim().starts_with("────"), "{screen}");
+    assert!(foot[notice - 2].trim().is_empty(), "{screen}");
+    assert!(foot[notice - 3].contains("Bill Evans") || foot[notice - 3].contains("Cut 3"));
 }
 
 #[test]
@@ -372,7 +564,7 @@ fn the_song_s_cover_stands_beside_its_name() {
     let under = |app: &mut App| {
         let screen = drawn_at(app, 120);
         let row = |text: &str| screen.lines().position(|l| l.contains(text));
-        Option::zip(row("ABOUT THIS SONG"), row("SONG")).map(|(facts, song)| facts - song)
+        Option::zip(row("ON KIND OF BLUE"), row("SONG")).map(|(page, song)| page - song)
     };
     let mut app = on_its_page();
     let bare = column(&mut app);
@@ -401,23 +593,25 @@ fn the_song_s_cover_stands_beside_its_name() {
 #[test]
 fn a_short_narrow_pane_scrolls_to_the_credit_the_cursor_is_on_and_back_to_the_top() {
     let mut app = on_its_page();
+    let page = app.song.page.as_mut().expect("its page");
+    page.place = Some(on_an_album_of(9, 4, &page.track));
     let screen = drawn_in(&mut app, 70, 24);
     assert!(!screen.contains("Bill Evans"), "{screen}");
-    for _ in 0..2 {
+    for _ in 0..11 {
         press(&mut app, KeyCode::Char('j'));
         drawn_in(&mut app, 70, 24);
     }
     let screen = drawn_in(&mut app, 70, 24);
     assert!(
-        screen.contains("Bill Evans") && !screen.contains("ABOUT THIS SONG"),
+        screen.contains("Bill Evans") && !screen.contains("ON KIND OF BLUE"),
         "{screen}"
     );
-    for _ in 0..2 {
+    for _ in 0..11 {
         press(&mut app, KeyCode::Char('k'));
         drawn_in(&mut app, 70, 24);
     }
     let screen = drawn_in(&mut app, 70, 24);
-    assert!(screen.contains("ABOUT THIS SONG"), "{screen}");
+    assert!(screen.contains("ON KIND OF BLUE"), "{screen}");
 }
 
 #[test]
@@ -439,17 +633,12 @@ fn on_a_title_track_s_page_c_and_a_open_what_share_its_name() {
     let mut app = on_its_page();
     let page = app.song.page.as_mut().expect("its page");
     (page.track.album, page.track.artist) = ("Gamma".into(), "Gamma".into());
-    page.credits[0] = credit(
-        CreditGroup::Performance,
-        "Gamma",
-        "Main artist",
-        Some("ar-9"),
-    );
+    page.credits[0] = group("Main artist", &[("Gamma", Some("ar-9"))]);
     let c = key(&mut app, KeyCode::Char('c'));
     assert!(matches!(c, Some(Action::FetchTrackAlbum(_))), "{c:?}");
     let a = key(&mut app, KeyCode::Char('a'));
     assert!(matches!(a, Some(Action::FetchTrackArtist(_))), "{a:?}");
-    press(&mut app, KeyCode::Char('j'));
+    down(&mut app, 4);
     press(&mut app, KeyCode::Enter);
     let opened = app.open.as_ref().and_then(|open| open.target.clone());
     assert_eq!(opened, Some(Collection::Artist("ar-9".into())));
@@ -479,13 +668,10 @@ fn a_song_s_page_closes_once_its_file_is_deleted() {
 }
 
 #[test]
-fn a_credit_just_under_the_pane_is_scrolled_to_and_no_further() {
+fn a_row_just_under_the_pane_is_scrolled_to_and_no_further() {
     let mut app = on_its_page();
     let page = app.song.page.as_mut().expect("its page");
-    page.credits.insert(
-        1,
-        credit(CreditGroup::Performance, "Wynton Kelly", "Piano", None),
-    );
+    page.place = Some(on_an_album_of(9, 4, &page.track));
     // The pane's last row, above the line over the player.
     let bottom = |screen: &str| {
         let lines: Vec<&str> = screen.lines().collect();
@@ -495,7 +681,9 @@ fn a_credit_just_under_the_pane_is_scrolled_to_and_no_further() {
             .expect("the rule");
         lines[rule - 1].to_owned()
     };
-    for name in ["Miles Davis", "Wynton Kelly", "Bill Evans"] {
+    down(&mut app, 9);
+    drawn_in(&mut app, 70, 24);
+    for name in ["Miles Davis", "Bill Evans"] {
         press(&mut app, KeyCode::Char('j'));
         let screen = drawn_in(&mut app, 70, 24);
         assert!(
@@ -503,6 +691,32 @@ fn a_credit_just_under_the_pane_is_scrolled_to_and_no_further() {
             "{name} at the bottom of\n{screen}"
         );
     }
+}
+
+#[test]
+fn a_credit_beside_the_album_s_songs_is_scrolled_to_as_well() {
+    let mut app = on_its_page();
+    let page = app.song.page.as_mut().expect("its page");
+    let names: Vec<String> = (1..=7).map(|n| format!("Player {n}")).collect();
+    page.credits = (names.iter())
+        .map(|name| group(&format!("Role of {name}"), &[(name, None)]))
+        .collect();
+    // Seven of them in their column, three lines each: more than the
+    // pane has under the song's name.
+    let screen = drawn_in(&mut app, 120, 20);
+    assert!(
+        screen.contains("CREDITS") && !screen.contains("Player 7"),
+        "{screen}"
+    );
+    for _ in 0..10 {
+        press(&mut app, KeyCode::Char('j'));
+        drawn_in(&mut app, 120, 20);
+    }
+    let screen = drawn_in(&mut app, 120, 20);
+    assert!(
+        screen.contains("Player 7") && !screen.contains("CREDITS"),
+        "{screen}"
+    );
 }
 
 #[test]
@@ -528,12 +742,11 @@ fn a_page_longer_than_the_pane_has_a_scrollbar_beside_what_scrolls() {
             .collect::<Vec<_>>()
     };
     let mut app = on_its_page();
-    // A biography long enough to run into the last column if it could.
+    // Names long enough to run into the last column if they could.
     let page = app.song.page.as_mut().expect("its page");
-    page.artist = Some(AboutArtist {
-        name: "Miles Davis".into(),
-        biography: Some("x".repeat(400)),
-    });
+    page.place = Some(on_an_album_of(9, 4, &page.track));
+    page.credits[1].people[0].name = "x".repeat(400);
+    page.album = Some("y".repeat(400));
     let column = last_column(&mut app, 70, 24);
     // The hero stays put above the page, so the bar starts under it and
     // the blank line after it.

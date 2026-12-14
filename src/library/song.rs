@@ -1,13 +1,13 @@
-//! A song's own page, as Sonora draws one: what is known about it, who is
-//! credited on it, and the artist who made it.
+//! A song's own page, as Sonora draws one: the album it stands on, who is
+//! credited on it, and the facts few look for as its small print.
 
 use std::fmt;
 
 use crate::domain::Track;
 
-/// Everything the song page shows, read from its service. A fact the
-/// service did not give is `None` or empty, and left off the page rather
-/// than shown as missing.
+/// Everything the song page shows that its service says of the song
+/// itself. A fact the service did not give is `None` or empty, and left
+/// off the page rather than shown as missing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SongPage {
     /// The song itself, which the keys act on as on any row of it.
@@ -17,28 +17,52 @@ pub struct SongPage {
     pub released: Option<Day>,
     /// How many times it was played, where the service counts.
     pub plays: Option<u64>,
-    pub position: Option<Position>,
+    /// Where it stands on its album, where the album lists it among
+    /// others.
+    pub place: Option<Place>,
     /// The album's record label.
     pub label: Option<String>,
-    /// How popular the service says it is, out of a hundred.
-    pub popularity: Option<u32>,
-    /// Who the album is credited to, where that is not the song's own
-    /// artists.
+    /// Who the album is credited to, where the song is by someone else,
+    /// as on a compilation.
     pub album_artist: Option<String>,
-    pub genres: Vec<String>,
+    /// What kind of song it is: its genres, moods and tags, each once.
+    pub chips: Vec<String>,
     /// Its tempo, in beats a minute.
     pub tempo: Option<u32>,
-    pub tags: Vec<String>,
-    pub moods: Vec<String>,
     /// The languages it is sung in, as the service codes them: "en".
     pub languages: Vec<String>,
-    /// Who is credited, one row per person and group, the song's own
-    /// artists leading the performers.
-    pub credits: Vec<CreditRow>,
-    /// Who its first artist is, where the service has a profile of them.
-    pub artist: Option<AboutArtist>,
+    /// Who is credited, each once, under what they did on it. Empty where
+    /// that would only repeat the one artist the page is headed by.
+    pub credits: Vec<CreditGroup>,
     /// The album's copyright notice, with its sign.
     pub copyright: Option<String>,
+}
+
+/// The songs of an album and the one among them a page is about.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Place {
+    pub tracks: Vec<Track>,
+    /// The number each is listed under, track for track.
+    pub numbers: Vec<u32>,
+    /// Where the page's song stands among them.
+    pub at: usize,
+}
+
+/// How many songs of the album the page lists at most.
+const AROUND: usize = 9;
+
+impl Place {
+    /// Which of the songs the page lists: all of a short album, else
+    /// those around the page's own, which stands in their middle unless
+    /// it is near either end.
+    pub fn shown(&self) -> std::ops::Range<usize> {
+        let count = self.tracks.len();
+        if count <= AROUND {
+            return 0..count;
+        }
+        let start = self.at.saturating_sub(AROUND / 2).min(count - AROUND);
+        start..start + AROUND
+    }
 }
 
 /// The day a song came out, as precisely as its service says.
@@ -67,52 +91,20 @@ impl fmt::Display for Day {
     }
 }
 
-/// Where a song sits on its album.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Position {
-    pub disc: u32,
-    pub track: u32,
-}
-
-impl fmt::Display for Position {
-    /// The disc is named only on an album of several.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.disc > 1 {
-            true => write!(f, "Disc {}, track {}", self.disc, self.track),
-            false => write!(f, "Track {}", self.track),
-        }
-    }
-}
-
-/// Someone credited on the song, every role they had in one group joined.
+/// Everyone credited with the same roles on a song, under those roles.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CreditRow {
-    pub group: CreditGroup,
-    pub name: String,
-    /// What they did, "Composer, Lyricist". Empty for a label.
+pub struct CreditGroup {
+    /// What they did, "Composer, Lyricist".
     pub roles: String,
+    pub people: Vec<Person>,
+}
+
+/// Someone credited on a song.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Person {
+    pub name: String,
     /// Their artist page, where the service links one.
     pub artist: Option<String>,
-}
-
-/// The groups of the credits, in the order the page lists them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum CreditGroup {
-    /// Who sings and plays on the recording.
-    Performance,
-    /// Who wrote the music and the lyrics.
-    Writing,
-    /// Who produced, recorded, mixed and mastered it.
-    Production,
-    /// The labels and distributors that delivered the credits.
-    Source,
-}
-
-/// The artist, as their profile has them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AboutArtist {
-    pub name: String,
-    pub biography: Option<String>,
 }
 
 #[cfg(test)]
@@ -135,10 +127,17 @@ mod tests {
     }
 
     #[test]
-    fn a_position_names_the_disc_only_on_an_album_of_several() {
-        let at = |disc, track| Position { disc, track }.to_string();
-        assert_eq!(at(1, 3), "Track 3");
-        assert_eq!(at(0, 3), "Track 3");
-        assert_eq!(at(2, 7), "Disc 2, track 7");
+    fn a_long_album_lists_nine_songs_around_the_page_s_own() {
+        let place = |at, count: usize| Place {
+            tracks: vec![Track::sample("A", "B", Default::default()); count],
+            numbers: vec![0; count],
+            at,
+        };
+        assert_eq!(place(0, 4).shown(), 0..4);
+        assert_eq!(place(8, 9).shown(), 0..9);
+        // In the middle of those shown, but for an end of the album.
+        assert_eq!(place(10, 20).shown(), 6..15);
+        assert_eq!(place(2, 20).shown(), 0..9);
+        assert_eq!(place(19, 20).shown(), 11..20);
     }
 }
