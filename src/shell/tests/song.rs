@@ -1726,6 +1726,21 @@ fn a_song_chosen_and_not_yet_started_stands_where_it_is_to_start() {
 }
 
 #[test]
+fn the_songs_like_one_on_no_album_come_before_its_credits() {
+    let mut app = on_its_page();
+    app.song.page.as_mut().expect("its page").place = None;
+    app.song.like = songs_like(&["Delta", "Epsilon"]);
+    let mut on = Vec::new();
+    for _ in 0..5 {
+        on.push(app.song.on());
+        down(&mut app, 1);
+    }
+    use songview::Item;
+    let order = [Item::Song, Item::Like(0), Item::Like(1), Item::Credit(0)];
+    assert_eq!(on[..4], order);
+}
+
+#[test]
 fn names_two_columns_a_letter_keep_the_plays_in_their_column() {
     let mut app = on_its_page();
     let fan = |name: &str| Fan {
