@@ -1669,6 +1669,22 @@ fn what_is_read_for_a_page_gone_from_is_there_when_it_is_gone_back_to() {
 }
 
 #[test]
+fn the_lyrics_over_the_comments_of_a_page_s_song_let_go_of_it() {
+    let mut app = on_its_page();
+    let song = app.song.page.as_ref().expect("its page").track.clone();
+    app.comments.choose(song);
+    app.update(Action::ToggleComments);
+    assert!(app.comments.open && app.comments.song(None).is_some());
+    app.update(Action::ToggleLyrics);
+    assert!(app.lyrics.open && !app.comments.open);
+    assert!(app.comments.song(None).is_none());
+    // Shut already, it stays so.
+    app.update(Action::ToggleLyrics);
+    app.update(Action::ToggleLyrics);
+    assert!(!app.comments.open);
+}
+
+#[test]
 fn a_song_picked_at_its_very_end_starts_a_second_short_of_it() {
     let mut app = with_a_waveform();
     down(&mut app, 1);
