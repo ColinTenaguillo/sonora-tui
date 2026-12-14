@@ -107,9 +107,11 @@ pub enum Cmd {
     Retune(Options),
     /// Fetch and play a track.
     Play(TrackId),
-    /// The same, from a position into it: what a restarted engine picks
-    /// the track back up with.
+    /// The same, from a position into it.
     PlayAt(TrackId, Duration),
+    /// The track playing, fetched again where it was: what a restarted
+    /// engine picks it back up with. It does not start over.
+    Reload(TrackId, Duration),
     /// The same, left paused there: a paused track loaded again to play,
     /// then paused, was heard a moment in between.
     PausedAt(TrackId, Duration),
@@ -138,6 +140,10 @@ pub enum Cmd {
 struct Segue {
     lined_up: Option<TrackId>,
     joined: Option<TrackId>,
+    /// A track was asked for from scratch and the event thread has yet to
+    /// hear from the engine since. It may be the one already playing, which
+    /// the engine's words alone do not tell from one that was resumed.
+    afresh: bool,
 }
 
 impl Segue {
@@ -150,7 +156,15 @@ impl Segue {
     /// Any play settles the join either way.
     fn seamless(&mut self, id: &TrackId) -> bool {
         self.lined_up = None;
-        self.joined.take().is_some_and(|joined| joined == *id)
+        let seamless = self.joined.take().is_some_and(|joined| joined == *id);
+        self.afresh = !seamless;
+        seamless
+    }
+
+    /// A load that joins nothing, `afresh` or where the track was.
+    fn cut(&mut self, afresh: bool) {
+        (self.lined_up, self.joined) = (None, None);
+        self.afresh |= afresh;
     }
 }
 
@@ -398,7 +412,9 @@ struct Attached {
 /// one.
 fn loads_station(cmd: &Cmd) -> Option<bool> {
     match cmd {
-        Cmd::Play(id) | Cmd::PlayAt(id, _) | Cmd::PausedAt(id, _) => Some(Session::is_station(id)),
+        Cmd::Play(id) | Cmd::PlayAt(id, _) | Cmd::Reload(id, _) | Cmd::PausedAt(id, _) => {
+            Some(Session::is_station(id))
+        }
         _ => None,
     }
 }
@@ -444,7 +460,8 @@ fn command(
 ) {
     match &cmd {
         Cmd::Volume(v) => *volume = v.clamp(0.0, 1.0),
-        Cmd::PlayAt(..) | Cmd::PausedAt(..) => *lock(segue) = Segue::default(),
+        Cmd::PlayAt(..) => lock(segue).cut(true),
+        Cmd::Reload(..) | Cmd::PausedAt(..) => lock(segue).cut(false),
         _ => {}
     }
     let Some(player) = player else {
@@ -465,7 +482,7 @@ fn command(
                 tracing::error!("could not ask for track {id}: {error}");
             }
         }
-        Cmd::PlayAt(id, at) => {
+        Cmd::PlayAt(id, at) | Cmd::Reload(id, at) => {
             if let Err(error) = player.load(&engine_id(&id), at, false) {
                 tracing::error!("could not ask for track {id}: {error}");
             }
@@ -514,6 +531,10 @@ fn forward_events(
             // reads this.
             if matches!(event, music::PlaybackEvent::Ended { .. }) {
                 lock(&segue).ended();
+            }
+            // Asked for again, the track playing starts again too.
+            if std::mem::take(&mut lock(&segue).afresh) {
+                starts.announced = None;
             }
             let Some(event) = translate(event, &mut starts) else {
                 continue;
@@ -1059,6 +1080,62 @@ mod tests {
     }
 
     #[test]
+    fn the_track_playing_chosen_again_starts_again_and_one_loaded_again_where_it_was_does_not() {
+        type Step = Box<dyn FnMut() -> music::PlaybackEvent + Send>;
+        struct Scripted(std::vec::IntoIter<Step>);
+        #[async_trait::async_trait]
+        impl music::PlaybackEvents for Scripted {
+            async fn next(&mut self) -> Option<music::PlaybackEvent> {
+                Some(self.0.next()?())
+            }
+        }
+        let segue = SharedSegue::default();
+        let (out, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let one = || TrackId::from("1");
+        let at = Duration::from_secs(30);
+        // What the shell asks, then the engine opening a stream and playing
+        // it: once its own start, then for each of the loads of it again.
+        let asked = [
+            Some(Cmd::Play(one())),
+            None,
+            Some(Cmd::Play(one())),
+            Some(Cmd::PlayAt(one(), at)),
+            Some(Cmd::Reload(one(), at)),
+            Some(Cmd::PausedAt(one(), at)),
+        ];
+        let flac = music::Encoding::Flac {
+            depth: 24,
+            rate: 96_000,
+        };
+        let mut steps: Vec<Step> = Vec::new();
+        for cmd in asked {
+            let (segue, events) = (segue.clone(), out.clone());
+            let mut cmd = cmd;
+            steps.push(Box::new(move || {
+                if let Some(cmd) = cmd.take() {
+                    let engine = Recorder::default();
+                    command(Some(&engine), cmd, true, &mut 1.0, &segue, &events);
+                }
+                signal("1", Some(flac), 96_000)
+            }));
+            steps.push(Box::new(move || music::PlaybackEvent::Playing {
+                id: Some("1".into()),
+                at,
+            }));
+        }
+        forward_events(Box::new(Scripted(steps.into_iter())), out, segue);
+        let told: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok())
+            .map(|event| match event {
+                PlaybackEvent::Started { bit_depth, .. } => ("started", bit_depth),
+                PlaybackEvent::Stream { bit_depth, .. } => ("stream", bit_depth),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        let (started, stream) = (("started", Some(24)), ("stream", Some(24)));
+        assert_eq!(told, [started, stream, started, started, stream, stream]);
+    }
+
+    #[test]
     fn a_load_that_timed_out_points_at_the_connection_not_the_track() {
         let event = translate(
             music::PlaybackEvent::Unavailable {
@@ -1306,7 +1383,7 @@ mod tests {
         assert!(engine.0.lock().unwrap().is_empty());
         commands.handle(Cmd::Play(TrackId::from("a")));
         commands.handle(attach(music::Quality::Low));
-        commands.handle(Cmd::PlayAt(TrackId::from("a"), Duration::from_secs(5)));
+        commands.handle(Cmd::Reload(TrackId::from("a"), Duration::from_secs(5)));
         assert_eq!(
             *engine.0.lock().unwrap(),
             [
@@ -1423,7 +1500,7 @@ mod tests {
         assert!(events.try_recv().is_err(), "nothing to ask for again");
         commands.handle(Cmd::Retune(tuned(true, music::Quality::Low)));
         assert!(matches!(events.try_recv(), Ok(PlaybackEvent::Reload)));
-        commands.handle(Cmd::PlayAt(id("a"), Duration::from_secs(5)));
+        commands.handle(Cmd::Reload(id("a"), Duration::from_secs(5)));
         assert_eq!(
             *engine.0.lock().unwrap(),
             [
@@ -1450,7 +1527,7 @@ mod tests {
         commands.handle(Cmd::Play(id("a")));
         commands.handle(Cmd::Retune(tuned(true, music::Quality::Low)));
         assert!(matches!(events.try_recv(), Ok(PlaybackEvent::Reload)));
-        commands.handle(Cmd::PlayAt(id("a"), Duration::from_secs(5)));
+        commands.handle(Cmd::Reload(id("a"), Duration::from_secs(5)));
         assert_eq!(
             *engine.0.lock().unwrap(),
             [
@@ -1525,10 +1602,15 @@ mod tests {
         // seamless join.
         let b = TrackId::from("b");
         let at = Duration::from_secs(5);
-        for load in [Cmd::PlayAt(b.clone(), at), Cmd::PausedAt(b.clone(), at)] {
+        for load in [
+            Cmd::PlayAt(b.clone(), at),
+            Cmd::Reload(b.clone(), at),
+            Cmd::PausedAt(b.clone(), at),
+        ] {
             let segue: SharedSegue = Arc::new(Mutex::new(Segue {
                 lined_up: Some(b.clone()),
                 joined: Some(b.clone()),
+                ..Segue::default()
             }));
             let (out, _events) = tokio::sync::mpsc::unbounded_channel();
             let mut volume = 1.0;
