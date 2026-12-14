@@ -541,6 +541,17 @@ pub enum Action {
         request: RequestId,
         page: Box<crate::library::SongPage>,
     },
+    /// Read the songs the page of `seed` offers after it, the page itself
+    /// being on screen already.
+    ReadSongsLike {
+        request: RequestId,
+        seed: crate::domain::TrackId,
+    },
+    /// Those songs, for the page that asked.
+    SongsLike {
+        request: RequestId,
+        tracks: Vec<crate::domain::Track>,
+    },
     ArtistLeft,
     ArtistRight,
     /// Fetch the Explore page. Its own request, since nothing else needs it.
@@ -4405,6 +4416,7 @@ impl App {
             | Action::CollectionLoaded { .. }
             | Action::ArtistLoaded { .. }
             | Action::SongLoaded { .. }
+            | Action::SongsLike { .. }
             | Action::PageLoaded { .. }
             | Action::OpenTarget { .. }
             | Action::ArtistsCredited { .. }
@@ -4585,6 +4597,7 @@ impl App {
             | Action::ReloadTrack
             | Action::LoadLyrics(_)
             | Action::ReadComments(_)
+            | Action::ReadSongsLike { .. }
             | Action::LoadSkips(_)
             | Action::PlayQueued
             | Action::Autoplay { .. }
@@ -4755,6 +4768,7 @@ impl App {
             }
             Action::ArtistLoaded { request, page } => self.on_artist_loaded(request, *page),
             Action::SongLoaded { request, page } => self.on_song_loaded(request, *page),
+            Action::SongsLike { request, tracks } => self.on_songs_like(request, tracks),
             Action::PageLoaded {
                 request,
                 title,
@@ -5813,9 +5827,28 @@ impl App {
         match self.open.as_ref() {
             Some(open) if open.request == request => {
                 self.awaiting = false;
+                let seed = page.track.id.clone();
                 self.song = songview::Open::of(page);
+                // What plays after it is read once the page shows, as
+                // Sonora reads it: a station is slower than a song.
+                Some(Action::ReadSongsLike { request, seed })
             }
-            _ => tracing::info!("dropping the page of {:?}", page.track.title),
+            _ => {
+                tracing::info!("dropping the page of {:?}", page.track.title);
+                None
+            }
+        }
+    }
+
+    /// The songs like a page's own, let into the page they were read for
+    /// where it is still the one open.
+    fn on_songs_like(
+        &mut self,
+        request: RequestId,
+        tracks: Vec<crate::domain::Track>,
+    ) -> Option<Action> {
+        if self.open.as_ref().is_some_and(|o| o.request == request) {
+            self.song.like = tracks;
         }
         None
     }
@@ -8518,7 +8551,9 @@ impl App {
     /// it has one; and the credits unfold, or fold again.
     fn song_enter_key(&mut self) -> Option<Action> {
         match self.song.on() {
-            songview::Item::Song | songview::Item::OnAlbum(_) => Some(Action::ActivateSelection),
+            songview::Item::Song | songview::Item::OnAlbum(_) | songview::Item::Like(_) => {
+                Some(Action::ActivateSelection)
+            }
             songview::Item::Credit(_) => {
                 let linked = self.song.credit()?.artist.is_some();
                 linked.then_some(Action::OpenCredit)

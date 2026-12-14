@@ -471,6 +471,128 @@ fn w_opens_a_song_named_as_the_album_it_is_on_but_not_a_station_or_the_page_show
     assert!(key(&mut app, KeyCode::Char('w')).is_none());
 }
 
+/// Songs by those titles, each another than any on the page.
+fn songs_like(titles: &[&str]) -> Vec<crate::domain::Track> {
+    let mut tracks = some_tracks(titles);
+    for (n, track) in tracks.iter_mut().enumerate() {
+        track.id = crate::domain::TrackId::from(700 + n as u64);
+        track.artist = format!("Band {}", n + 1);
+    }
+    tracks
+}
+
+#[test]
+fn the_songs_like_it_are_asked_for_once_the_page_shows_and_listed_for_that_page_alone() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.tracks = some_tracks(&["Beta", "Gamma"]);
+    let beta = app.tracks[1].clone();
+    press(&mut app, KeyCode::Char('w'));
+    let left = open_request(&app);
+    // Read for a page left since: let into no other.
+    press(&mut app, KeyCode::Esc);
+    app.tracks = some_tracks(&["Beta", "Gamma"]);
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('w'));
+    let request = open_request(&app);
+    assert_ne!(request, left);
+    let tracks = songs_like(&["Late"]);
+    app.update(Action::SongsLike {
+        request: left,
+        tracks,
+    });
+    let page = Box::new(page_of(beta.clone()));
+    let asked = app.update(Action::SongLoaded { request, page });
+    assert!(
+        matches!(&asked, Some(Action::ReadSongsLike { request: of, seed })
+            if *of == request && *seed == beta.id),
+        "{asked:?}"
+    );
+    let tracks = songs_like(&["Late"]);
+    app.update(Action::SongsLike {
+        request: left,
+        tracks,
+    });
+    let screen = drawn_in(&mut app, 120, 40);
+    assert!(!screen.contains("MORE LIKE THIS"), "{screen}");
+    let mut tracks = songs_like(&["Delta", "Epsilon"]);
+    tracks[1].explicit = true;
+    app.update(Action::SongsLike { request, tracks });
+    let screen = drawn_in(&mut app, 120, 40);
+    // Under the album's songs and the credits beside them, the pane's
+    // width theirs: the name, who it is by, and the time at its end.
+    let lines: Vec<&str> = screen.lines().map(pane).collect();
+    let row = |text: &str| lines.iter().position(|l| l.contains(text)).expect(text);
+    assert!(row("MORE LIKE THIS") > row("Bill Evans"), "{screen}");
+    assert!(
+        lines[row("MORE LIKE THIS") - 1].trim().is_empty(),
+        "{screen}"
+    );
+    assert_eq!(row("Delta  Band 1"), row("MORE LIKE THIS") + 1, "{screen}");
+    assert_eq!(row("Epsilon E  Band 2"), row("Delta") + 1, "{screen}");
+    assert!(lines[row("Delta")].trim_end().ends_with("1:40"), "{screen}");
+    assert_eq!(lines[row("Delta")].trim_end().chars().count(), 1 + 91);
+    assert!(row(" Jazz ") > row("Epsilon"), "{screen}");
+}
+
+#[test]
+fn enter_on_a_song_like_it_plays_them_from_there_as_its_radio() {
+    let mut app = on_its_page();
+    let request = open_request(&app);
+    let tracks = songs_like(&["Delta", "Epsilon", "Zeta"]);
+    app.update(Action::SongsLike { request, tracks });
+    // The song, the three of its album, the two credited, then these.
+    down(&mut app, 7);
+    let selection = app.palette.selection;
+    let lit = painted_in(&mut app, 120, 40, |cell| cell.bg == selection);
+    assert!(
+        lit.contains("Epsilon  Band 2") && lit.contains("1:40") && !lit.contains("Delta"),
+        "{lit}"
+    );
+    let enter = key(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(enter, Some(Action::ActivateSelection)),
+        "{enter:?}"
+    );
+    let (list, at, title) = app.selected_list();
+    let titles: Vec<&str> = list.iter().map(|t| t.title.as_str()).collect();
+    assert_eq!(titles, ["Delta", "Epsilon", "Zeta"]);
+    assert_eq!((at, title.as_deref()), (1, Some("Gamma Radio")));
+    // And the song's keys are that row's.
+    assert_eq!(
+        app.selected_track().map(|t| t.title).as_deref(),
+        Some("Epsilon")
+    );
+}
+
+#[test]
+fn a_song_on_no_album_lists_those_like_it_beside_its_credits() {
+    let mut app = on_its_page();
+    let request = open_request(&app);
+    app.song.page.as_mut().expect("its page").place = None;
+    let mut tracks = songs_like(&["Delta"]);
+    tracks[0].artist = "x".repeat(200);
+    app.update(Action::SongsLike { request, tracks });
+    let screen = drawn_in(&mut app, 120, 40);
+    let heads = screen
+        .lines()
+        .find(|l| l.contains("MORE LIKE THIS"))
+        .expect("its heading");
+    assert!(heads.contains("CREDITS"), "{screen}");
+    // Who it is by is cut to the column, the time at its end.
+    let row = pane(screen.lines().find(|l| l.contains("Delta")).expect("it"));
+    let before = row.split("1:40").next().expect("its start");
+    assert_eq!(before.chars().count(), 1 + 57 - 4, "{row:?}");
+    assert!(
+        row.contains("Delta  xxx") && row.contains("x…  1:40"),
+        "{row:?}"
+    );
+    // With nobody credited they take the page's width.
+    app.song.page.as_mut().expect("its page").credits.clear();
+    let screen = drawn_in(&mut app, 120, 40);
+    let row = pane(screen.lines().find(|l| l.contains("Delta")).expect("it"));
+    assert_eq!(row.trim_end().chars().count(), 1 + 91, "{row:?}");
+}
+
 #[test]
 fn a_song_s_page_that_lands_after_it_was_left_is_dropped() {
     let mut app = signed_in(sidebar::Section::Tracks);

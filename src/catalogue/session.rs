@@ -328,6 +328,16 @@ impl Session {
         Ok(playable.map(track).collect())
     }
 
+    /// The songs a song's page offers after it, Sonora's "More like
+    /// this": the start of the station built on `seed`, without the song
+    /// itself.
+    pub async fn songs_like(&self, seed: &TrackId, skip_ai: bool) -> Result<Vec<Track>> {
+        let mut tracks = self.track_radio(seed, skip_ai).await?;
+        tracks.retain(|track| track.id != *seed);
+        tracks.truncate(SONGS_LIKE);
+        Ok(tracks)
+    }
+
     /// The radio `R` opens on `seed`: its tracks and, where the service
     /// keeps the station as a playlist, that playlist. Named, it is listed
     /// as the playlist is, so what `F` saves is what is on screen; a name
@@ -384,6 +394,9 @@ pub const NO_RADIO: &str = "the service has no radio";
 
 /// What asking a service that marks no songs made by AI fails with.
 const NO_AI_MARKS: &str = "the service marks no songs made by AI";
+
+/// How many songs a song's page offers after its own, as Sonora's does.
+const SONGS_LIKE: usize = 15;
 
 /// How many more stretches a radio reads past one the marks of AI music
 /// left empty, as Sonora's station does, before it gives up.
@@ -3740,6 +3753,33 @@ mod tests {
         let p = TrackId("p".into());
         let radio = session.track_radio(&p, false).await.expect("the radio");
         assert_eq!(ids(radio), ["a"]);
+    }
+
+    #[tokio::test]
+    async fn the_songs_like_one_are_the_first_fifteen_of_its_station_without_itself() {
+        let names: Vec<String> = (1..=20).map(|n| format!("s{n}")).collect();
+        let mut station = vec![a_track("p")];
+        station.extend(names.iter().map(|id| a_track(id)));
+        station[2].playable = false;
+        let shelf = Arc::new(super::super::Shelf {
+            tracks: [("radio of p".to_owned(), station)].into(),
+            ..Default::default()
+        });
+        let session = super::Session::sample_with(shelf);
+        let like = session.songs_like(&TrackId("p".into()), false).await;
+        let like = ids(like.expect("its station"));
+        assert_eq!(like.len(), 15);
+        assert_eq!(
+            like[..3],
+            ["s1", "s3", "s4"],
+            "not itself, nor what will not play"
+        );
+        assert_eq!(like[14], "s16");
+        // A song no station is built on has none.
+        assert!(session
+            .songs_like(&TrackId("q".into()), false)
+            .await
+            .is_err());
     }
 
     #[tokio::test(start_paused = true)]
