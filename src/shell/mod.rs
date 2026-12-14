@@ -352,6 +352,11 @@ pub enum Action {
     },
     /// Take the queued track at this position out of the queue.
     RemoveQueued(usize),
+    /// The highlighted row of the queue, or those picked, a step later
+    /// or earlier among what is still to come.
+    MoveQueued {
+        later: bool,
+    },
     /// Put back what was taken out of the queue while the word of it is up.
     PutBackQueued,
     /// Play the queued track at this position, skipping what is between.
@@ -1662,6 +1667,16 @@ fn queued_said(title: &str, next: bool, whole: bool, count: usize) -> String {
         (false, _) => format!("{title} — {when}"),
         (true, 1) => format!("{title} — 1 track {when}"),
         (true, _) => format!("{title} — {count} tracks {when}"),
+    }
+}
+
+/// The gap `rows`, top down, go to for a step `later` or earlier in
+/// their list: after the row below the last, or before the row above the
+/// first.
+fn a_step(rows: &[usize], later: bool) -> Option<usize> {
+    match later {
+        true => Some(rows.last()? + 2),
+        false => Some(rows.first()?.saturating_sub(1)),
     }
 }
 
@@ -4614,6 +4629,7 @@ impl App {
             | Action::SkipTo(_)
             | Action::PlayFrom(_)
             | Action::ResumeFrom(_)) => self.on_skip_action(a),
+            Action::MoveQueued { later } => self.move_queued(later),
             a @ (Action::ToggleShuffle
             | Action::CycleRepeat
             | Action::AutoplayFailed(..)
@@ -9483,11 +9499,17 @@ impl App {
         }
     }
 
-    /// `<` and `>` move the highlighted track up or down a playlist that
-    /// takes tracks, on a service that keeps the order. The list moves at
-    /// once; the service is told the new order when it has answered the
-    /// last, so moves in a row are not refused for crossing each other.
+    /// `<` and `>` move the highlighted track, or those picked, up or
+    /// down a playlist that takes tracks, on a service that keeps the
+    /// order, and in the queue. The list moves at once; the service is
+    /// told the new order when it has answered the last, so moves in a row
+    /// are not refused for crossing each other.
     fn move_track(&mut self, later: bool) -> Option<Action> {
+        // As an action: what plays next may be another track now, and
+        // it is lined up once `update` has run.
+        if self.showing() == Showing::Queue {
+            return Some(Action::MoveQueued { later });
+        }
         let uuid = self.open_playlist_to_change()?;
         if let Some(why) = self.cannot_reorder() {
             self.say(why);
@@ -9496,28 +9518,72 @@ impl App {
         if self.still_taking_out(&uuid) {
             return None;
         }
-        let from = self.tracklist.selected;
-        let to = if later {
-            from + 1
-        } else {
-            from.checked_sub(1)?
-        };
-        if to >= self.tracks.len() {
+        let (rows, picked) = self.rows_to_move();
+        let confirmed = track_ids(&self.tracks);
+        let landed = music::order::move_items(&mut self.tracks, &rows, a_step(&rows, later)?)?;
+        let reorder = self.reorders.entry(uuid.clone()).or_insert(Reorder {
+            confirmed,
+            ..Reorder::default()
+        });
+        reorder.latest = track_ids(&self.tracks);
+        let landed = landed..landed + rows.len();
+        self.follow_the_move(landed.clone(), later, picked.then(|| landed.collect()));
+        self.send_order(&uuid)
+    }
+
+    /// `<` and `>` in the queue, among what is still to come: what plays
+    /// and what was played stay where they are, picked or not.
+    fn move_queued(&mut self, later: bool) -> Option<Action> {
+        let (rows, picked) = self.rows_to_move();
+        let playing = self.queue.position();
+        let (stay, rows): (Vec<usize>, Vec<usize>) = rows.iter().partition(|row| **row <= playing);
+        if rows.is_empty() {
+            self.say("only what is still to come moves");
             return None;
         }
-        let tracks = &mut self.tracks;
-        let reorder = self
-            .reorders
-            .entry(uuid.clone())
-            .or_insert_with(|| Reorder {
-                confirmed: track_ids(tracks),
-                ..Reorder::default()
-            });
-        tracks.swap(from, to);
-        reorder.latest = track_ids(tracks);
-        self.tracklist
-            .step(later, self.tracks.len(), self.list_visible());
-        self.send_order(&uuid)
+        let landed = self.queue.move_rows(&rows, a_step(&rows, later)?)?;
+        let landed = landed..landed + rows.len();
+        let picks = picked.then(|| stay.into_iter().chain(landed.clone()).collect());
+        self.follow_the_move(landed, later, picks);
+        None
+    }
+
+    /// The rows `<` and `>` move in the list on screen, and whether they
+    /// are those picked rather than the highlighted one.
+    fn rows_to_move(&mut self) -> (Vec<usize>, bool) {
+        let (picked, _) = self.picked();
+        let cursor = self.pick_target().map(|list| list.selected);
+        match picked.is_empty() {
+            true => (cursor.into_iter().collect(), false),
+            false => (picked, true),
+        }
+    }
+
+    /// The cursor on the rows that moved to `landed`, on the one ahead
+    /// the way they went, and `picks` picked where the move was of picked
+    /// rows: a copy of a song that passed another is not the copy it was.
+    fn follow_the_move(
+        &mut self,
+        landed: std::ops::Range<usize>,
+        later: bool,
+        picks: Option<Vec<usize>>,
+    ) {
+        let listed = self.listed_tracks();
+        let visible = match self.showing() {
+            Showing::Queue => self.over_list_visible(),
+            _ => self.list_visible(),
+        };
+        let Some(list) = self.pick_target() else {
+            return;
+        };
+        list.selected = match later {
+            true => landed.end.saturating_sub(1),
+            false => landed.start,
+        };
+        if let Some(picks) = picks {
+            list.pick(&listed, picks);
+        }
+        list.scroll_into_view(visible);
     }
 
     /// Whether what `x` took out of `uuid` is not out of the service's

@@ -373,7 +373,7 @@ Press `?` in the app for the full list.
 | `w` | Open the selected track's own page, as in Sonora: who it is by, its album, release day, length and streams; where the service counts them, how many liked, reposted and commented on it and who of the people you follow liked it; where it draws one (SoundCloud), the song's waveform, filled as it plays, with a mark under each comment pinned to a moment and what it says as playback passes it; the songs of its album around it; what its uploader wrote about it, the first six lines until "Show all"; the first three comments on it, where the service keeps some; who is credited on it, each once, under what they did (past seven, the first five until "Show all"); under "Yours", how often you played it here and when last, the day you liked it and which of your playlists hold it; where the service ranks them, the fans who played it the most; the songs its radio plays after it, under "More like this"; then what kind of song it is and, as small print, its label, tempo, language, ISRC and copyright. `j` and `k` walk the song, its waveform, "Show in folder" for a file on disk, the songs of its album, the web addresses and the times its description names, the moments its comments were left at, its credits, your playlists and the songs like it; enter plays the song, the album from the row it is on or the songs like it from there as its radio, plays the song from the moment `h` and `l` picked on its waveform, shows its file in the file manager, opens an address in the browser, plays the song from a time such as `1:23`, opens a credit's artist page or a playlist, unfolds the description or the credits, or opens every comment on the song as `W` does, whatever is playing. On a row of the album or of the songs like it the track keys are that song's |
 | `R` | Radio from the selected track, album, playlist or artist, or from the track playing. The service's own radio of an album, playlist or artist where it has one, else a mix of the radios of a few of its songs |
 | `t`, `Tab` | Next tab in search; on the sign-in screen, the next service |
-| `v` | Playlists and Albums as covers, or as rows like a track list's (year, or count, and length beside each); kept for next time. In a track list, the queue and the history: pick the highlighted row, marked `✓` where its number was, or let it go, and step to the next. `e`, `E` and `P` then act on every picked row on screen instead of the highlighted one, as Enter does in the history. A track stays picked through a filter, a sort or a queue playing on, until `Esc` |
+| `v` | Playlists and Albums as covers, or as rows like a track list's (year, or count, and length beside each); kept for next time. In a track list, the queue and the history: pick the highlighted row, marked `✓` where its number was, or let it go, and step to the next. `e`, `E`, `P`, `<` and `>` then act on every picked row on screen instead of the highlighted one, as Enter does in the history. A track stays picked through a filter, a sort or a queue playing on, until `Esc` |
 | `Ctrl-a` | Pick every row of the track list, the queue or the history on screen |
 | `u` | On the home page, Explore or Editors' picks, read it again for what the service recommends now; in the queue or a playlist, put back what `x` took out, while the status line still says so |
 | `Space` | Pause / resume |
@@ -394,7 +394,7 @@ Press `?` in the app for the full list.
 | `g` | Navidrome, Plex: the rules of the playlist open or under the cursor, yours only, in an editor — on Navidrome an ordinary playlist takes rules too, and keeps its tracks until its first condition is changed. `j` `k` move, `←` `→` change a condition's test or a group's all/any, `f` `F` its field, Enter edits the value, `a` adds a condition, `g` a group, `d` removes one, `s` saves and Esc leaves. A rule Sonora has no row for is kept as written |
 | `d` | Local files: delete the selected track's file from the disk, after a `y` to the question that names it. It cannot be brought back; the track leaves the lists, the queue and every playlist, and the one playing gives way to the next |
 | `T` | Local files: edit the tags of the selected track's file in a form: title, artists, numbers, album, year, genre and the rest, the artists apart by a semicolon. Enter writes them and the folder is read again, so every list shows the track as it now reads; Esc leaves the file as it was. Space on the form's last line, Keep file date, gives the file back the date it had once written, so it keeps its place among what was added last; the box stays as it was left. What is playing goes on |
-| `<` `>` | In a playlist of yours or one shared with you, in its own order: move the highlighted track up / down (Spotify, Subsonic, local files) |
+| `<` `>` | In a playlist of yours or one shared with you, in its own order: move the highlighted track up / down (Spotify, Subsonic, local files), or those picked with `v`, together. In the queue: the same, among what is still to come |
 | `n` / `p` | Next / previous in the queue |
 | `.` / `,` | Ten seconds forward / back in the track |
 | `e` / `E` | Queue the selected track, the tracks picked with `v`, or a whole album or playlist, next or after the rest |
@@ -456,6 +456,15 @@ apart the way the services' own clients keep them:
 back what it took, each where it was, while the status line still says so,
 as the Undo on Sonora's toast does. A queue changed meanwhile, by autoplay,
 another album or shuffle, takes nothing back.
+
+`<` and `>` move the highlighted row a step up or down, or the rows picked
+with `v` together, among what is still to come: what plays and what was
+played stay where they are. As in Sonora, a track moved in among those you
+queued or right after them, or to the top of what is to come when you
+queued none, is queued from then on, and one moved out from among them is
+the album's again; a track you asked for goes no further down than where
+autoplay's begin, and an autoplay track moved up among them is kept as the
+album's.
 
 The keyboard's media keys work too — play/pause, next, previous — and they
 reach the app whether or not the terminal has focus, since the desktop
