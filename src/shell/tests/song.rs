@@ -1653,6 +1653,22 @@ fn on_a_title_track_s_page_c_and_a_open_what_share_its_name() {
 }
 
 #[test]
+fn what_is_read_for_a_page_gone_from_is_there_when_it_is_gone_back_to() {
+    let mut app = on_its_page();
+    let request = open_request(&app);
+    app.open_artist(crate::domain::Credit {
+        id: "ar-1".into(),
+        name: "Miles Davis".into(),
+    });
+    app.update(Action::SongsLike {
+        request,
+        tracks: songs_like(&["Delta"]),
+    });
+    app.update(Action::GoBack);
+    assert!(drawn_in(&mut app, 120, 40).contains("Delta"));
+}
+
+#[test]
 fn a_song_picked_at_its_very_end_starts_a_second_short_of_it() {
     let mut app = with_a_waveform();
     down(&mut app, 1);
@@ -1710,6 +1726,72 @@ fn names_two_columns_a_letter_keep_the_plays_in_their_column() {
     let columns: Vec<u16> = (0..40).filter_map(column).collect();
     assert_eq!(columns.len(), 2);
     assert_eq!(columns[0], columns[1]);
+}
+
+#[test]
+fn a_file_deleted_leaves_the_songs_of_the_album_and_those_like_it() {
+    let mut app = on_its_page();
+    let mut like = songs_like(&["Delta", "Epsilon"]);
+    like[0].id = crate::domain::TrackId::from(900);
+    app.song.like = like;
+    let deleted = |app: &mut App, id: u64| {
+        app.update(Action::FileDeleted {
+            id: crate::domain::TrackId::from(id),
+            title: "One".into(),
+        })
+    };
+    // The cursor on the page's own song there, below the one to go.
+    down(&mut app, 2);
+    deleted(&mut app, 900);
+    let screen = drawn_in(&mut app, 120, 40);
+    assert!(
+        !screen.contains("Cut 1") && !screen.contains("Delta"),
+        "{screen}"
+    );
+    // Each still under its number, the page's own still marked.
+    assert!(screen.contains("2  Gamma") && screen.contains("3  Cut 3"));
+    let accent = app.palette.accent;
+    let own = painted_in(&mut app, 120, 40, |cell| cell.fg == accent);
+    assert!(own.contains("Gamma"), "{own}");
+    // The last of the others gone, there is no album around it to show.
+    deleted(&mut app, 902);
+    let screen = drawn_in(&mut app, 120, 40);
+    assert!(!screen.contains("ON KIND OF BLUE"), "{screen}");
+}
+
+#[test]
+fn tags_written_show_on_the_page_gone_back_to_in_every_list_it_holds() {
+    let mut app = on_its_page();
+    app.song.like = songs_like(&["Delta"]);
+    app.open_artist(crate::domain::Credit {
+        id: "ar-1".into(),
+        name: "Miles Davis".into(),
+    });
+    let own = app.back.last().and_then(|level| level.song.page.as_ref());
+    let own = own.expect("its page").track.id.clone();
+    let each = [
+        (own, "Gamma, live"),
+        (crate::domain::TrackId::from(700), "Like, live"),
+        (crate::domain::TrackId::from(900), "Cut, live"),
+    ];
+    for (id, title) in each {
+        let mut fresh = some_tracks(&[title]).remove(0);
+        fresh.id = id;
+        app.update(Action::TagsWritten {
+            session: app.session.clone().expect("signed in"),
+            track: Box::new(fresh),
+        });
+    }
+    app.update(Action::GoBack);
+    // The status line names the last one written.
+    app.status = None;
+    let screen = drawn_in(&mut app, 120, 40);
+    assert!(
+        screen.contains("Like, live") && screen.contains("Cut, live"),
+        "{screen}"
+    );
+    // In its name and in its place on the album.
+    assert_eq!(screen.matches("Gamma, live").count(), 2, "{screen}");
 }
 
 #[test]

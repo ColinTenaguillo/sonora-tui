@@ -2241,11 +2241,18 @@ impl Session {
                 Vec::new()
             }
         };
-        let album = match &song.album_id {
-            Some(album) => self.api.album(album.as_str()).await.ok(),
-            None => None,
-        };
+        let album = self.album_around(&song).await;
         Ok(super::song::song_page(song, &credits, album.as_ref()))
+    }
+
+    /// The album `song` is on, without the files deleted since it was read.
+    async fn album_around(&self, song: &music::Track) -> Option<music::AlbumDetail> {
+        let album = song.album_id.as_ref()?;
+        let mut album = self.api.album(album.as_str()).await.ok()?;
+        let deleted = self.deleted.lock().unwrap_or_else(|e| e.into_inner());
+        let id = |t: &music::Track| track_id(t.id.clone().unwrap_or_default());
+        album.tracks.retain(|t| !deleted.contains(&id(t)));
+        Some(album)
     }
 
     /// Portraits for the artists shown without a picture: no request at all
@@ -3132,7 +3139,11 @@ mod tests {
     async fn a_deleted_file_leaves_the_lists_the_folder_read_at_the_start_still_gives() {
         let (gone, kept) = ("local:/music/a.flac", "local:/music/b.flac");
         let locked = "local:/music/locked.flac";
-        let all = || vec![a_track(gone), a_track(kept), a_track(locked)];
+        let on_album = |id| music::Track {
+            album_id: Some(music::ItemId::provider("al-1")),
+            ..a_track(id)
+        };
+        let all = || [gone, kept, locked].map(on_album).to_vec();
         let shelf = Arc::new(super::super::Shelf {
             files: true,
             all_tracks: Some(all()),
@@ -3172,10 +3183,17 @@ mod tests {
                     .0
                     .tracks),
                 ids(picks.collect()),
+                ids(session
+                    .song(&super::TrackId(kept.into()))
+                    .await
+                    .expect("its page")
+                    .place
+                    .expect("its album")
+                    .tracks),
             ]
         };
         let listing =
-            |each: &[&str]| vec![each.iter().map(|id| id.to_string()).collect::<Vec<_>>(); 7];
+            |each: &[&str]| vec![each.iter().map(|id| id.to_string()).collect::<Vec<_>>(); 8];
         assert_eq!(lists().await.to_vec(), listing(&[gone, kept, locked]));
         let deleted = session
             .delete_track_file(&super::TrackId(gone.into()))
