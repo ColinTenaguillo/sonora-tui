@@ -301,6 +301,29 @@ fn a_selected_cards_shade_stays_out_of_the_sidebar() {
 }
 
 #[test]
+fn a_selected_cards_shade_has_a_column_before_the_card_with_the_sidebar_away_too() {
+    let palette = theme::Palette::detect();
+    let mut app = signed_in(sidebar::Section::Playlists);
+    app.playlists = vec![owned_playlist("u0", "Playlist 0", false)];
+    // The column after the first one shaded on the card's row, and the
+    // card's own first.
+    let shade_and_card = |app: &mut App| {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        terminal.draw(|f| draw(f, app)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        let card = geometry::find(&buf, "Playlist 0").expect("the selected card");
+        let shaded = (0..buf.area.width).find(|x| buf[(*x, card.row)].bg == palette.selection);
+        (shaded.map(|x| x + 1), card.start)
+    };
+    let (past_the_shade, card) = shade_and_card(&mut app);
+    assert_eq!(past_the_shade, Some(card), "beside the sidebar");
+    key(&mut app, KeyCode::Char('B'));
+    let (past_the_shade, card) = shade_and_card(&mut app);
+    assert_eq!(past_the_shade, Some(card), "the pane keeps a column for it");
+}
+
+#[test]
 fn a_terminal_too_narrow_for_a_rule_gives_it_up() {
     // The nav and the content matter more than the line between them.
     let r = layout::split(ratatui::layout::Rect::new(0, 0, 20, 10));

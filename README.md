@@ -405,6 +405,7 @@ Press `?` in the app for the full list.
 | `L` | The lyrics, synced where they are — `j`/`k` to scroll, `Esc` to close |
 | `W` | YouTube Music, SoundCloud: what listeners wrote about the song playing — `j`/`k` to move, `l`/`h` to show and hide the replies, `m` to read a long comment in full and to cut it again, `Enter` to play from the moment a comment was left at, `Esc` to close |
 | `Z` | Zen: the playing track's cover alone over the bar — `Z` or `Esc` to leave |
+| `B` | Put the sidebar away, the pane taking its width; again to bring it back. Kept for the next start |
 | `?` | The key list; `j`/`k` scroll it on a short terminal, `/` searches it |
 | `q` | Quit |
 
@@ -423,16 +424,16 @@ queue_previous = "P"
 
 The names are `down`, `up`, `left`, `right`, `sidebar_next`,
 `sidebar_previous`, `back`, `forward`, `filter`, `sort`, `sort_reverse`,
-`favourites_only`, `search`, `see_all`, `biography`, `open_album`, `open_artist`, `song`,
-`track_radio`, `sleep`, `lyrics`, `comments`, `zen`, `next_tab`, `play_pause`,
-`favourite`, `share`, `queue_next`, `queue_previous`, `seek_forward`,
-`seek_back`, `shuffle`, `repeat`, `queue`, `history`, `queue_track_next`,
-`queue_track_last`, `help` and `quit`. A key is one character, or `space`,
-`tab`, `enter` or `esc`. A rebound action leaves its default key: binding
-`quit` to `x` frees `q`. An unknown action, an unreadable key or a key bound
-twice is reported in the status bar and skipped. A key that was another
-action's default is reported too when that action was left where it was: it
-has no key until it is given one. Text typed into a box is never remapped.
+`favourites_only`, `search`, `see_all`, `biography`, `open_album`,
+`open_artist`, `song`, `track_radio`, `sleep`, `lyrics`, `comments`, `zen`,
+`sidebar`, `next_tab`, `play_pause`, `favourite`, `share`, `queue_next`,
+`queue_previous`, `seek_forward`, `seek_back`, `shuffle`, `repeat`, `queue`,
+`history`, `queue_track_next`, `queue_track_last`, `help` and `quit`. A key is
+one character, or `space`, `tab`, `enter` or `esc`. A rebound action leaves
+its default key: binding `quit` to `x` frees `q`. An unknown action, an
+unreadable key or a key bound twice is reported in the status bar and skipped.
+A key that was another action's default is reported too when that action was
+left where it was: it has no key until it is given one. Text typed into a box is never remapped.
 
 ### The queue
 

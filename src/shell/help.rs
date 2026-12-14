@@ -260,6 +260,10 @@ const BINDINGS: &[Binding] = &[
         keys: "Z",
         what: "zen: the playing track's cover alone; Z or esc to leave",
     },
+    Binding {
+        keys: "B",
+        what: "put the sidebar away, the pane taking its width; again to bring it back",
+    },
     Binding { keys: "", what: "" },
     Binding {
         keys: "?",
@@ -435,7 +439,7 @@ mod tests {
             bottom.contains("quit") && !bottom.contains("Moving around"),
             "{bottom}"
         );
-        assert_eq!(overflow(67, ""), 0, "a tall terminal has nothing to scroll");
+        assert_eq!(overflow(68, ""), 0, "a tall terminal has nothing to scroll");
     }
 
     #[test]
@@ -486,7 +490,7 @@ mod tests {
     #[test]
     fn the_longest_line_is_drawn_to_its_end() {
         let buf =
-            crate::shell::geometry::draw(120, 67, |f, a, p| render(f, a, p, 0, &Search::default()));
+            crate::shell::geometry::draw(120, 68, |f, a, p| render(f, a, p, 0, &Search::default()));
         let text = crate::shell::geometry::text(&buf);
         for b in BINDINGS.iter().filter(|b| !b.what.is_empty()) {
             let tail: String = b

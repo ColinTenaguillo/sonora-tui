@@ -19,6 +19,18 @@ fn frame(app: &mut App) -> ratatui::buffer::Buffer {
 }
 
 #[test]
+fn b_in_zen_leaves_the_sidebar_as_it_was() {
+    // Zen draws no sidebar either way: the key would change, and keep,
+    // what nothing on screen shows.
+    let mut app = playing(sidebar::Section::Tracks);
+    key(&mut app, KeyCode::Char('Z'));
+    assert!(key(&mut app, KeyCode::Char('B')).is_none());
+    let back = key(&mut app, KeyCode::Char('Z')).expect("Z leaves zen");
+    app.update(back);
+    assert!(drawn(&mut app).contains("Playlists"), "still listed");
+}
+
+#[test]
 fn z_opens_zen_and_the_same_key_closes_it_back_onto_the_view() {
     let mut app = playing(sidebar::Section::Tracks);
     let before = app.showing();
@@ -146,7 +158,7 @@ fn the_lyrics_open_over_the_cover_and_ask_for_a_redraw_not_a_wipe() {
         geometry::find(&with, "╭").expect("the pane's top"),
         geometry::find(&with, "╰").expect("the pane's bottom"),
     );
-    let cover = zenview::cover_area(layout::without_sidebar(with.area).main);
+    let cover = zenview::cover_area(layout::without_sidebar(with.area, 0).main);
     assert!(
         top.row < cover.top() && bottom.row >= cover.bottom(),
         "over the cover, not beside it:\n{}",

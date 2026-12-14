@@ -8076,7 +8076,8 @@ impl App {
 
     /// Zen has nothing to move through: the keys that would move a
     /// cursor or open a row reach nothing, rather than the view hidden
-    /// under it. The transport and the playing track's keys fall through.
+    /// under it, and neither does `B`, whose sidebar Zen leaves out either
+    /// way. The transport and the playing track's keys fall through.
     fn on_zen_key(code: KeyCode) -> Option<Option<Action>> {
         match code {
             KeyCode::Char('Z') => Some(Some(Action::GoBack)),
@@ -8085,7 +8086,7 @@ impl App {
             | KeyCode::Down
             | KeyCode::Left
             | KeyCode::Right
-            | KeyCode::Char('j' | 'k' | 'h' | 'l' | 'J' | 'K' | '/' | 'o' | 't')
+            | KeyCode::Char('j' | 'k' | 'h' | 'l' | 'J' | 'K' | '/' | 'o' | 't' | 'B')
             | KeyCode::Tab => Some(None),
             _ => None,
         }
@@ -9272,6 +9273,15 @@ impl App {
             // What is playing next, and where each of it came from. Capital,
             // because `q` quits and the two would be a bad pair to confuse.
             KeyCode::Char('Q') => self.open_queue(),
+            // The sidebar put away or brought back, kept for next time.
+            KeyCode::Char('B') => {
+                self.state.sidebar_hidden = !self.state.sidebar_hidden;
+                self.save_state();
+                // Its columns hold what was drawn there, and the image
+                // protocols will not overwrite them.
+                self.repaint = Repaint::Wipe;
+                None
+            }
             // The playing track alone, the rest of the app out of sight.
             KeyCode::Char('Z') => {
                 self.push_level();

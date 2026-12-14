@@ -41,6 +41,9 @@ pub struct State {
     /// so it keeps its place among what was added last: the box under the
     /// form, as it was last left.
     pub keep_tag_dates: bool,
+    /// Whether the sidebar is put away, the pane taking its width: what
+    /// `B` toggles, as Sonora's sidebar shortcut does.
+    pub sidebar_hidden: bool,
     /// Each list's sort as O and I left it, Sonora's way: by the list it
     /// is kept for, none for one in its own order. A deleted playlist's
     /// stays, as in Sonora: a few bytes each, against a lookup of every
@@ -101,6 +104,7 @@ impl State {
                 false => CardLayout::Grid,
             },
             keep_tag_dates: config.local.keep_tag_dates,
+            sidebar_hidden: false,
             sorting: BTreeMap::new(),
         }
     }

@@ -148,6 +148,7 @@ pub const ACTIONS: &[(&str, char)] = &[
     ("lyrics", 'L'),
     ("comments", 'W'),
     ("zen", 'Z'),
+    ("sidebar", 'B'),
     ("next_tab", 't'),
     ("play_pause", ' '),
     ("favourite", 'A'),
