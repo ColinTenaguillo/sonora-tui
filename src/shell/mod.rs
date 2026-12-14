@@ -362,6 +362,29 @@ pub enum Action {
     PutBackQueued,
     /// Play the queued track at this position, skipping what is between.
     JumpInQueue(usize),
+    /// Another app of the service put what is to come in this order: read
+    /// the tracks it added.
+    TakeQueue {
+        request: RequestId,
+        upcoming: Vec<music::connect::QueuedTrack>,
+    },
+    /// They are read: what is to come, as that app wants it.
+    QueueTaken {
+        request: RequestId,
+        upcoming: Vec<crate::playback::Wanted>,
+    },
+    /// Another app of the service started a track of its own choice, which
+    /// plays already: read it, and the album or playlist it is played from.
+    TakeOver {
+        request: RequestId,
+        state: std::sync::Arc<music::connect::Snapshot>,
+    },
+    /// They are read, or could not be.
+    TakenOver {
+        request: RequestId,
+        started: Option<sharing::Started>,
+        state: std::sync::Arc<music::connect::Snapshot>,
+    },
     /// Open the album of the selected track.
     OpenTrackAlbum,
     /// Open the selected track's own page.
@@ -4682,6 +4705,10 @@ impl App {
             | Action::QueueTrackLast
             | Action::QueueCollection { .. }
             | Action::CollectionQueued { .. }) => self.on_queue_action(a),
+            Action::QueueTaken { request, upcoming } => {
+                self.on_queue_taken(request, upcoming);
+                None
+            }
             a @ (Action::ShuffleFolder { .. } | Action::FolderGathered { .. }) => {
                 self.on_folder_shuffle(a)
             }
@@ -4801,6 +4828,9 @@ impl App {
             | Action::UseOutput
             | Action::RemoveQueued(_)
             | Action::JumpInQueue(_)
+            | Action::TakeQueue { .. }
+            | Action::TakeOver { .. }
+            | Action::TakenOver { .. }
             | Action::ReadAhead(_)
             | Action::OpenInBrowser(_)
             | Action::ShowInFolder(_) => None,
@@ -7013,7 +7043,74 @@ impl App {
                 None
             }
             PlaybackEvent::Reload => self.retuned.then_some(Action::ReloadTrack),
+            PlaybackEvent::Commanded(command) => self.on_commanded(command),
             trouble => self.on_engine_trouble(trouble),
+        }
+    }
+
+    /// What another app of the service asked of the player that shows it
+    /// the queue, done here as the same key would: the player went there
+    /// already, and plays on once the queue is on that track.
+    fn on_commanded(&mut self, command: music::connect::Command) -> Option<Action> {
+        use music::connect::Command;
+        match command {
+            Command::Next => Some(Action::QueueNext),
+            Command::SelectQueue(uid) => self.queue.row_of(&uid).map(Action::JumpInQueue),
+            Command::Shuffle(on) => (on != self.queue.shuffled()).then_some(Action::ToggleShuffle),
+            Command::Repeat(mode) => {
+                self.queue.repeat = mode.into();
+                None
+            }
+            Command::SetQueue { upcoming } => {
+                let request = self.next_request();
+                self.sharing.ask(request);
+                Some(Action::TakeQueue { request, upcoming })
+            }
+            Command::Start(start) => {
+                let state = start.state;
+                // Told that nothing follows, the player says a skip is a
+                // start: it is one, where the queue has that track to come.
+                let started = state.track.as_ref();
+                let asleep = self.sleep == Some(Sleep::EndOfTrack);
+                let ahead = started.filter(|_| asleep);
+                if let Some(row) = ahead.and_then(|track| self.queue.row_ahead(&track.id)) {
+                    return Some(Action::JumpInQueue(row));
+                }
+                let request = self.next_request();
+                self.sharing.ask(request);
+                Some(Action::TakeOver { request, state })
+            }
+            // Asked of a device other apps see by itself, which this is not.
+            other => {
+                tracing::debug!("not followed: {other:?}");
+                None
+            }
+        }
+    }
+
+    fn on_queue_taken(&mut self, request: RequestId, upcoming: Vec<crate::playback::Wanted>) {
+        if self.sharing.edits(request) {
+            self.queue.rearrange(self.sharing.told(), upcoming);
+            let last = self.queue.len().saturating_sub(1);
+            self.queue_list.selected = self.queue_list.selected.min(last);
+        }
+    }
+
+    /// What the album or playlist `origin` is called, for the queue's
+    /// heading over `track` and the rest of it.
+    pub fn name_of(
+        &self,
+        origin: &music::connect::Collection,
+        track: &crate::domain::Track,
+    ) -> Option<String> {
+        match origin {
+            music::connect::Collection::Playlist(id) => {
+                let listed = self.playlists.iter().find(|p| p.uuid == *id)?;
+                Some(listed.title.clone())
+            }
+            music::connect::Collection::Album(_) => Some(track.album.clone()),
+            music::connect::Collection::Saved => Some(sidebar::Section::Tracks.label().into()),
+            _ => None,
         }
     }
 

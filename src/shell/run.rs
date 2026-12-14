@@ -382,6 +382,17 @@ fn start_track_from(
     from: Duration,
     cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>,
 ) {
+    load_track(app, track, (from, true), cmd_tx);
+}
+
+/// `track` in the bar and on the engine, `from` along it, playing or held
+/// there until play is pressed.
+fn load_track(
+    app: &mut App,
+    track: Option<crate::domain::Track>,
+    (from, playing): (Duration, bool),
+    cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>,
+) {
     // Nothing plays signed out: there is no engine to ask.
     let Some(track) = track.filter(|_| app.session.is_some()) else {
         return;
@@ -401,16 +412,23 @@ fn start_track_from(
     // The engine fetches the stream itself and reports back as events: a
     // rejected session as `SessionExpired`, anything else as `Failed`.
     share_queue(app, cmd_tx);
-    let load = match from.is_zero() {
-        true => crate::playback::Cmd::Play(track.id.clone()),
-        false => crate::playback::Cmd::PlayAt(track.id.clone(), from),
+    let load = match (playing, from.is_zero()) {
+        (true, true) => crate::playback::Cmd::Play(track.id.clone()),
+        (true, false) => crate::playback::Cmd::PlayAt(track.id.clone(), from),
+        (false, _) => crate::playback::Cmd::PausedAt(track.id.clone(), from),
     };
     let _ = cmd_tx.send(load);
+    if !playing {
+        // No start will say that the track before it was left, nor where
+        // this one is.
+        app.settle_listen(app.now_playing.position, music::Cause::Skipped);
+        app.now_playing.place(from);
+    }
     // What the stream of an earlier load said is not this one's.
     app.stream_length = None;
     app.forget_line_up();
     app.now_playing.track = Some(track);
-    app.now_playing.playing = true;
+    app.now_playing.playing = playing;
     app.unloaded = false;
     app.starting = Some(from);
     app.retuned = false;
@@ -990,6 +1008,17 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         Action::ActivateSelection if app.what_enter_opens().is_some() => {}
         Action::RemoveQueued(rows) => remove_queued(app, rows, cmd_tx),
         Action::ReadAhead(peek) => read_ahead(app, peek, action_tx),
+        Action::TakeQueue { request, upcoming } => take_queue(app, *request, upcoming, action_tx),
+        Action::TakeOver { request, state } => take_over(app, *request, state, action_tx),
+        Action::TakenOver {
+            request,
+            started,
+            state,
+        } => {
+            if app.sharing.starts(*request) {
+                taken_over(app, started.as_ref(), state, cmd_tx);
+            }
+        }
         // Jump straight to a queued track, skipping what is between.
         Action::JumpInQueue(at) => jump_in_queue(app, *at, cmd_tx),
         Action::ToggleFollow => toggle_follow(app, action_tx),
@@ -2004,22 +2033,149 @@ fn activate_selection(
         "activate: the list under the selection"
     );
     if !list.is_empty() {
-        // The listener's own start wins over a folder still being read.
-        app.gathering = None;
-        let shuffled = app.queue.shuffled();
-        // A new context rather than a new queue: what the
-        // user put next by hand outlives the album it was
-        // queued over, and the radio trailing the old one
-        // goes. Repeat is the player's mode, not the
-        // queue's contents, so it is left alone.
-        app.queue.start_context(list, at, named.clone(), origin);
-        if shuffled {
-            app.queue
-                .set_shuffled(true, &mut crate::playback::clock_rng());
-        }
+        queue_list(app, list, at, named, origin);
     }
     let selected = app.selected_track();
     start_track_from(app, selected, from, cmd_tx);
+}
+
+/// `list` in the queue from its track `at` on, shuffled if the queue was.
+fn queue_list(
+    app: &mut App,
+    list: Vec<crate::domain::Track>,
+    at: usize,
+    named: Option<String>,
+    origin: Option<crate::playback::Origin>,
+) {
+    // The listener's own start wins over a folder still being read.
+    app.gathering = None;
+    let shuffled = app.queue.shuffled();
+    // A new context rather than a new queue: what the
+    // user put next by hand outlives the album it was
+    // queued over, and the radio trailing the old one
+    // goes. Repeat is the player's mode, not the
+    // queue's contents, so it is left alone.
+    app.queue.start_context(list, at, named, origin);
+    if shuffled {
+        app.queue
+            .set_shuffled(true, &mut crate::playback::clock_rng());
+    }
+}
+
+/// Reads the tracks another app of the service added to what is to come:
+/// those it was told of have a name to go by. One that cannot be read is
+/// left out.
+fn take_queue(
+    app: &App,
+    request: RequestId,
+    upcoming: &[music::connect::QueuedTrack],
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    use crate::playback::Wanted;
+    let Some(session) = app.session.clone() else {
+        return;
+    };
+    let (upcoming, tx) = (upcoming.to_vec(), action_tx.clone());
+    tokio::spawn(async move {
+        let each = upcoming.into_iter().map(|track| async {
+            if !track.uid.is_empty() {
+                return Some(Wanted::Here(track.uid));
+            }
+            let read = session.track(&crate::domain::TrackId(track.id)).await;
+            read.map(|track| Wanted::Added(track.into()))
+                .inspect_err(|e| tracing::warn!("a track queued elsewhere is left out: {e}"))
+                .ok()
+        });
+        let upcoming = futures::future::join_all(each).await;
+        let upcoming = upcoming.into_iter().flatten().collect();
+        let _ = tx.send(Action::QueueTaken { request, upcoming });
+    });
+}
+
+/// Reads the track another app of the service started, with the album or
+/// playlist around it where it plays from one that lists it.
+fn take_over(
+    app: &App,
+    request: RequestId,
+    state: &std::sync::Arc<music::connect::Snapshot>,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    use crate::shell::sharing::Started;
+    use music::connect::Collection;
+    let (Some(session), Some(started)) = (app.session.clone(), &state.track) else {
+        return;
+    };
+    let (id, state) = (crate::domain::TrackId(started.id.clone()), state.clone());
+    let tx = action_tx.clone();
+    tokio::spawn(async move {
+        let around = match &state.context {
+            Some(Collection::Album(id)) => session.album_tracks(id).await,
+            Some(Collection::Playlist(id)) => session.playlist_tracks(id).await,
+            Some(Collection::Saved) => session.favourite_tracks().await.map(|(tracks, _)| tracks),
+            _ => Ok(Vec::new()),
+        };
+        let around = around
+            .inspect_err(|e| tracing::warn!("what was started elsewhere plays alone: {e}"))
+            .unwrap_or_default();
+        let mut copies = (around.iter().enumerate()).filter(|(_, track)| track.id == id);
+        // Nothing says which of two copies was started, nor so what follows.
+        let only = copies.next().filter(|_| copies.next().is_none());
+        let started = match only.map(|(at, _)| at) {
+            Some(at) => Some(Started {
+                tracks: around,
+                at,
+                origin: state.context.clone(),
+            }),
+            None => (session.track(&id).await)
+                .inspect_err(|e| tracing::warn!("could not read what was started elsewhere: {e}"))
+                .ok()
+                .map(|track| Started {
+                    tracks: vec![track],
+                    at: 0,
+                    origin: None,
+                }),
+        };
+        let _ = tx.send(Action::TakenOver {
+            request,
+            started,
+            state,
+        });
+    });
+}
+
+/// The queue follows the track another app started, from where it got to:
+/// the player has it on already and goes on with it. One that could not be
+/// read, or may not play here, gives way to the track there was: the player
+/// let go of that one, and would stop under a bar that says it plays.
+fn taken_over(
+    app: &mut App,
+    started: Option<&crate::shell::sharing::Started>,
+    state: &music::connect::Snapshot,
+    cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>,
+) {
+    let found = started.and_then(|started| Some((started, started.tracks.get(started.at)?)));
+    let Some((started, track)) = found else {
+        app.say("could not read what was started elsewhere");
+        return back_to_ours(app, cmd_tx);
+    };
+    if app.refused(track) {
+        return back_to_ours(app, cmd_tx);
+    }
+    let origin = started.origin.clone();
+    let named = origin.as_ref().and_then(|from| app.name_of(from, track));
+    let origin = origin.map(|from| crate::playback::Origin { from, whole: true });
+    queue_list(app, started.tracks.clone(), started.at, named, origin);
+    let at = (state.live_position(), state.playing);
+    load_track(app, Some(track.clone()), at, cmd_tx);
+}
+
+/// The track in the bar loaded again, or the player stopped where it held
+/// none.
+fn back_to_ours(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>) {
+    if app.unloaded || app.now_playing.track.is_none() {
+        let _ = cmd_tx.send(crate::playback::Cmd::Stop);
+    }
+    reload_track(app, cmd_tx);
 }
 
 /// Autoplay: the queue is nearly out. The station built on its last
@@ -8088,6 +8244,16 @@ mod tests {
             soloist,
             saved_tracks: Some(Vec::new()),
             all_tracks: Some(["a", "b", "c", "d"].map(song).to_vec()),
+            playlists: vec![music::Playlist {
+                id: music::ItemId::provider("pl-1"),
+                name: "Road".into(),
+                ..Default::default()
+            }],
+            tracks: [
+                ("pl-1".to_owned(), ["e", "f"].map(song).to_vec()),
+                ("pl-2".to_owned(), ["e", "f", "e"].map(song).to_vec()),
+            ]
+            .into(),
             ..Default::default()
         };
         Looped::signed_in(shelf, Section::Tracks).await
@@ -8123,6 +8289,215 @@ mod tests {
         let mut looped = beside_soloist(false).await;
         looped.press_code(KeyCode::Enter).await;
         assert_eq!(told(&looped), ["play a"]);
+    }
+
+    #[tokio::test]
+    async fn what_spotify_s_other_apps_ask_of_its_player_the_queue_follows() {
+        use crate::playback::{Cmd, PlaybackEvent, Repeat};
+        use music::connect::{Collection, Command, QueuedTrack, Snapshot, Start};
+        let asked = |command| Action::Playback(PlaybackEvent::Commanded(command));
+        let played = |looped: &Looped| -> Vec<String> {
+            let each = looped.commands.try_iter().filter_map(|cmd| match cmd {
+                Cmd::Play(id) => Some(id.to_string()),
+                Cmd::PlayAt(id, at) => Some(format!("{id} at {}s", at.as_secs())),
+                Cmd::PausedAt(id, at) => Some(format!("{id} held at {}s", at.as_secs())),
+                Cmd::Reload(id, _) => Some(format!("{id} again")),
+                _ => None,
+            });
+            each.collect()
+        };
+        let titles = |looped: &Looped| -> Vec<String> {
+            let entries = looped.app.queue.entries().into_iter();
+            entries.map(|(track, _)| track.title.clone()).collect()
+        };
+        let mut looped = beside_soloist(true).await;
+        looped.press_code(KeyCode::Enter).await;
+        let first = looped.app.sharing.told().clone();
+        looped.carry_out(asked(Command::Next)).await;
+        assert_eq!(played(&looped), ["a", "b"]);
+        // Picked in the queue it shows, ahead or behind.
+        let pick = |uid: &Option<String>| asked(Command::SelectQueue(uid.clone().expect("named")));
+        let last = Some(first.upcoming[1].uid.clone());
+        looped.carry_out(pick(&last)).await;
+        looped.carry_out(pick(&first.current_uid)).await;
+        looped.carry_out(pick(&Some("of another run".into()))).await;
+        assert_eq!(played(&looped), ["d", "a"]);
+        looped
+            .carry_out(asked(Command::Repeat(music::connect::Repeat::One)))
+            .await;
+        assert_eq!(looped.app.queue.repeat, Repeat::One);
+
+        // The order it gives what is to come, with one it adds.
+        let mut upcoming = looped.app.sharing.told().upcoming.clone();
+        upcoming.swap(0, 1);
+        upcoming.insert(1, QueuedTrack::new("e".into(), true));
+        upcoming.push(QueuedTrack::new("unknown".into(), true));
+        looped
+            .carry_out(asked(Command::SetQueue { upcoming }))
+            .await;
+        let now = ["Song a", "Song d", "Song e", "Song b", "Song c"];
+        assert_eq!(titles(&looped), now);
+        assert!(played(&looped).is_empty(), "the one playing plays on");
+
+        // What it starts, with the playlist it starts it from.
+        let start = |id: &str, context| {
+            let state = Snapshot {
+                track: Some(QueuedTrack::new(id.into(), false)),
+                context,
+                position: Duration::from_secs(7),
+                playing: true,
+                ..Snapshot::default()
+            };
+            asked(Command::Start(Start {
+                state: state.into(),
+                ..Start::default()
+            }))
+        };
+        let road = || Some(Collection::Playlist("pl-1".into()));
+        looped.carry_out(start("f", road())).await;
+        assert_eq!(played(&looped), ["f at 7s"]);
+        assert!(titles(&looped).ends_with(&["Song e".into(), "Song f".into()]));
+        assert_eq!(looped.app.queue.context_name(), Some("Road"));
+        let told = looped.app.queue.shared(|_| true);
+        assert_eq!(told.within, road());
+        // One that playlist no longer lists plays alone.
+        looped.carry_out(start("a", road())).await;
+        assert_eq!(played(&looped), ["a at 7s"]);
+        assert_eq!(titles(&looped), ["Song a"]);
+        // Not read, or not allowed: the player let go of ours for it.
+        for other in ["unknown", "c"] {
+            looped.carry_out(start(other, None)).await;
+            assert_eq!(played(&looped), ["a again"], "for {other}");
+            assert_eq!(titles(&looped), ["Song a"]);
+        }
+        assert!(screen(&mut looped).contains("Song c — "));
+
+        // Shuffle is turned on, and not off by a second word of it.
+        looped.carry_out(asked(Command::Shuffle(true))).await;
+        looped.carry_out(asked(Command::Shuffle(true))).await;
+        assert!(looped.app.queue.shuffled());
+        // Nothing of this is a device of its own.
+        looped.carry_out(asked(Command::Released)).await;
+    }
+
+    #[tokio::test]
+    async fn what_another_app_starts_plays_on_from_where_it_was_started() {
+        use crate::playback::{Cmd, PlaybackEvent};
+        use music::connect::{Collection, Command, QueuedTrack, Snapshot, Start};
+        let start_at = |id: &str, context, playing, position| {
+            let state = Snapshot {
+                track: Some(QueuedTrack::new(id.into(), false)),
+                context,
+                playing,
+                position,
+                ..Snapshot::default()
+            };
+            Action::Playback(PlaybackEvent::Commanded(Command::Start(Start {
+                state: state.into(),
+                ..Start::default()
+            })))
+        };
+        let start = |id: &str, context| start_at(id, context, true, Duration::ZERO);
+        let titles = |looped: &Looped| -> Vec<String> {
+            let entries = looped.app.queue.entries().into_iter();
+            entries.map(|(track, _)| track.title.clone()).collect()
+        };
+        let mut looped = beside_soloist(true).await;
+        looped.carry_out(start("b", Some(Collection::Saved))).await;
+        assert_eq!(titles(&looped), ["Song a", "Song b", "Song c", "Song d"]);
+        assert_eq!(looped.app.queue.position(), 1);
+        assert_eq!(looped.app.queue.context_name(), Some("Tracks"));
+
+        // Told that nothing follows, the player says a skip is a start.
+        looped.app.sleep = Some(crate::shell::Sleep::EndOfTrack);
+        looped.carry_out(start("d", None)).await;
+        assert_eq!(titles(&looped).len(), 4, "the queue is as it was");
+        assert_eq!(looped.app.queue.position(), 3);
+        // One that played already is a start of its own.
+        looped.carry_out(start("a", None)).await;
+        assert_eq!(titles(&looped), ["Song a"]);
+        looped.app.sleep = None;
+
+        // Paused there, it waits here where it was, and the track before
+        // it is over.
+        let began = Action::Playback(PlaybackEvent::Started {
+            bit_depth: None,
+            sample_rate: 44_100,
+            delivered: crate::domain::Quality::Lossless,
+        });
+        looped.carry_out(began).await;
+        assert!(looped.app.listen.is_some());
+        let at = Duration::from_secs(7);
+        looped.carry_out(start_at("b", None, false, at)).await;
+        assert!(looped.app.listen.is_none());
+        assert_eq!(looped.app.now_playing.position, at);
+        assert!(!looped.app.now_playing.playing);
+
+        // Twice in its playlist, nothing says which one it was.
+        let twice = Some(Collection::Playlist("pl-2".into()));
+        looped.carry_out(start("e", twice)).await;
+        assert_eq!(titles(&looped), ["Song e"]);
+
+        // Nothing of ours to go back to: the player is stopped.
+        looped.app.unloaded = true;
+        looped.commands.try_iter().for_each(drop);
+        looped.carry_out(start("c", None)).await;
+        let sent: Vec<Cmd> = looped.commands.try_iter().collect();
+        assert!(matches!(sent[..], [Cmd::Stop]), "{} sent", sent.len());
+    }
+
+    #[tokio::test]
+    async fn what_another_app_asked_of_a_queue_changed_since_is_dropped() {
+        use crate::playback::{Cmd, Wanted};
+        let mut looped = beside_soloist(true).await;
+        looped.press_code(KeyCode::Enter).await;
+        let empty = |request| Action::QueueTaken {
+            request,
+            upcoming: Vec::<Wanted>::new(),
+        };
+        let (one, two) = (looped.app.next_request(), looped.app.next_request());
+        // Asked again before the first was read: only the last counts.
+        looped.app.sharing.ask(one);
+        looped.app.sharing.ask(two);
+        looped.carry_out(empty(one)).await;
+        assert_eq!(looped.app.queue.len(), 4);
+        // On to the next track meanwhile.
+        looped.press('n').await;
+        looped.carry_out(empty(two)).await;
+        assert_eq!(looped.app.queue.len(), 4);
+        // A start too, once another track was started here, and not for a
+        // radio found meanwhile.
+        let late = |request| Action::TakenOver {
+            request,
+            started: Some(crate::shell::sharing::Started {
+                tracks: vec![crate::domain::Track::sample("Late", "", Duration::ZERO)],
+                at: 0,
+                origin: None,
+            }),
+            state: Default::default(),
+        };
+        let held = |looped: &Looped| {
+            let held = |c: &Cmd| matches!(c, Cmd::PausedAt(..));
+            looped.commands.try_iter().filter(held).count()
+        };
+        looped.app.sharing.ask(one);
+        looped.press('n').await;
+        looped.carry_out(late(one)).await;
+        assert_eq!((held(&looped), looped.app.queue.len()), (0, 4));
+        looped.press('p').await;
+        // Of the queue as it is: done, and the one not allowed stays.
+        looped.app.sharing.ask(one);
+        looped.app.queue_list.selected = 3;
+        looped.carry_out(empty(one)).await;
+        assert_eq!(looped.app.queue.len(), 3);
+        assert_eq!(looped.app.queue_list.selected, 2);
+        looped.app.sharing.ask(two);
+        let radio = crate::domain::Track::sample("Radio", "", Duration::ZERO);
+        looped.app.queue.append_autoplay(vec![radio]);
+        looped.carry_out(Action::Tick).await;
+        looped.carry_out(late(two)).await;
+        assert_eq!((held(&looped), looped.app.queue.len()), (1, 1));
+        assert!(!looped.app.now_playing.playing);
     }
 
     #[tokio::test]
