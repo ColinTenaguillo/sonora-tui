@@ -78,6 +78,10 @@ pub struct TrackListState {
     /// kept each drop some. None while it has no rows, whose heading
     /// alone would settle a kept sort on the two columns it keeps.
     pub(super) drawn: std::cell::Cell<[bool; Column::ALL.len()]>,
+    /// What its rows gave the columns to say when it was last drawn with
+    /// any: a filter that then finds nothing keeps their columns, as a
+    /// search of Sonora's does, rather than fold them all away.
+    pub(super) filled: std::cell::Cell<Filled>,
     /// Whether it took up the sort kept for it once it was drawn. From
     /// then on the sort is O and I's alone: a pane narrowed or widened,
     /// or a way back to it, leaves the rows under the cursor as they are.
@@ -85,6 +89,18 @@ pub struct TrackListState {
 }
 
 impl TrackListState {
+    /// What the rows shown give the columns to say, kept for a filter
+    /// that then finds nothing.
+    fn filled_by(&self, tracks: &[&Track]) -> Filled {
+        let searched_in_vain = tracks.is_empty() && !self.filter.is_empty();
+        let filled = match searched_in_vain {
+            true => self.filled.get(),
+            false => Filled::by(tracks),
+        };
+        self.filled.set(filled);
+        filled
+    }
+
     /// The columns the sort key walks: those on screen, as a sort by one
     /// that is not would look like a key that scrambles the list.
     pub fn sortable(&self) -> Vec<Column> {
@@ -331,21 +347,39 @@ fn one_album(tracks: &[&Track]) -> bool {
     }
 }
 
-fn columns(width: u16, in_collection: bool, dated: bool, plays: u16, timed: bool) -> Columns {
-    let width = width.saturating_sub(RING_WIDTH * 2);
-    let number = 4;
-    let duration = if timed { 6 } else { 0 };
-    // A day, "2020-04-04", and the gap before TIME. Neither it nor the
-    // count in a narrow pane, where the title needs the room more.
-    let roomy = width >= 70;
-    let added = if dated && roomy { 12 } else { 0 };
-    let plays = if roomy { plays } else { 0 };
-    let fixed = number + thumb_width() + duration + added + plays;
-    let flexible = width.saturating_sub(fixed);
+/// What the rows shown give the columns to say. One with nothing in it
+/// on any row is left out, as Sonora leaves out a column its rows leave
+/// empty: a column of blanks says nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct Filled {
+    /// Every row is of the same album, which the heading names.
+    one_album: bool,
+    credited: bool,
+    dated: bool,
+    /// The room the counts take, none when no row is counted.
+    plays: u16,
+    timed: bool,
+}
 
+impl Filled {
+    fn by(tracks: &[&Track]) -> Self {
+        Self {
+            one_album: one_album(tracks),
+            // A list with no rows keeps the column for the ones to come.
+            credited: tracks.is_empty() || tracks.iter().any(|t| !t.artist.is_empty()),
+            dated: any_added(tracks),
+            plays: plays_width(tracks),
+            timed: any_timed(tracks),
+        }
+    }
+}
+
+/// How title, artist and album share the `flexible` room the other
+/// columns leave.
+fn text_columns(flexible: u16, one_album: bool, credited: bool) -> (u16, u16, u16) {
     // Below this there is no room for three text columns; drop the album
     // first, then the artist, rather than squeezing all three to nothing.
-    let (title, artist, album) = if in_collection {
+    let (title, artist, album) = if one_album {
         // No album column: it is the same album on every row.
         let title = flexible * 60 / 100;
         (title, flexible - title, 0)
@@ -358,6 +392,25 @@ fn columns(width: u16, in_collection: bool, dated: bool, plays: u16, timed: bool
         let artist = flexible * 30 / 100;
         (title, artist, flexible - title - artist)
     };
+    match credited {
+        true => (title, artist, album),
+        // The title has the room of an artist no row names.
+        false => (title + artist, 0, album),
+    }
+}
+
+fn columns(width: u16, filled: Filled) -> Columns {
+    let width = width.saturating_sub(RING_WIDTH * 2);
+    let number = 4;
+    let duration = if filled.timed { 6 } else { 0 };
+    // A day, "2020-04-04", and the gap before TIME. Neither it nor the
+    // count in a narrow pane, where the title needs the room more.
+    let roomy = width >= 70;
+    let added = if filled.dated && roomy { 12 } else { 0 };
+    let plays = if roomy { filled.plays } else { 0 };
+    let fixed = number + thumb_width() + duration + added + plays;
+    let flexible = width.saturating_sub(fixed);
+    let (title, artist, album) = text_columns(flexible, filled.one_album, filled.credited);
 
     Columns {
         number,
@@ -485,13 +538,7 @@ pub fn render<F>(
     // and every track on it comes from a different record, so keying on the
     // banner dropped the one column that told them apart.
     let tracks = list.tracks;
-    let cols = columns(
-        area.width,
-        one_album(tracks),
-        any_added(tracks),
-        plays_width(tracks),
-        any_timed(tracks),
-    );
+    let cols = columns(area.width, list.state.filled_by(tracks));
     list.state.drawn.set(match tracks.is_empty() {
         true => [false; Column::ALL.len()],
         false => cols.drawn(),
@@ -942,6 +989,18 @@ mod tests {
         (0..n)
             .map(|i| Track::sample(&format!("Track {i}"), "An Artist", Duration::from_secs(200)))
             .collect()
+    }
+
+    /// Rows that name their artist and their length, of one album or
+    /// several, with a date or a count where asked.
+    fn filled(one_album: bool, dated: bool, plays: u16) -> Filled {
+        Filled {
+            one_album,
+            credited: true,
+            dated,
+            plays,
+            timed: true,
+        }
     }
 
     #[test]
@@ -1876,16 +1935,16 @@ mod tests {
     #[test]
     fn narrow_panes_drop_columns_rather_than_squeezing_them_all() {
         // Three text columns in 40 cells would leave each unreadable.
-        let wide = columns(140, false, false, 0, true);
+        let wide = columns(140, filled(false, false, 0));
         assert!(wide.album > 0, "a wide pane shows everything");
 
-        let medium = columns(80, false, false, 0, true);
+        let medium = columns(80, filled(false, false, 0));
         assert!(medium.artist > 0);
 
-        let narrow = columns(50, false, false, 0, true);
+        let narrow = columns(50, filled(false, false, 0));
         assert_eq!(narrow.album, 0, "then the album");
 
-        let tiny = columns(40, false, false, 0, true);
+        let tiny = columns(40, filled(false, false, 0));
         assert_eq!(tiny.artist, 0, "then the artist, leaving the title");
         assert!(tiny.title > 0, "the title always survives");
     }
@@ -1937,14 +1996,14 @@ mod tests {
         // Inside an album every row carries the same album name and no added
         // date. Two columns of identical text push the title into an
         // ellipsis for nothing.
-        let inside = columns(140, true, false, 0, true);
+        let inside = columns(140, filled(true, false, 0));
         assert_eq!(inside.album, 0, "the album column repeats itself");
         assert!(
             inside.artist > 0,
             "the artist still varies, on compilations"
         );
 
-        let outside = columns(140, false, false, 0, true);
+        let outside = columns(140, filled(false, false, 0));
         assert!(
             inside.title > outside.title,
             "the reclaimed space goes to the title: {} vs {}",
@@ -1959,17 +2018,37 @@ mod tests {
         // time are fixed; what is left is shared by the text columns.
         let edge = |flexible: u16| RING_WIDTH * 2 + 4 + thumb_width() + 6 + flexible;
         let text = |c: Columns| (c.title, c.artist, c.album);
-        assert_eq!(text(columns(edge(29), false, false, 0, true)), (29, 0, 0));
-        assert_eq!(text(columns(edge(30), false, false, 0, true)), (15, 15, 0));
-        assert_eq!(text(columns(edge(49), false, false, 0, true)), (24, 25, 0));
-        assert_eq!(text(columns(edge(50), false, false, 0, true)), (20, 15, 15));
+        assert_eq!(text(columns(edge(29), filled(false, false, 0))), (29, 0, 0));
+        assert_eq!(
+            text(columns(edge(30), filled(false, false, 0))),
+            (15, 15, 0)
+        );
+        assert_eq!(
+            text(columns(edge(49), filled(false, false, 0))),
+            (24, 25, 0)
+        );
+        assert_eq!(
+            text(columns(edge(50), filled(false, false, 0))),
+            (20, 15, 15)
+        );
         // A list of nothing timed gives TIME no room at all.
-        assert_eq!(columns(200, false, false, 0, false).duration, 0);
-        assert_eq!(columns(200, false, false, 0, true).duration, 6);
+        let untimed = Filled {
+            timed: false,
+            ..filled(false, false, 0)
+        };
+        assert_eq!(columns(200, untimed).duration, 0);
+        // Nor one for the artist where no row names one: the title has
+        // its room.
+        let uncredited = Filled {
+            credited: false,
+            ..filled(false, false, 0)
+        };
+        assert_eq!(text(columns(edge(50), uncredited)), (35, 0, 15));
+        assert_eq!(columns(200, filled(false, false, 0)).duration, 6);
         // ADDED and PLAYS go together below seventy columns.
         let wide = RING_WIDTH * 2 + 70;
         let at = |w| {
-            let c = columns(w, false, true, 9, true);
+            let c = columns(w, filled(false, true, 9));
             (c.added, c.plays)
         };
         assert_eq!(at(wide), (12, 9));
@@ -1994,7 +2073,7 @@ mod tests {
                 (false, true, 15),
                 (true, true, 15),
             ] {
-                let c = columns(w, in_collection, dated, plays, true);
+                let c = columns(w, filled(in_collection, dated, plays));
                 let total = c.number
                     + c.thumb
                     + c.title
@@ -2400,7 +2479,7 @@ mod tests {
     fn a_title_as_wide_as_its_column_stops_a_column_short_of_the_artist() {
         use crate::shell::geometry::find;
         // The sample tracks share one album, so the title has its column.
-        let cols = columns(80 - 1, true, false, 0, true);
+        let cols = columns(80 - 1, filled(true, false, 0));
         let buf = drawn_in(80, 20, Chrome::Bare, None);
         let cut = find(&buf, "A title long").expect("the long title");
         assert!(cols.title < 48, "a title longer than its column");
