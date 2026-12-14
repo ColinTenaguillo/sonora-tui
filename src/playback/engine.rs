@@ -237,6 +237,9 @@ pub enum PlaybackEvent {
     /// The track has to be loaded again, where it was: new settings ended
     /// the engine, or a new quality dropped what it had fetched.
     Reload,
+    /// Another app of the service asked this for the player it shows the
+    /// queue of.
+    Commanded(music::connect::Command),
     Error(String),
 }
 
@@ -698,6 +701,7 @@ fn translate(event: music::PlaybackEvent, starts: &mut Starts) -> Option<Playbac
         Engine::Blocked => Some(PlaybackEvent::Error(
             "the service refuses this network; no track will load until it changes".into(),
         )),
+        Engine::Commanded(command) => Some(PlaybackEvent::Commanded(command)),
         Engine::Length { id, duration } => Some(PlaybackEvent::Length {
             id: id.as_ref().map(shell_id),
             duration,
@@ -713,14 +717,13 @@ fn translate(event: music::PlaybackEvent, starts: &mut Starts) -> Option<Playbac
             title,
         }),
         // A resume, a seek and a pause are things the shell already knows.
-        // A step back, or a command, is another Spotify app's, over a
-        // queue shared with it, which this one does not follow.
+        // A step back is another app's, which Spotify's player says as a
+        // command for the track before.
         Engine::Playing { .. }
         | Engine::Loading { .. }
         | Engine::Paused { .. }
         | Engine::Seeked { .. }
         | Engine::SteppedBack { .. }
-        | Engine::Commanded(_)
         | Engine::Titled { id: None, .. }
         | Engine::Downloaded { id: None }
         | Engine::Unavailable { id: None, .. }
@@ -1405,6 +1408,15 @@ mod tests {
                 "end",
             ]
         );
+    }
+
+    #[test]
+    fn what_another_app_asks_of_the_engine_reaches_the_shell() {
+        use music::connect::Command;
+        let asked = music::PlaybackEvent::Commanded(Command::Next);
+        let told = translate(asked, &mut Starts::default());
+        let next = |event| matches!(event, PlaybackEvent::Commanded(Command::Next));
+        assert!(told.is_some_and(next));
     }
 
     #[test]

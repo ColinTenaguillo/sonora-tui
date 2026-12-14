@@ -49,6 +49,16 @@ impl Repeat {
     }
 }
 
+impl From<connect::Repeat> for Repeat {
+    fn from(mode: connect::Repeat) -> Self {
+        match mode {
+            connect::Repeat::Off => Self::Off,
+            connect::Repeat::All => Self::All,
+            connect::Repeat::One => Self::One,
+        }
+    }
+}
+
 impl From<Repeat> for connect::Repeat {
     fn from(mode: Repeat) -> Self {
         match mode {
@@ -83,6 +93,15 @@ pub struct Origin {
     pub from: Collection,
     /// Whether the list is all of it, in its own order.
     pub whole: bool,
+}
+
+/// A track another app of the service put in what is to come.
+#[derive(Debug, Clone)]
+pub enum Wanted {
+    /// One queued here, by the name it was told under.
+    Here(String),
+    /// One it added.
+    Added(Box<Track>),
 }
 
 /// Where a queued track came from, which decides what outlives what.
@@ -598,6 +617,51 @@ impl Queue {
     fn follows_origin(&self) -> bool {
         let context = self.list.iter().filter(|e| e.source == Source::Context);
         !self.shuffled && context.map(|e| e.uid).eq(self.whole.iter().copied())
+    }
+
+    /// Where the track `id` is among what is to come, in play order.
+    pub fn row_ahead(&self, id: &str) -> Option<usize> {
+        let ahead = self.order.iter().enumerate().skip(self.at + 1);
+        let mut ahead = ahead.filter_map(|(row, i)| Some((row, self.track(*i)?)));
+        ahead.find_map(|(row, track)| (track.id.as_str() == id).then_some(row))
+    }
+
+    /// Where the track told of as `uid` is in play order.
+    pub fn row_of(&self, uid: &str) -> Option<usize> {
+        let named = |i: &usize| self.list.get(*i).is_some_and(|e| e.uid.to_string() == uid);
+        self.order.iter().position(named)
+    }
+
+    /// What is to come, put in the order another app gave it: `wanted`, in
+    /// place of what it was `told` of. What it was not told of, as a track
+    /// not allowed here, stays after that.
+    pub fn rearrange(&mut self, told: &connect::QueueWindow, wanted: Vec<Wanted>) {
+        let next = (self.at + 1).min(self.order.len());
+        let ahead = self.order.split_off(next);
+        let uid = |list: &[Entry], i: usize| list[i].uid.to_string();
+        let (mut known, untold): (Vec<usize>, Vec<usize>) = ahead
+            .into_iter()
+            .partition(|i| told.upcoming.iter().any(|t| t.uid == uid(&self.list, *i)));
+        for track in wanted {
+            let at = match track {
+                Wanted::Here(named) => {
+                    let at = known.iter().position(|i| uid(&self.list, *i) == named);
+                    at.map(|at| known.remove(at))
+                }
+                Wanted::Added(track) => {
+                    self.list.push(Entry::new(*track, Source::User));
+                    Some(self.list.len() - 1)
+                }
+            };
+            self.order.extend(at);
+        }
+        self.order.extend(untold);
+        self.drop_tracks(|i, _| known.contains(&i));
+        // Out of shuffle, the list is in the order it plays in.
+        if !self.shuffled {
+            self.list = self.order.iter().map(|i| self.list[*i].clone()).collect();
+            self.order = (0..self.list.len()).collect();
+        }
     }
 
     fn playing(&self) -> Option<&Entry> {
@@ -1281,6 +1345,47 @@ mod tests {
         });
         use connect::Repeat as Shown;
         assert_eq!(modes, [Shown::Off, Shown::All, Shown::One]);
+    }
+
+    #[test]
+    fn what_another_app_orders_next_plays_next_and_what_it_was_not_told_of_after_it() {
+        for shuffled in [false, true] {
+            let mut q = Queue::new(tracks(6), 0);
+            q.set_shuffled(shuffled, &mut fixed(vec![0, 1, 2, 3, 0]));
+            q.jump_to(1);
+            let order = |q: &Queue| -> Vec<String> {
+                let entries = q.entries().into_iter();
+                entries.map(|(t, _)| t.id.to_string()).collect()
+            };
+            let was = order(&q);
+            let allowed = |track: &Track| track.id.as_str() != was[3];
+            let told = q.shared(allowed).queue;
+            let here = |at: usize| Wanted::Here(told.upcoming[at].uid.clone());
+            // The last told first, one added, the first told; the one
+            // between them gone, and a name nothing here goes by.
+            let added = Wanted::Added(named("Added", 99).into());
+            let gone = Wanted::Here("of another run".into());
+            q.rearrange(&told, vec![here(2), added, gone, here(0)]);
+            let now = [&was[0], &was[1], &was[5], "99", &was[2], &was[3]];
+            assert_eq!(order(&q), now, "shuffled: {shuffled}");
+            assert_eq!(q.position(), 1);
+            assert_eq!(q.shuffled(), shuffled);
+            assert_eq!(q.entries()[3].1, Source::User, "asked for by name");
+            let row = q.row_of(&told.upcoming[2].uid);
+            assert_eq!(row, Some(2), "the same play of it");
+            assert_eq!(q.row_of(&told.upcoming[1].uid), None);
+            // Out of shuffle: the one gone does not come back, and an order
+            // chosen out of it is kept.
+            q.set_shuffled(true, &mut clock_rng());
+            q.set_shuffled(false, &mut clock_rng());
+            assert_eq!(q.len(), now.len());
+            assert!(!order(&q).contains(&was[4]), "shuffled: {shuffled}");
+            assert!(shuffled || order(&q) == now);
+        }
+        // Nothing queued, nothing to move.
+        let mut q = Queue::default();
+        q.rearrange(&Default::default(), Vec::new());
+        assert!(q.is_empty());
     }
 
     #[test]
