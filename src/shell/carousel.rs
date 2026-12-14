@@ -1315,21 +1315,32 @@ pub(super) fn render_disc(frame: &mut Frame, area: Rect, palette: &Palette, init
     }
 }
 
+/// How many columns `s` takes on screen, two for each letter of Chinese,
+/// Japanese or Korean.
+pub(crate) fn wide(s: &str) -> usize {
+    Span::raw(s).width()
+}
+
 /// Cut to `width` columns, with an ellipsis when something was removed.
 pub(crate) fn truncate(s: &str, width: u16) -> String {
     let width = width as usize;
     if width == 0 {
         return String::new();
     }
-    if s.chars().count() <= width {
+    if wide(s) <= width {
         return s.to_string();
     }
-    if width == 1 {
-        return "…".into();
-    }
-    let mut out: String = s.chars().take(width - 1).collect();
-    out.push('…');
-    out
+    format!("{}…", fitting(s, width - 1))
+}
+
+/// The start of `s` that takes `width` columns at most.
+pub(crate) fn fitting(s: &str, width: usize) -> &str {
+    let mut used = 0;
+    let over = s.char_indices().find(|(at, letter)| {
+        used += wide(&s[*at..at + letter.len_utf8()]);
+        used > width
+    });
+    &s[..over.map_or(s.len(), |(at, _)| at)]
 }
 
 #[cfg(test)]

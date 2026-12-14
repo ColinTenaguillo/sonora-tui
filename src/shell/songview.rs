@@ -15,7 +15,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
-use super::carousel::{self, truncate};
+use super::carousel::{self, truncate, wide};
 use super::nowplaying::format_time;
 use super::songwave;
 use super::songwords::{self, Pressed, Run};
@@ -900,10 +900,13 @@ fn fan_line(place: usize, fan: &Fan, width: u16, palette: &Palette) -> Line<'sta
         true => format!("{} ✓", truncate(&fan.name, room.saturating_sub(2))),
         false => truncate(&fan.name, room),
     };
-    let (room, dim) = (usize::from(room), Style::default().fg(palette.dim));
+    let dim = Style::default().fg(palette.dim);
     Line::from(vec![
         Span::styled(format!("{place:>2}  "), dim),
-        Span::styled(format!("{name:room$}  "), Style::default().fg(palette.text)),
+        Span::styled(
+            padded(name, usize::from(room) + 2),
+            Style::default().fg(palette.text),
+        ),
         Span::styled(plays, dim),
     ])
 }
@@ -939,17 +942,23 @@ fn like_lines(like: &[Track], on: Item, width: u16, palette: &Palette) -> Column
             true => format!("{} E", truncate(&track.title, room.saturating_sub(2))),
             false => truncate(&track.title, room),
         };
-        let left = usize::from(room).saturating_sub(name.chars().count() + 2);
+        let left = usize::from(room).saturating_sub(wide(&name) + 2);
         let by = truncate(&track.artist, u16::try_from(left).unwrap_or(u16::MAX));
         let named = Style::default().fg(palette.text);
         let line = Line::from(vec![
             Span::styled(format!("{name}  "), lit_or(named, lit, palette)),
-            Span::styled(format!("{by:left$}"), lit_or(dim, lit, palette)),
+            Span::styled(padded(by, left), lit_or(dim, lit, palette)),
             Span::styled(format!("  {time}"), lit_or(dim, lit, palette)),
         ]);
         column.item(line, lit);
     }
     column
+}
+
+/// `text` with blanks after it up to `room` columns.
+fn padded(text: String, room: usize) -> String {
+    let blanks = room.saturating_sub(wide(&text));
+    text + &" ".repeat(blanks)
 }
 
 fn heading(text: &str, width: u16, palette: &Palette) -> Line<'static> {
@@ -1004,7 +1013,7 @@ fn place_lines(page: &SongPage, on: Item, width: u16, palette: &Palette) -> Colu
         let dim = Style::default().fg(palette.dim);
         let line = Line::from(vec![
             Span::styled(format!("{number:>3}  "), lit_or(dim, lit, palette)),
-            Span::styled(format!("{name:room$}  "), lit_or(named, lit, palette)),
+            Span::styled(padded(name, room + 2), lit_or(named, lit, palette)),
             Span::styled(time, lit_or(dim, lit, palette)),
         ]);
         column.item(line, lit);
