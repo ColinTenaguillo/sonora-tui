@@ -45,7 +45,11 @@ const JUMP: Duration = Duration::from_millis(1500);
 /// dense stretch pops up once rather than flickering.
 const RUN: Duration = Duration::from_secs(2);
 /// How many lines of what a comment that pops up says show.
-const POP_LINES: usize = 3;
+const POP_LINES: usize = 2;
+
+/// The share of the pane the pop-ups keep to, from its foot: Sonora's
+/// third, which leaves the comments above them to read.
+const REACH: u16 = 3;
 /// How many rows of what a comment in the list says show until the rest
 /// is asked for: Sonora's four lines.
 const FOLD: usize = 4;
@@ -642,15 +646,21 @@ pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, pane: &mut Pane,
 }
 
 /// The comments that popped up, over the foot of the list, the newest
-/// lowest, as many as fit.
+/// lowest: that one whatever the pane, where it fits, and those before it
+/// as far up as the lowest `REACH`th of the pane.
 fn draw_pops(frame: &mut Frame, area: Rect, palette: &Palette, pops: &[Pop]) {
+    let reach = area.bottom() - area.height / REACH;
     let mut bottom = area.bottom();
-    for pop in pops.iter().rev() {
+    for (before, pop) in pops.iter().rev().enumerate() {
         let mut lines = vec![head(&pop.comment, palette)];
         lines.extend(body(&pop.comment));
         let shown = wrapped(lines.clone()).line_count(area.width.saturating_sub(2));
         let height = u16::try_from(shown.min(1 + POP_LINES) + 2).unwrap_or(u16::MAX);
-        let Some(top) = bottom.checked_sub(height).filter(|top| *top >= area.y) else {
+        let highest = match before {
+            0 => area.y,
+            _ => reach,
+        };
+        let Some(top) = bottom.checked_sub(height).filter(|top| *top >= highest) else {
             break;
         };
         let card = Rect {
