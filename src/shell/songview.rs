@@ -30,6 +30,8 @@ pub enum Item {
     Credit(usize),
     /// What lists every credit where they are folded, or folds them again.
     Fold,
+    /// One of the songs like the page's, by its place among them.
+    Like(usize),
 }
 
 /// How many credits show until all of them are asked for.
@@ -44,6 +46,9 @@ const CREDITS_SPARE: usize = 2;
 pub struct Open {
     /// The page, once its reply has landed.
     pub page: Option<SongPage>,
+    /// What its station plays after it, once that is read: Sonora's "More
+    /// like this".
+    pub like: Vec<Track>,
     /// Where the cursor is among `items`.
     cursor: usize,
     /// Whether every credit is listed, where they are many enough to fold.
@@ -78,6 +83,7 @@ impl Open {
             .chain(on_album.map(Item::OnAlbum))
             .chain((0..shown).map(Item::Credit))
             .chain(folds.then_some(Item::Fold))
+            .chain((0..self.like.len()).map(Item::Like))
             .collect()
     }
 
@@ -129,13 +135,15 @@ impl Open {
         let page = self.page.as_ref()?;
         let listed = match (self.on(), &page.place) {
             (Item::OnAlbum(at), Some(place)) => place.tracks.get(at),
+            (Item::Like(at), _) => self.like.get(at),
             _ => None,
         };
         Some(listed.unwrap_or(&page.track).clone())
     }
 
     /// What enter plays: the album from the song of it the cursor is on,
-    /// so the queue runs on as it would from the album's own page, else
+    /// so the queue runs on as it would from the album's own page; the
+    /// songs like it from the one the cursor is on, as its radio; else
     /// the page's song alone, as Sonora's play button starts it.
     pub fn queued(&self) -> (Vec<Track>, usize, Option<String>) {
         let Some(page) = &self.page else {
@@ -143,6 +151,10 @@ impl Open {
         };
         match (self.on(), &page.place) {
             (Item::OnAlbum(at), Some(place)) => (place.tracks.clone(), at, page.album.clone()),
+            (Item::Like(at), _) => {
+                let radio = format!("{} Radio", page.track.title);
+                (self.like.clone(), at, Some(radio))
+            }
             _ => (vec![page.track.clone()], 0, Some(page.track.title.clone())),
         }
     }
@@ -198,7 +210,7 @@ pub fn render<F>(
     };
     let (shown, folds) = open.credits_shown(page);
     let fold = folds.then_some(open.unfolded);
-    let drawn = body_lines(page, on, (shown, fold), body.width, palette);
+    let drawn = body_lines((page, &open.like), on, (shown, fold), body.width, palette);
     let height = usize::from(body.height);
     let total = drawn.lines.len();
     let most = total.saturating_sub(height);
@@ -365,24 +377,23 @@ impl Column {
 
 /// The page under its hero: the column that leads beside the narrower
 /// one where there is room for both, over it where not, then the small
-/// print. `credits` is how many of them show and, where they fold, whether
-/// they are unfolded.
+/// print. The songs like it lead where its album does not, and stand
+/// under both columns where it does, as on Sonora's page. `credits` is
+/// how many of them show and, where they fold, whether they are unfolded.
 fn body_lines(
-    page: &SongPage,
+    (page, like): (&SongPage, &[Track]),
     on: Item,
     credits: (usize, Option<bool>),
     width: u16,
     palette: &Palette,
 ) -> Column {
-    let side = (width.saturating_sub(GAP) * SIDE_SHARE / 100).max(SIDE);
-    let main = width.saturating_sub(GAP + side);
-    let filled = page.place.is_some() && !page.credits.is_empty();
-    let beside = filled && main >= MAIN;
-    let (main, side) = match beside {
-        true => (main, side),
-        false => (width, width),
+    let placed = page.place.is_some();
+    let filled = (placed || !like.is_empty()) && !page.credits.is_empty();
+    let (main, side, beside) = columns(width, filled);
+    let leading = match placed {
+        true => place_lines(page, on, main, palette),
+        false => like_lines(like, on, main, palette),
     };
-    let leading = place_lines(page, on, main, palette);
     let rail = credit_lines(page, on, credits, side, palette);
     let mut body = match beside {
         true => leading.beside(rail, main),
@@ -392,8 +403,55 @@ fn body_lines(
             column
         }
     };
+    if placed {
+        body.section(like_lines(like, on, width, palette));
+    }
     body.section(fine_print(page, width, palette));
     body
+}
+
+/// How wide the leading column and the narrower one are in a pane `width`
+/// wide, and whether they stand side by side: where both are `filled` and
+/// there is room. Else each has the pane's width.
+fn columns(width: u16, filled: bool) -> (u16, u16, bool) {
+    let side = (width.saturating_sub(GAP) * SIDE_SHARE / 100).max(SIDE);
+    let main = width.saturating_sub(GAP + side);
+    match filled && main >= MAIN {
+        true => (main, side, true),
+        false => (width, width, false),
+    }
+}
+
+/// The songs the page's station plays after it, under "More like this":
+/// each with who it is by, and how long it runs.
+fn like_lines(like: &[Track], on: Item, width: u16, palette: &Palette) -> Column {
+    let mut column = Column::default();
+    if like.is_empty() {
+        return column;
+    }
+    column.lines.push(heading("More like this", width, palette));
+    let dim = Style::default().fg(palette.dim);
+    for (at, track) in like.iter().enumerate() {
+        let lit = on == Item::Like(at);
+        let time = format_time(track.duration);
+        // The name and who it is by share what the time leaves.
+        let taken = u16::try_from(2 + time.chars().count()).unwrap_or(u16::MAX);
+        let room = width.saturating_sub(taken);
+        let name = match track.explicit {
+            true => format!("{} E", truncate(&track.title, room.saturating_sub(2))),
+            false => truncate(&track.title, room),
+        };
+        let left = usize::from(room).saturating_sub(name.chars().count() + 2);
+        let by = truncate(&track.artist, u16::try_from(left).unwrap_or(u16::MAX));
+        let named = Style::default().fg(palette.text);
+        let line = Line::from(vec![
+            Span::styled(format!("{name}  "), lit_or(named, lit, palette)),
+            Span::styled(format!("{by:left$}"), lit_or(dim, lit, palette)),
+            Span::styled(format!("  {time}"), lit_or(dim, lit, palette)),
+        ]);
+        column.item(line, lit);
+    }
+    column
 }
 
 fn heading(text: &str, width: u16, palette: &Palette) -> Line<'static> {

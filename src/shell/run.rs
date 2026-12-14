@@ -1004,6 +1004,9 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         }
         Action::LoadLyrics(id) => load_lyrics(app, id, action_tx),
         Action::ReadComments(ask) => read_comments(app, ask, action_tx),
+        Action::ReadSongsLike { request, seed } => {
+            read_songs_like(app, *request, seed, action_tx);
+        }
         Action::LoadSkips(id) => load_skips(app, id, action_tx),
         Action::SkipTo(to) | Action::PlayFrom(to) => seek_to(app, *to, cmd_tx),
         Action::RestartEngine => restart_engine(app, cmd_tx),
@@ -2272,6 +2275,29 @@ fn read_comments(
             replies,
             read,
         });
+    });
+}
+
+/// The songs a song's page offers after it. A service that builds no
+/// station on it leaves the page without them.
+fn read_songs_like(
+    app: &App,
+    request: RequestId,
+    seed: &crate::domain::TrackId,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    let Some(session) = app.session.clone() else {
+        return;
+    };
+    let (seed, tx) = (seed.clone(), action_tx.clone());
+    let skip_ai = !app.config.playback.ai;
+    tokio::spawn(async move {
+        match session.songs_like(&seed, skip_ai).await {
+            Ok(tracks) => {
+                let _ = tx.send(Action::SongsLike { request, tracks });
+            }
+            Err(error) => tracing::info!(%error, "no songs like {seed:?}"),
+        }
     });
 }
 
@@ -7799,6 +7825,53 @@ mod tests {
             looped.press('R').await;
             let drawn = screen(&mut looped);
             assert!(drawn.contains(shown) && !drawn.contains(left), "{drawn}");
+        }
+    }
+
+    #[tokio::test]
+    async fn w_lists_the_songs_like_the_one_opened_under_its_page_once_they_are_read() {
+        let song = |id: &str| music::Track {
+            id: Some(id.into()),
+            name: format!("Song {id}"),
+            playable: true,
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(["a", "b"].map(song).to_vec()),
+            tracks: [("radio of a".to_owned(), ["a", "x", "y"].map(song).to_vec())].into(),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        looped.press('w').await;
+        let drawn = screen(&mut looped);
+        assert!(
+            drawn.contains("SONG") && drawn.contains("MORE LIKE THIS"),
+            "{drawn}"
+        );
+        assert!(
+            drawn.contains("Song x") && drawn.contains("Song y"),
+            "{drawn}"
+        );
+        // A song no station is built on has its page without them.
+        looped.press_code(KeyCode::Esc).await;
+        looped.press('j').await;
+        looped.press('w').await;
+        let drawn = screen(&mut looped);
+        assert!(
+            drawn.contains("SONG") && !drawn.contains("MORE LIKE THIS"),
+            "{drawn}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_song_s_page_offers_no_song_made_by_ai_after_it_once_they_are_not_allowed() {
+        for (ai, shown) in [(false, false), (true, true)] {
+            let mut looped = marking(ai).await;
+            looped.press('w').await;
+            let drawn = screen(&mut looped);
+            assert!(drawn.contains("MORE LIKE THIS") && drawn.contains("Song b"));
+            assert_eq!(drawn.contains("Song m1"), shown, "{drawn}");
         }
     }
 
