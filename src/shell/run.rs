@@ -6028,8 +6028,13 @@ mod tests {
 
     /// The screen as drawn.
     fn screen(looped: &mut Looped) -> String {
+        screen_of(looped, 30)
+    }
+
+    /// The screen as drawn on `rows` rows.
+    fn screen_of(looped: &mut Looped, rows: u16) -> String {
         let app = &mut looped.app;
-        let buf = crate::shell::geometry::draw(100, 30, |f, _, _| crate::shell::draw(f, app));
+        let buf = crate::shell::geometry::draw(100, rows, |f, _, _| crate::shell::draw(f, app));
         crate::shell::geometry::text(&buf)
     }
 
@@ -8723,7 +8728,11 @@ mod tests {
 
     /// The rows inside the comments pane, as drawn, none where it is shut.
     fn comments_pane(looped: &mut Looped) -> Vec<String> {
-        let screen = screen(looped);
+        pane_on(&screen(looped))
+    }
+
+    /// The comments pane's rows on a `screen`.
+    fn pane_on(screen: &str) -> Vec<String> {
         let rows: Vec<Vec<char>> = screen.lines().map(|l| l.chars().collect()).collect();
         let at = |row: &[char], c: char| row.iter().position(|x| *x == c);
         let title = rows.iter().position(|row| {
@@ -9019,9 +9028,17 @@ mod tests {
         looped.carry_out(Action::Playback(reported)).await;
     }
 
-    /// The cards popped up at the foot of the comments pane, as drawn.
+    /// The cards popped up at the foot of the comments pane, as drawn on
+    /// a screen tall enough for three of a line each to stand in the
+    /// lowest third of the pane.
     fn popped(looped: &mut Looped) -> Vec<String> {
-        let pane = comments_pane(looped);
+        popped_on(looped, 48)
+    }
+
+    /// The cards popped up at the foot of the comments pane, as drawn on a
+    /// screen of `rows` rows.
+    fn popped_on(looped: &mut Looped, rows: u16) -> Vec<String> {
+        let pane = pane_on(&screen_of(looped, rows));
         let first = pane.iter().position(|row| row.starts_with('╭'));
         first.map_or(Vec::new(), |first| pane[first..].to_vec())
     }
@@ -9076,17 +9093,12 @@ mod tests {
         played_to(&mut looped, 11.6).await;
         played_to(&mut looped, 12.0).await;
         assert_eq!(popped(&mut looped), cards(&run), "Four is of the same run");
-        // Too short a pane for the three, the newest stand: two, in a
-        // pane they fill to its top row.
-        let app = &mut looped.app;
-        let buf = crate::shell::geometry::draw(100, 18, |f, _, _| crate::shell::draw(f, app));
-        let text = crate::shell::geometry::text(&buf);
-        assert!(text.contains("╭ Comments "), "{text}");
-        let newest = ["Two at 0:11", "Three at 0:11"].map(|head| text.contains(head));
-        assert!(
-            newest == [true, true] && !text.contains("Intro at"),
-            "{text}"
-        );
+        // They keep to the lowest third of the pane, the comments above
+        // left to read: two where it takes no more, and the newest alone
+        // where it takes none, whatever the pane.
+        assert_eq!(popped_on(&mut looped, 36), cards(&[run[1], run[2]]));
+        assert_eq!(popped_on(&mut looped, 30), cards(&[run[2]]));
+        assert_eq!(popped_on(&mut looped, 14), cards(&[run[2]]));
         // Three at most: the next run sends the oldest away.
         played_to(&mut looped, 13.2).await;
         let crowded = [run[1], run[2], ("Five at 0:13", "Next")];
@@ -9184,10 +9196,9 @@ mod tests {
         let fourth = [run[0], run[1], ("Four at 0:11", "Late to it")];
         assert_eq!(popped(&mut looped), cards(&fourth));
         keys(&mut looped, &[KeyCode::Char('j'), KeyCode::Enter]).await;
-        // What it says, to its third line.
+        // What it says, to its second line.
         let mut late = card("Late at 0:40", "One");
         late.insert(3, format!("│{:<68}│", "Two"));
-        late.insert(4, format!("│{:<68}│", "Three"));
         assert_eq!(popped(&mut looped), late);
     }
 

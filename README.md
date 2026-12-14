@@ -549,7 +549,9 @@ comment left at a moment of the song says when, and `Enter` on
 it plays the song from there. While the pane is open, those comments pop
 up at its foot as playback passes them, as in Sonora: the first three of
 each stretch of two seconds, three at most at once, for five seconds
-each, and a jump along the song takes them down.
+each, and a jump along the song takes them down. A pop-up shows two
+lines of what its comment says, and they keep to the lowest third of the
+pane, the newest first: on a short pane that one stands alone.
 
 ## Scrobbling
 
