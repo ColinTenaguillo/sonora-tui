@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 use music::features::{
     AiMarks, CollectionRadio, Comments, EditorsPicks, FileDeletion, FolderEdits, NewReleases, Pins,
     PlaylistCovers, PlaylistFiles, PlaylistFolders, PlaylistOrder, PlaylistVisibility, Radio,
-    RadioStations, ServerShares, ShelfPages, SkipSegments, SmartPlaylists, TagEditing,
+    RadioStations, ServerShares, ShelfPages, SkipSegments, SmartPlaylists, SongPages, TagEditing,
 };
 use music::{GenreItem, GenreSection, MusicApi, ProviderSession, ReleaseType};
 
@@ -2009,7 +2009,16 @@ impl Session {
     /// needed: what else fails leaves its part of the page out.
     pub async fn song(&self, id: &TrackId) -> Result<SongPage> {
         let credits = tokio::time::timeout(CREDITS_DEADLINE, self.api.credits(&id.0));
-        let (song, credits) = tokio::join!(self.api.track(&id.0), credits);
+        // A service whose song pages tell more than its lists, as YouTube
+        // Music's name every artist and the album, is asked for the page.
+        let pages = self.features.get::<dyn SongPages>();
+        let song = async {
+            match &pages {
+                Some(pages) => pages.song_track(&id.0).await,
+                None => self.api.track(&id.0).await,
+            }
+        };
+        let (song, credits) = tokio::join!(song, credits);
         let song = song.map_err(error)?;
         let credits = match credits {
             Ok(Ok(credits)) => credits,
@@ -2671,6 +2680,24 @@ mod tests {
         assert!(page.expect("its page").credits.is_empty());
         // A song the service does not have has no page.
         assert!(session.song(&TrackId("gone".into())).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_song_s_page_is_read_as_the_service_reads_its_song_pages_where_it_reads_them_apart() {
+        let whole = music::Track {
+            album: "Milestones".into(),
+            ..a_track("1")
+        };
+        let shelf = Arc::new(super::super::Shelf {
+            tracks: [("al-1".to_owned(), vec![a_track("1"), a_track("2")])].into(),
+            song_pages: [("1".to_owned(), whole)].into(),
+            ..Default::default()
+        });
+        let session = super::Session::sample_with(shelf);
+        let page = session.song(&TrackId("1".into())).await.expect("its page");
+        assert_eq!(page.album.as_deref(), Some("Milestones"));
+        // A song its pages do not know has none, though its lists do.
+        assert!(session.song(&TrackId("2".into())).await.is_err());
     }
 
     #[tokio::test]
