@@ -1629,8 +1629,17 @@ impl Session {
             .await
     }
 
-    pub async fn remove_track_from_playlist(&self, uuid: &str, id: &TrackId) -> Result<()> {
-        let remove = async { self.api.remove_track_from_playlist(uuid, &id.0).await };
+    /// Takes the tracks of `rows` out of the playlist, in one call as an
+    /// add is. Every copy of a track goes with it, so one that had two
+    /// rows is named once.
+    pub async fn remove_tracks_from_playlist(&self, uuid: &str, rows: &[TrackId]) -> Result<()> {
+        let mut ids: Vec<String> = Vec::new();
+        for TrackId(id) in rows {
+            if !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+        let remove = async { self.api.remove_tracks_from_playlist(uuid, &ids).await };
         self.changing(uuid, async { remove.await.map_err(error) })
             .await
     }
@@ -2960,7 +2969,7 @@ mod tests {
         for change in 0..5 {
             let _ = match change {
                 0 => (session.add_tracks_to_playlist("pl", std::slice::from_ref(&id))).await,
-                1 => session.remove_track_from_playlist("pl", &id).await,
+                1 => (session.remove_tracks_from_playlist("pl", std::slice::from_ref(&id))).await,
                 2 => session.reorder_playlist("pl", &ids, &ids).await,
                 3 => session.update_smart_playlist("pl", update.clone()).await,
                 _ => session.delete_playlist("pl").await,

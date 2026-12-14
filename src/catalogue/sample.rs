@@ -609,6 +609,9 @@ impl MusicApi for Sample {
     async fn remove_track_from_playlist(&self, _: &str, _: &str) -> Result<()> {
         nothing!()
     }
+    async fn remove_tracks_from_playlist(&self, playlist: &str, tracks: &[String]) -> Result<()> {
+        self.note(format!("remove {} from {playlist}", tracks.join(" ")))
+    }
     async fn saved_albums(&self) -> Result<Vec<Album>> {
         match self.shelf.as_ref().and_then(|s| s.saved_albums.as_ref()) {
             Some(held) => Ok(now(held)),

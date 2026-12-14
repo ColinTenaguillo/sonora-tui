@@ -1540,10 +1540,8 @@ fn a_smart_playlist_keeps_its_tracks_and_a_shared_one_takes_them() {
     assert!(text.contains("chooses this playlist's tracks"), "{text}");
 
     with_open_playlist(&mut app, "shared");
-    assert!(matches!(
-        key(&mut app, KeyCode::Char('x')),
-        Some(Action::RemoveFromPlaylist { uuid, .. }) if uuid == "shared"
-    ));
+    key(&mut app, KeyCode::Char('x'));
+    assert_eq!(said(&app), "Removed A Song from Road · u to undo");
     key(&mut app, KeyCode::Char('m'));
     assert!(app.prompt.is_none(), "renaming is the owner's alone");
 
@@ -1579,12 +1577,34 @@ fn read_again(app: &mut App, count_delta: i32, titles: &[&str]) {
     });
 }
 
-/// `x` on the highlighted track, and the playlist read again as `left`.
+/// What the status line says.
+fn said(app: &App) -> &str {
+    app.status.as_deref().unwrap_or_default()
+}
+
+/// The word on the status line has been up its time, and the clock ticks:
+/// what the loop is asked for.
+fn word_gone(app: &mut App) -> Option<Action> {
+    app.status_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(30));
+    app.update(Action::Tick)
+}
+
+/// `x` on the highlighted track, held back while its word is up, and the
+/// service told of it once the word has gone.
+fn x_sent(app: &mut App) {
+    assert!(key(app, KeyCode::Char('x')).is_none(), "held back");
+    let sent = word_gone(app).expect("the service is told");
+    assert!(
+        matches!(sent, Action::RemoveFromPlaylist { .. }),
+        "{sent:?}"
+    );
+    assert!(app.update(sent).is_none());
+}
+
+/// `x` on the highlighted track, the service told, and the playlist read
+/// again as `left`.
 fn take_out(app: &mut App, left: &[&str]) {
-    assert!(matches!(
-        key(app, KeyCode::Char('x')),
-        Some(Action::RemoveFromPlaylist { .. })
-    ));
+    x_sent(app);
     read_again(app, -1, left);
 }
 
@@ -1603,12 +1623,12 @@ fn taking_a_track_out_of_a_playlist_leaves_the_selection_where_it_was() {
     );
 
     // Moved on before the service answered: the selection stays on the
-    // track moved to, which has come up a row.
-    assert!(key(&mut app, KeyCode::Char('x')).is_some());
+    // track moved to, on the row it came up to as the other left.
+    x_sent(&mut app);
     press(&mut app, KeyCode::Down);
-    assert_eq!(highlighted(&mut app), "4 Five");
+    assert_eq!(highlighted(&mut app), "4 Six");
     read_again(&mut app, -1, &["One", "Two", "Five", "Six"]);
-    assert_eq!(highlighted(&mut app), "3 Five");
+    assert_eq!(highlighted(&mut app), "4 Six");
 
     press(&mut app, KeyCode::Down);
     take_out(&mut app, &["One", "Two", "Five"]);
@@ -1701,7 +1721,7 @@ fn a_playlist_changed_while_it_was_left_is_read_again_on_coming_back() {
     // Left once the service had taken the track out, before the playlist
     // was read again: that reply lands on another section and is dropped.
     press(&mut app, KeyCode::Down);
-    press(&mut app, KeyCode::Char('x'));
+    x_sent(&mut app);
     app.update(edited(-1));
     let left = open_request(&app);
     press(&mut app, KeyCode::Char('J'));
@@ -1713,7 +1733,7 @@ fn a_playlist_changed_while_it_was_left_is_read_again_on_coming_back() {
     assert_eq!(highlighted(&mut app), "2 Three");
 
     // Left before the service answered.
-    press(&mut app, KeyCode::Char('x'));
+    x_sent(&mut app);
     let left = open_request(&app);
     press(&mut app, KeyCode::Char('J'));
     app.update(edited(-1));
@@ -1729,88 +1749,320 @@ fn a_playlist_changed_while_it_was_left_is_read_again_on_coming_back() {
     assert!(drawn(&mut app).contains("Five"));
 }
 
+/// The service lists "mine" as `titles`, read as it is asked for now.
+fn listed(app: &mut App, titles: &[&str]) {
+    app.update(Action::CollectionLoaded {
+        request: open_request(app),
+        tracks: titled(titles),
+    });
+}
+
 #[test]
-fn x_takes_out_one_track_at_a_time() {
+fn x_takes_a_track_out_of_the_playlist_drawn_at_once_and_the_service_hears_once_its_word_has_gone()
+{
+    let mut app = with_mine_holding(&["One", "Two", "Three"]);
+    press(&mut app, KeyCode::Down);
+    assert!(key(&mut app, KeyCode::Char('x')).is_none(), "held back");
+    assert_eq!(said(&app), "Removed Two from Road · u to undo");
+    assert_eq!(highlighted(&mut app), "2 Three", "the next takes its row");
+    let page = drawn(&mut app);
+    assert!(page.contains("2 tracks"), "the heading counts them: {page}");
+
+    // Its word up, the clock ticks and nothing goes.
+    assert!(app.update(Action::Tick).is_none());
+    let sent = word_gone(&mut app);
+    match &sent {
+        Some(Action::RemoveFromPlaylist { uuid, rows }) => {
+            assert_eq!(uuid, "mine");
+            assert_eq!(rows, &[crate::domain::TrackId("Two".into())]);
+        }
+        other => panic!("expected the removal, got {other:?}"),
+    }
+    // Once.
+    assert!(sent.and_then(|sent| app.update(sent)).is_none());
+    assert!(app.update(Action::Tick).is_none());
+}
+
+#[test]
+fn u_puts_back_what_x_took_out_of_a_playlist_while_its_word_is_up_and_the_service_hears_nothing() {
+    let mut app = with_mine_holding(&["One", "Two", "Three"]);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('x'));
+    // Another taken out while that is up joins it.
+    press(&mut app, KeyCode::Char('x'));
+    assert_eq!(said(&app), "Removed 2 tracks from Road · u to undo");
+    assert_eq!(highlighted(&mut app), "1 One");
+
+    // The service still has them where they were: they are back at
+    // once, before a read that may never land, and it is read again.
+    let read = open_request(&app);
+    assert!(key(&mut app, KeyCode::Char('u')).is_none());
+    assert_eq!(app.status, None);
+    let page = drawn(&mut app);
+    assert!(page.contains("Two") && page.contains("Three"), "{page}");
+    assert!(page.contains("3 tracks"), "{page}");
+    assert_eq!(highlighted(&mut app), "1 One");
+    assert_ne!(open_request(&app), read, "the playlist is asked for again");
+    listed(&mut app, &["One", "Two", "Three"]);
+    let page = drawn(&mut app);
+    assert!(page.contains("Two") && page.contains("Three"), "{page}");
+    assert!(page.contains("3 tracks"), "{page}");
+    assert!(word_gone(&mut app).is_none(), "nothing was taken out");
+}
+
+#[test]
+fn u_puts_nothing_back_once_something_else_is_said() {
+    let mut app = with_mine_holding(&["One", "Two"]);
+    press(&mut app, KeyCode::Char('x'));
+    app.say("something else");
+    let read = open_request(&app);
+    press(&mut app, KeyCode::Char('u'));
+    assert_eq!(open_request(&app), read, "not read again");
+    assert_eq!(said(&app), "something else");
+    // And the service is told at the next tick, the word up or not.
+    assert!(matches!(
+        app.update(Action::Tick),
+        Some(Action::RemoveFromPlaylist { .. })
+    ));
+}
+
+#[test]
+fn every_copy_of_a_track_leaves_with_it_and_the_word_counts_the_rows() {
+    let mut app = with_mine_holding(&["Echo", "Bravo", "Echo"]);
+    press(&mut app, KeyCode::Char('x'));
+    assert_eq!(said(&app), "Removed 2 tracks from Road · u to undo");
+    assert_eq!(highlighted(&mut app), "1 Bravo");
+    assert!(matches!(
+        word_gone(&mut app),
+        Some(Action::RemoveFromPlaylist { rows, .. }) if rows.len() == 2
+    ));
+}
+
+#[test]
+fn a_playlist_read_while_its_track_is_held_back_or_on_its_way_leaves_it_out() {
     let mut app = with_mine_holding(&["One", "Two", "Three"]);
     press(&mut app, KeyCode::Char('x'));
+    // Renamed meanwhile, and read as the service still lists it.
+    read_again(&mut app, 0, &["One", "Two", "Three"]);
+    assert_eq!(highlighted(&mut app), "1 Two");
+    let page = drawn(&mut app);
+    assert!(page.contains("2 tracks"), "{page}");
+    // The rename's word took its place: the removal goes.
+    let sent = app.update(Action::Tick).expect("the service is told");
+    app.update(sent);
+    read_again(&mut app, 0, &["One", "Two", "Three"]);
+    assert_eq!(highlighted(&mut app), "1 Two");
+    // Answered, the service's list is the one drawn again.
+    read_again(&mut app, -1, &["Two", "Three"]);
+    read_again(&mut app, 0, &["One", "Two", "Three"]);
+    assert_eq!(highlighted(&mut app), "2 Two", "one put in again since");
+}
+
+#[test]
+fn a_track_taken_out_of_another_playlist_lets_the_first_go() {
+    let mut app = with_mine_holding(&["One", "Two"]);
+    app.playlists.push(owned_playlist("other", "Other", true));
+    press(&mut app, KeyCode::Char('x'));
+    with_open_playlist(&mut app, "other");
+    listed(&mut app, &["Four", "Five"]);
+    press(&mut app, KeyCode::Char('x'));
+    assert_eq!(said(&app), "Removed Four from Road · u to undo");
+    let sent = app.update(Action::Tick);
+    assert!(
+        matches!(&sent, Some(Action::RemoveFromPlaylist { uuid, .. }) if uuid == "mine"),
+        "{sent:?}"
+    );
+    assert!(sent.and_then(|sent| app.update(sent)).is_none());
+    assert!(app.update(Action::Tick).is_none(), "the other's word is up");
+    // `u` puts back the one whose word is up, in the playlist drawn.
+    let read = open_request(&app);
+    press(&mut app, KeyCode::Char('u'));
+    assert_ne!(open_request(&app), read);
+    assert!(word_gone(&mut app).is_none());
+}
+
+#[test]
+fn a_held_track_added_to_its_playlist_again_is_put_back_and_the_service_hears_of_neither() {
+    let mut app = with_mine_holding(&["One", "Two"]);
+    press(&mut app, KeyCode::Char('x'));
+    // Found on another page, and added to the playlist it just left.
+    let left = open_request(&app);
+    press(&mut app, KeyCode::Char('J'));
+    let add_to_mine = |app: &mut App| {
+        app.prompt = Some(playlistedit::Prompt::AddTo {
+            what: playlistedit::Addable::Track(crate::domain::TrackId("One".into())),
+            title: "One".into(),
+            selected: 0,
+            naming: None,
+            filter: String::new(),
+            typing: false,
+        });
+        key(app, KeyCode::Down);
+        key(app, KeyCode::Enter)
+    };
+    assert!(add_to_mine(&mut app).is_none(), "no add goes out");
+    assert_eq!(said(&app), "put back in Mine");
+    assert!(word_gone(&mut app).is_none(), "nor the removal");
+    // Its playlist shows it again, read as the service has it.
+    come_back_to_mine(&mut app, left, &["One", "Two"]);
+    press(&mut app, KeyCode::Up);
+    assert_eq!(highlighted(&mut app), "1 One");
+    // Added again now that nothing is held back, it goes to the service.
+    assert!(matches!(
+        add_to_mine(&mut app),
+        Some(Action::Edit(playlistedit::Edit::AddTo { uuid, .. })) if uuid == "mine"
+    ));
+    // One whose removal is on its way is not put back: the add waits for
+    // the service to have taken it out, and puts it in again then.
+    press(&mut app, KeyCode::Up);
+    x_sent(&mut app);
+    assert!(add_to_mine(&mut app).is_none());
+    assert_eq!(said(&app), "still taking the last track out…");
+}
+
+#[test]
+fn only_the_removals_the_service_has_not_heard_of_are_left_to_write_as_the_app_closes() {
+    let mut app = with_mine_holding(&["One", "Two"]);
+    app.playlists.push(owned_playlist("other", "Other", true));
+    x_sent(&mut app);
+    with_open_playlist(&mut app, "other");
+    listed(&mut app, &["Four", "Five"]);
+    press(&mut app, KeyCode::Char('x'));
+    let four = vec![crate::domain::TrackId("Four".into())];
+    assert_eq!(app.held_back(), [("other".to_string(), four)]);
+}
+
+#[test]
+fn u_puts_back_from_another_view_while_the_word_is_up() {
+    let mut app = with_mine_holding(&["One", "Two"]);
+    press(&mut app, KeyCode::Char('x'));
+    let left = open_request(&app);
+    press(&mut app, KeyCode::Char('J'));
+    press(&mut app, KeyCode::Char('u'));
+    assert_eq!(app.status, None);
+    assert!(word_gone(&mut app).is_none(), "nothing was taken out");
+    come_back_to_mine(&mut app, left, &["One", "Two"]);
+}
+
+#[test]
+fn u_read_over_another_list_leaves_that_list_its_own_rows() {
+    let mut app = with_mine_holding(&["One", "Two"]);
+    press(&mut app, KeyCode::Char('x'));
+    // Two sections down, Tracks, whose rows are the account's own.
+    press(&mut app, KeyCode::Char('J'));
+    press(&mut app, KeyCode::Char('J'));
+    app.update(Action::TracksLoaded {
+        tracks: titled(&["Fav 1", "Fav 2"]),
+        favourites: Some(Vec::new()),
+        asked: 0,
+    });
+    assert_eq!(highlighted(&mut app), "1 Fav 1");
+    press(&mut app, KeyCode::Char('u'));
+    assert_eq!(app.status, None, "the word was up, and u took it back");
+    assert_eq!(highlighted(&mut app), "1 Fav 1", "not the playlist's rows");
+}
+
+#[test]
+fn x_and_a_move_wait_on_a_removal_the_service_has_not_answered() {
+    let mut app = with_mine_holding(&["One", "Two", "Three"]);
+    x_sent(&mut app);
     for (code, why) in [
         ('x', "the first is on its way"),
         ('>', "a move of a list about to change"),
     ] {
         assert!(key(&mut app, KeyCode::Char(code)).is_none(), "{why}");
-        assert_eq!(
-            app.status.as_deref(),
-            Some("still taking the last track out…")
-        );
+        assert_eq!(said(&app), "still taking the last track out…");
     }
+    assert!(app.update(Action::Tick).is_none(), "sent once");
 
-    // Neither a rename answered meanwhile, with the read that shows it and
-    // still holds the track, nor another error ends it.
-    app.update(edited(0));
-    app.update(Action::CollectionLoaded {
-        request: open_request(&app),
-        tracks: titled(&["One", "Two", "Three"]),
-    });
+    // Neither a rename answered meanwhile, with the read that shows it,
+    // nor another error ends it.
+    read_again(&mut app, 0, &["One", "Two", "Three"]);
     app.update(Action::Error("the radio could not be found".into()));
-    assert!(key(&mut app, KeyCode::Char('x')).is_none());
+    key(&mut app, KeyCode::Char('x'));
+    assert_eq!(said(&app), "still taking the last track out…");
+    // Answered, the read that shows it is still to come.
     app.update(edited(-1));
-    assert!(
-        key(&mut app, KeyCode::Char('x')).is_none(),
-        "the track drawn under the cursor is the one just taken out"
-    );
-    app.update(Action::CollectionLoaded {
-        request: open_request(&app),
-        tracks: titled(&["Two", "Three"]),
-    });
-    assert!(matches!(
-        key(&mut app, KeyCode::Char('x')),
-        Some(Action::RemoveFromPlaylist { track, .. }) if track.0 == "Two"
-    ));
+    key(&mut app, KeyCode::Char('x'));
+    assert_eq!(said(&app), "still taking the last track out…");
+    listed(&mut app, &["Two", "Three"]);
+    key(&mut app, KeyCode::Char('x'));
+    assert_eq!(said(&app), "Removed Two from Mine · u to undo");
 
-    // Refused: the track is still there, and x can try again.
-    press(&mut app, KeyCode::Char('x'));
+    // Refused: the playlist is read again, the track is back and x can
+    // try again.
+    let sent = word_gone(&mut app).expect("the service is told");
+    app.update(sent);
+    let read = open_request(&app);
     app.update(Action::RemovalRefused {
         uuid: "mine".into(),
         why: "not yours".into(),
     });
-    assert_eq!(
-        app.status.as_deref(),
-        Some("the track was not taken out: not yours")
-    );
-    assert!(key(&mut app, KeyCode::Char('x')).is_some());
+    assert_eq!(said(&app), "the track was not taken out: not yours");
+    // Back at once: the read after a write that failed may fail too.
+    assert!(drawn(&mut app).contains("Two"), "the row is back");
+    assert_ne!(open_request(&app), read, "the playlist is asked for again");
+    listed(&mut app, &["Two", "Three"]);
+    press(&mut app, KeyCode::Up);
+    assert_eq!(highlighted(&mut app), "1 Two");
 
     // Taken out, and the read after it failed: x does not wait on a read
     // that will not come.
-    press(&mut app, KeyCode::Char('x'));
+    x_sent(&mut app);
     app.update(edited(-1));
     app.update(Action::OpenFailed {
         request: open_request(&app),
         message: "timed out".into(),
     });
-    assert!(key(&mut app, KeyCode::Char('x')).is_some());
+    key(&mut app, KeyCode::Char('x'));
+    assert_eq!(said(&app), "Removed Three from Mine · u to undo");
+}
+
+#[test]
+fn a_move_lets_a_held_track_go_first() {
+    let mut app = with_mine_holding(&["One", "Two", "Three"]);
+    press(&mut app, KeyCode::Char('x'));
+    assert!(key(&mut app, KeyCode::Char('>')).is_none());
+    assert_eq!(said(&app), "still taking the last track out…");
+    assert_eq!(highlighted(&mut app), "1 Two", "not moved");
+    assert!(matches!(
+        app.update(Action::Tick),
+        Some(Action::RemoveFromPlaylist { .. })
+    ));
 }
 
 #[test]
 fn x_waits_on_nothing_the_loop_never_sent() {
     // Without a session the loop sends no removal, so none is waited on.
-    let mut app = with_mine_holding(&["One", "Two"]);
+    let mut app = with_mine_holding(&["One", "Two", "Three"]);
     let session = app.session.take();
     app.update(Action::RemoveFromPlaylist {
         uuid: "mine".into(),
-        track: crate::domain::TrackId("One".into()),
+        rows: vec![crate::domain::TrackId("One".into())],
     });
     app.session = session;
-    assert!(key(&mut app, KeyCode::Char('x')).is_some());
+    key(&mut app, KeyCode::Char('x'));
+    assert_eq!(said(&app), "Removed One from Road · u to undo");
 
     // Nor one sent on a session that has since ended, once signed in again.
-    press(&mut app, KeyCode::Char('x'));
+    x_sent(&mut app);
     app.update(Action::SessionExpired);
     app.session = Some(sample_session());
-    app.update(Action::CollectionLoaded {
-        request: open_request(&app),
-        tracks: titled(&["One", "Two"]),
-    });
-    assert!(key(&mut app, KeyCode::Char('x')).is_some());
+    listed(&mut app, &["One", "Two", "Three"]);
+    key(&mut app, KeyCode::Char('x'));
+    assert_eq!(said(&app), "Removed One from Road · u to undo");
+
+    // One held back when the session ended is never sent: the next
+    // account must not hear of it.
+    app.update(Action::SessionExpired);
+    app.session = Some(sample_session());
+    assert!(word_gone(&mut app).is_none());
+
+    // Nor one held back as another account signs in.
+    listed(&mut app, &["One", "Two", "Three"]);
+    key(&mut app, KeyCode::Char('x'));
+    app.update(Action::SessionOpened(sample_session()));
+    assert!(word_gone(&mut app).is_none());
 }
 
 #[test]
@@ -1870,10 +2122,8 @@ fn the_playlist_keys_open_their_prompts_and_x_takes_a_track_out() {
     );
     key(&mut app, KeyCode::Char('n'));
     assert!(app.prompt.is_none(), "anything but y keeps it");
-    assert!(matches!(
-        key(&mut app, KeyCode::Char('x')),
-        Some(Action::RemoveFromPlaylist { uuid, .. }) if uuid == "mine"
-    ));
+    key(&mut app, KeyCode::Char('x'));
+    assert_eq!(said(&app), "Removed A Song from Road · u to undo");
 
     // A deleted playlist that was open closes; a renamed one shows
     // its new name in the heading, from the reloaded list.
@@ -3699,4 +3949,259 @@ fn turning_the_ai_setting_lets_autoplay_try_again_after_a_radio_that_left_nothin
         !app.queue.leads_nowhere(&seed),
         "its radio may hold more now"
     );
+}
+
+#[test]
+fn a_refusal_of_several_tracks_says_not_all_were_taken_out() {
+    let mut app = with_mine_holding(&["One", "Two", "Three"]);
+    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Char('x'));
+    let sent = word_gone(&mut app).expect("the service is told");
+    app.update(sent);
+    app.update(Action::RemovalRefused {
+        uuid: "mine".into(),
+        why: "not yours".into(),
+    });
+    assert_eq!(said(&app), "the tracks were not all taken out: not yours");
+    let page = drawn(&mut app);
+    assert!(page.contains("One") && page.contains("Two"), "{page}");
+}
+
+#[test]
+fn what_is_asked_of_a_playlist_waits_on_the_rows_x_took_out_of_it() {
+    let mut app = with_mine_holding(&["One", "Two"]);
+    press(&mut app, KeyCode::Char('x'));
+    // Deleting it would cross the removal: the key waits and says so,
+    // which sends the rows at the next tick.
+    press(&mut app, KeyCode::Char('D'));
+    assert!(
+        key(&mut app, KeyCode::Char('y')).is_none(),
+        "not deleted yet"
+    );
+    assert_eq!(said(&app), "still taking the last track out…");
+    let sent = app.update(Action::Tick).expect("the service is told");
+    app.update(sent);
+    // Nor are its tracks read to queue while the service lists the row.
+    app.update(Action::CloseCollection);
+    let asked = key(&mut app, KeyCode::Char('e'));
+    let page = drawn(&mut app);
+    assert!(asked.is_none(), "not queued yet: {asked:?}\n{page}");
+    assert_eq!(said(&app), "still taking the last track out…");
+
+    // Answered, the list is the service's again, read here or not.
+    app.update(edited(-1));
+    assert!(matches!(
+        key(&mut app, KeyCode::Char('e')),
+        Some(Action::QueueCollection { .. })
+    ));
+    press(&mut app, KeyCode::Char('D'));
+    assert!(matches!(
+        key(&mut app, KeyCode::Char('y')),
+        Some(Action::Edit(
+            crate::shell::playlistedit::Edit::Delete { .. }
+        ))
+    ));
+}
+
+#[test]
+fn u_in_the_queue_puts_back_what_x_took_out_of_a_playlist_while_its_word_is_up() {
+    let mut app = with_mine_holding(&["One", "Two"]);
+    press(&mut app, KeyCode::Char('x'));
+    let read = open_request(&app);
+    press(&mut app, KeyCode::Char('Q'));
+    assert!(key(&mut app, KeyCode::Char('u')).is_none());
+    assert_eq!(app.status, None);
+    assert!(word_gone(&mut app).is_none(), "nothing is taken out");
+    // Back on the playlist, it is read again.
+    press(&mut app, KeyCode::Char('Q'));
+    assert_ne!(open_request(&app), read);
+    listed(&mut app, &["One", "Two"]);
+    assert!(drawn(&mut app).contains("One"), "the row is back");
+}
+
+#[test]
+fn x_in_a_queue_with_nothing_in_it_asks_nothing() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    press(&mut app, KeyCode::Char('Q'));
+    assert_eq!(app.showing(), Showing::Queue);
+    assert!(key(&mut app, KeyCode::Char('x')).is_none());
+}
+
+#[test]
+fn x_says_why_on_a_track_the_service_gives_no_id() {
+    // A local file in a Spotify playlist: every such row has the same
+    // empty id, and taking one out by it would take them all off the
+    // screen for a call the service refuses.
+    let mut app = with_mine_holding(&["One", "Two", "Three"]);
+    app.tracks[0].id = crate::domain::TrackId(String::new());
+    app.tracks[1].id = crate::domain::TrackId(String::new());
+    press(&mut app, KeyCode::Char('x'));
+    assert_eq!(
+        said(&app),
+        "the service gives this track no id to take it out by"
+    );
+    let page = drawn(&mut app);
+    assert!(page.contains("One") && page.contains("Two"), "{page}");
+    assert!(word_gone(&mut app).is_none(), "nothing is taken out");
+}
+
+#[test]
+fn an_older_view_of_the_playlist_comes_back_without_the_rows_x_took_out_since() {
+    let mut app = with_mine_holding(&["One", "Two"]);
+    // The same playlist opened again over itself, from a link to it.
+    let under = app.take_level();
+    app.back.push(under);
+    with_open_playlist(&mut app, "mine");
+    listed(&mut app, &["One", "Two"]);
+    press(&mut app, KeyCode::Char('x'));
+    let read = open_request(&app);
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(
+        highlighted(&mut app),
+        "1 Two",
+        "not the list it kept, which holds the row"
+    );
+    assert_ne!(open_request(&app), read, "and the playlist is read again");
+}
+
+#[test]
+fn an_answer_to_rows_of_a_session_since_left_leaves_the_rows_held_now() {
+    let mut app = with_mine_holding(&["One", "Two"]);
+    press(&mut app, KeyCode::Char('x'));
+    app.update(Action::RemovalRefused {
+        uuid: "mine".into(),
+        why: "not yours".into(),
+    });
+    assert_eq!(said(&app), "Removed One from Road · u to undo");
+    // Nor does a late "taken out" make the service's of rows it has not
+    // heard of: they are sent once their word has gone.
+    app.update(edited(-1));
+    assert!(matches!(
+        app.update(Action::Tick),
+        Some(Action::RemoveFromPlaylist { .. })
+    ));
+}
+
+#[test]
+fn every_write_to_a_playlist_and_every_read_of_its_tracks_names_it() {
+    use crate::shell::playlistedit::{Addable, Edit};
+    use crate::shell::Queueable;
+    let named = |action: Action| -> Vec<String> {
+        let playlists = crate::shell::playlists_of(&action);
+        playlists.into_iter().map(str::to_owned).collect()
+    };
+    let (uuid, title, name) = ("mine".to_owned(), String::new(), String::new());
+    let from = || Addable::Tracks(Queueable::Playlist("other".into()));
+    let track = || Addable::Track(crate::domain::TrackId("t".into()));
+    let album = || Addable::Tracks(Queueable::Album("a".into()));
+    let edits = [
+        (
+            Edit::AddTo {
+                uuid: uuid.clone(),
+                title: title.clone(),
+                what: track(),
+            },
+            vec!["mine"],
+        ),
+        (
+            Edit::AddTo {
+                uuid: uuid.clone(),
+                title: title.clone(),
+                what: from(),
+            },
+            vec!["mine", "other"],
+        ),
+        (
+            Edit::AddTo {
+                uuid: uuid.clone(),
+                title,
+                what: album(),
+            },
+            vec!["mine"],
+        ),
+        (
+            Edit::Create {
+                name: name.clone(),
+                then_add: Some(from()),
+            },
+            vec!["other"],
+        ),
+        (
+            Edit::Create {
+                name: name.clone(),
+                then_add: Some(track()),
+            },
+            vec![],
+        ),
+        (
+            Edit::Create {
+                name: name.clone(),
+                then_add: None,
+            },
+            vec![],
+        ),
+        (
+            Edit::Rename {
+                uuid: uuid.clone(),
+                name: name.clone(),
+            },
+            vec!["mine"],
+        ),
+        (Edit::Delete { uuid: uuid.clone() }, vec!["mine"]),
+        (
+            Edit::Visibility {
+                uuid: uuid.clone(),
+                public: true,
+            },
+            vec!["mine"],
+        ),
+        (
+            Edit::Cover {
+                uuid: uuid.clone(),
+                image: None,
+                before: None,
+            },
+            vec!["mine"],
+        ),
+        (
+            Edit::Rules {
+                uuid: uuid.clone(),
+                name: name.clone(),
+                update: Box::default(),
+            },
+            vec!["mine"],
+        ),
+        (
+            Edit::Import {
+                path: "a.m3u".into(),
+            },
+            vec![],
+        ),
+    ];
+    for (edit, playlists) in edits {
+        let said = format!("{edit:?}");
+        assert_eq!(named(Action::Edit(edit)), playlists, "{said}");
+    }
+    let request = RequestId::default();
+    let queue = |target| Action::QueueCollection {
+        request,
+        target,
+        title: String::new(),
+        next: true,
+    };
+    assert_eq!(named(queue(Queueable::Playlist(uuid.clone()))), ["mine"]);
+    assert!(named(queue(Queueable::Album("a".into()))).is_empty());
+    let export = Action::ExportPlaylist {
+        uuid: uuid.clone(),
+        title: String::new(),
+        path: "a.m3u8".into(),
+    };
+    assert_eq!(named(export), ["mine"]);
+    let shuffle = Action::ShuffleFolder {
+        request,
+        name,
+        playlists: vec![uuid, "other".into()],
+    };
+    assert_eq!(named(shuffle), ["mine", "other"]);
+    assert!(named(Action::Tick).is_empty());
 }

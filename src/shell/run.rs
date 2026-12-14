@@ -741,9 +741,11 @@ pub async fn run(
         art_rx,
     };
     let out = Outlets { action_tx, cmd_tx };
-    run_loop(terminal, &mut app, &mut inputs, &out, &media_tx).await?;
+    let ended = run_loop(terminal, &mut app, &mut inputs, &out, &media_tx).await;
+    // After a loop that failed too: the listen in progress and the rows
+    // `x` held back are written all the same.
     shut_down(&mut app).await;
-    Ok(())
+    ended
 }
 
 /// Draw, wait for the next action, apply it and what it cascades into,
@@ -870,9 +872,12 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         // the config read here is the app's, not the one loaded.
         Action::Connect(secret) if app.session.is_none() => connect(app, secret, action_tx),
         // The old engine falls silent; the new one attaches at
-        // `SessionReady`.
+        // `SessionReady`. What `x` took out of a playlist goes to the
+        // service being left while the app still has its session: no tick
+        // sends it once the service is forgotten.
         Action::SwitchProvider | Action::ReloadSession => {
             let _ = cmd_tx.send(crate::playback::Cmd::Stop);
+            tokio::spawn(write_held_back(app));
         }
         // The way in the service offers, apart from going without an
         // account: a code for TIDAL, a link for Spotify, cookies for
@@ -929,8 +934,8 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         Action::UseOutput => use_output(app, action_tx),
         Action::Edit(edit) => edit_playlist(app, edit, action_tx),
         Action::EditFolders(edit) => edit_folders(app, edit.clone(), action_tx),
-        Action::RemoveFromPlaylist { uuid, track } => {
-            remove_from_playlist(app, uuid, track, action_tx);
+        Action::RemoveFromPlaylist { uuid, rows } => {
+            remove_from_playlist(app, uuid, rows, action_tx);
         }
         Action::QueueCollection {
             request, target, ..
@@ -1761,34 +1766,36 @@ fn shared(request: RequestId, title: String, link: crate::catalogue::Result<Stri
 fn remove_from_playlist(
     app: &App,
     uuid: &str,
-    track: &crate::domain::TrackId,
+    rows: &[crate::domain::TrackId],
     action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
     if let Some(session) = &app.session {
         let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
-        let (uuid, track) = (uuid.to_owned(), track.clone());
+        let (uuid, rows) = (uuid.to_owned(), rows.to_vec());
         tokio::spawn(async move {
-            let done = client.remove_track_from_playlist(&uuid, &track).await;
-            tell_removal(&client, &tx, uuid, done).await;
+            let done = client.remove_tracks_from_playlist(&uuid, &rows).await;
+            tell_removal(&client, &tx, uuid, rows.len(), done).await;
         });
     }
 }
 
-/// The service's answer to a track taken out of `uuid`. A refusal names
-/// the playlist, rather than going out as any other error: `x` waits on
-/// that playlist until its removal has an answer. A session the service
-/// no longer takes signs out, as a load does.
+/// The service's answer to `rows` taken out of `uuid`, which has no word
+/// of its own: `x` said it as they left the list. A refusal names the
+/// playlist, rather than going out as any other error: `x` waits on that
+/// playlist until its removal has an answer. A session the service no
+/// longer takes signs out, as a load does.
 async fn tell_removal(
     client: &std::sync::Arc<crate::catalogue::Session>,
     tx: &tokio::sync::mpsc::UnboundedSender<Action>,
     uuid: String,
+    rows: usize,
     done: crate::catalogue::Result<()>,
 ) {
     match done {
         Ok(()) => {
             let done = Edited {
-                count_delta: -1,
-                ..Edited::of("taken out of the playlist", uuid)
+                count_delta: -(rows as i32),
+                ..Edited::of("", uuid)
             };
             finish_edit(client, tx, Ok(done)).await;
         }
@@ -1796,6 +1803,9 @@ async fn tell_removal(
             let _ = tx.send(Action::SessionExpired);
         }
         Err(e) => {
+            // The service stops at the first track it refuses, with those
+            // before it taken out: the count on the card is read again.
+            read_playlists_again(client, tx).await;
             let why = e.to_string();
             let _ = tx.send(Action::RemovalRefused { uuid, why });
         }
@@ -2414,8 +2424,30 @@ async fn shut_down(app: &mut App) {
             let _ = heard.await;
         }
     };
-    let all = futures::future::join(futures::future::join_all(sending), heard);
-    let _ = tokio::time::timeout(Duration::from_secs(3), all).await;
+    let listens = futures::future::join(futures::future::join_all(sending), heard);
+    let brief = Duration::from_secs(3);
+    let listens = tokio::time::timeout(brief, listens);
+    // Cut short apart: a listen has its backlog file, a row taken out
+    // has only the log to say it is in the playlist still.
+    let held = tokio::time::timeout(brief, write_held_back(app));
+    if futures::future::join(listens, held).await.1.is_err() {
+        tracing::warn!("closed before the service took out every track x removed");
+    }
+}
+
+/// The rows `x` took out of a playlist while their word is still up, sent
+/// to the service: they left the screen, and no tick comes to send them.
+fn write_held_back(app: &mut App) -> impl std::future::Future<Output = ()> {
+    let held = app.held_back();
+    let session = app.session.clone();
+    async move {
+        let Some(session) = session else { return };
+        for (uuid, rows) in held {
+            if let Err(e) = session.remove_tracks_from_playlist(&uuid, &rows).await {
+                tracing::warn!("could not take the tracks out of {uuid}: {e}");
+            }
+        }
+    }
 }
 
 /// Fetch everything a signed-in session needs.
@@ -8398,23 +8430,121 @@ mod tests {
         assert!(matches!(answer(expired), Action::SessionExpired));
     }
 
+    /// "Mine" open from the grid, holding the songs of `ids`.
+    async fn mine_holding(ids: &[&str]) -> Looped {
+        let song = |id: &str| music::Track {
+            id: Some(id.into()),
+            name: format!("Song {id}"),
+            playable: true,
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            playlists: vec![music::Playlist {
+                id: music::ItemId::provider("mine"),
+                name: "Mine".into(),
+                owned: true,
+                ..Default::default()
+            }],
+            tracks: [("mine".to_owned(), ids.iter().copied().map(song).collect())].into(),
+            saved_tracks: Some(Vec::new()),
+            saved_albums: Some(Vec::new().into()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Playlists).await;
+        key(&mut looped, KeyCode::Enter).await;
+        looped
+    }
+
+    #[tokio::test]
+    async fn the_tracks_x_took_out_of_a_playlist_reach_the_service_in_one_write_once_their_word_has_gone(
+    ) {
+        let mut looped = mine_holding(&["1", "2", "3"]).await;
+        keys(&mut looped, &[KeyCode::Char('x'), KeyCode::Char('x')]).await;
+        let drawn = screen(&mut looped);
+        let word = "Removed 2 tracks from Mine · u to undo";
+        assert!(drawn.contains(word), "{drawn}");
+        assert!(!drawn.contains("Song 2"), "{drawn}");
+        looped.carry_out(Action::Tick).await;
+        assert!(
+            looped.edits().is_empty(),
+            "kept from it while the word is up"
+        );
+        looped.app.status_since =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(30));
+        looped.carry_out(Action::Tick).await;
+        assert_eq!(looped.edits(), ["remove 1 2 from mine"]);
+        // Answered without a word of its own.
+        assert_eq!(looped.app.status, None);
+    }
+
+    #[tokio::test]
+    async fn u_puts_the_tracks_x_took_out_of_a_playlist_back_on_screen_and_nothing_is_written() {
+        let mut looped = mine_holding(&["1", "2", "3"]).await;
+        key(&mut looped, KeyCode::Char('x')).await;
+        assert!(screen(&mut looped).contains("2 tracks"));
+        // As the loop takes a key: what the key asks to be read is.
+        let u = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE);
+        looped.carry_out(Action::Key(u)).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Song 1"), "{drawn}");
+        assert!(drawn.contains("3 tracks"), "{drawn}");
+        looped.app.status_since =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(30));
+        looped.carry_out(Action::Tick).await;
+        assert!(looped.edits().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_track_a_playlist_holds_twice_is_named_to_the_service_once() {
+        let mut looped = mine_holding(&["1", "2", "1"]).await;
+        key(&mut looped, KeyCode::Char('x')).await;
+        looped.app.say("something else");
+        looped.carry_out(Action::Tick).await;
+        assert_eq!(looped.edits(), ["remove 1 from mine"]);
+    }
+
+    #[tokio::test]
+    async fn a_track_x_took_out_of_a_playlist_is_written_as_the_app_closes() {
+        let mut looped = mine_holding(&["1", "2", "3"]).await;
+        key(&mut looped, KeyCode::Char('x')).await;
+        super::shut_down(&mut looped.app).await;
+        assert_eq!(looped.edits(), ["remove 1 from mine"]);
+    }
+
+    #[tokio::test]
+    async fn a_track_x_took_out_of_a_playlist_is_written_as_its_service_is_left() {
+        let mut looped = mine_holding(&["1", "2", "3"]).await;
+        key(&mut looped, KeyCode::Char('x')).await;
+        // What the loop does of it before the app forgets the service: the
+        // rest of it signs in to the next one.
+        super::side_effects(&mut looped.app, &Action::ReloadSession, &looped.out);
+        looped.carry_out(Action::Tick).await;
+        assert_eq!(looped.edits(), ["remove 1 from mine"]);
+    }
+
     #[tokio::test]
     async fn a_removal_answers_with_the_edit_or_with_the_playlist_that_kept_its_track() {
         let client = crate::catalogue::Session::sample();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        super::tell_removal(&client, &tx, "mine".into(), Ok(())).await;
+        super::tell_removal(&client, &tx, "mine".into(), 2, Ok(())).await;
         assert!(matches!(
             rx.try_recv(),
-            Ok(Action::PlaylistEdited { uuid, deleted: false, count_delta: -1, .. }) if uuid == "mine"
+            Ok(Action::PlaylistEdited { uuid, message, deleted: false, count_delta: -2 })
+                if uuid == "mine" && message.is_empty()
         ));
         let refused = Err(crate::catalogue::Error::Other("not yours".into()));
-        super::tell_removal(&client, &tx, "mine".into(), refused).await;
+        super::tell_removal(&client, &tx, "mine".into(), 1, refused).await;
+        // The playlists are read first: the service may have taken out
+        // the tracks named before the one it refused.
+        let told: Vec<Action> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        let read = |told: &Action| matches!(told, Action::FavouriteIdsLoaded(_));
+        assert!(told.iter().any(read), "{told:?}");
         assert!(matches!(
-            rx.try_recv(),
-            Ok(Action::RemovalRefused { uuid, why }) if uuid == "mine" && why == "not yours"
+            told.last(),
+            Some(Action::RemovalRefused { uuid, why }) if uuid == "mine" && why == "not yours"
         ));
         let expired = Err(crate::catalogue::Error::Unauthorized);
-        super::tell_removal(&client, &tx, "mine".into(), expired).await;
+        super::tell_removal(&client, &tx, "mine".into(), 1, expired).await;
         assert!(matches!(rx.try_recv(), Ok(Action::SessionExpired)));
     }
 

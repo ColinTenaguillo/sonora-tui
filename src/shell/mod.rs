@@ -150,10 +150,12 @@ pub enum Action {
         changes: Vec<crate::library::outline::Change>,
         said: Option<String>,
     },
-    /// `x` in a playlist of the account's own: the track out of it.
+    /// The rows `x` took out of the playlist `uuid`, a track there twice
+    /// named twice, for the service to hear of: their word has left the
+    /// status line, and `u` no longer puts them back.
     RemoveFromPlaylist {
         uuid: String,
-        track: crate::domain::TrackId,
+        rows: Vec<crate::domain::TrackId>,
     },
     /// The service kept the track `x` asked to take out of `uuid`, and
     /// said why. Named apart from any other error so that playlist alone
@@ -1418,6 +1420,39 @@ pub enum Queueable {
     Playlist(String),
 }
 
+/// The playlists `action` writes to or reads the tracks of.
+fn playlists_of(action: &Action) -> Vec<&str> {
+    use playlistedit::{Addable, Edit};
+    fn from(what: &Addable) -> Option<&str> {
+        match what {
+            Addable::Tracks(Queueable::Playlist(uuid)) => Some(uuid),
+            _ => None,
+        }
+    }
+    match action {
+        Action::Edit(Edit::AddTo { uuid, what, .. }) => {
+            std::iter::once(uuid.as_str()).chain(from(what)).collect()
+        }
+        Action::Edit(Edit::Create { then_add, .. }) => {
+            then_add.as_ref().and_then(from).into_iter().collect()
+        }
+        Action::Edit(
+            Edit::Rename { uuid, .. }
+            | Edit::Delete { uuid }
+            | Edit::Visibility { uuid, .. }
+            | Edit::Cover { uuid, .. }
+            | Edit::Rules { uuid, .. },
+        )
+        | Action::ExportPlaylist { uuid, .. }
+        | Action::QueueCollection {
+            target: Queueable::Playlist(uuid),
+            ..
+        } => vec![uuid],
+        Action::ShuffleFolder { playlists, .. } => playlists.iter().map(String::as_str).collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// What `e` or `E` asked to queue, waiting for its turn.
 #[derive(Debug)]
 pub struct Asked {
@@ -1851,6 +1886,36 @@ pub struct TakenOut {
     left: Vec<crate::domain::TrackId>,
 }
 
+/// What `x` took out of a playlist, and how far the service is from
+/// having taken it out too.
+#[derive(Debug)]
+pub struct Removal {
+    /// A row each: a track the playlist held twice is named twice.
+    rows: Vec<crate::domain::TrackId>,
+    stage: Stage,
+    /// The list as it was drawn before the first of them left, which
+    /// shows them again at once: the read that follows may not reach the
+    /// service, and they would stay off a list that holds them.
+    before: Vec<crate::domain::Track>,
+}
+
+impl Removal {
+    fn held(&self) -> bool {
+        matches!(self.stage, Stage::Held(_))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Stage {
+    /// Kept from the service while the status line says this: `u` has
+    /// only to show the rows again, where the service still has them.
+    Held(String),
+    /// On its way to the service.
+    Sent,
+    /// Taken by the service, whose next read of the playlist shows it.
+    Answered,
+}
+
 #[derive(Debug, Default)]
 pub struct App {
     pub should_quit: bool,
@@ -1972,12 +2037,13 @@ pub struct App {
     pub library_pick: Option<librarypick::Pick>,
     /// The playlists being put in a new order, by uuid, a move at a time.
     pub reorders: std::collections::HashMap<String, Reorder>,
-    /// The playlists a track is being taken out of, by uuid, and whether
-    /// the service has answered: the next read of the playlist then shows
-    /// the track gone, where any read before still holds it. Every read
-    /// taken is the open view's latest request, which the answer stamps
-    /// afresh. `x` takes out one track at a time.
-    pub removing: std::collections::HashMap<String, bool>,
+    /// The playlists tracks are being taken out of, by uuid. Their rows
+    /// left the list drawn when `x` was pressed; the service hears once
+    /// the word of it has left the status line, as Sonora writes a removal
+    /// when its toast goes, and until it has answered a read of the
+    /// playlist still lists them. Every read taken is the open view's
+    /// latest request, which the answer stamps afresh.
+    pub removing: std::collections::HashMap<String, Removal>,
     /// Whether the open view is being read again after an edit. It has
     /// what it shows, so it is not loading as `awaiting` draws it, but it
     /// is left waiting all the same.
@@ -3380,6 +3446,9 @@ impl App {
         self.unlisted.clear();
         self.folders_writing = false;
         self.session = Some(session);
+        // What `x` took out of the last account's playlists and the
+        // service had yet to hear of is not this one's to take out.
+        self.removing.clear();
         self.favourites.forget();
         self.login_input = None;
         self.login_task = None;
@@ -3893,7 +3962,14 @@ impl App {
         }
         self.opened_page = level.opened_page;
         match level.tracks {
-            LevelTracks::Collection(tracks) => self.tracks = tracks,
+            // Another view of the playlist may have had rows taken out of
+            // it since, which this one's list still holds.
+            LevelTracks::Collection(tracks) => {
+                self.tracks = match self.open.as_ref() {
+                    Some(open) => self.not_taken_out(open, tracks),
+                    None => tracks,
+                };
+            }
             // Emptied by a collection opened over it, the section is read
             // again: the track that was lit is lit again once it is.
             LevelTracks::Section(lit) if self.tracks.is_empty() => self.awaited = lit,
@@ -4535,7 +4611,9 @@ impl App {
                 let now = tokio::time::Instant::now();
                 self.expire_status();
                 self.comments.expire(now);
-                self.sleep_due().or_else(|| self.look_ahead(now))
+                self.let_go()
+                    .or_else(|| self.sleep_due())
+                    .or_else(|| self.look_ahead(now))
             }
             Action::TerminalAttached => {
                 if let Some(art) = self.artwork.as_mut() {
@@ -5556,6 +5634,7 @@ impl App {
                 // arrived: they carry their durations, so it needs
                 // no second request and works for a playlist as
                 // well as an album.
+                let tracks = self.not_taken_out(open, tracks);
                 let total: std::time::Duration = tracks.iter().map(|t| t.duration).sum();
                 let detail = carousel::collection_detail(tracks.len() as u32, Some(total));
                 self.take_tracks_read_again(tracks, None);
@@ -5569,11 +5648,9 @@ impl App {
                     if !self.reorders.get(&uuid).is_some_and(|r| r.sending) {
                         self.reorders.remove(&uuid);
                     }
-                    // The track `x` took out is gone from what was just
-                    // drawn, so the next can go.
-                    if self.removing.get(&uuid) == Some(&true) {
-                        self.removing.remove(&uuid);
-                    }
+                    // What `x` took out is gone from the service's own
+                    // list, so the next can go.
+                    self.forget_answered(&uuid);
                     self.note_playlist_length(&uuid, self.tracks.len(), total);
                 }
             }
@@ -5596,11 +5673,17 @@ impl App {
     /// has moved up into -- the one before it when that was the last.
     /// Into an empty pane, the one to follow is `awaited`: the track lit in
     /// the Tracks section when a view over it emptied the pane, which only
-    /// the section's own reading lights again.
-    fn take_tracks_read_again(&mut self, tracks: Vec<crate::domain::Track>, awaited: Option<Lit>) {
+    /// the section's own reading lights again. The list they take the
+    /// place of is handed back.
+    fn take_tracks_read_again(
+        &mut self,
+        tracks: Vec<crate::domain::Track>,
+        awaited: Option<Lit>,
+    ) -> Vec<crate::domain::Track> {
         let lit = self.lit().or(awaited);
-        self.tracks = tracks;
+        let before = std::mem::replace(&mut self.tracks, tracks);
         self.find_again(lit);
+        before
     }
 
     /// The track under the cursor of the list in the pane.
@@ -6234,25 +6317,192 @@ impl App {
         None
     }
 
-    /// A track `x` sends out of `uuid`, or the service's refusal of it,
-    /// which says why and lets `x` try again.
+    /// The rows `x` took out of `uuid` on their way to the service, or the
+    /// service's refusal of them, which says why and shows them again.
     fn on_removal(&mut self, removal: Action) -> Option<Action> {
         match removal {
-            // The loop sends nothing without a session, and a removal no
-            // answer comes to would hold `x` on that playlist for good.
-            Action::RemoveFromPlaylist { uuid, .. } if self.session.is_some() => {
-                self.say("taking the track out…");
-                self.removing.insert(uuid, false);
-            }
+            // Marked as sent where it was made: the loop writes it.
             Action::RemoveFromPlaylist { .. } => {}
             Action::RemovalRefused { uuid, why } => {
-                self.removing.remove(&uuid);
+                // An answer to rows of a session since left is no answer
+                // to the ones held now.
+                let sent = |out: &Removal| out.stage == Stage::Sent;
+                if !self.removing.get(&uuid).is_some_and(sent) {
+                    return None;
+                }
+                let out = self.removing.remove(&uuid)?;
                 let why = music::redact(&why).into_owned();
-                self.say(format!("the track was not taken out: {why}"));
+                // The service stops at the first track it refuses, with
+                // those before it taken out.
+                self.say(match out.rows.len() {
+                    1 => format!("the track was not taken out: {why}"),
+                    _ => format!("the tracks were not all taken out: {why}"),
+                });
+                self.show_again(&uuid, out);
             }
             other => unreachable!("{other:?} is routed elsewhere by update"),
         }
         None
+    }
+
+    /// `track` out of the playlist `uuid` as it is drawn, every copy of
+    /// it, and kept from the service while the status line says so, with
+    /// what was taken out of that playlist before it and is kept still.
+    fn hold_back(&mut self, uuid: String, track: &crate::domain::Track) {
+        let left: Vec<_> = (self.tracks.iter())
+            .filter(|t| t.id != track.id)
+            .cloned()
+            .collect();
+        let copies = self.tracks.len() - left.len();
+        retally(&left, self.open.as_mut());
+        let before = self.take_tracks_read_again(left, None);
+        // A view of it left in the history counts the rows still: it
+        // reads the playlist again once come back to.
+        self.left_views_of(&uuid).for_each(drop);
+        let earlier = self.removing.remove(&uuid);
+        let (mut rows, before) = match earlier {
+            Some(held) => (held.rows, held.before),
+            None => (Vec::new(), before),
+        };
+        rows.extend(vec![track.id.clone(); copies]);
+        let from = self.open.as_ref().map(|open| open.title.as_str());
+        let from = from.unwrap_or("the playlist");
+        let said = match rows.len() {
+            1 => format!("Removed {} from {from} · u to undo", track.title),
+            n => format!("Removed {n} tracks from {from} · u to undo"),
+        };
+        self.say(said.clone());
+        let stage = Stage::Held(said);
+        let held = Removal {
+            rows,
+            stage,
+            before,
+        };
+        self.removing.insert(uuid, held);
+    }
+
+    /// The playlist whose rows are held back with their word on the
+    /// status line still, or `up` no longer.
+    fn held_with_word(&self, up: bool) -> Option<String> {
+        let fits =
+            |held: &Removal| matches!(&held.stage, Stage::Held(said) if self.says(said) == up);
+        let mut removing = self.removing.iter();
+        Some(removing.find(|(_, held)| fits(held))?.0.clone())
+    }
+
+    /// The removal whose word has left the status line, for the service.
+    fn let_go(&mut self) -> Option<Action> {
+        let uuid = self.held_with_word(false)?;
+        let out = self.removing.get_mut(&uuid)?;
+        out.stage = Stage::Sent;
+        let rows = out.rows.clone();
+        Some(Action::RemoveFromPlaylist { uuid, rows })
+    }
+
+    /// Every removal the service has yet to hear of, as the app closes.
+    pub fn held_back(&mut self) -> Vec<(String, Vec<crate::domain::TrackId>)> {
+        let held = self.removing.drain().filter(|(_, removal)| removal.held());
+        held.map(|(uuid, removal)| (uuid, removal.rows)).collect()
+    }
+
+    /// `u` puts back what `x` took out of a playlist while the status
+    /// line says it does, on whatever view that is read, and otherwise
+    /// reads a page of the service's picks again.
+    fn undo_key(&mut self) -> Option<Action> {
+        let Some(uuid) = self.held_with_word(true) else {
+            return self.refresh_key();
+        };
+        // The service never heard of it: its list has the rows where they
+        // were.
+        let held = self.removing.remove(&uuid)?;
+        self.status = None;
+        self.show_again(&uuid, held);
+        None
+    }
+
+    /// The rows of `out` back in the playlist `uuid`: at once where it is
+    /// the list drawn, as it was before they left, then as the service
+    /// has it in every view of it.
+    fn show_again(&mut self, uuid: &str, out: Removal) {
+        let drawn = self.open.as_ref().is_some_and(|o| o.is_playlist(uuid));
+        if drawn {
+            retally(&out.before, self.open.as_mut());
+            self.take_tracks_read_again(out.before, None);
+        }
+        self.read_playlist_again(uuid);
+    }
+
+    /// `asked`, unless it writes to a playlist, or reads the tracks of
+    /// one, that the service has yet to take rows out of: its list holds
+    /// them still, and a write that crossed theirs could be refused, or
+    /// take out a copy just added. Saying so takes their word off the
+    /// status line, so they go at the next tick and the key works then.
+    fn after_its_removal(&mut self, asked: Action) -> Option<Action> {
+        // Answered, the rows are out of its list, read here again or not.
+        let unanswered = |out: &Removal| out.stage != Stage::Answered;
+        let busy = |uuid: &&str| self.removing.get(*uuid).is_some_and(unanswered);
+        match playlists_of(&asked).iter().any(busy) {
+            true => {
+                self.say("still taking the last track out…");
+                None
+            }
+            false => Some(asked),
+        }
+    }
+
+    /// `edit`, unless it adds to a playlist a track `x` took out of it
+    /// that the service has yet to hear of: the track is only shown
+    /// again, as Sonora takes such a removal back rather than add a
+    /// second copy.
+    fn unless_put_back(&mut self, edit: playlistedit::Edit) -> Option<playlistedit::Edit> {
+        use playlistedit::{Addable, Edit};
+        let Edit::AddTo {
+            uuid,
+            title,
+            what: Addable::Track(id),
+        } = &edit
+        else {
+            return Some(edit);
+        };
+        let held = self.removing.get_mut(uuid);
+        let Some(held) = held.filter(|held| held.held() && held.rows.contains(id)) else {
+            return Some(edit);
+        };
+        held.rows.retain(|row| row != id);
+        if held.rows.is_empty() {
+            self.removing.remove(uuid);
+        }
+        self.say(format!("put back in {title}"));
+        self.read_playlist_again(uuid);
+        None
+    }
+
+    /// `tracks` as `open` is to list them: without the rows `x` took out
+    /// of that playlist, which the service lists until it has answered.
+    /// What it lists after that is the playlist: one that took out a
+    /// single copy of a track still holds the other.
+    fn not_taken_out(
+        &self,
+        open: &OpenCollection,
+        mut tracks: Vec<crate::domain::Track>,
+    ) -> Vec<crate::domain::Track> {
+        let taken_out = match &open.target {
+            Some(Collection::Playlist(uuid)) => self.removing.get(uuid),
+            _ => None,
+        };
+        if let Some(out) = taken_out.filter(|out| out.stage != Stage::Answered) {
+            tracks.retain(|track| !out.rows.contains(&track.id));
+        }
+        tracks
+    }
+
+    /// The removal from `uuid` the service has answered is over: the
+    /// playlist has been read since, or will not be.
+    fn forget_answered(&mut self, uuid: &str) {
+        let answered = |out: &Removal| out.stage == Stage::Answered;
+        if self.removing.get(uuid).is_some_and(answered) {
+            self.removing.remove(uuid);
+        }
     }
 
     /// `cover` on the playlist `uuid`'s card and on every heading of it,
@@ -6303,7 +6553,10 @@ impl App {
         deleted: bool,
         count_delta: i32,
     ) -> Option<Action> {
-        self.say(message);
+        // A removal's answer has no word: `x` said it as the rows left.
+        if !message.is_empty() {
+            self.say(message);
+        }
         // Every playlist the library lists is among the favourites: one made
         // here is from now on, one deleted is not. Marked while the hearts
         // do not show it yet; any other edit, a track in or out among them,
@@ -6327,8 +6580,10 @@ impl App {
         // The answer to the track `x` sent out, which the list drawn shows
         // once the read asked for below lands.
         if count_delta < 0 {
-            if let Some(answered) = self.removing.get_mut(&uuid) {
-                *answered = true;
+            // Rows held since are not the ones it answers.
+            let sent = |out: &&mut Removal| out.stage == Stage::Sent;
+            if let Some(out) = self.removing.get_mut(&uuid).filter(sent) {
+                out.stage = Stage::Answered;
             }
         }
         self.read_playlist_again(&uuid);
@@ -6357,18 +6612,27 @@ impl App {
                 open.subtitle.clone_from(&card.subtitle);
             }
         };
-        for level in self.back.iter_mut().chain(&mut self.forward) {
-            if let Some(open) = level.open.as_mut().filter(|o| o.is_playlist(uuid)) {
-                retitle(open);
-                level.awaiting = true;
-            }
-        }
+        self.left_views_of(uuid).for_each(retitle);
         let request = self.next_request();
         if let Some(open) = self.open.as_mut().filter(|o| o.is_playlist(uuid)) {
             retitle(open);
             open.request = request;
             self.reading_again = true;
         }
+    }
+
+    /// The views of the playlist `uuid` left in the history, each to read
+    /// it again once it is come back to.
+    fn left_views_of<'a>(
+        &'a mut self,
+        uuid: &'a str,
+    ) -> impl Iterator<Item = &'a mut OpenCollection> {
+        let levels = self.back.iter_mut().chain(&mut self.forward);
+        levels.filter_map(move |level| {
+            let open = level.open.as_mut().filter(|o| o.is_playlist(uuid))?;
+            level.awaiting = true;
+            Some(open)
+        })
     }
 
     fn on_favourite_changed(
@@ -6981,9 +7245,7 @@ impl App {
         // until the playlist was left. One still waiting on the service's
         // answer keeps waiting.
         if let Some(uuid) = self.open_playlist_taking_tracks() {
-            if self.removing.get(&uuid) == Some(&true) {
-                self.removing.remove(&uuid);
-            }
+            self.forget_answered(&uuid);
         }
         // An error often quotes the address it failed on, token included.
         self.say(music::redact(&message).into_owned());
@@ -7388,9 +7650,15 @@ impl App {
     /// buffer out. Reaching past this and calling the handlers directly is
     /// how a hint has twice been drawn for a key that did nothing.
     ///
+    /// What it asks of a playlist waits on the rows `x` took out of it.
+    pub fn on_key(&mut self, key: KeyEvent) -> Option<Action> {
+        let asked = self.asked_by(key)?;
+        self.after_its_removal(asked)
+    }
+
     /// Whatever has the keyboard is asked first, in this order; each takes
     /// the key or lets it through to the next, and the commands come last.
-    pub fn on_key(&mut self, key: KeyEvent) -> Option<Action> {
+    fn asked_by(&mut self, key: KeyEvent) -> Option<Action> {
         if let Some(taken) = self.on_modal_key(key) {
             return taken;
         }
@@ -7489,7 +7757,7 @@ impl App {
     fn prompt_answered(&mut self, outcome: playlistedit::Outcome) -> Option<Action> {
         match outcome {
             playlistedit::Outcome::Kept | playlistedit::Outcome::Closed => None,
-            playlistedit::Outcome::Done(edit) => Some(Action::Edit(edit)),
+            playlistedit::Outcome::Done(edit) => self.unless_put_back(edit).map(Action::Edit),
             playlistedit::Outcome::Folders(edit) => self.ask_folders(edit),
             playlistedit::Outcome::Export { uuid, title, path } => {
                 Some(Action::ExportPlaylist { uuid, title, path })
@@ -7745,17 +8013,8 @@ impl App {
             return Some(None);
         }
         match code {
-            // Take it out. Removing what is playing has to stop or move
-            // the player, which the loop does -- `update` cannot reach
-            // the audio thread.
             KeyCode::Char('x') | KeyCode::Delete | KeyCode::Backspace => {
-                if len > 0 {
-                    // Taking a track out shortens the list and uncovers
-                    // a row of whatever was drawn there before.
-                    self.repaint = Repaint::Wipe;
-                    return Some(Some(Action::RemoveQueued(self.queue_list.selected)));
-                }
-                Some(None)
+                Some(self.queue_remove_key())
             }
             // Jump to it, which is what enter means in every list here.
             // Taken even when there is nothing to jump to: falling
@@ -7767,13 +8026,34 @@ impl App {
             // switch at the top of its Playing Next list: the place
             // you look when wondering what comes after the last row.
             KeyCode::Char('i') => Some(Some(Action::ToggleAutoplay)),
-            // What `x` took out, back, while the status line says so.
-            KeyCode::Char('u') => Some(Some(Action::PutBackQueued)),
+            KeyCode::Char('u') => Some(self.queue_undo_key()),
             // The key that opened it closes it, which is a step back:
             // the queue is a view of its own. Escape and `[` reach the
             // same step below, as they do from any view.
             KeyCode::Char('Q') => Some(Some(Action::GoBack)),
             _ => None,
+        }
+    }
+
+    /// The row out of the queue. Removing what is playing has to stop or
+    /// move the player, which the loop does -- `update` cannot reach the
+    /// audio thread.
+    fn queue_remove_key(&mut self) -> Option<Action> {
+        if self.queue.is_empty() {
+            return None;
+        }
+        // Taking a track out shortens the list and uncovers a row of
+        // whatever was drawn there before.
+        self.repaint = Repaint::Wipe;
+        Some(Action::RemoveQueued(self.queue_list.selected))
+    }
+
+    /// What `x` took out, back, while the status line says so: out of a
+    /// playlist when that is what it says.
+    fn queue_undo_key(&mut self) -> Option<Action> {
+        match self.held_with_word(true) {
+            Some(_) => self.undo_key(),
+            None => Some(Action::PutBackQueued),
         }
     }
 
@@ -8667,7 +8947,7 @@ impl App {
             KeyCode::Char('O') | KeyCode::Char('I') => self.sort_key(code == KeyCode::Char('I')),
             KeyCode::Char('*') => self.favourites_only_key(),
             KeyCode::Char('x') => self.remove_key(),
-            KeyCode::Char('u') => self.refresh_key(),
+            KeyCode::Char('u') => self.undo_key(),
             // The collections' own `A`: the artist, album, playlist or mix
             // under the cursor. Not `A` itself: on an artist's page that
             // key still means the top track selected.
@@ -8850,10 +9130,10 @@ impl App {
         self.send_order(&uuid)
     }
 
-    /// Whether a track `x` sent is still on its way out of `uuid`, saying
-    /// so. Until the playlist is read again the list drawn still holds it,
-    /// under the cursor: a second `x` sent it again, and a move was made
-    /// from an order the service no longer has.
+    /// Whether what `x` took out of `uuid` is not out of the service's
+    /// own list yet, saying so. A move is made from the order the service
+    /// has, which holds those rows until then. Saying so takes the word of
+    /// rows held back off the status line, so they go at the next tick.
     fn still_taking_out(&mut self, uuid: &str) -> bool {
         let busy = self.removing.contains_key(uuid);
         if busy {
@@ -8926,11 +9206,21 @@ impl App {
             return Some(Action::SettingChanged(settings::Setting::LocalFolders));
         }
         let uuid = self.open_playlist_to_change()?;
-        if self.still_taking_out(&uuid) {
+        // One the service is taking out is read again once it has: the
+        // rows taken out meanwhile would come back with that list.
+        if !self.removing.get(&uuid).is_none_or(Removal::held) {
+            self.still_taking_out(&uuid);
             return None;
         }
-        let track = self.selected_track()?.id;
-        Some(Action::RemoveFromPlaylist { uuid, track })
+        let track = self.selected_track()?;
+        // A local file in a Spotify playlist: every such row has the same
+        // empty id, which names none of them to the service.
+        if track.id.0.is_empty() {
+            self.say("the service gives this track no id to take it out by");
+            return None;
+        }
+        self.hold_back(uuid, &track);
+        None
     }
 
     /// The keys that mean the same wherever the user is, once signed in.
