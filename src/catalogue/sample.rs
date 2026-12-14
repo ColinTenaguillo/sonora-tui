@@ -11,7 +11,8 @@ use async_trait::async_trait;
 use music::features::{
     AiMarks, Comments, EditorsPicks, FileDeletion, FixedCovers, FolderEdits, NewReleases, Pins,
     PlaylistCovers, PlaylistFiles, PlaylistFolders, PlaylistOrder, PlaylistVisibility, Qualities,
-    Radio, RadioStations, ServerShares, ShelfPages, SkipSegments, SmartPlaylists, TagEditing,
+    Radio, RadioStations, ServerShares, ShelfPages, SkipSegments, SmartPlaylists, SongPages,
+    TagEditing,
 };
 use music::{
     Album, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, Catalog, Features, InputSource,
@@ -114,8 +115,10 @@ pub struct Shelf {
     /// What each album says of itself, by its id: its name, label,
     /// copyright and day. One not here says nothing of itself.
     pub albums: HashMap<String, Album>,
-    /// Each artist's profile, by their id; none, and asking for it fails.
-    pub profiles: HashMap<String, ArtistProfile>,
+    /// Each track as its own page reads it, by its id, where that tells
+    /// more than the lists do: a shelf with any makes the service one
+    /// whose song pages are read apart, as YouTube Music's are.
+    pub song_pages: HashMap<String, Track>,
     /// The sections marked as no music in each track, by its id: a shelf
     /// with any makes the service one that marks them, as YouTube Music's
     /// does. Each lookup is written down in `listed` as "sections of
@@ -286,6 +289,7 @@ impl Sample {
         let shelves = shelf.as_ref().is_some_and(|s| s.shelves.is_some());
         let comments = shelf.as_ref().is_some_and(|s| s.comments.is_some());
         let fixed = shelf.as_ref().is_some_and(|s| s.covers_fixed);
+        let pages = shelf.as_ref().is_some_and(|s| !s.song_pages.is_empty());
         let api = Arc::new(Sample {
             shelf,
             links: false,
@@ -310,6 +314,7 @@ impl Sample {
             .with_if::<dyn EditorsPicks>(picks, || api.clone())
             .with_if::<dyn ShelfPages>(shelves, || api.clone())
             .with_if::<dyn Comments>(comments, || api.clone())
+            .with_if::<dyn SongPages>(pages, || api.clone())
             .with_if::<Qualities>(levels, || Arc::new(Qualities(LEVELS)))
             .with::<dyn PlaylistVisibility>(api.clone());
         ProviderSession {
@@ -498,8 +503,8 @@ impl MusicApi for Sample {
         self.listed("the artist's tracks");
         self.tracks_under(id)
     }
-    async fn artist_profile(&self, id: &str) -> Result<ArtistProfile> {
-        self.kept(|shelf| shelf.profiles.get(id))
+    async fn artist_profile(&self, _id: &str) -> Result<ArtistProfile> {
+        nothing!()
     }
     async fn artist_images(&self, wanted: Vec<String>) -> Result<HashMap<String, String>> {
         let Some(known) = self
@@ -774,6 +779,13 @@ impl Radio for Sample {
         let shelf = self.shelf.as_ref();
         let more = shelf.is_some_and(|s| s.tracks.contains_key(&stretch(n + 1)));
         Ok((tracks, more.then(|| (n + 1).to_string())))
+    }
+}
+
+#[async_trait]
+impl SongPages for Sample {
+    async fn song_track(&self, id: &str) -> Result<Track> {
+        self.kept(|shelf| shelf.song_pages.get(id))
     }
 }
 
