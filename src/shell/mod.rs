@@ -350,8 +350,8 @@ pub enum Action {
         name: String,
         tracks: Vec<crate::domain::Track>,
     },
-    /// Take the queued track at this position out of the queue.
-    RemoveQueued(usize),
+    /// Take the queued tracks at these rows out of the queue.
+    RemoveQueued(Vec<usize>),
     /// The highlighted row of the queue, or those picked, a step later
     /// or earlier among what is still to come.
     MoveQueued {
@@ -3434,18 +3434,34 @@ impl App {
         self.status.as_deref() == Some(message)
     }
 
-    /// The track at `at` in play order taken out of the queue, and said,
-    /// with what was taken out before it while the word of that is still up
-    /// and the queue as it left it, as Sonora counts them on one toast.
-    /// Whether it was the one playing, or nothing if there is no such row.
-    pub fn take_out(&mut self, at: usize) -> Option<bool> {
+    /// The tracks at `rows` in play order taken out of the queue, and
+    /// said, with what was taken out before them while the word of that is
+    /// still up and the queue as it left it, as Sonora counts them on one
+    /// toast. Where the one playing was among them, whether a track
+    /// followed it, which takes its place.
+    pub fn take_out(&mut self, rows: &[usize]) -> Option<bool> {
         let before = self.queue.ids();
-        let taken = self.queue.take(at)?;
-        let was_playing = taken.was_playing();
+        let mut rows = rows.to_vec();
+        rows.sort_unstable();
+        rows.dedup();
+        let (mut taken, mut followed) = (Vec::new(), None);
+        // From the last down, so each is still where its row says.
+        for at in rows.into_iter().rev() {
+            let Some(one) = self.queue.take(at) else {
+                continue;
+            };
+            if one.was_playing() {
+                followed = Some(at < self.queue.len());
+            }
+            taken.push(one);
+        }
+        if taken.is_empty() {
+            return None;
+        }
         let earlier =
             (self.taken_out.take()).filter(|out| self.says(&out.said) && out.left == before);
         let mut taken_out = earlier.map(|out| out.taken).unwrap_or_default();
-        taken_out.push(taken);
+        taken_out.extend(taken);
         let said = match taken_out.as_slice() {
             [only] => format!("Removed {} from the queue · u to undo", only.track().title),
             all => format!("Removed {} tracks from the queue · u to undo", all.len()),
@@ -3457,7 +3473,16 @@ impl App {
             said,
             left,
         });
-        Some(was_playing)
+        followed
+    }
+
+    /// The word of what `take_out` took, on the status line again: a
+    /// track passed over on the way to the next one took the line, and `u`
+    /// puts back only what the line still says.
+    pub fn say_taken_out(&mut self) {
+        if let Some(said) = self.taken_out.as_ref().map(|out| out.said.clone()) {
+            self.say(said);
+        }
     }
 
     /// What `take_out` took, back in the queue, while it is said.
@@ -6585,15 +6610,13 @@ impl App {
         None
     }
 
-    /// `track` out of the playlist `uuid` as it is drawn, every copy of
-    /// it, and kept from the service while the status line says so, with
-    /// what was taken out of that playlist before it and is kept still.
-    fn hold_back(&mut self, uuid: String, track: &crate::domain::Track) {
-        let left: Vec<_> = (self.tracks.iter())
-            .filter(|t| t.id != track.id)
-            .cloned()
-            .collect();
-        let copies = self.tracks.len() - left.len();
+    /// `tracks` out of the playlist `uuid` as it is drawn, every copy of
+    /// each, and kept from the service while the status line says so, with
+    /// what was taken out of that playlist before them and is kept still.
+    fn hold_back(&mut self, uuid: String, tracks: &[crate::domain::Track]) {
+        let going: std::collections::HashSet<_> = tracks.iter().map(|t| &t.id).collect();
+        let (out, left): (Vec<_>, Vec<_>) =
+            (self.tracks.iter().cloned()).partition(|track| going.contains(&track.id));
         retally(&left, self.open.as_mut());
         let before = self.take_tracks_read_again(left, None);
         // A view of it left in the history counts the rows still: it
@@ -6604,12 +6627,12 @@ impl App {
             Some(held) => (held.rows, held.before),
             None => (Vec::new(), before),
         };
-        rows.extend(vec![track.id.clone(); copies]);
+        rows.extend(out.iter().map(|track| track.id.clone()));
         let from = self.open.as_ref().map(|open| open.title.as_str());
         let from = from.unwrap_or("the playlist");
-        let said = match rows.len() {
-            1 => format!("Removed {} from {from} · u to undo", track.title),
-            n => format!("Removed {n} tracks from {from} · u to undo"),
+        let said = match (rows.len(), out.first()) {
+            (1, Some(only)) => format!("Removed {} from {from} · u to undo", only.title),
+            (n, _) => format!("Removed {n} tracks from {from} · u to undo"),
         };
         self.say(said.clone());
         let stage = Stage::Held(said);
@@ -8318,7 +8341,12 @@ impl App {
         // Taking a track out shortens the list and uncovers a row of
         // whatever was drawn there before.
         self.repaint = Repaint::Wipe;
-        Some(Action::RemoveQueued(self.queue_list.selected))
+        // Those picked, the cursor where the first of them was; else the
+        // row it is on.
+        let (rows, _) = self.rows_to_move();
+        self.let_picks_go();
+        self.queue_list.selected = *rows.first()?;
+        Some(Action::RemoveQueued(rows))
     }
 
     /// What `x` took out, back, while the status line says so: out of a
@@ -9668,14 +9696,18 @@ impl App {
             self.still_taking_out(&uuid);
             return None;
         }
-        let track = self.selected_track()?;
+        let mut tracks = self.picked_or_selected();
         // A local file in a Spotify playlist: every such row has the same
         // empty id, which names none of them to the service.
-        if track.id.0.is_empty() {
-            self.say("the service gives this track no id to take it out by");
-            return None;
+        let nameless = tracks.len();
+        tracks.retain(|track| !track.id.0.is_empty());
+        match tracks.is_empty() {
+            true if nameless > 0 => {
+                self.say("the service gives this track no id to take it out by");
+            }
+            true => {}
+            false => self.hold_back(uuid, &tracks),
         }
-        self.hold_back(uuid, &track);
         None
     }
 

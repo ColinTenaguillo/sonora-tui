@@ -978,7 +978,7 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         // to the arm below, which plays a track. The fetch follows
         // `update`, off what it leaves open.
         Action::ActivateSelection if app.what_enter_opens().is_some() => {}
-        Action::RemoveQueued(at) => remove_queued(app, *at, cmd_tx),
+        Action::RemoveQueued(rows) => remove_queued(app, rows, cmd_tx),
         Action::ReadAhead(peek) => read_ahead(app, peek, action_tx),
         // Jump straight to a queued track, skipping what is between.
         Action::JumpInQueue(at) => jump_in_queue(app, *at, cmd_tx),
@@ -1283,13 +1283,17 @@ fn use_library(
     }
 }
 
-/// Taking a track out of the queue. Only the loop can do it: dropping
+/// Taking tracks out of the queue. Only the loop can do it: dropping
 /// what is playing has to stop the audio thread, and `update` has no
 /// channel to it.
-fn remove_queued(app: &mut App, at: usize, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>) {
-    let Some(was_playing) = app.take_out(at) else {
-        return;
-    };
+fn remove_queued(
+    app: &mut App,
+    rows: &[usize],
+    cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>,
+) {
+    // All of them first: a track started between two of them would be
+    // started for one of them to stop.
+    let followed = app.take_out(rows);
     // The cursor follows: the row that was highlighted is
     // gone, so the one that took its place is highlighted
     // instead, and the last row steps back.
@@ -1300,12 +1304,14 @@ fn remove_queued(app: &mut App, at: usize, cmd_tx: &std::sync::mpsc::Sender<crat
     // What played gives way to what followed it, as the next key would
     // reach it: the last gone, the cursor stepped back onto one already
     // played, and only repeat goes on, from the first.
-    if was_playing {
-        match app.move_to_playable(true, |q| at < q.len() || q.next().is_some()) {
-            true => start_track(app, app.queue.current().cloned(), cmd_tx),
-            false => stop_playing(app, cmd_tx),
-        }
+    let Some(followed) = followed else {
+        return;
+    };
+    match app.move_to_playable(true, |q| followed || q.next().is_some()) {
+        true => start_track(app, app.queue.current().cloned(), cmd_tx),
+        false => stop_playing(app, cmd_tx),
     }
+    app.say_taken_out();
 }
 
 /// The track after a paused one whose file went, waiting in the bar with
@@ -3945,6 +3951,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn x_takes_the_picked_rows_of_the_queue_out_together_and_u_brings_them_back() {
+        let mut looped = playing(&["1", "2", "3", "4"]).await;
+        let said = |looped: &mut Looped, text: &str| screen(looped).contains(text);
+        let (j, v) = (KeyCode::Char('j'), KeyCode::Char('v'));
+        // Song 2 and Song 4, the second and the last row, out together.
+        keys(&mut looped, &[KeyCode::Char('Q'), j, v, j, v]).await;
+        key(&mut looped, KeyCode::Char('x')).await;
+        assert!(said(
+            &mut looped,
+            "Removed 2 tracks from the queue · u to undo"
+        ));
+        // Song 2 was next: Song 3 is.
+        assert_eq!(looped.line_up(), ["unline", "preload 3"]);
+        key(&mut looped, KeyCode::Esc).await;
+        let songs = ["Song 1", "Song 2", "Song 3", "Song 4"];
+        let left = ["Song 1", "Song 3"];
+        assert_eq!(queue_drawn(&mut looped, &songs).await, left);
+        // And back together, where they were.
+        keys(&mut looped, &[KeyCode::Char('Q'), KeyCode::Char('u')]).await;
+        key(&mut looped, KeyCode::Esc).await;
+        assert_eq!(queue_drawn(&mut looped, &songs).await, songs);
+    }
+
+    #[tokio::test]
+    async fn x_on_what_plays_and_what_played_takes_both_out_before_the_next_starts_and_u_brings_both_back(
+    ) {
+        let song = |id: &str, playable| music::Track {
+            id: Some(id.into()),
+            name: format!("Song {id}"),
+            playable,
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(vec![
+                song("1", true),
+                song("2", true),
+                song("3", false),
+                song("4", true),
+            ]),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        let v = KeyCode::Char('v');
+        // Song 2 playing, Song 1 played: both picked, and out.
+        keys(&mut looped, &[KeyCode::Enter, KeyCode::Char('n')]).await;
+        keys(&mut looped, &[KeyCode::Char('Q'), KeyCode::Char('k'), v, v]).await;
+        key(&mut looped, KeyCode::Char('x')).await;
+        // Song 3 is passed over on the way to Song 4, and says so: the
+        // word of the two is back over it, for u.
+        let bar = looped.bar();
+        assert!(bar.contains("Song 4"), "{bar}");
+        let drawn = screen(&mut looped);
+        assert!(
+            drawn.contains("Removed 2 tracks from the queue · u to undo"),
+            "{drawn}"
+        );
+        // Read from the queue itself: its list is scrolled to the track
+        // playing, the last, and draws no row above it at this height.
+        let queued = |looped: &Looped| -> Vec<String> {
+            let rows = looped.app.queue.entries();
+            rows.iter().map(|(track, _)| track.title.clone()).collect()
+        };
+        assert_eq!(queued(&looped), ["Song 3", "Song 4"]);
+        key(&mut looped, KeyCode::Char('u')).await;
+        assert_eq!(queued(&looped), ["Song 1", "Song 2", "Song 3", "Song 4"]);
+    }
+
+    #[tokio::test]
     async fn play_after_x_stopped_the_music_starts_the_queue_again_rather_than_silence() {
         let mut looped = playing(&["1", "2"]).await;
         let j = KeyCode::Char('j');
@@ -4223,7 +4298,7 @@ mod tests {
 
         // Taken out of the queue as it plays: the same.
         let at = app.queue.position();
-        super::remove_queued(&mut app, at, &cmd_tx);
+        super::remove_queued(&mut app, &[at], &cmd_tx);
         assert_eq!(told(), ["5"]);
         assert_eq!(played(&app).as_deref(), Some("Song 5"));
     }
@@ -4365,7 +4440,7 @@ mod tests {
         play(&mut app, 3);
         step(&mut app, started()).await;
         step(&mut app, at(20)).await;
-        step(&mut app, Action::RemoveQueued(0)).await;
+        step(&mut app, Action::RemoveQueued(vec![0])).await;
         // Told as the music stops, not once the next track starts.
         assert!(shelf.heard.lock().expect("heard").ends_with(&[
             "3 Stopped at 20s".to_owned(),

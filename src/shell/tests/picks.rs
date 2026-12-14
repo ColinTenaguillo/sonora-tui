@@ -346,3 +346,34 @@ fn a_row_picked_that_cannot_move_stays_and_the_others_go_one_step() {
     assert_eq!(queued(&app), ["Playing", "One", "Three", "Two"]);
     assert_eq!(picked(&mut app), ["Playing", "Three"], "both picked still");
 }
+
+#[test]
+fn x_takes_every_picked_row_out_of_a_playlist_and_u_puts_them_all_back() {
+    let mut app = with_one_and_three_picked();
+    assert!(key(&mut app, KeyCode::Char('x')).is_none(), "held back");
+    assert_eq!(said(&app), "Removed 2 tracks from Road · u to undo");
+    assert_eq!(titles(&app), ["Two"]);
+    let page = drawn(&mut app);
+    assert!(!page.contains("Three"), "{page}");
+    assert!(picked(&mut app).is_empty());
+
+    press(&mut app, KeyCode::Char('u'));
+    assert_eq!(titles(&app), ["One", "Two", "Three"]);
+}
+
+#[test]
+fn x_in_the_queue_asks_for_every_picked_row_and_leaves_the_cursor_where_the_first_was() {
+    let mut app = with_the_queue_open();
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('v'));
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('v'));
+    assert_eq!(picked(&mut app), ["One", "Three"]);
+    let asked = key(&mut app, KeyCode::Char('x'));
+    assert!(
+        matches!(&asked, Some(Action::RemoveQueued(rows)) if rows[..] == [1, 3]),
+        "{asked:?}"
+    );
+    assert!(picked(&mut app).is_empty());
+    assert_eq!(cursor(&mut app), "One");
+}
