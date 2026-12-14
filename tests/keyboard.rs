@@ -366,7 +366,7 @@ fn the_queue_view_moves_and_removes() {
     press(&mut app, KeyCode::Char('j'));
     let action = app.on_key(crossterm::event::KeyEvent::from(KeyCode::Char('x')));
     assert!(
-        matches!(action, Some(sonora_tui::shell::Action::RemoveQueued(1))),
+        matches!(&action, Some(sonora_tui::shell::Action::RemoveQueued(rows)) if rows[..] == [1]),
         "x removes the highlighted row, got {action:?}"
     );
 
