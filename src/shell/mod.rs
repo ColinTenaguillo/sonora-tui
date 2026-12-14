@@ -64,6 +64,7 @@ pub mod signin_window;
 pub mod skips;
 pub mod smartedit;
 pub mod songview;
+pub mod songwave;
 pub mod songwords;
 pub mod theme;
 pub mod tracklist;
@@ -559,6 +560,11 @@ pub enum Action {
         request: RequestId,
         audience: Box<crate::library::Audience>,
     },
+    /// How loud the song is along its length, for the page that asked.
+    SongWaveform {
+        request: RequestId,
+        wave: Box<crate::catalogue::Waveform>,
+    },
     /// The first comments on the song, for the page that asked.
     SongComments {
         request: RequestId,
@@ -666,6 +672,9 @@ pub enum Action {
     SkipTo(std::time::Duration),
     /// Play the song playing from here: the moment a comment was left at.
     PlayFrom(std::time::Duration),
+    /// The same from the song's own page, which also starts it again where
+    /// it is paused, as Sonora's does and its comments panel does not.
+    ResumeFrom(std::time::Duration),
     /// Play what is selected, as enter does, from this moment of it: one
     /// the description of a song that is not playing names.
     StartFrom(std::time::Duration),
@@ -4430,6 +4439,7 @@ impl App {
             a @ (Action::SongLoaded { .. }
             | Action::SongsLike { .. }
             | Action::SongAudience { .. }
+            | Action::SongWaveform { .. }
             | Action::SongComments { .. }) => self.on_song_reply(a),
             a @ (Action::TracksLoaded { .. }
             | Action::CollectionLoaded { .. }
@@ -4493,9 +4503,10 @@ impl App {
             | Action::SeekBack
             | Action::Playback(..)
             | Action::PlaybackFailed { .. }) => self.on_transport_action(a),
-            a @ (Action::SkipsLoaded { .. } | Action::SkipTo(_) | Action::PlayFrom(_)) => {
-                self.on_skip_action(a)
-            }
+            a @ (Action::SkipsLoaded { .. }
+            | Action::SkipTo(_)
+            | Action::PlayFrom(_)
+            | Action::ResumeFrom(_)) => self.on_skip_action(a),
             a @ (Action::ToggleShuffle
             | Action::CycleRepeat
             | Action::AutoplayFailed(..)
@@ -5848,6 +5859,9 @@ impl App {
             Action::SongAudience { request, audience } => {
                 self.let_into_song(request, |song| song.audience = *audience)
             }
+            Action::SongWaveform { request, wave } => {
+                self.let_into_song(request, |song| song.wave = Some(*wave))
+            }
             Action::SongComments { request, comments } => {
                 self.let_into_song(request, |song| song.comments = comments)
             }
@@ -6909,6 +6923,11 @@ impl App {
             Action::SkipsLoaded { id, segments } => self.on_skips_loaded(id, segments),
             Action::SkipTo(to) => self.skip_to(to),
             Action::PlayFrom(to) => {
+                self.move_to(to);
+                None
+            }
+            Action::ResumeFrom(to) => {
+                self.now_playing.playing = true;
                 self.move_to(to);
                 None
             }
@@ -8607,6 +8626,7 @@ impl App {
                 None
             }
             songview::Item::Said(_) | songview::Item::Moment(_) => self.said_key(),
+            songview::Item::Wave => self.wave_key(),
             songview::Item::Comments => {
                 // The pane is shut, or it would have taken the key: it
                 // opens on this song's comments.
@@ -8631,12 +8651,24 @@ impl App {
     /// on it names: on from there where it is the one playing, started there where not, as
     /// Sonora's page plays it.
     fn play_song_from(&self, at: std::time::Duration) -> Option<Action> {
-        let song = &self.song.page.as_ref()?.track.id;
-        let playing = self.now_playing.track.as_ref().map(|track| &track.id);
-        match playing == Some(song) {
-            true => self.reachable(at).map(Action::PlayFrom),
-            false => Some(Action::StartFrom(at)),
+        match self.song_played() {
+            Some(_) => self.reachable(at).map(Action::ResumeFrom),
+            None => Some(Action::StartFrom(at)),
         }
+    }
+
+    /// How far the page's song has played, where it is the one playing.
+    fn song_played(&self) -> Option<std::time::Duration> {
+        let song = &self.song.page.as_ref()?.track.id;
+        let playing = &self.now_playing.track.as_ref()?.id;
+        (playing == song).then_some(self.now_playing.position)
+    }
+
+    /// Enter on the page's waveform: the song from the moment picked.
+    fn wave_key(&mut self) -> Option<Action> {
+        let at = self.song.picked(self.song_played())?;
+        self.song.let_go();
+        self.play_song_from(at)
     }
 
     /// `a` on an album's card: the artist it is credited to, or which of
@@ -9008,6 +9040,12 @@ impl App {
             // Within an artist's page, which is drawn over everything else.
             KeyCode::Char('l') | KeyCode::Right if self.on_artist() => Some(Action::ArtistRight),
             KeyCode::Char('h') | KeyCode::Left if self.on_artist() => Some(Action::ArtistLeft),
+            // Along the song, on its page's waveform.
+            _ if self.showing() == Showing::Song => {
+                let on = matches!(code, KeyCode::Char('l') | KeyCode::Right);
+                self.song.pick(on, self.song_played());
+                None
+            }
             // h and l move within the search results. They used to fall
             // straight through to the carousel, which in a search grid moved
             // a row of the home page nothing was drawing.

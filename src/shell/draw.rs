@@ -138,13 +138,17 @@ fn draw_main(
         Showing::Search(_) => draw_search(frame, app, area),
         Showing::Artist => draw_artist(frame, app, area),
         Showing::Song => {
+            let clock = songview::Clock {
+                now: unix_now(),
+                played: app.song_played(),
+            };
             let mut art = app.artwork.take();
             songview::render(
                 frame,
                 area,
                 &app.palette,
                 &mut app.song,
-                unix_now(),
+                clock,
                 cover_drawer(&mut art),
             );
             app.artwork = art;

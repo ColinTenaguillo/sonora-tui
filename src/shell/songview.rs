@@ -7,6 +7,8 @@
 //! enter plays the first two and opens the artist page of the last. Past
 //! the last of them, `j` reads on down the page.
 
+use std::time::Duration;
+
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -15,8 +17,10 @@ use ratatui::Frame;
 
 use super::carousel::{self, truncate};
 use super::nowplaying::format_time;
+use super::songwave;
 use super::songwords::{self, Pressed, Run};
 use super::theme::Palette;
+use crate::catalogue::Waveform;
 use crate::domain::Track;
 use crate::library::{Audience, Fan, Person, SongPage};
 
@@ -25,6 +29,8 @@ use crate::library::{Audience, Fan, Person, SongPage};
 pub enum Item {
     /// The song the page is about.
     Song,
+    /// How loud it is along its length, and the moment picked there.
+    Wave,
     /// A song of its album, by its place there.
     OnAlbum(usize),
     /// A web address or a moment in its description, counted from the
@@ -82,6 +88,12 @@ pub struct Open {
     pub audience: Audience,
     /// The first comments on it, once they are read.
     pub comments: Vec<music::Comment>,
+    /// How loud it is along its length, once that is read, where its
+    /// service draws it.
+    pub wave: Option<Waveform>,
+    /// The moment picked along it: none until a key moves from the one
+    /// playing.
+    picked: Option<Duration>,
     /// Where the cursor is among `items`.
     cursor: usize,
     /// Whether every credit is listed, where they are many enough to fold.
@@ -124,6 +136,7 @@ impl Open {
         let timed = |at: &usize| self.comments[*at].at.is_some();
         let moments = (0..self.comments.len()).filter(timed);
         std::iter::once(Item::Song)
+            .chain(self.wave(page).map(|_| Item::Wave))
             .chain(on_album.map(Item::OnAlbum))
             .chain((0..said).map(Item::Said))
             .chain(reads_on.then_some(Item::ReadOn))
@@ -133,6 +146,32 @@ impl Open {
             .chain(folds.then_some(Item::Fold))
             .chain((0..self.like.len()).map(Item::Like))
             .collect()
+    }
+
+    /// The waveform where there is a length to lay it along.
+    fn wave(&self, page: &SongPage) -> Option<&Waveform> {
+        self.wave
+            .as_ref()
+            .filter(|_| !page.track.duration.is_zero())
+    }
+
+    /// The moment picked along the waveform, the cursor on it: the one
+    /// `played` until a key moves from there, or the song's start.
+    pub fn picked(&self, played: Option<Duration>) -> Option<Duration> {
+        let at = self.picked.or(played).unwrap_or_default();
+        (self.on() == Item::Wave).then_some(at)
+    }
+
+    /// `h` and `l` on the waveform: the moment picked a step on, or back.
+    pub fn pick(&mut self, on: bool, played: Option<Duration>) {
+        let length = self.page.as_ref().map(|page| page.track.duration);
+        self.picked =
+            (self.picked(played).zip(length)).map(|(at, length)| songwave::stepped(at, length, on));
+    }
+
+    /// The moment picked let go of, once it plays.
+    pub fn let_go(&mut self) {
+        self.picked = None;
     }
 
     /// How many of the credits are listed, and whether they fold.
@@ -202,6 +241,7 @@ impl Open {
         let last = self.items().len().saturating_sub(1);
         let read_past = self.drawn_at.is_some_and(|line| line < self.scroll);
         self.follow = true;
+        self.let_go();
         match down {
             true if self.cursor < last => self.cursor += 1,
             true => {
@@ -298,12 +338,21 @@ const SIDE: u16 = 28;
 const SIDE_SHARE: u16 = 36;
 const GAP: u16 = 3;
 
+/// What time it is for the page: `now`, in seconds since the Unix epoch,
+/// which its comments' ages are counted to, and how far its song has
+/// `played` where it is the one playing.
+#[derive(Debug, Clone, Copy)]
+pub struct Clock {
+    pub now: i64,
+    pub played: Option<Duration>,
+}
+
 pub fn render<F>(
     frame: &mut Frame,
     area: Rect,
     palette: &Palette,
     open: &mut Open,
-    now: i64,
+    clock: Clock,
     mut draw_cover: F,
 ) where
     F: FnMut(&mut Frame, Rect, &str, super::artwork::Shape) -> bool,
@@ -331,7 +380,7 @@ pub fn render<F>(
         height: area.height.saturating_sub(top),
         ..area
     };
-    let drawn = body_lines(open, page, body.width, now, palette);
+    let drawn = body_lines(open, page, body.width, clock, palette);
     let height = usize::from(body.height);
     let total = drawn.lines.len();
     let most = total.saturating_sub(height);
@@ -501,7 +550,7 @@ impl Column {
 /// both, over it where not, then the small print. The songs like it lead
 /// where its album does not, and stand under both columns where it does,
 /// as on Sonora's page.
-fn body_lines(open: &Open, page: &SongPage, width: u16, now: i64, palette: &Palette) -> Column {
+fn body_lines(open: &Open, page: &SongPage, width: u16, clock: Clock, palette: &Palette) -> Column {
     let (on, like, audience) = (open.on(), open.like.as_slice(), &open.audience);
     let (shown, folds) = open.credits_shown(page);
     let credits = (shown, folds.then_some(open.unfolded));
@@ -514,7 +563,7 @@ fn body_lines(open: &Open, page: &SongPage, width: u16, now: i64, palette: &Pale
     let heard = Heard {
         comments: &open.comments,
         total: audience.comments,
-        now,
+        now: clock.now,
     };
     leading.section(comment_lines(&heard, on, main, palette));
     if !placed {
@@ -523,6 +572,7 @@ fn body_lines(open: &Open, page: &SongPage, width: u16, now: i64, palette: &Pale
     let mut rail = credit_lines(page, on, credits, side, palette);
     rail.section(fan_lines(audience, side, palette));
     let mut body = listener_lines(audience, width, palette);
+    body.section(wave_lines(open, page, clock.played, width, palette));
     body.section(match beside {
         true => leading.beside(rail, main),
         false => {
@@ -697,6 +747,26 @@ fn listener_lines(audience: &Audience, width: u16, palette: &Palette) -> Column 
         lines: lines
             .map(|line| Line::styled(truncate(&line, width), dim))
             .collect(),
+        lit: None,
+    }
+}
+
+/// How loud the song is along its length, filled as far as it `played`.
+fn wave_lines(
+    open: &Open,
+    page: &SongPage,
+    played: Option<Duration>,
+    width: u16,
+    palette: &Palette,
+) -> Column {
+    let Some(wave) = open.wave(page) else {
+        return Column::default();
+    };
+    let (length, picked) = (page.track.duration, open.picked(played));
+    // The cursor on it is on no line of the column: the page scrolls back
+    // to its top, which the waveform stands at.
+    Column {
+        lines: songwave::lines(wave, length, played, picked, width, palette),
         lit: None,
     }
 }

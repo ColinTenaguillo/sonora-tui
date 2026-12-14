@@ -12,7 +12,7 @@ use music::features::{
     AiMarks, Comments, EditorsPicks, FileDeletion, FixedCovers, FolderEdits, NewReleases, Pins,
     PlaylistCovers, PlaylistFiles, PlaylistFolders, PlaylistOrder, PlaylistVisibility, Qualities,
     Radio, RadioStations, ServerShares, ShelfPages, SkipSegments, SmartPlaylists, SongPages,
-    TagEditing,
+    TagEditing, Waveforms,
 };
 use music::{
     Album, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, Catalog, Features, InputSource,
@@ -125,6 +125,13 @@ pub struct Shelf {
     /// more than the lists do: a shelf with any makes the service one
     /// whose song pages are read apart, as YouTube Music's are.
     pub song_pages: HashMap<String, Track>,
+    /// How loud each track is along its length, by its id: a shelf with
+    /// any makes the service one that draws waveforms, as SoundCloud is.
+    /// The levels of one not here fail to come.
+    pub waveforms: HashMap<String, Vec<f32>>,
+    /// The comments pinned along every waveform, which fail to come where
+    /// there are none.
+    pub pinned: Vec<music::Comment>,
     /// The sections marked as no music in each track, by its id: a shelf
     /// with any makes the service one that marks them, as YouTube Music's
     /// does. Each lookup is written down in `listed` as "sections of
@@ -296,6 +303,7 @@ impl Sample {
         let comments = shelf.as_ref().is_some_and(|s| s.comments.is_some());
         let fixed = shelf.as_ref().is_some_and(|s| s.covers_fixed);
         let pages = shelf.as_ref().is_some_and(|s| !s.song_pages.is_empty());
+        let waves = shelf.as_ref().is_some_and(|s| !s.waveforms.is_empty());
         let api = Arc::new(Sample {
             shelf,
             links: false,
@@ -320,6 +328,7 @@ impl Sample {
             .with_if::<dyn EditorsPicks>(picks, || api.clone())
             .with_if::<dyn ShelfPages>(shelves, || api.clone())
             .with_if::<dyn Comments>(comments, || api.clone())
+            .with_if::<dyn Waveforms>(waves, || api.clone())
             .with_if::<dyn SongPages>(pages, || api.clone())
             .with_if::<Qualities>(levels, || Arc::new(Qualities(LEVELS)))
             .with::<dyn PlaylistVisibility>(api.clone());
@@ -808,6 +817,13 @@ impl SongPages for Sample {
 }
 
 #[async_trait]
+impl Waveforms for Sample {
+    async fn waveform(&self, id: &str) -> Result<Option<Vec<f32>>> {
+        self.kept(|shelf| shelf.waveforms.get(id)).map(Some)
+    }
+}
+
+#[async_trait]
 impl FileDeletion for Sample {
     async fn delete_track_file(&self, id: &str) -> Result<()> {
         let path = id.trim_start_matches(music::LOCAL_TRACK_PREFIX);
@@ -1113,6 +1129,14 @@ impl Comments for Sample {
         }
         let pages = self.shelf.as_ref().and_then(|s| s.comments.clone());
         Ok(paged(pages.unwrap_or_default(), false))
+    }
+
+    async fn timed_comments(&self, _track: &Track) -> Result<Option<Vec<music::Comment>>> {
+        let pinned = self.shelf.as_ref().map(|shelf| shelf.pinned.clone());
+        match pinned.filter(|pinned| !pinned.is_empty()) {
+            Some(pinned) => Ok(Some(pinned)),
+            None => bail!("no answer"),
+        }
     }
 
     async fn comment_replies(
