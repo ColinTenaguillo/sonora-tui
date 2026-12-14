@@ -21,7 +21,7 @@ use super::layout::centred;
 use super::nowplaying::format_time;
 use super::theme::Palette;
 use crate::catalogue::CommentFeed;
-use crate::domain::TrackId;
+use crate::domain::{Track, TrackId};
 use tokio::time::Instant;
 
 /// How near the end of the comments in hand the cursor comes before the
@@ -63,6 +63,10 @@ pub struct Pane {
     round: u64,
     /// The song the comments are about.
     of: Option<TrackId>,
+    /// The song whose comments were asked for from its page, shown in
+    /// place of those of the song playing until the pane shuts, as in
+    /// Sonora.
+    chosen: Option<Track>,
     state: State,
     /// The comment or reply picked, and the first one in view, counted in
     /// the order they are drawn.
@@ -192,6 +196,10 @@ pub enum Read {
 impl Pane {
     pub fn toggle(&mut self) {
         self.open = !self.open;
+        // A song chosen from its page is let go with the pane.
+        if !self.open {
+            self.chosen = None;
+        }
         // Shut, the pane is passed nothing; open, playback is seen afresh.
         self.pops.clear();
         self.last = None;
@@ -201,25 +209,44 @@ impl Pane {
     /// forgotten, as in Sonora, and kept for the same one started again,
     /// as the engine does when the sound goes to another output.
     pub fn follow(&mut self, playing: Option<&TrackId>) {
-        if self.of.as_ref() != playing {
+        // A chosen song that comes to play is the song playing from then
+        // on.
+        if self.chosen.as_ref().map(|song| &song.id) == playing {
+            self.chosen = None;
+        }
+        let of = self.chosen.as_ref().map(|song| &song.id).or(playing);
+        if self.of.as_ref() != of {
             self.forget();
         }
+    }
+
+    /// The comments of `song` shown in place of those of the song
+    /// playing, as its page asks, once the pane is open and follows.
+    pub fn choose(&mut self, song: Track) {
+        self.chosen = Some(song);
+    }
+
+    /// The song the comments are of: the one chosen from its page, else
+    /// the one `playing`.
+    pub fn song<'a>(&'a self, playing: Option<&'a Track>) -> Option<&'a Track> {
+        self.chosen.as_ref().or(playing)
     }
 
     fn forget(&mut self) {
         *self = Self {
             open: self.open,
+            chosen: self.chosen.take(),
             round: self.round + 1,
             ..Self::default()
         };
     }
 
-    /// What is to be read, the pane open on the song `playing`, from a
+    /// What is to be read, the pane open on the song `of`, from a
     /// service `offering` comments or not: the first page of a song it
     /// holds nothing of, the next once the cursor nears the end, or
     /// nothing. A station's songs change under one id: none is read about.
-    pub fn wanted(&mut self, playing: Option<&TrackId>, offering: bool) -> Option<Ask> {
-        let id = playing.filter(|_| self.open)?;
+    pub fn wanted(&mut self, of: Option<&TrackId>, offering: bool) -> Option<Ask> {
+        let id = of.filter(|_| self.open)?;
         if crate::catalogue::Session::is_station(id) {
             return None;
         }
@@ -411,6 +438,10 @@ impl Pane {
     /// A jump passes none, and takes those up down; a small step back is
     /// the position settling.
     pub fn passed(&mut self, position: Duration, now: Instant) {
+        // Playback is of another song than the one chosen.
+        if self.chosen.is_some() {
+            return;
+        }
         let State::Ready { comments, .. } = &self.state else {
             return;
         };
@@ -818,7 +849,7 @@ fn top(heights: &[usize], cursor: usize, top: usize, height: usize) -> usize {
 }
 
 /// How long ago a comment was left and how liked, where anything is said.
-fn notes(comment: &music::Comment, now: i64) -> Option<String> {
+pub(super) fn notes(comment: &music::Comment, now: i64) -> Option<String> {
     let notes: Vec<String> = [
         age(comment.posted, now),
         comment.likes.filter(|n| *n > 0).map(likes),
@@ -937,6 +968,54 @@ mod tests {
     fn played(pane: &mut Pane, position: f64, now: Instant) -> Vec<String> {
         pane.passed(Duration::from_secs_f64(position), now);
         pane.pops.iter().map(|pop| pop.comment.id.clone()).collect()
+    }
+
+    #[test]
+    fn a_song_chosen_from_its_page_is_shown_until_it_plays_or_the_pane_shuts() {
+        let song = |id: u64| {
+            let mut song = crate::domain::Track::sample("Song", "Singer", Duration::ZERO);
+            song.id = crate::domain::TrackId::from(id);
+            song
+        };
+        let (chosen, playing, third, now) = (song(1), song(2), song(3), Instant::now());
+        let of = |pane: &Pane, playing| pane.song(Some(playing)).map(|song| song.id.clone());
+        let mut pane = Pane::default();
+        pane.choose(chosen.clone());
+        pane.toggle();
+        pane.follow(Some(&playing.id));
+        assert_eq!(of(&pane, &playing), Some(chosen.id.clone()));
+        let ask = pane.wanted(Some(&chosen.id), true).expect("a first read");
+        assert_eq!(ask.id, chosen.id);
+        let comments = vec![music::Comment {
+            id: "2".into(),
+            at: Some(Duration::from_secs(2)),
+            ..Default::default()
+        }];
+        pane.state = State::ready(comments, Next::End);
+        // What plays is another song: it passes none of these, and a
+        // comment's moment is none of it.
+        pane.passed(Duration::from_millis(1500), now);
+        assert!(played(&mut pane, 2.5, now).is_empty());
+        assert_eq!(pane.moment(Some(&playing.id)), None);
+        // Another song starting leaves the pane on the chosen one.
+        pane.follow(Some(&third.id));
+        assert_eq!(pane.round, ask.round);
+        assert_eq!(of(&pane, &third), Some(chosen.id.clone()));
+        // Once it plays it is the song playing: what was read of it
+        // stays, and playback passes its comments.
+        pane.follow(Some(&chosen.id));
+        assert_eq!(pane.round, ask.round);
+        assert_eq!(of(&pane, &playing), Some(playing.id.clone()));
+        assert_eq!(pane.moment(Some(&chosen.id)), Some(Duration::from_secs(2)));
+        pane.passed(Duration::from_millis(1500), now);
+        assert_eq!(played(&mut pane, 2.5, now), ["2"]);
+        // Chosen again and the pane shut, it is let go, and what was
+        // read of it forgotten once another plays.
+        pane.choose(chosen.clone());
+        pane.toggle();
+        assert_eq!(of(&pane, &playing), Some(playing.id.clone()));
+        pane.follow(Some(&playing.id));
+        assert_eq!(pane.round, ask.round + 1);
     }
 
     #[test]

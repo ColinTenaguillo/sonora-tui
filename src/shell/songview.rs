@@ -33,6 +33,11 @@ pub enum Item {
     /// What shows all of a description folded to its first lines, or
     /// folds it again.
     ReadOn,
+    /// The moment of the song one of its first comments was left at, by
+    /// the comment's place among them.
+    Moment(usize),
+    /// What opens every comment on it.
+    Comments,
     /// Someone credited, counted down the groups.
     Credit(usize),
     /// What lists every credit where they are folded, or folds them again.
@@ -54,6 +59,10 @@ struct Described {
     folds: bool,
 }
 
+/// How many lines of a comment show on the page, as on Sonora's: the
+/// pane shows all of it.
+const COMMENT_LINES: usize = 3;
+
 /// How many credits show until all of them are asked for.
 const CREDITS_SHOWN: usize = 5;
 /// How many past those the credits hold before they fold, so that "Show
@@ -71,6 +80,8 @@ pub struct Open {
     pub like: Vec<Track>,
     /// What listeners made of the song, once that is read.
     pub audience: Audience,
+    /// The first comments on it, once they are read.
+    pub comments: Vec<music::Comment>,
     /// Where the cursor is among `items`.
     cursor: usize,
     /// Whether every credit is listed, where they are many enough to fold.
@@ -110,10 +121,14 @@ impl Open {
         let described = self.described(page, self.width);
         let said = described.as_ref().map_or(0, |said| said.pressed.len());
         let reads_on = described.is_some_and(|said| said.folds);
+        let timed = |at: &usize| self.comments[*at].at.is_some();
+        let moments = (0..self.comments.len()).filter(timed);
         std::iter::once(Item::Song)
             .chain(on_album.map(Item::OnAlbum))
             .chain((0..said).map(Item::Said))
             .chain(reads_on.then_some(Item::ReadOn))
+            .chain(moments.map(Item::Moment))
+            .chain((!self.comments.is_empty()).then_some(Item::Comments))
             .chain((0..shown).map(Item::Credit))
             .chain(folds.then_some(Item::Fold))
             .chain((0..self.like.len()).map(Item::Like))
@@ -162,13 +177,17 @@ impl Open {
         })
     }
 
-    /// What of the description enter would act on, the cursor on it.
+    /// What enter would act on, the cursor on something the description
+    /// names or on the moment a comment was left at.
     pub fn pressed(&self) -> Option<Pressed> {
-        let Item::Said(at) = self.on() else {
-            return None;
-        };
-        let described = self.described(self.page.as_ref()?, self.width)?;
-        described.pressed.get(at).cloned()
+        match self.on() {
+            Item::Said(at) => {
+                let described = self.described(self.page.as_ref()?, self.width)?;
+                described.pressed.get(at).cloned()
+            }
+            Item::Moment(at) => self.comments.get(at)?.at.map(Pressed::Moment),
+            _ => None,
+        }
     }
 
     /// What the cursor is on.
@@ -198,22 +217,35 @@ impl Open {
     /// asked for it.
     pub fn fold(&mut self) {
         self.unfolded = !self.unfolded;
-        self.rest_on(Item::Fold);
+        self.turned(Item::Fold);
     }
 
     /// All of the description shown, or folded again, the cursor still on
     /// what asked for it.
     pub fn read_on(&mut self) {
         self.said_all = !self.said_all;
-        self.rest_on(Item::ReadOn);
+        self.turned(Item::ReadOn);
     }
 
-    /// The cursor on `item`, wherever what was just folded or unfolded
-    /// above it has put that.
+    /// `change` made to the page, the cursor still on what it was on: more
+    /// of the page lands once it shows, above the cursor as below it.
+    pub fn let_in(&mut self, change: impl FnOnce(&mut Self)) {
+        let on = self.on();
+        change(self);
+        self.rest_on(on);
+    }
+
+    /// The cursor on `item`, which folded or unfolded what is above it,
+    /// and the page scrolled to it even where it was read on past.
+    fn turned(&mut self, item: Item) {
+        self.rest_on(item);
+        self.follow = true;
+    }
+
+    /// The cursor on `item`, wherever what changed above it has put that.
     fn rest_on(&mut self, item: Item) {
         let at = self.items().iter().position(|other| *other == item);
         self.cursor = at.unwrap_or_default();
-        self.follow = true;
     }
 
     /// The song the keys act on: the one of its album the cursor is on,
@@ -271,16 +303,20 @@ pub fn render<F>(
     area: Rect,
     palette: &Palette,
     open: &mut Open,
+    now: i64,
     mut draw_cover: F,
 ) where
     F: FnMut(&mut Frame, Rect, &str, super::artwork::Shape) -> bool,
 {
-    let Some(page) = open.page.as_ref() else {
-        return;
-    };
     // A column on the right for the scrollbar, taken whether or not the
     // bar is drawn, or the page would reflow the moment it outgrew the pane.
     let area = super::scrollbar::reserve(area);
+    // Another width lays the description's lines out anew, and with them
+    // what the cursor stops on.
+    open.let_in(|open| open.width = area.width);
+    let Some(page) = open.page.as_ref() else {
+        return;
+    };
     let on = open.on();
     let top = hero(
         frame,
@@ -295,8 +331,7 @@ pub fn render<F>(
         height: area.height.saturating_sub(top),
         ..area
     };
-    open.width = body.width;
-    let drawn = body_lines(open, page, body.width, palette);
+    let drawn = body_lines(open, page, body.width, now, palette);
     let height = usize::from(body.height);
     let total = drawn.lines.len();
     let most = total.saturating_sub(height);
@@ -466,7 +501,7 @@ impl Column {
 /// both, over it where not, then the small print. The songs like it lead
 /// where its album does not, and stand under both columns where it does,
 /// as on Sonora's page.
-fn body_lines(open: &Open, page: &SongPage, width: u16, palette: &Palette) -> Column {
+fn body_lines(open: &Open, page: &SongPage, width: u16, now: i64, palette: &Palette) -> Column {
     let (on, like, audience) = (open.on(), open.like.as_slice(), &open.audience);
     let (shown, folds) = open.credits_shown(page);
     let credits = (shown, folds.then_some(open.unfolded));
@@ -476,6 +511,12 @@ fn body_lines(open: &Open, page: &SongPage, width: u16, palette: &Palette) -> Co
     if let Some(described) = open.described(page, width) {
         leading.section(said_lines(&described, on, open.said_all, palette));
     }
+    let heard = Heard {
+        comments: &open.comments,
+        total: audience.comments,
+        now,
+    };
+    leading.section(comment_lines(&heard, on, main, palette));
     if !placed {
         leading.section(like_lines(like, on, main, palette));
     }
@@ -522,6 +563,99 @@ fn said_lines(described: &Described, on: Item, all: bool, palette: &Palette) -> 
         column.item(fold_line(all, lit, palette), lit);
     }
     column
+}
+
+/// The first comments on a song, how many it has in all where its
+/// service counts them, and the time their ages are counted to, in
+/// seconds since the Unix epoch.
+struct Heard<'a> {
+    comments: &'a [music::Comment],
+    total: Option<u64>,
+    now: i64,
+}
+
+/// The first comments on the song under "Comments" and how many there
+/// are in all: who wrote each and at which moment of the song, which
+/// stands out as what plays it from there, the first lines of what they
+/// wrote, then how long ago and how liked; under them, what opens them
+/// all. Nothing until some are read.
+fn comment_lines(heard: &Heard, on: Item, width: u16, palette: &Palette) -> Column {
+    let mut column = Column::default();
+    if heard.comments.is_empty() {
+        return column;
+    }
+    let dim = Style::default().fg(palette.dim);
+    let mut head = heading("Comments", width, palette);
+    if let Some(total) = heard.total {
+        let count = format!("  {}", super::commentsview::short(total));
+        head.push_span(Span::styled(count, dim.remove_modifier(Modifier::BOLD)));
+    }
+    column.lines.push(head);
+    for (at, comment) in heard.comments.iter().enumerate() {
+        let lit = on == Item::Moment(at);
+        column.item(comment_head(comment, lit, width, palette), lit);
+        let text = Style::default().fg(palette.text);
+        let said = said_cut(&comment.body, width);
+        column
+            .lines
+            .extend(said.into_iter().map(|line| Line::styled(line, text)));
+        let notes = super::commentsview::notes(comment, heard.now);
+        column
+            .lines
+            .extend(notes.map(|notes| Line::styled(truncate(&notes, width), dim)));
+        column.lines.push(Line::default());
+    }
+    let lit = on == Item::Comments;
+    column.item(fold_line(false, lit, palette), lit);
+    column
+}
+
+/// Who wrote a comment, the song's own artist marked, and the moment of
+/// the song it was left at, `lit` where the cursor is on it.
+fn comment_head(
+    comment: &music::Comment,
+    lit: bool,
+    width: u16,
+    palette: &Palette,
+) -> Line<'static> {
+    let moment = comment.at.map(format_time);
+    let mark = match comment.by_artist {
+        true => " · Artist",
+        false => "",
+    };
+    // The name gives way to what follows it.
+    let after = mark.chars().count() + moment.as_ref().map_or(0, |time| 4 + time.len());
+    let room = usize::from(width).saturating_sub(after);
+    let name = truncate(
+        &comment.author.name,
+        u16::try_from(room).unwrap_or(u16::MAX),
+    );
+    let mut head = vec![Span::styled(name, palette.title())];
+    if comment.by_artist {
+        head.push(Span::raw(" · "));
+        head.push(Span::styled("Artist", palette.accent_text()));
+    }
+    if let Some(time) = moment {
+        let link = Style::default()
+            .fg(palette.accent)
+            .add_modifier(Modifier::UNDERLINED);
+        head.push(Span::raw(" at "));
+        head.push(Span::styled(time, lit_or(link, lit, palette)));
+    }
+    Line::from(head)
+}
+
+/// What a comment says on lines of whole words no wider than `width`,
+/// its first `COMMENT_LINES`: the last of them ends on "…" where more
+/// follows.
+fn said_cut(body: &str, width: u16) -> Vec<String> {
+    let (lines, _) = songwords::laid(body.trim(), None, width);
+    let whole = |line: &Vec<Run>| line.iter().map(|run| run.text.as_str()).collect::<String>();
+    let mut said: Vec<String> = lines.iter().take(COMMENT_LINES).map(whole).collect();
+    if let Some(last) = said.last_mut().filter(|_| lines.len() > COMMENT_LINES) {
+        *last = truncate(&format!("{last}…"), width);
+    }
+    said
 }
 
 /// So many of `one`, as Sonora counts them: "1 like", "2.7K likes".

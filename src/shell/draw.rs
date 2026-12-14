@@ -56,6 +56,13 @@ fn notice(
 /// Public so `examples/screenshot.rs` renders what the app actually renders.
 /// A preview that assembles the layout itself drifts from the real one, and
 /// then it is checking its own copy rather than the UI.
+/// The time, in seconds since the Unix epoch, comments' ages are counted
+/// to.
+fn unix_now() -> i64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.unwrap_or_default().as_secs() as i64
+}
+
 pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
     let showing = app.showing();
     let regions = match (showing == Showing::Zen, app.state.sidebar_hidden) {
@@ -137,6 +144,7 @@ fn draw_main(
                 area,
                 &app.palette,
                 &mut app.song,
+                unix_now(),
                 cover_drawer(&mut art),
             );
             app.artwork = art;
@@ -738,11 +746,7 @@ fn draw_overlays(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layou
     }
 
     if app.comments.open {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs() as i64;
-        commentsview::render(frame, across, &palette, &mut app.comments, now);
+        commentsview::render(frame, across, &palette, &mut app.comments, unix_now());
     }
 
     // Last, so it covers whatever is underneath.

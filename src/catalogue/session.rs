@@ -54,6 +54,12 @@ impl std::fmt::Debug for CommentFeed {
     }
 }
 
+/// How many comments a song's page shows, as Sonora's does, and how many
+/// pages are read to find them: replies fill a page too, so the comments
+/// to show may start on a later one.
+const COMMENTS_SHOWN: usize = 3;
+const COMMENT_PAGES: usize = 3;
+
 /// One track's stretch of playback, from its start until it was left. A
 /// pause or a seek in the middle stays inside it.
 #[derive(Debug, Clone, PartialEq)]
@@ -1388,6 +1394,39 @@ impl Session {
         Ok(CommentFeed::of(pages))
     }
 
+    /// The first comments on `track` that answer none, for its page to
+    /// show ahead of the pane that lists them all: none where its service
+    /// keeps none, or where they cannot be read. A page that fails leaves
+    /// what the earlier ones gave.
+    pub async fn first_comments(&self, track: &Track) -> Vec<music::Comment> {
+        let mut shown = Vec::new();
+        if !self.offers_comments(&track.id) {
+            return shown;
+        }
+        let feed = match self.comments(track).await {
+            Ok(feed) => feed,
+            Err(error) => {
+                tracing::info!(%error, "first comments not opened");
+                return shown;
+            }
+        };
+        for _ in 0..COMMENT_PAGES {
+            match feed.next().await {
+                Some(Ok(page)) => shown.extend(page.into_iter().filter(|c| c.parent.is_none())),
+                Some(Err(error)) => {
+                    tracing::info!(%error, "first comments not read");
+                    break;
+                }
+                None => break,
+            }
+            if shown.len() >= COMMENTS_SHOWN {
+                break;
+            }
+        }
+        shown.truncate(COMMENTS_SHOWN);
+        shown
+    }
+
     /// The replies to a comment on the song `id`, read a page at a time
     /// from the `thread` the comment carries.
     pub async fn comment_replies(&self, id: &TrackId, thread: &str) -> Result<CommentFeed> {
@@ -2699,6 +2738,58 @@ mod tests {
         assert!(page.expect("its page").credits.is_empty());
         // A song the service does not have has no page.
         assert!(session.song(&TrackId("gone".into())).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_first_comments_on_a_song_are_the_three_that_answer_none_within_three_pages() {
+        let said = |id: &str, parent: Option<&str>| music::Comment {
+            id: id.into(),
+            parent: parent.map(str::to_owned),
+            ..Default::default()
+        };
+        let read = |pages: Option<Vec<Vec<music::Comment>>>, id: &'static str| async move {
+            let shelf = Arc::new(super::super::Shelf {
+                comments: pages,
+                ..Default::default()
+            });
+            let session = super::Session::sample_with(shelf.clone());
+            let comments = session.first_comments(&track(a_track(id))).await;
+            let ids: Vec<String> = comments.into_iter().map(|c| c.id).collect();
+            let listed = shelf.listed.lock().expect("listed").clone();
+            (ids, listed)
+        };
+        // Replies fill a page too: the comments are found past them.
+        let pages = vec![
+            vec![said("a", None), said("a1", Some("a"))],
+            vec![said("a2", Some("a"))],
+            vec![said("b", None), said("c", None), said("d", None)],
+            vec![said("e", None)],
+        ];
+        let (ids, listed) = read(Some(pages), "1").await;
+        assert_eq!(ids, ["a", "b", "c"]);
+        assert_eq!(listed, ["comments on 1"]);
+        // Three pages are read, no more.
+        let reply = |id: &str| vec![said(id, Some("a"))];
+        let pages = vec![
+            vec![said("a", None)],
+            reply("a1"),
+            reply("a2"),
+            vec![said("b", None)],
+        ];
+        assert_eq!(read(Some(pages), "1").await.0, ["a"]);
+        // Fewer than three are all there is.
+        let pages = vec![vec![said("a", None)], vec![said("b", None)]];
+        assert_eq!(read(Some(pages), "1").await.0, ["a", "b"]);
+        // A file has none, and is not asked about; nor is a service that
+        // keeps none.
+        let pages = vec![vec![said("a", None)]];
+        let (ids, listed) = read(Some(pages.clone()), "local:/music/a.flac").await;
+        assert!(ids.is_empty() && listed.is_empty(), "{ids:?} {listed:?}");
+        let (ids, listed) = read(None, "1").await;
+        assert!(ids.is_empty() && listed.is_empty(), "{ids:?} {listed:?}");
+        // Comments that cannot be read are none.
+        assert!(read(Some(pages.clone()), "unreachable").await.0.is_empty());
+        assert!(read(Some(pages), "unreadable").await.0.is_empty());
     }
 
     #[tokio::test]
