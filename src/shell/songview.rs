@@ -144,6 +144,12 @@ impl Open {
         let reads_on = described.is_some_and(|said| said.folds);
         let timed = |at: &usize| self.comments[*at].at.is_some();
         let moments = (0..self.comments.len()).filter(timed);
+        // Under the song's album where there is one, the songs like it
+        // close the page; where not they lead it, over its credits.
+        let (leading, closing) = match page.place {
+            Some(_) => (0, self.like.len()),
+            None => (self.like.len(), 0),
+        };
         std::iter::once(Item::Song)
             .chain(self.wave(page).map(|_| Item::Wave))
             .chain(self.file().map(|_| Item::Folder))
@@ -152,10 +158,11 @@ impl Open {
             .chain(reads_on.then_some(Item::ReadOn))
             .chain(moments.map(Item::Moment))
             .chain((!self.comments.is_empty()).then_some(Item::Comments))
+            .chain((0..leading).map(Item::Like))
             .chain((0..shown).map(Item::Credit))
             .chain(folds.then_some(Item::Fold))
             .chain((0..self.yours.playlists.len()).map(Item::Playlist))
-            .chain((0..self.like.len()).map(Item::Like))
+            .chain((0..closing).map(Item::Like))
             .collect()
     }
 
