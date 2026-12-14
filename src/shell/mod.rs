@@ -115,6 +115,8 @@ pub enum Action {
     /// Open a sign-in page in the browser, for a service that leaves it to
     /// the app rather than opening it itself.
     OpenInBrowser(String),
+    /// Show a file in the system's file manager.
+    ShowInFolder(std::path::PathBuf),
     /// The window closed without cookies, or could not open: the box to
     /// paste a `Cookie` header copied out of the devtools instead.
     PasteCookies,
@@ -4650,7 +4652,8 @@ impl App {
             | Action::RemoveQueued(_)
             | Action::JumpInQueue(_)
             | Action::ReadAhead(_)
-            | Action::OpenInBrowser(_) => None,
+            | Action::OpenInBrowser(_)
+            | Action::ShowInFolder(_) => None,
         }
     }
 
@@ -8644,6 +8647,7 @@ impl App {
                 linked.then_some(Action::OpenCredit)
             }
             songview::Item::Playlist(_) => Some(Action::OpenHolding),
+            songview::Item::Folder => self.song.file().map(Action::ShowInFolder),
             songview::Item::Fold => {
                 self.song.fold();
                 None

@@ -513,6 +513,42 @@ fn restore_plays(app: &mut App) {
     }
 }
 
+/// `file` picked out in the file manager, or its folder opened where
+/// there is no one way to ask for that. Off the loop, until the file
+/// manager has taken it.
+fn show_in_folder(file: std::path::PathBuf) {
+    tokio::task::spawn_blocking(move || {
+        // What it prints is kept, or it would be written over the screen.
+        #[cfg(target_os = "macos")]
+        let shown = std::process::Command::new("open")
+            .arg("-R")
+            .arg(&file)
+            .output()
+            .and_then(|done| match done.status.success() {
+                true => Ok(()),
+                false => Err(std::io::Error::other(
+                    String::from_utf8_lossy(&done.stderr).into_owned(),
+                )),
+            });
+        // Explorer reads its own command line, the path quoted after the
+        // comma, which quoting the argument whole would hide from it. It
+        // ends on an error even where it opened.
+        #[cfg(windows)]
+        let shown = {
+            use std::os::windows::process::CommandExt;
+            let select = format!("/select,\"{}\"", file.display());
+            std::process::Command::new("explorer")
+                .raw_arg(select)
+                .output()
+        };
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let shown = open::that_detached(file.parent().unwrap_or(&file));
+        if let Err(e) = shown {
+            tracing::warn!("could not show {} in its folder: {e}", file.display());
+        }
+    });
+}
+
 /// How the views were left, from beside the config. Here and not in
 /// `app_for`, which tests call: opening it writes it on a first start, and
 /// on Windows the tests run in the user's own home.
@@ -929,6 +965,7 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
                 tracing::warn!("could not open the browser: {e}");
             }
         }
+        Action::ShowInFolder(file) => show_in_folder(file.clone()),
         Action::SessionReady => session_ready(app, out),
         // A card that opens something: a playlist, an album, an
         // artist, a mix, a genre page. Anything else falls through
