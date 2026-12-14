@@ -56,13 +56,6 @@ fn notice(
 /// Public so `examples/screenshot.rs` renders what the app actually renders.
 /// A preview that assembles the layout itself drifts from the real one, and
 /// then it is checking its own copy rather than the UI.
-/// The time, in seconds since the Unix epoch, comments' ages are counted
-/// to.
-fn unix_now() -> i64 {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-    now.unwrap_or_default().as_secs() as i64
-}
-
 pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
     let showing = app.showing();
     let regions = match (showing == Showing::Zen, app.state.sidebar_hidden) {
@@ -139,9 +132,10 @@ fn draw_main(
         Showing::Artist => draw_artist(frame, app, area),
         Showing::Song => {
             let clock = songview::Clock {
-                now: unix_now(),
+                now: crate::catalogue::unix_now(),
                 played: app.song_played(),
             };
+            let yours = app.song_yours();
             let mut art = app.artwork.take();
             songview::render(
                 frame,
@@ -149,6 +143,7 @@ fn draw_main(
                 &app.palette,
                 &mut app.song,
                 clock,
+                yours,
                 cover_drawer(&mut art),
             );
             app.artwork = art;
@@ -750,7 +745,13 @@ fn draw_overlays(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layou
     }
 
     if app.comments.open {
-        commentsview::render(frame, across, &palette, &mut app.comments, unix_now());
+        commentsview::render(
+            frame,
+            across,
+            &palette,
+            &mut app.comments,
+            crate::catalogue::unix_now(),
+        );
     }
 
     // Last, so it covers whatever is underneath.

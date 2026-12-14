@@ -22,7 +22,7 @@ use super::songwords::{self, Pressed, Run};
 use super::theme::Palette;
 use crate::catalogue::Waveform;
 use crate::domain::Track;
-use crate::library::{Audience, Fan, Person, SongPage};
+use crate::library::{Audience, Fan, Person, SongPage, Yours};
 
 /// What the cursor stops on, down the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +48,8 @@ pub enum Item {
     Credit(usize),
     /// What lists every credit where they are folded, or folds them again.
     Fold,
+    /// A playlist of the listener's that holds it, by its place among them.
+    Playlist(usize),
     /// One of the songs like the page's, by its place among them.
     Like(usize),
 }
@@ -91,6 +93,10 @@ pub struct Open {
     /// How loud it is along its length, once that is read, where its
     /// service draws it.
     pub wave: Option<Waveform>,
+    /// The listener's playlists that hold it, by id, once that is read.
+    pub holding: Vec<String>,
+    /// What the listener has to do with it, as the last frame drew it.
+    yours: Yours,
     /// The moment picked along it: none until a key moves from the one
     /// playing.
     picked: Option<Duration>,
@@ -144,6 +150,7 @@ impl Open {
             .chain((!self.comments.is_empty()).then_some(Item::Comments))
             .chain((0..shown).map(Item::Credit))
             .chain(folds.then_some(Item::Fold))
+            .chain((0..self.yours.playlists.len()).map(Item::Playlist))
             .chain((0..self.like.len()).map(Item::Like))
             .collect()
     }
@@ -190,7 +197,7 @@ impl Open {
     fn columns(&self, page: &SongPage, width: u16) -> (u16, u16, bool) {
         let leads =
             page.place.is_some() || !self.like.is_empty() || self.audience.description.is_some();
-        let railed = !page.credits.is_empty() || self.audience.has_fans();
+        let railed = !page.credits.is_empty() || !self.yours.is_none() || self.audience.has_fans();
         columns(width, leads && railed)
     }
 
@@ -318,6 +325,14 @@ impl Open {
         }
     }
 
+    /// The playlist holding the song the cursor is on, by its id.
+    pub fn held_by(&self) -> Option<String> {
+        let Item::Playlist(at) = self.on() else {
+            return None;
+        };
+        self.yours.playlists.get(at).map(|(uuid, _)| uuid.clone())
+    }
+
     /// The credit the cursor is on.
     pub fn credit(&self) -> Option<&Person> {
         let Item::Credit(at) = self.on() else {
@@ -353,6 +368,7 @@ pub fn render<F>(
     palette: &Palette,
     open: &mut Open,
     clock: Clock,
+    yours: Yours,
     mut draw_cover: F,
 ) where
     F: FnMut(&mut Frame, Rect, &str, super::artwork::Shape) -> bool,
@@ -361,8 +377,8 @@ pub fn render<F>(
     // bar is drawn, or the page would reflow the moment it outgrew the pane.
     let area = super::scrollbar::reserve(area);
     // Another width lays the description's lines out anew, and with them
-    // what the cursor stops on.
-    open.let_in(|open| open.width = area.width);
+    // what the cursor stops on; another playlist is one stop more.
+    open.let_in(|open| (open.width, open.yours) = (area.width, yours));
     let Some(page) = open.page.as_ref() else {
         return;
     };
@@ -570,6 +586,7 @@ fn body_lines(open: &Open, page: &SongPage, width: u16, clock: Clock, palette: &
         leading.section(like_lines(like, on, main, palette));
     }
     let mut rail = credit_lines(page, on, credits, side, palette);
+    rail.section(yours_lines(&open.yours, on, clock.now, side, palette));
     rail.section(fan_lines(audience, side, palette));
     let mut body = listener_lines(audience, width, palette);
     body.section(wave_lines(open, page, clock.played, width, palette));
@@ -768,6 +785,50 @@ fn wave_lines(
     Column {
         lines: songwave::lines(wave, length, played, picked, width, palette),
         lit: None,
+    }
+}
+
+/// What the listener has to do with the song, under "Yours": how often
+/// they played it and when last, the day they liked it, and which of their
+/// playlists hold it, each opened by enter.
+fn yours_lines(yours: &Yours, on: Item, now: i64, width: u16, palette: &Palette) -> Column {
+    let mut column = Column::default();
+    if yours.is_none() {
+        return column;
+    }
+    let (text, dim) = (
+        Style::default().fg(palette.text),
+        Style::default().fg(palette.dim),
+    );
+    column.lines.push(heading("Yours", width, palette));
+    if let Some((count, last)) = yours.plays {
+        column.lines.push(Line::styled(played(count), text));
+        let ago = super::commentsview::age(Some(last), now);
+        column.lines.extend(ago.map(|ago| Line::styled(ago, dim)));
+    }
+    if let Some(day) = yours.liked {
+        column
+            .lines
+            .push(Line::styled(format!("Liked on {day}"), text));
+    }
+    for (at, (_, name)) in yours.playlists.iter().enumerate() {
+        let lit = on == Item::Playlist(at);
+        let name = truncate(name, width);
+        let link = Style::default().fg(palette.accent);
+        column.item(Line::styled(name, lit_or(link, lit, palette)), lit);
+    }
+    match yours.playlists.len() {
+        0 => {}
+        1 => column.lines.push(Line::styled("In your playlist", dim)),
+        _ => column.lines.push(Line::styled("In your playlists", dim)),
+    }
+    column
+}
+
+fn played(count: u64) -> String {
+    match count {
+        1 => "Played once".to_owned(),
+        count => format!("Played {count} times"),
     }
 }
 

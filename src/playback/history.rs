@@ -11,33 +11,36 @@ use crate::domain::Track;
 /// What the file holds, newest first, or nothing when there is no file or
 /// it cannot be read. A history that does not load is not worth a dialog.
 pub fn load_history(path: &Path) -> Vec<Track> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    match serde_json::from_str(&text) {
-        Ok(tracks) => tracks,
-        Err(e) => {
-            tracing::warn!("ignoring the history at {}: {e}", path.display());
-            Vec::new()
-        }
-    }
+    load(path).unwrap_or_default()
 }
 
-/// Write the whole history, newest first. Written beside the file and
-/// renamed over it, so a crash mid-write leaves the old one whole.
+/// What the file at `path` holds, where it is there and can be read.
+pub(super) fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text)
+        .inspect_err(|e| tracing::warn!("ignoring what {} holds: {e}", path.display()))
+        .ok()
+}
+
+/// Write the whole history, newest first.
 pub fn save_history<'a>(path: &Path, tracks: impl Iterator<Item = &'a Track>) {
-    let tracks: Vec<&Track> = tracks.collect();
-    let text = match serde_json::to_string(&tracks) {
+    save(path, &tracks.collect::<Vec<_>>());
+}
+
+/// Write `kept` to `path`: beside the file and renamed over it, so a crash
+/// mid-write leaves the old one whole.
+pub(super) fn save<T: serde::Serialize>(path: &Path, kept: &T) {
+    let text = match serde_json::to_string(kept) {
         Ok(t) => t,
         Err(e) => {
-            tracing::warn!("could not encode the history: {e}");
+            tracing::warn!("could not encode what {} keeps: {e}", path.display());
             return;
         }
     };
     let staging = path.with_extension("json.tmp");
     let written = std::fs::write(&staging, text).and_then(|()| std::fs::rename(&staging, path));
     if let Err(e) = written {
-        tracing::warn!("could not save the history to {}: {e}", path.display());
+        tracing::warn!("could not save {}: {e}", path.display());
     }
 }
 

@@ -42,6 +42,12 @@ pub mod paths {
         project().map(|p| p.config_dir().join("state.json"))
     }
 
+    /// How often each song was played, beside the token too: unlike what is
+    /// in the cache, nothing can tell it again.
+    pub fn plays_file() -> Option<PathBuf> {
+        project().map(|p| p.config_dir().join("plays.json"))
+    }
+
     /// The scrobbling accounts, beside the token for the same reason.
     pub fn scrobble_file() -> Option<PathBuf> {
         project().map(|p| p.config_dir().join("scrobble.json"))

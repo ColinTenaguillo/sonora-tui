@@ -92,6 +92,56 @@ fn blank_before(screen: &str, text: &str) -> bool {
     pane(lines[at - 1])[..end].trim().is_empty()
 }
 
+#[test]
+fn yours_alone_stands_beside_the_column_that_leads() {
+    let mut app = on_its_page();
+    app.song.page.as_mut().expect("its page").credits.clear();
+    app.playlists = vec![crate::library::Playlist::sample("Road", 3)];
+    app.song.holding = vec![String::new()];
+    let screen = drawn_in(&mut app, 120, 40);
+    let line = screen.lines().find(|line| line.contains("YOURS"));
+    let line = line.expect("what is theirs");
+    assert!(line.contains("ON KIND OF BLUE"), "{screen}");
+}
+
+#[test]
+fn yours_stands_between_the_credits_and_the_fans_with_every_playlist_holding_the_song() {
+    let mut app = with_credits(2);
+    let list = |uuid: &str, title: &str| crate::library::Playlist {
+        uuid: uuid.into(),
+        ..crate::library::Playlist::sample(title, 3)
+    };
+    app.playlists = vec![list("1", "Road"), list("2", "Rest"), list("3", "Night")];
+    app.song.holding = vec!["3".into(), "1".into()];
+    let fan = crate::library::Fan {
+        name: "Ada".into(),
+        plays: 4,
+        verified: false,
+    };
+    app.song.audience.top_fans = vec![fan];
+    let screen = drawn_in(&mut app, 120, 40);
+    let mut at = 0;
+    for said in [
+        "Player 2",
+        "YOURS",
+        "Road",
+        "Night",
+        "In your playlists",
+        "FANS",
+    ] {
+        at += screen[at..].find(said).expect(said);
+    }
+    assert!(!screen.contains("Rest"), "{screen}");
+    assert!(!screen.contains("Played once") && !screen.contains("Liked on"));
+    // The cursor goes down them, past the credits.
+    down(&mut app, 4);
+    let selection = app.palette.selection;
+    let lit = painted_in(&mut app, 120, 40, |cell| cell.bg == selection);
+    assert_eq!(lit.trim(), "Night");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.open.as_ref().expect("a playlist").title, "Night");
+}
+
 /// The screen drawn at `width` by `height`.
 fn buffer_in(app: &mut App, width: u16, height: u16) -> ratatui::buffer::Buffer {
     let backend = ratatui::backend::TestBackend::new(width, height);

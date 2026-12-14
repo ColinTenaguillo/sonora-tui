@@ -74,6 +74,39 @@ pub struct Day {
     pub day: Option<u8>,
 }
 
+impl Day {
+    /// The day an ISO 8601 time starts with, "2021-03-20T13:45:07".
+    pub fn of(time: &str) -> Option<Self> {
+        let mut parts = time.get(..10)?.split('-').map(str::parse::<u32>);
+        let mut next = || parts.next()?.ok();
+        let (year, month, day) = (next()?, next()?, next()?);
+        Some(Self {
+            year,
+            month: u8::try_from(month).ok(),
+            day: u8::try_from(day).ok(),
+        })
+    }
+}
+
+/// What the listener has to do with a song.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Yours {
+    /// How many times it was played here, and when last, in seconds since
+    /// the Unix epoch.
+    pub plays: Option<(u64, i64)>,
+    /// The day they liked it, where their library tells it.
+    pub liked: Option<Day>,
+    /// The playlists of theirs that hold it, by id, with their names.
+    pub playlists: Vec<(String, String)>,
+}
+
+impl Yours {
+    /// Whether they neither played nor kept it in any way.
+    pub fn is_none(&self) -> bool {
+        self.plays.is_none() && self.liked.is_none() && self.playlists.is_empty()
+    }
+}
+
 impl fmt::Display for Day {
     /// As Sonora writes it: "Jan 5, 2024", "Jan 2024" or "2024".
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
