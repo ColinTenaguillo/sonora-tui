@@ -2012,9 +2012,9 @@ pub struct App {
     /// What the service said of the songs to come, where AI music is not
     /// allowed.
     pub ai_marks: aimarks::AiFilter,
-    /// The track in the bar was chosen and has not said it started: the
-    /// position is still the one of the track before it.
-    pub starting: bool,
+    /// Where along it the track in the bar starts, chosen and not yet said
+    /// to have started: the position is still the one of the track before.
+    pub starting: Option<std::time::Duration>,
     /// The track lit in the Tracks section when a view over it was left
     /// with the pane empty, to be lit again once the section is read.
     pub awaited: Option<Lit>,
@@ -2699,14 +2699,7 @@ impl App {
         if crate::catalogue::Session::is_station(&track.id) {
             return None;
         }
-        // A track of unknown length has no end to stop short of.
-        let end = match track.duration.is_zero() {
-            true => std::time::Duration::MAX,
-            false => track
-                .duration
-                .saturating_sub(std::time::Duration::from_secs(1)),
-        };
-        Some(to.min(end))
+        Some(short_of_end(track, to))
     }
 
     /// The Music page from the collection, for a service whose home page
@@ -6803,6 +6796,7 @@ impl App {
     /// told of it go; the loop tells the engine.
     fn move_to(&mut self, to: std::time::Duration) {
         self.now_playing.seek_to(to);
+        self.starting = self.starting.map(|_| to);
         self.tell_moved();
     }
 
@@ -6928,7 +6922,7 @@ impl App {
     /// still those of the track before it.
     fn skip_due(&mut self, at: std::time::Duration) -> Option<Action> {
         let on = self.config.playback.sponsorblock && self.now_playing.playing;
-        if !on || self.starting {
+        if !on || self.starting.is_some() {
             return None;
         }
         let track = self.now_playing.track.as_ref()?;
@@ -7034,7 +7028,7 @@ impl App {
     ) -> Option<Action> {
         self.show_stream(bit_depth, sample_rate, delivered);
         self.ran_dry = false;
-        self.starting = false;
+        self.starting = None;
         self.listen_from_start();
         // A new track: the lyrics pane follows it from the
         // top, and asks for its words if it is open; the comments are
@@ -8679,12 +8673,15 @@ impl App {
     }
 
     /// The page's song from `at`, a moment its description or a comment
-    /// on it names: on from there where it is the one playing, started there where not, as
-    /// Sonora's page plays it.
+    /// on it names: on from there where it is the one playing, started there
+    /// where not or where it has ended, as Sonora's page plays it.
     fn play_song_from(&self, at: std::time::Duration) -> Option<Action> {
-        match self.song_played() {
+        match self.song_played().filter(|_| !self.unloaded) {
             Some(_) => self.reachable(at).map(Action::ResumeFrom),
-            None => Some(Action::StartFrom(at)),
+            None => {
+                let song = &self.song.page.as_ref()?.track;
+                Some(Action::StartFrom(short_of_end(song, at)))
+            }
         }
     }
 
@@ -8710,7 +8707,8 @@ impl App {
     fn song_played(&self) -> Option<std::time::Duration> {
         let song = &self.song.page.as_ref()?.track.id;
         let playing = &self.now_playing.track.as_ref()?.id;
-        (playing == song).then_some(self.now_playing.position)
+        let at = self.starting.unwrap_or(self.now_playing.position);
+        (playing == song).then_some(at)
     }
 
     /// Enter on the page's waveform: the song from the moment picked.
@@ -10171,6 +10169,18 @@ fn without(
     tracks.retain(|t| t.id != *id);
     list.clamp(tracklist::visible(tracks, list, hearts).len());
     tracks.len() < held
+}
+
+/// `to` along `track`, a second short of its end at most: one of unknown
+/// length has none.
+fn short_of_end(track: &crate::domain::Track, to: std::time::Duration) -> std::time::Duration {
+    let end = track
+        .duration
+        .saturating_sub(std::time::Duration::from_secs(1));
+    match track.duration.is_zero() {
+        true => to,
+        false => to.min(end),
+    }
 }
 
 /// What an album's or a playlist's banner says of `tracks`: how many,

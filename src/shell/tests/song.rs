@@ -946,8 +946,13 @@ fn enter_on_what_a_description_names_opens_the_address_or_plays_the_song_from_th
     );
     // Playing, it goes on from there, once it is loaded.
     app.now_playing.track = app.song.page.as_ref().map(|page| page.track.clone());
+    // Ended and left in the bar, it is loaded again from there.
     app.unloaded = true;
-    assert!(key(&mut app, KeyCode::Enter).is_none());
+    let enter = key(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(enter, Some(Action::StartFrom(from)) if from == at),
+        "{enter:?}"
+    );
     app.unloaded = false;
     down(&mut app, 1);
     // The bar's progress is on the same ground, hence the trim.
@@ -1645,6 +1650,47 @@ fn on_a_title_track_s_page_c_and_a_open_what_share_its_name() {
     press(&mut app, KeyCode::Enter);
     let opened = app.open.as_ref().and_then(|open| open.target.clone());
     assert_eq!(opened, Some(Collection::Artist("ar-9".into())));
+}
+
+#[test]
+fn a_song_picked_at_its_very_end_starts_a_second_short_of_it() {
+    let mut app = with_a_waveform();
+    down(&mut app, 1);
+    for _ in 0..25 {
+        press(&mut app, KeyCode::Char('l'));
+    }
+    assert_eq!(waveform_rows(&mut app, 4)[3].trim(), "1:40");
+    let enter = key(&mut app, KeyCode::Enter);
+    let short = std::time::Duration::from_secs(99);
+    assert!(
+        matches!(enter, Some(Action::StartFrom(from)) if from == short),
+        "{enter:?}"
+    );
+}
+
+#[test]
+fn a_song_chosen_and_not_yet_started_stands_where_it_is_to_start() {
+    let mut app = with_a_waveform();
+    let secs = std::time::Duration::from_secs;
+    down(&mut app, 1);
+    app.now_playing.track = app.song.page.as_ref().map(|page| page.track.clone());
+    // Where the song before it was.
+    app.now_playing.position = secs(40);
+    app.starting = Some(secs(15));
+    assert!(waveform_rows(&mut app, 4)[3].starts_with(" 0:15"));
+    app.update(Action::ResumeFrom(secs(30)));
+    assert!(waveform_rows(&mut app, 4)[3].starts_with(" 0:30"));
+    assert_eq!(app.starting, Some(secs(30)));
+    let started = crate::playback::PlaybackEvent::Started {
+        bit_depth: None,
+        sample_rate: 44_100,
+        delivered: crate::domain::Quality::Lossless,
+    };
+    app.update(Action::Playback(started));
+    app.now_playing.position = secs(31);
+    assert!(waveform_rows(&mut app, 4)[3].starts_with(" 0:31"));
+    app.update(Action::ResumeFrom(secs(50)));
+    assert_eq!(app.starting, None);
 }
 
 #[test]

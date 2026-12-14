@@ -417,7 +417,7 @@ fn start_track_from(
     app.now_playing.track = Some(track);
     app.now_playing.playing = true;
     app.unloaded = false;
-    app.starting = true;
+    app.starting = Some(from);
     app.retuned = false;
 }
 
@@ -2512,12 +2512,9 @@ fn reload_track(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::playback:
     use crate::playback::Cmd;
     app.forget_line_up();
     app.retuned = false;
-    // One chosen and not yet started is loaded from its top: until it
-    // starts, the position is still the track's before it.
-    let at = match app.starting {
-        true => std::time::Duration::ZERO,
-        false => app.now_playing.position,
-    };
+    // One chosen and not yet started is loaded where it was to start: until
+    // it does, the position is still the track's before it.
+    let at = app.starting.unwrap_or(app.now_playing.position);
     // A track waiting with nothing loaded stays so: loading it would
     // start a listen, and the bar, for a track nobody played.
     if let Some(track) = app.now_playing.track.as_ref().filter(|_| !app.unloaded) {
@@ -8022,6 +8019,7 @@ mod tests {
             "{} told",
             told.len()
         );
+        assert_eq!(looped.app.starting, Some(Duration::from_secs(83)));
         let playing = looped.app.now_playing.track.as_ref();
         assert_eq!(playing.map(|t| t.title.as_str()), Some("Song a"));
         // Playing now, the moment is one to go to in it.
@@ -8918,6 +8916,14 @@ mod tests {
             told().as_slice(),
             [Cmd::PlayAt(id, at)] if *id == track.id && at.as_secs() == 40
         ));
+        // Chosen from a moment of it and not yet started: from there.
+        app.starting = Some(Duration::from_secs(15));
+        super::reload_track(&mut app, &tx);
+        assert!(matches!(
+            told().as_slice(),
+            [Cmd::PlayAt(_, at)] if at.as_secs() == 15
+        ));
+        app.starting = None;
         // Paused, and its listen settled by an engine that gave up on it:
         // still where it was, and loaded paused, so nothing is heard.
         app.update(Action::Playback(crate::playback::PlaybackEvent::Error(
