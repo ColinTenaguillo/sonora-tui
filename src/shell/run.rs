@@ -1004,8 +1004,8 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         }
         Action::LoadLyrics(id) => load_lyrics(app, id, action_tx),
         Action::ReadComments(ask) => read_comments(app, ask, action_tx),
-        Action::ReadSongsLike { request, seed } => {
-            read_songs_like(app, *request, seed, action_tx);
+        Action::ReadListening { request, seed } => {
+            read_listening(app, *request, seed, action_tx);
         }
         Action::LoadSkips(id) => load_skips(app, id, action_tx),
         Action::SkipTo(to) | Action::PlayFrom(to) => seek_to(app, *to, cmd_tx),
@@ -2278,9 +2278,11 @@ fn read_comments(
     });
 }
 
-/// The songs a song's page offers after it. A service that builds no
-/// station on it leaves the page without them.
-fn read_songs_like(
+/// What a song's page shows beyond the page itself, each read on its
+/// own so the slower holds the other back from nothing: what listeners
+/// made of it, and the songs it offers after it, which a service that
+/// builds no station leaves out.
+fn read_listening(
     app: &App,
     request: RequestId,
     seed: &crate::domain::TrackId,
@@ -2289,6 +2291,11 @@ fn read_songs_like(
     let Some(session) = app.session.clone() else {
         return;
     };
+    let (client, id, tx) = (session.clone(), seed.clone(), action_tx.clone());
+    tokio::spawn(async move {
+        let audience = Box::new(client.audience(&id).await);
+        let _ = tx.send(Action::SongAudience { request, audience });
+    });
     let (seed, tx) = (seed.clone(), action_tx.clone());
     let skip_ai = !app.config.playback.ai;
     tokio::spawn(async move {
@@ -7826,6 +7833,36 @@ mod tests {
             let drawn = screen(&mut looped);
             assert!(drawn.contains(shown) && !drawn.contains(left), "{drawn}");
         }
+    }
+
+    #[tokio::test]
+    async fn w_says_how_listeners_took_to_the_song_opened_once_that_is_read() {
+        let song = |id: &str| music::Track {
+            id: Some(id.into()),
+            name: format!("Song {id}"),
+            playable: true,
+            ..Default::default()
+        };
+        let notes = music::TrackNotes {
+            engagement: music::Engagement {
+                likes: Some(2_700),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(["a", "b"].map(song).to_vec()),
+            notes: [("a".to_owned(), notes)].into(),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        looped.press('w').await;
+        let drawn = screen(&mut looped);
+        assert!(
+            drawn.contains("SONG") && drawn.contains("2.7K likes"),
+            "{drawn}"
+        );
     }
 
     #[tokio::test]

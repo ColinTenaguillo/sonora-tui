@@ -107,6 +107,43 @@ pub struct Person {
     pub artist: Option<String>,
 }
 
+/// What listeners made of a song, as its service counts it: read apart
+/// from the page, since it changes with every play, like and comment.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Audience {
+    /// How many liked it, reposted it and commented on it, each where the
+    /// service keeps a tally.
+    pub likes: Option<u64>,
+    pub reposts: Option<u64>,
+    pub comments: Option<u64>,
+    /// The record label the song names as its own, for one out on no
+    /// album that names one.
+    pub label: Option<String>,
+    /// The people the listener follows who liked it, by name.
+    pub likers: Vec<String>,
+    /// Who played it the most of all, the most first.
+    pub top_fans: Vec<Fan>,
+    /// Who played it the most in its first `first_days` days out.
+    pub first_fans: Vec<Fan>,
+    pub first_days: u32,
+}
+
+impl Audience {
+    /// Whether the service ranks anyone as a fan of the song.
+    pub fn has_fans(&self) -> bool {
+        !self.top_fans.is_empty() || !self.first_fans.is_empty()
+    }
+}
+
+/// One of a song's fans and how many times they played it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fan {
+    pub name: String,
+    pub plays: u64,
+    /// The service vouches that the account is who it says.
+    pub verified: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

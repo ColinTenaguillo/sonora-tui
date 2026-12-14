@@ -8,7 +8,7 @@ mod releases;
 mod song;
 pub use outline::{Filed, Folder};
 pub use releases::{months_before, Heard, Release, Releases};
-pub use song::{CreditGroup, Day, Person, Place, SongPage};
+pub use song::{Audience, CreditGroup, Day, Fan, Person, Place, SongPage};
 
 #[derive(Debug, Clone)]
 pub struct Playlist {

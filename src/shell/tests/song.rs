@@ -2,7 +2,7 @@
 //! it and its small print, as Sonora's song page shows them.
 
 use super::*;
-use crate::library::{CreditGroup, Day, Person, Place, SongPage};
+use crate::library::{Audience, CreditGroup, Day, Fan, Person, Place, SongPage};
 
 /// A group of the credits: its roles, and who holds them with the page
 /// each has.
@@ -503,7 +503,7 @@ fn the_songs_like_it_are_asked_for_once_the_page_shows_and_listed_for_that_page_
     let page = Box::new(page_of(beta.clone()));
     let asked = app.update(Action::SongLoaded { request, page });
     assert!(
-        matches!(&asked, Some(Action::ReadSongsLike { request: of, seed })
+        matches!(&asked, Some(Action::ReadListening { request: of, seed })
             if *of == request && *seed == beta.id),
         "{asked:?}"
     );
@@ -591,6 +591,202 @@ fn a_song_on_no_album_lists_those_like_it_beside_its_credits() {
     let screen = drawn_in(&mut app, 120, 40);
     let row = pane(screen.lines().find(|l| l.contains("Delta")).expect("it"));
     assert_eq!(row.trim_end().chars().count(), 1 + 91, "{row:?}");
+}
+
+/// The page with what listeners made of its song let in.
+fn heard(app: &mut App, audience: Audience) {
+    let request = open_request(app);
+    let audience = Box::new(audience);
+    app.update(Action::SongAudience { request, audience });
+}
+
+#[test]
+fn how_listeners_took_to_the_song_is_said_under_its_name_once_read_for_that_page() {
+    let mut app = on_its_page();
+    let names = |likers: &[&str]| likers.iter().map(|name| (*name).to_owned()).collect();
+    let audience = Audience {
+        likes: Some(2_700),
+        reposts: Some(1),
+        comments: Some(87),
+        likers: names(&["Ana", "Ben", "Cy", "Di", "Ed"]),
+        ..Default::default()
+    };
+    heard(&mut app, audience.clone());
+    let screen = drawn_at(&mut app, 120);
+    let lines: Vec<&str> = screen.lines().map(|line| pane(line).trim_end()).collect();
+    let row = |text: &str| lines.iter().position(|l| l.contains(text)).expect(text);
+    // Under the song's name and the blank line after it, over the page.
+    let tally = row("2.7K likes");
+    assert_eq!(lines[tally], " 2.7K likes · 1 repost · 87 comments");
+    assert_eq!(tally, row("An Artist · Kind of Blue") + 2, "{screen}");
+    assert_eq!(lines[tally + 1], " Liked by Ana, Ben and 3 more you follow");
+    assert!(lines[tally + 2].is_empty(), "{screen}");
+    assert_eq!(row("ON KIND OF BLUE"), tally + 3, "{screen}");
+    // Said quietly.
+    let dim = app.palette.dim;
+    let quiet = painted(&mut app, |cell| cell.fg == dim);
+    assert!(quiet.contains("2.7K likes") && quiet.contains("Liked by Ana"));
+    // Fewer who liked it are all named, and a count the service keeps
+    // no tally of is not said.
+    for (likers, said) in [
+        (&["Ana"][..], "Liked by Ana"),
+        (&["Ana", "Ben"], "Liked by Ana and Ben"),
+        (
+            &["Ana", "Ben", "Cy"],
+            "Liked by Ana, Ben and one more you follow",
+        ),
+    ] {
+        let heard_of = Audience {
+            likes: None,
+            reposts: Some(2),
+            likers: names(likers),
+            ..audience.clone()
+        };
+        heard(&mut app, heard_of);
+        let screen = drawn_at(&mut app, 120);
+        let lines: Vec<&str> = screen.lines().map(|line| pane(line).trim_end()).collect();
+        assert!(lines.contains(&" 2 reposts · 87 comments"), "{screen}");
+        assert!(lines.contains(&format!(" {said}").as_str()), "{screen}");
+    }
+    // Nobody followed liked it: the counts alone, and with neither the
+    // page starts where it did.
+    let counts = Audience {
+        likers: Vec::new(),
+        ..audience.clone()
+    };
+    heard(&mut app, counts);
+    let screen = drawn_at(&mut app, 120);
+    assert!(screen.contains("2.7K likes") && !screen.contains("Liked by"));
+    heard(&mut app, Audience::default());
+    let screen = drawn_at(&mut app, 120);
+    let lines: Vec<&str> = screen.lines().map(pane).collect();
+    let row = |text: &str| lines.iter().position(|l| l.contains(text)).expect(text);
+    assert_eq!(row("ON KIND OF BLUE"), row("An Artist · Kind of Blue") + 2);
+
+    // Read for a page left since: let into no other.
+    let left = open_request(&app);
+    press(&mut app, KeyCode::Esc);
+    app.tracks = some_tracks(&["Beta", "Gamma"]);
+    let beta = app.tracks[0].clone();
+    press(&mut app, KeyCode::Char('w'));
+    let request = open_request(&app);
+    let page = Box::new(page_of(beta));
+    app.update(Action::SongLoaded { request, page });
+    let audience = Box::new(audience);
+    app.update(Action::SongAudience {
+        request: left,
+        audience,
+    });
+    assert!(!drawn_at(&mut app, 120).contains("2.7K likes"));
+}
+
+#[test]
+fn the_song_s_fans_are_ranked_under_its_credits_each_board_under_what_it_ranks() {
+    let mut app = on_its_page();
+    let fan = |name: &str, plays| Fan {
+        name: name.into(),
+        plays,
+        verified: name.starts_with("Zed"),
+    };
+    let audience = Audience {
+        top_fans: vec![fan("Zed", 1_200), fan("Yan", 1)],
+        first_fans: vec![fan("Xi", 30)],
+        first_days: 7,
+        ..Default::default()
+    };
+    heard(&mut app, audience.clone());
+    let screen = drawn_in(&mut app, 120, 40);
+    // In the credits' column, under them, a blank line between.
+    let column = |text: &str| {
+        let line = pane(screen.lines().find(|l| l.contains(text)).expect(text));
+        line.find(text).map(|at| line[..at].chars().count())
+    };
+    assert_eq!(column("FANS"), column("CREDITS"), "{screen}");
+    let side: Vec<&str> = screen
+        .lines()
+        .map(|line| pane(line).chars().skip(1 + 57 + 3).collect::<String>())
+        .map(|line| Box::leak(line.into_boxed_str()).trim_end())
+        .collect();
+    let row = |text: &str| side.iter().position(|l| *l == text).expect(text);
+    let fans = row("FANS");
+    assert_eq!(side[fans - 2..fans], ["Bill Evans", ""], "{screen}");
+    assert_eq!(
+        side[fans + 1..fans + 8],
+        [
+            "Played it the most",
+            " 1  Zed ✓            1.2K plays",
+            " 2  Yan                  1 play",
+            "",
+            "Played it the most in its first",
+            "7 days",
+            " 1  Xi                 30 plays",
+        ],
+        "{screen}"
+    );
+    // The names in the text's colour, the rest quiet.
+    let dim = app.palette.dim;
+    let quiet = painted_in(&mut app, 120, 40, |cell| cell.fg == dim);
+    assert!(
+        quiet.contains("1.2K plays") && quiet.contains("Played") && !quiet.contains("Zed"),
+        "{quiet}"
+    );
+    // One board alone, of a song out a day: no blank line over it; and
+    // a long name is cut before the mark and the plays.
+    let first = Audience {
+        top_fans: Vec::new(),
+        first_fans: vec![fan(&"Zed".repeat(20), 30)],
+        first_days: 1,
+        ..audience.clone()
+    };
+    heard(&mut app, first);
+    let screen = drawn_in(&mut app, 120, 40);
+    assert!(
+        screen.contains("Played it the most in its first")
+            && !screen.contains("Played it the most  "),
+        "{screen}"
+    );
+    let cut = pane(screen.lines().find(|l| l.contains("30 plays")).expect("it"));
+    assert!(
+        cut.trim_end().ends_with(" 1  ZedZedZedZedZe… ✓  30 plays"),
+        "{cut:?}"
+    );
+    let above = screen.lines().position(|l| l.contains("30 plays"));
+    let above = pane(screen.lines().nth(above.expect("it") - 1).expect("a line"));
+    assert!(above.trim_end().ends_with("   day"), "{above:?}");
+    // With nobody credited the fans still stand beside the album's songs.
+    app.song.page.as_mut().expect("its page").credits.clear();
+    let screen = drawn_in(&mut app, 120, 40);
+    let heads = screen.lines().find(|l| l.contains("FANS")).expect("fans");
+    assert!(heads.contains("ON KIND OF BLUE"), "{screen}");
+    // The other board alone.
+    let top = Audience {
+        first_fans: Vec::new(),
+        ..audience.clone()
+    };
+    heard(&mut app, top);
+    let screen = drawn_in(&mut app, 120, 40);
+    assert!(
+        screen.contains("FANS") && screen.contains("Zed ✓") && !screen.contains("in its first"),
+        "{screen}"
+    );
+    // None ranked: no board.
+    heard(&mut app, Audience::default());
+    assert!(!drawn_in(&mut app, 120, 40).contains("FANS"));
+}
+
+#[test]
+fn a_song_on_no_album_that_names_one_shows_the_label_it_names_as_its_own() {
+    let mut app = on_its_page();
+    let own = Audience {
+        label: Some("Own Records".into()),
+        ..Default::default()
+    };
+    heard(&mut app, own);
+    let screen = drawn_at(&mut app, 120);
+    assert!(screen.contains("Label Columbia") && !screen.contains("Own Records"));
+    app.song.page.as_mut().expect("its page").label = None;
+    let screen = drawn_at(&mut app, 120);
+    assert!(screen.contains("Label Own Records   Tempo"), "{screen}");
 }
 
 #[test]

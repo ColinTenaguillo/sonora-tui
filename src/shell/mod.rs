@@ -541,9 +541,10 @@ pub enum Action {
         request: RequestId,
         page: Box<crate::library::SongPage>,
     },
-    /// Read the songs the page of `seed` offers after it, the page itself
-    /// being on screen already.
-    ReadSongsLike {
+    /// Read what stays out of the page of `seed`, which is on screen
+    /// already: the songs it offers after it, and what listeners made of
+    /// it.
+    ReadListening {
         request: RequestId,
         seed: crate::domain::TrackId,
     },
@@ -551,6 +552,11 @@ pub enum Action {
     SongsLike {
         request: RequestId,
         tracks: Vec<crate::domain::Track>,
+    },
+    /// What listeners made of the song, for the page that asked.
+    SongAudience {
+        request: RequestId,
+        audience: Box<crate::library::Audience>,
     },
     ArtistLeft,
     ArtistRight,
@@ -4412,11 +4418,12 @@ impl App {
             | Action::CdmOffered { .. }
             | Action::CdmReady(..)
             | Action::CdmFailed(..)) => self.on_cdm_action(a),
+            a @ (Action::SongLoaded { .. }
+            | Action::SongsLike { .. }
+            | Action::SongAudience { .. }) => self.on_song_reply(a),
             a @ (Action::TracksLoaded { .. }
             | Action::CollectionLoaded { .. }
             | Action::ArtistLoaded { .. }
-            | Action::SongLoaded { .. }
-            | Action::SongsLike { .. }
             | Action::PageLoaded { .. }
             | Action::OpenTarget { .. }
             | Action::ArtistsCredited { .. }
@@ -4597,7 +4604,7 @@ impl App {
             | Action::ReloadTrack
             | Action::LoadLyrics(_)
             | Action::ReadComments(_)
-            | Action::ReadSongsLike { .. }
+            | Action::ReadListening { .. }
             | Action::LoadSkips(_)
             | Action::PlayQueued
             | Action::Autoplay { .. }
@@ -4767,8 +4774,6 @@ impl App {
                 self.on_collection_loaded(request, tracks)
             }
             Action::ArtistLoaded { request, page } => self.on_artist_loaded(request, *page),
-            Action::SongLoaded { request, page } => self.on_song_loaded(request, *page),
-            Action::SongsLike { request, tracks } => self.on_songs_like(request, tracks),
             Action::PageLoaded {
                 request,
                 title,
@@ -5818,6 +5823,16 @@ impl App {
         None
     }
 
+    /// A song's page, and what is read for it once it shows.
+    fn on_song_reply(&mut self, action: Action) -> Option<Action> {
+        match action {
+            Action::SongLoaded { request, page } => self.on_song_loaded(request, *page),
+            Action::SongsLike { request, tracks } => self.on_songs_like(request, tracks),
+            Action::SongAudience { request, audience } => self.on_song_audience(request, *audience),
+            other => unreachable!("{other:?} is routed elsewhere by update"),
+        }
+    }
+
     fn on_song_loaded(
         &mut self,
         request: RequestId,
@@ -5829,9 +5844,11 @@ impl App {
                 self.awaiting = false;
                 let seed = page.track.id.clone();
                 self.song = songview::Open::of(page);
-                // What plays after it is read once the page shows, as
-                // Sonora reads it: a station is slower than a song.
-                Some(Action::ReadSongsLike { request, seed })
+                // What plays after it and what listeners made of it are
+                // read once the page shows, as Sonora reads them: a
+                // station is slower than a song, and the counts change
+                // with every play.
+                Some(Action::ReadListening { request, seed })
             }
             _ => {
                 tracing::info!("dropping the page of {:?}", page.track.title);
@@ -5849,6 +5866,19 @@ impl App {
     ) -> Option<Action> {
         if self.open.as_ref().is_some_and(|o| o.request == request) {
             self.song.like = tracks;
+        }
+        None
+    }
+
+    /// What listeners made of a page's song, let into the page it was
+    /// read for where it is still the one open.
+    fn on_song_audience(
+        &mut self,
+        request: RequestId,
+        audience: crate::library::Audience,
+    ) -> Option<Action> {
+        if self.open.as_ref().is_some_and(|o| o.request == request) {
+            self.song.audience = audience;
         }
         None
     }

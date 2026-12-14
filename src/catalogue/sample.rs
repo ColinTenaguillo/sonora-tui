@@ -115,6 +115,12 @@ pub struct Shelf {
     /// What each album says of itself, by its id: its name, label,
     /// copyright and day. One not here says nothing of itself.
     pub albums: HashMap<String, Album>,
+    /// What listeners made of each track, by its id: its counts and
+    /// label, who of the people followed liked it, and its fans. One not
+    /// here has none of them; the fans of the track "hidden" fail to come.
+    pub notes: HashMap<String, music::TrackNotes>,
+    pub likers: HashMap<String, Vec<music::Contributor>>,
+    pub fans: HashMap<String, music::Fans>,
     /// Each track as its own page reads it, by its id, where that tells
     /// more than the lists do: a shelf with any makes the service one
     /// whose song pages are read apart, as YouTube Music's are.
@@ -487,6 +493,18 @@ impl MusicApi for Sample {
             std::future::pending::<()>().await;
         }
         self.kept(|shelf| shelf.credits.get(id))
+    }
+    async fn track_notes(&self, id: &str) -> Result<music::TrackNotes> {
+        Ok(self.kept(|shelf| shelf.notes.get(id)).unwrap_or_default())
+    }
+    async fn followed_likers(&self, id: &str) -> Result<Vec<music::Contributor>> {
+        Ok(self.kept(|shelf| shelf.likers.get(id)).unwrap_or_default())
+    }
+    async fn fans(&self, id: &str) -> Result<Option<music::Fans>> {
+        if id == "hidden" {
+            bail!("the fans of {id} are not shown");
+        }
+        Ok(self.kept(|shelf| shelf.fans.get(id)).ok())
     }
     async fn profile(&self) -> Result<UserProfile> {
         nothing!()
