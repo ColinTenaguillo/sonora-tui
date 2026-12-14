@@ -122,6 +122,12 @@ pub fn favourite() -> &'static str {
     pick("♥", "\u{f004}")
 }
 
+/// In place of its number, on a row picked with `v`: a check mark, or
+/// `fa-check`.
+pub fn picked() -> &'static str {
+    pick("✓", "\u{f00c}")
+}
+
 /// Before what is pinned to the top of the library: an arrow up to a bar,
 /// or `fa-thumb-tack`.
 pub fn pin() -> &'static str {

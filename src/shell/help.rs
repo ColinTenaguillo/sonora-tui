@@ -50,7 +50,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "esc [",
-        what: "back one view, or out of the filter or the bio",
+        what: "back one view, or out of the filter or the bio; esc lets picked tracks go first",
     },
     Binding {
         keys: "]",
@@ -111,7 +111,11 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "v",
-        what: "playlists and albums as covers or as a list",
+        what: "playlists and albums as covers or as a list; in a track list, pick the row or let it go",
+    },
+    Binding {
+        keys: "^a",
+        what: "pick every row of a track list, for e E and P to act on them all",
     },
     Binding {
         keys: "u",
@@ -140,7 +144,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "e",
-        what: "queue the selected track, album or playlist next",
+        what: "queue the selected track, those picked, the album or the playlist next",
     },
     Binding {
         keys: "E",
@@ -153,7 +157,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "P",
-        what: "add the selected track, album or playlist to one, or to a new one",
+        what: "add the selected track, those picked, the album or the playlist to one, or to a new one",
     },
     Binding {
         keys: "N",
@@ -439,7 +443,13 @@ mod tests {
             bottom.contains("quit") && !bottom.contains("Moving around"),
             "{bottom}"
         );
-        assert_eq!(overflow(68, ""), 0, "a tall terminal has nothing to scroll");
+        // As tall as the whole list and its border.
+        let tall = BINDINGS.len() as u16 + 2;
+        assert_eq!(
+            overflow(tall, ""),
+            0,
+            "a tall terminal has nothing to scroll"
+        );
     }
 
     #[test]
@@ -489,8 +499,10 @@ mod tests {
 
     #[test]
     fn the_longest_line_is_drawn_to_its_end() {
-        let buf =
-            crate::shell::geometry::draw(120, 68, |f, a, p| render(f, a, p, 0, &Search::default()));
+        let tall = BINDINGS.len() as u16 + 2;
+        let buf = crate::shell::geometry::draw(120, tall, |f, a, p| {
+            render(f, a, p, 0, &Search::default())
+        });
         let text = crate::shell::geometry::text(&buf);
         for b in BINDINGS.iter().filter(|b| !b.what.is_empty()) {
             let tail: String = b

@@ -1314,7 +1314,7 @@ fn with_own_playlist_open() -> App {
 
 /// Tracks each with its title for an id, so that one can be told from
 /// another as a playlist is read again.
-fn titled(titles: &[&str]) -> Vec<crate::domain::Track> {
+pub(super) fn titled(titles: &[&str]) -> Vec<crate::domain::Track> {
     some_tracks(titles)
         .into_iter()
         .map(|mut t| {
@@ -1325,7 +1325,7 @@ fn titled(titles: &[&str]) -> Vec<crate::domain::Track> {
 }
 
 /// The track list's highlighted row as drawn: its number and title.
-fn highlighted(app: &mut App) -> String {
+pub(super) fn highlighted(app: &mut App) -> String {
     let text = drawn(app);
     text.lines()
         .filter_map(|l| l.split_once('▐'))
@@ -1556,7 +1556,7 @@ fn a_smart_playlist_keeps_its_tracks_and_a_shared_one_takes_them() {
 }
 
 /// "Mine" open, holding `titles`.
-fn with_mine_holding(titles: &[&str]) -> App {
+pub(super) fn with_mine_holding(titles: &[&str]) -> App {
     let mut app = signed_in(sidebar::Section::Playlists);
     app.playlists = vec![owned_playlist("mine", "Mine", true)];
     with_open_playlist(&mut app, "mine");
@@ -1578,13 +1578,13 @@ fn read_again(app: &mut App, count_delta: i32, titles: &[&str]) {
 }
 
 /// What the status line says.
-fn said(app: &App) -> &str {
+pub(super) fn said(app: &App) -> &str {
     app.status.as_deref().unwrap_or_default()
 }
 
 /// The word on the status line has been up its time, and the clock ticks:
 /// what the loop is asked for.
-fn word_gone(app: &mut App) -> Option<Action> {
+pub(super) fn word_gone(app: &mut App) -> Option<Action> {
     app.status_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(30));
     app.update(Action::Tick)
 }
@@ -1750,7 +1750,7 @@ fn a_playlist_changed_while_it_was_left_is_read_again_on_coming_back() {
 }
 
 /// The service lists "mine" as `titles`, read as it is asked for now.
-fn listed(app: &mut App, titles: &[&str]) {
+pub(super) fn listed(app: &mut App, titles: &[&str]) {
     app.update(Action::CollectionLoaded {
         request: open_request(app),
         tracks: titled(titles),

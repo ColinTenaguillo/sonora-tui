@@ -361,7 +361,7 @@ Press `?` in the app for the full list.
 | `J` / `K` | Move through the sidebar |
 | `1` – `9` | Straight to a nav entry, by the number beside it — `1` is Music, the last is Settings |
 | `Enter` | Open a playlist, folder, album or artist, or play a track |
-| `Esc`, `[` | Back one view, or out of the filter or the bio; on the sign-in screen, out of the sign-in under way |
+| `Esc`, `[` | Back one view, or out of the filter or the bio; `Esc` first lets go of the tracks picked with `v`; on the sign-in screen, out of the sign-in under way |
 | `]` | Forward again, through views and sections |
 | `/` | Filter the current view: case and accents ignored, words in any order, letters in order will do ("kdl" finds Kendrick Lamar, below exact hits) |
 | `O` / `I` | Sort a track list by the next of the columns it draws — title, artist, album, date added (newest first, as in Sonora), plays, time, then back to its own order — or reverse the sort. Reversed, it stays reversed as you move on. Each playlist, every album, Tracks and an artist's page open in the sort they were left in, as in Sonora, the next start too. Works on top of `/`, and on an album's page `/` shows in the Tracks heading |
@@ -373,14 +373,15 @@ Press `?` in the app for the full list.
 | `w` | Open the selected track's own page, as in Sonora: who it is by, its album, release day, length and streams; where the service counts them, how many liked, reposted and commented on it and who of the people you follow liked it; where it draws one (SoundCloud), the song's waveform, filled as it plays, with a mark under each comment pinned to a moment and what it says as playback passes it; the songs of its album around it; what its uploader wrote about it, the first six lines until "Show all"; the first three comments on it, where the service keeps some; who is credited on it, each once, under what they did (past seven, the first five until "Show all"); under "Yours", how often you played it here and when last, the day you liked it and which of your playlists hold it; where the service ranks them, the fans who played it the most; the songs its radio plays after it, under "More like this"; then what kind of song it is and, as small print, its label, tempo, language, ISRC and copyright. `j` and `k` walk the song, its waveform, "Show in folder" for a file on disk, the songs of its album, the web addresses and the times its description names, the moments its comments were left at, its credits, your playlists and the songs like it; enter plays the song, the album from the row it is on or the songs like it from there as its radio, plays the song from the moment `h` and `l` picked on its waveform, shows its file in the file manager, opens an address in the browser, plays the song from a time such as `1:23`, opens a credit's artist page or a playlist, unfolds the description or the credits, or opens every comment on the song as `W` does, whatever is playing. On a row of the album or of the songs like it the track keys are that song's |
 | `R` | Radio from the selected track, album, playlist or artist, or from the track playing. The service's own radio of an album, playlist or artist where it has one, else a mix of the radios of a few of its songs |
 | `t`, `Tab` | Next tab in search; on the sign-in screen, the next service |
-| `v` | Playlists and Albums as covers, or as rows like a track list's (year, or count, and length beside each); kept for next time |
+| `v` | Playlists and Albums as covers, or as rows like a track list's (year, or count, and length beside each); kept for next time. In a track list, the queue and the history: pick the highlighted row, marked `✓` where its number was, or let it go, and step to the next. `e`, `E` and `P` then act on every picked row on screen instead of the highlighted one, as Enter does in the history. A track stays picked through a filter, a sort or a queue playing on, until `Esc` |
+| `Ctrl-a` | Pick every row of the track list, the queue or the history on screen |
 | `u` | On the home page, Explore or Editors' picks, read it again for what the service recommends now; in the queue or a playlist, put back what `x` took out, while the status line still says so |
 | `Space` | Pause / resume |
 | `A` | Favourite the track, or take it out again |
 | `F` | Favourite the artist, album, playlist or mix under the cursor, or the one whose view is open; again to take it out |
 | `!` | Spotify, Apple Music: pin the artist, album or playlist under the cursor, or the one whose view is open, to the top of its list; again to unpin it |
 | `y` | Copy a link to the selected track, album, playlist or artist; a Navidrome server makes a share for it. It is shown in the status bar, and sent to the clipboard through the terminal (OSC 52), which most pass on; in tmux, with `set -g set-clipboard on` |
-| `P` | Add the selected track, or every track of the album or playlist card under the cursor, to one of your playlists or one shared with you (Spotify, Apple Music, Jellyfin say which those are) — a list with covers and sizes, `/` to search it — or to a new one named on the spot. A smart playlist, whose tracks the server chooses, is not offered |
+| `P` | Add the selected track, the tracks picked with `v` (each once), or every track of the album or playlist card under the cursor, to one of your playlists or one shared with you (Spotify, Apple Music, Jellyfin say which those are) — a list with covers and sizes, `/` to search it — or to a new one named on the spot. A smart playlist, whose tracks the server chooses, is not offered |
 | `N` | New playlist, or, after a Tab where the service keeps folders, a new folder; either goes in the folder open; on Radio, a new station |
 | `m` / `D` | Rename, or delete after a `y`, the playlist open or under the cursor — yours only — or the folder; on Radio, change or remove the station |
 | `f` | Spotify, Apple Music, TIDAL: move the playlist or folder open or under the cursor to another folder, out of its folder, or into a new one, picked from every folder by its path (`/` searches them) |
@@ -396,7 +397,7 @@ Press `?` in the app for the full list.
 | `<` `>` | In a playlist of yours or one shared with you, in its own order: move the highlighted track up / down (Spotify, Subsonic, local files) |
 | `n` / `p` | Next / previous in the queue |
 | `.` / `,` | Ten seconds forward / back in the track |
-| `e` / `E` | Queue the selected track, or a whole album or playlist, next or after the rest |
+| `e` / `E` | Queue the selected track, the tracks picked with `v`, or a whole album or playlist, next or after the rest |
 | `Q` | What is playing next — `j`/`k` to move, `x` to remove, enter to play, `i` to switch autoplay off or on |
 | `H` | What has been played |
 | `z` | Shuffle the queue; in a folder, play the tracks of every playlist in it, however deep, shuffled |

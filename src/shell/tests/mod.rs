@@ -9,6 +9,7 @@ mod folders;
 mod keys;
 mod misc;
 mod navigation;
+mod picks;
 mod playback;
 mod playlistfiles;
 mod search;

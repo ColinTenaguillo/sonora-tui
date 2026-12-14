@@ -1514,6 +1514,7 @@ async fn ids_of(
 ) -> crate::catalogue::Result<Vec<crate::domain::TrackId>> {
     let target = match what {
         playlistedit::Addable::Track(id) => return Ok(vec![id.clone()]),
+        playlistedit::Addable::Picked(ids) => return Ok(ids.clone()),
         playlistedit::Addable::Tracks(target) => target,
     };
     let ids: Vec<_> = tracks_of(client, target)
@@ -3722,6 +3723,11 @@ mod tests {
             edits()[3..],
             ["create New", "add 3 to New", "add 9 to mine"]
         );
+        // Those picked with v, in one write.
+        let ids = ["7", "8"].map(|id| crate::domain::TrackId(id.into()));
+        let picked = Addable::Picked(ids.to_vec());
+        assert!(super::apply_edit(&client, into_mine(picked)).await.is_ok());
+        assert_eq!(edits()[6..], ["add 7 8 to mine"]);
     }
 
     #[tokio::test]
