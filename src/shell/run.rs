@@ -2545,7 +2545,7 @@ fn reload_track(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::playback:
     if let Some(track) = app.now_playing.track.as_ref().filter(|_| !app.unloaded) {
         let id = track.id.clone();
         let load = match app.now_playing.playing {
-            true => Cmd::PlayAt(id, at),
+            true => Cmd::Reload(id, at),
             false => Cmd::PausedAt(id, at),
         };
         let _ = cmd_tx.send(load);
@@ -4051,7 +4051,7 @@ mod tests {
         let told = looped.commands.try_iter();
         told.filter_map(|cmd| match cmd {
             Cmd::Play(id) => Some(format!("play {id}")),
-            Cmd::PlayAt(id, _) => Some(format!("load {id}")),
+            Cmd::PlayAt(id, _) | Cmd::Reload(id, _) => Some(format!("load {id}")),
             Cmd::PausedAt(id, _) => Some(format!("load {id} paused")),
             Cmd::Preload(id) => Some(format!("preload {id}")),
             Cmd::Pause => Some("pause".to_owned()),
@@ -8461,7 +8461,12 @@ mod tests {
         assert!(looped.app.on_key(pressed).is_none(), "it asks first");
         looped.press('y').await;
         let told: Vec<Cmd> = looped.commands.try_iter().collect();
-        let started = |c: &Cmd| matches!(c, Cmd::Play(_) | Cmd::PlayAt(..) | Cmd::Resume);
+        let started = |c: &Cmd| {
+            matches!(
+                c,
+                Cmd::Play(_) | Cmd::PlayAt(..) | Cmd::Reload(..) | Cmd::Resume
+            )
+        };
         assert!(!told.iter().any(started), "nothing starts");
         assert!(
             told.iter().any(|c| matches!(c, Cmd::Stop)),
@@ -8939,14 +8944,14 @@ mod tests {
         super::reload_track(&mut app, &tx);
         assert!(matches!(
             told().as_slice(),
-            [Cmd::PlayAt(id, at)] if *id == track.id && at.as_secs() == 40
+            [Cmd::Reload(id, at)] if *id == track.id && at.as_secs() == 40
         ));
         // Chosen from a moment of it and not yet started: from there.
         app.starting = Some(Duration::from_secs(15));
         super::reload_track(&mut app, &tx);
         assert!(matches!(
             told().as_slice(),
-            [Cmd::PlayAt(_, at)] if at.as_secs() == 15
+            [Cmd::Reload(_, at)] if at.as_secs() == 15
         ));
         app.starting = None;
         // Paused, and its listen settled by an engine that gave up on it:
@@ -8996,7 +9001,7 @@ mod tests {
         super::reload_track(&mut app, &tx);
         assert!(matches!(
             told().as_slice(),
-            [Cmd::PlayAt(id, at)] if *id == next.id && at.is_zero()
+            [Cmd::Reload(id, at)] if *id == next.id && at.is_zero()
         ));
     }
 
