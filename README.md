@@ -192,6 +192,11 @@ has levels to choose from, from the track playing, which is fetched again
 where it was; a server or the local files, which have none, play on. Normalisation and gapless are heard as it plays, on any
 service but Spotify through Soloist, which starts its player again.
 
+Soloist is Spotify's own player. Set up in Sonora, it plays Spotify here
+too: your other Spotify apps then show this queue, and skipping, picking,
+reordering or starting a song there does the same here. A newer Soloist is
+installed at start, as Sonora does.
+
 On Spotify and Apple Music, a nav entry New releases sits just above
 Settings: what the artists you follow brought out in the last six
 months, newest first, each card with the day it came out and, unless it
