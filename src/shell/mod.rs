@@ -64,6 +64,7 @@ pub mod signin_window;
 pub mod skips;
 pub mod smartedit;
 pub mod songview;
+pub mod songwords;
 pub mod theme;
 pub mod tracklist;
 pub mod waiting;
@@ -660,6 +661,9 @@ pub enum Action {
     SkipTo(std::time::Duration),
     /// Play the song playing from here: the moment a comment was left at.
     PlayFrom(std::time::Duration),
+    /// Play what is selected, as enter does, from this moment of it: one
+    /// the description of a song that is not playing names.
+    StartFrom(std::time::Duration),
     /// The scrobbling services the config names, linked at start-up.
     /// The accounts linked, and what was refused, in words.
     ScrobblersLinked(Vec<crate::scrobble::Linked>, Vec<String>),
@@ -4605,6 +4609,7 @@ impl App {
             | Action::LoadLyrics(_)
             | Action::ReadComments(_)
             | Action::ReadListening { .. }
+            | Action::StartFrom(_)
             | Action::LoadSkips(_)
             | Action::PlayQueued
             | Action::Autoplay { .. }
@@ -8592,6 +8597,32 @@ impl App {
                 self.song.fold();
                 None
             }
+            songview::Item::ReadOn => {
+                self.song.read_on();
+                None
+            }
+            songview::Item::Said(_) => self.said_key(),
+        }
+    }
+
+    /// Enter on what the description of the page's song names: the web
+    /// address opens in the browser, the moment plays the song from there.
+    fn said_key(&self) -> Option<Action> {
+        match self.song.pressed()? {
+            songwords::Pressed::Link(address) => Some(Action::OpenInBrowser(address)),
+            songwords::Pressed::Moment(at) => self.play_song_from(at),
+        }
+    }
+
+    /// The page's song from `at`, a moment its description names: on from
+    /// there where it is the one playing, started there where not, as
+    /// Sonora's page plays it.
+    fn play_song_from(&self, at: std::time::Duration) -> Option<Action> {
+        let song = &self.song.page.as_ref()?.track.id;
+        let playing = self.now_playing.track.as_ref().map(|track| &track.id);
+        match playing == Some(song) {
+            true => self.reachable(at).map(Action::PlayFrom),
+            false => Some(Action::StartFrom(at)),
         }
     }
 

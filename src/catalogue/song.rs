@@ -247,11 +247,17 @@ pub(super) fn audience(
         verified: fan.verified,
     };
     let fans = fans.unwrap_or_default();
+    let said = |text: Option<String>| {
+        let text = text?;
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_owned())
+    };
     Audience {
         likes: notes.engagement.likes,
         reposts: notes.engagement.reposts,
         comments: notes.engagement.comments,
-        label: notes.label.filter(|label| !label.trim().is_empty()),
+        description: said(notes.description),
+        label: said(notes.label),
         likers: likers.into_iter().map(|liker| liker.name).collect(),
         top_fans: fans.top.into_iter().map(fan).collect(),
         first_fans: fans.first.into_iter().map(fan).collect(),

@@ -372,6 +372,16 @@ fn start_track(
     track: Option<crate::domain::Track>,
     cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>,
 ) {
+    start_track_from(app, track, Duration::ZERO, cmd_tx);
+}
+
+/// `start_track`, from `from` along the track rather than from its top.
+fn start_track_from(
+    app: &mut App,
+    track: Option<crate::domain::Track>,
+    from: Duration,
+    cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>,
+) {
     // Nothing plays signed out: there is no engine to ask.
     let Some(track) = track.filter(|_| app.session.is_some()) else {
         return;
@@ -390,7 +400,11 @@ fn start_track(
     }
     // The engine fetches the stream itself and reports back as events: a
     // rejected session as `SessionExpired`, anything else as `Failed`.
-    let _ = cmd_tx.send(crate::playback::Cmd::Play(track.id.clone()));
+    let load = match from.is_zero() {
+        true => crate::playback::Cmd::Play(track.id.clone()),
+        false => crate::playback::Cmd::PlayAt(track.id.clone(), from),
+    };
+    let _ = cmd_tx.send(load);
     // What the stream of an earlier load said is not this one's.
     app.stream_length = None;
     app.forget_line_up();
@@ -946,7 +960,8 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
             playlists,
         } => gather_folder(app, *request, name, playlists, action_tx),
         Action::ToggleFavourite => toggle_favourite(app, action_tx),
-        Action::ActivateSelection => activate_selection(app, cmd_tx),
+        Action::ActivateSelection => activate_selection(app, Duration::ZERO, cmd_tx),
+        Action::StartFrom(at) => activate_selection(app, *at, cmd_tx),
         // The queue decided which track; this fetches it. Same path
         // as starting one by hand, so a queued track and a chosen
         // one cannot drift apart.
@@ -1867,7 +1882,13 @@ fn toggle_favourite(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Ac
     }
 }
 
-fn activate_selection(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>) {
+/// Enter on a track: it plays, from `from` along it, and the list it
+/// stands in is what follows.
+fn activate_selection(
+    app: &mut App,
+    from: Duration,
+    cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>,
+) {
     // A row that cannot play takes no press, as in Sonora: the queue stays
     // as it was, and the status line says why.
     if app
@@ -1903,7 +1924,7 @@ fn activate_selection(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::pla
         }
     }
     let selected = app.selected_track();
-    start_track(app, selected, cmd_tx);
+    start_track_from(app, selected, from, cmd_tx);
 }
 
 /// Autoplay: the queue is nearly out. The station built on its last
@@ -7862,6 +7883,56 @@ mod tests {
         assert!(
             drawn.contains("SONG") && drawn.contains("2.7K likes"),
             "{drawn}"
+        );
+    }
+
+    #[tokio::test]
+    async fn enter_on_a_moment_a_song_s_description_names_starts_the_song_from_there() {
+        let song = |id: &str| music::Track {
+            id: Some(id.into()),
+            name: format!("Song {id}"),
+            playable: true,
+            duration: Duration::from_secs(240),
+            ..Default::default()
+        };
+        let notes = music::TrackNotes {
+            description: Some("The drop is at 1:23".into()),
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(["a", "b"].map(song).to_vec()),
+            notes: [("a".to_owned(), notes)].into(),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        looped.press('w').await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("The drop is at 1:23"), "{drawn}");
+        looped.press('j').await;
+        looped.press_code(KeyCode::Enter).await;
+        let told: Vec<_> = looped.commands.try_iter().collect();
+        assert!(
+            matches!(
+                told.as_slice(),
+                [.., crate::playback::Cmd::PlayAt(id, at)]
+                    if id.as_str() == "a" && at.as_secs() == 83
+            ),
+            "{} told",
+            told.len()
+        );
+        let playing = looped.app.now_playing.track.as_ref();
+        assert_eq!(playing.map(|t| t.title.as_str()), Some("Song a"));
+        // Playing now, the moment is one to go to in it.
+        looped.press_code(KeyCode::Enter).await;
+        let told: Vec<_> = looped.commands.try_iter().collect();
+        assert!(
+            matches!(
+                told.as_slice(),
+                [crate::playback::Cmd::Seek(at)] if at.as_secs() == 83
+            ),
+            "{} told",
+            told.len()
         );
     }
 

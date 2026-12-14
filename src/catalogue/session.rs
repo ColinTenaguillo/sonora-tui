@@ -2720,7 +2720,7 @@ mod tests {
                 comments: Some(3),
                 closed: false,
             },
-            description: None,
+            description: Some("\n Out now. \n".into()),
             label: Some("  ".into()),
         };
         let fans = music::Fans {
@@ -2743,6 +2743,7 @@ mod tests {
             (Some(12), None, Some(3))
         );
         assert_eq!(audience.label, None, "a blank label is none");
+        assert_eq!(audience.description.as_deref(), Some("Out now."));
         assert_eq!(audience.likers, ["Ana", "Ben"]);
         let board = |fans: &[crate::library::Fan]| {
             let row = |fan: &crate::library::Fan| (fan.name.clone(), fan.plays, fan.verified);

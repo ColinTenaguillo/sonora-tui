@@ -789,6 +789,204 @@ fn a_song_on_no_album_that_names_one_shows_the_label_it_names_as_its_own() {
     assert!(screen.contains("Label Own Records   Tempo"), "{screen}");
 }
 
+/// The page with what its uploader wrote about the song let in, and
+/// drawn, so its lines are laid out.
+fn described(app: &mut App, description: &str) -> String {
+    let audience = Audience {
+        description: Some(description.into()),
+        ..Default::default()
+    };
+    heard(app, audience);
+    drawn_in(app, 120, 40)
+}
+
+#[test]
+fn what_its_uploader_wrote_about_the_song_leads_the_page_under_the_album_s_songs() {
+    let mut app = on_its_page();
+    let screen = described(
+        &mut app,
+        "Recorded in one take, late.\n\nIntro (0:10), solo at 1:05, out by 2:00. More: https://example.com/so-what.",
+    );
+    // Without a heading, in the column that leads, on lines of whole
+    // words no wider than it.
+    let lines: Vec<&str> = screen.lines().map(pane).collect();
+    let row = |text: &str| lines.iter().position(|l| l.contains(text)).expect(text);
+    let first = row("Recorded in one take, late.");
+    assert_eq!(first, row("Cut 3") + 2, "{screen}");
+    assert!(lines[first - 1][..58].trim().is_empty(), "{screen}");
+    assert!(
+        lines[first + 1][..58].trim().is_empty(),
+        "a line of its own left blank"
+    );
+    let said: Vec<&str> = (first + 2..first + 4)
+        .map(|at| lines[at][..58].trim())
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "Intro (0:10), solo at 1:05, out by 2:00. More:",
+            "https://example.com/so-what."
+        ],
+        "{screen}"
+    );
+    // The credits still beside it.
+    assert!(lines[first].contains("Bill Evans"), "{screen}");
+    // An address and a moment within the song stand out as links: 2:00
+    // is past the end of a song 1:40 long.
+    let accent = app.palette.accent;
+    let underlined = |cell: &ratatui::buffer::Cell| {
+        cell.fg == accent && cell.modifier.contains(ratatui::style::Modifier::UNDERLINED)
+    };
+    let links = painted_in(&mut app, 120, 40, underlined);
+    assert_eq!(links, "0:101:05https://example.com/so-what", "{links}");
+}
+
+#[test]
+fn enter_on_what_a_description_names_opens_the_address_or_plays_the_song_from_the_moment() {
+    let mut app = on_its_page();
+    // Until the page is drawn its description is on no lines, and the
+    // cursor's stops are those it has without them.
+    let said = "Intro (0:10), solo at 1:05. More: https://example.com/so-what.";
+    let audience = Audience {
+        description: Some(said.into()),
+        ..Default::default()
+    };
+    heard(&mut app, audience);
+    down(&mut app, 4);
+    assert_eq!(app.song.on(), songview::Item::Credit(0));
+    for _ in 0..4 {
+        press(&mut app, KeyCode::Char('k'));
+    }
+    described(&mut app, said);
+    let selection = app.palette.selection;
+    let lit = |app: &mut App| painted_in(app, 120, 40, |cell| cell.bg == selection);
+    // After the album's songs, before the credits.
+    down(&mut app, 4);
+    assert_eq!(lit(&mut app), "0:10");
+    // The song is not the one playing: enter starts it there.
+    let enter = key(&mut app, KeyCode::Enter);
+    let at = std::time::Duration::from_secs(10);
+    assert!(
+        matches!(enter, Some(Action::StartFrom(from)) if from == at),
+        "{enter:?}"
+    );
+    assert_eq!(app.selected_list().0.len(), 1, "the song alone");
+    assert_eq!(
+        app.selected_track().map(|t| t.title).as_deref(),
+        Some("Gamma")
+    );
+    // Playing, it goes on from there, once it is loaded.
+    app.now_playing.track = app.song.page.as_ref().map(|page| page.track.clone());
+    app.unloaded = true;
+    assert!(key(&mut app, KeyCode::Enter).is_none());
+    app.unloaded = false;
+    down(&mut app, 1);
+    // The bar's progress is on the same ground, hence the trim.
+    assert_eq!(lit(&mut app).trim(), "1:05");
+    let enter = key(&mut app, KeyCode::Enter);
+    let at = std::time::Duration::from_secs(65);
+    assert!(
+        matches!(enter, Some(Action::PlayFrom(to)) if to == at),
+        "{enter:?}"
+    );
+    down(&mut app, 1);
+    assert_eq!(lit(&mut app).trim(), "https://example.com/so-what");
+    let enter = key(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(&enter, Some(Action::OpenInBrowser(address))
+            if address == "https://example.com/so-what"),
+        "{enter:?}"
+    );
+    down(&mut app, 1);
+    assert_eq!(lit(&mut app).trim(), "Miles Davis");
+}
+
+#[test]
+fn a_description_past_six_lines_shows_six_until_enter_on_show_all_and_folds_again() {
+    let mut app = on_its_page();
+    let long: Vec<String> = (1..=8).map(|n| format!("Line {n} at 0:0{n}")).collect();
+    // Six lines are all shown.
+    let screen = described(&mut app, &long[..6].join("\n"));
+    assert!(
+        screen.contains("Line 6") && !screen.contains("Show"),
+        "{screen}"
+    );
+    let screen = described(&mut app, &long.join("\n"));
+    assert!(
+        screen.contains("Line 6") && !screen.contains("Line 7"),
+        "{screen}"
+    );
+    let lines: Vec<&str> = screen.lines().map(pane).collect();
+    let row = |text: &str| lines.iter().position(|l| l.contains(text)).expect(text);
+    assert_eq!(row("Show all"), row("Line 6") + 1, "right under it");
+    // The song, its album's three, the six moments in sight, then what
+    // shows the rest: a moment under the fold is no stop.
+    let selection = app.palette.selection;
+    let lit = |app: &mut App| painted_in(app, 120, 40, |cell| cell.bg == selection);
+    down(&mut app, 9);
+    assert_eq!(lit(&mut app), "0:06");
+    down(&mut app, 1);
+    assert_eq!(lit(&mut app), "Show all");
+    assert!(key(&mut app, KeyCode::Enter).is_none());
+    let screen = drawn_in(&mut app, 120, 40);
+    assert!(
+        screen.contains("Line 8") && !screen.contains("Show all"),
+        "{screen}"
+    );
+    // The cursor on it still, under the two more, which are stops now.
+    assert_eq!(lit(&mut app), "Show less");
+    press(&mut app, KeyCode::Char('k'));
+    assert_eq!(lit(&mut app), "0:08");
+    down(&mut app, 1);
+    press(&mut app, KeyCode::Enter);
+    let screen = drawn_in(&mut app, 120, 40);
+    assert!(
+        screen.contains("Show all") && !screen.contains("Line 7"),
+        "{screen}"
+    );
+    assert_eq!(lit(&mut app), "Show all");
+    // The credits fold apart from it.
+    down(&mut app, 1);
+    assert_eq!(lit(&mut app).trim(), "Miles Davis");
+}
+
+#[test]
+fn a_song_on_no_album_leads_with_its_description_over_the_songs_like_it() {
+    let mut app = on_its_page();
+    let request = open_request(&app);
+    app.song.page.as_mut().expect("its page").place = None;
+    let tracks = songs_like(&["Delta"]);
+    app.update(Action::SongsLike { request, tracks });
+    let audience = Audience {
+        description: Some("Out now.".into()),
+        ..Default::default()
+    };
+    heard(&mut app, audience.clone());
+    let screen = drawn_in(&mut app, 120, 40);
+    let lines: Vec<&str> = screen.lines().map(pane).collect();
+    let row = |text: &str| lines.iter().position(|l| l.contains(text)).expect(text);
+    assert_eq!(row("Out now."), row("CREDITS"), "beside the credits");
+    assert_eq!(row("MORE LIKE THIS"), row("Out now.") + 2, "{screen}");
+    // Alone with the credits it still stands beside them, and alone on
+    // the page it takes its width.
+    app.song.like.clear();
+    let screen = drawn_in(&mut app, 120, 40);
+    let line = screen.lines().find(|l| l.contains("Out now.")).expect("it");
+    assert!(line.contains("CREDITS"), "{screen}");
+    app.song.page.as_mut().expect("its page").credits.clear();
+    let wide = "word ".repeat(30);
+    heard(
+        &mut app,
+        Audience {
+            description: Some(wide),
+            ..audience
+        },
+    );
+    let screen = drawn_in(&mut app, 120, 40);
+    let line = pane(screen.lines().find(|l| l.contains("word")).expect("it"));
+    assert_eq!(line.trim().chars().count(), 18 * 5 - 1, "{line:?}");
+}
+
 #[test]
 fn a_song_s_page_that_lands_after_it_was_left_is_dropped() {
     let mut app = signed_in(sidebar::Section::Tracks);
