@@ -21,6 +21,9 @@ pub struct Playlist {
     /// the web client shows "TIDAL" there and so do we.
     pub creator: String,
     pub cover: Option<String>,
+    /// Whose picture the cover is, the listener's or the service's own,
+    /// where the service says: only the listener's can be taken off.
+    pub cover_origin: music::CoverOrigin,
     /// The account's own, so it can be renamed, deleted or made private:
     /// the service says.
     pub owned: bool,
@@ -44,6 +47,7 @@ impl Playlist {
             duration: None,
             creator: "Coco".into(),
             cover: None,
+            cover_origin: music::CoverOrigin::Unknown,
             owned: true,
             takes_tracks: true,
             public: Some(true),

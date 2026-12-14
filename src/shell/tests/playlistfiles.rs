@@ -177,6 +177,124 @@ fn c_asks_for_a_picture_from_the_music_folder_for_the_playlist_in_hand_and_an_em
     assert!(screen.contains("taking the cover off"), "{screen}");
 }
 
+/// `C` on the playlist in hand with its path emptied: what is drawn, and
+/// what Enter sends.
+fn asked_for_no_cover(app: &mut App) -> (String, Option<Action>) {
+    key(app, KeyCode::Char('C'));
+    for _ in "~/Music/".chars() {
+        key(app, KeyCode::Backspace);
+    }
+    let screen = drawn(app);
+    let sent = key(app, KeyCode::Enter);
+    if app.prompt.is_some() {
+        key(app, KeyCode::Esc);
+    }
+    (screen, sent)
+}
+
+fn covered(cover: Option<&str>, given: bool) -> Action {
+    Action::PlaylistCovered {
+        uuid: "mine".into(),
+        cover: cover.map(Into::into),
+        given,
+    }
+}
+
+#[test]
+fn c_takes_off_only_a_cover_of_the_listener_s_own_and_says_when_it_is_the_service_s() {
+    let mut app = on_files();
+    app.playlists[0].cover_origin = music::CoverOrigin::Provider;
+    with_open_playlist(&mut app, "mine");
+    let (screen, sent) = asked_for_no_cover(&mut app);
+    let why = "This playlist has no cover of yours to take off.";
+    assert!(screen.contains(why), "{screen}");
+    assert!(!screen.contains("the cover goes"), "{screen}");
+    assert!(sent.is_none(), "{sent:?}");
+
+    // One given is the listener's, and comes off.
+    app.update(covered(Some("file:///covers/new.jpg"), true));
+    let (screen, sent) = asked_for_no_cover(&mut app);
+    assert!(screen.contains("With none, the cover goes."), "{screen}");
+    let off = matches!(
+        &sent,
+        Some(Action::Edit(playlistedit::Edit::Cover { image: None, .. }))
+    );
+    assert!(off, "{sent:?}");
+
+    // Taken off, what shows is the service's again.
+    app.update(covered(None, false));
+    let (screen, sent) = asked_for_no_cover(&mut app);
+    assert!(screen.contains(why), "{screen}");
+    assert!(sent.is_none(), "{sent:?}");
+}
+
+#[test]
+fn a_cover_whose_origin_the_service_does_not_say_can_always_be_taken_off() {
+    let mut app = on_files();
+    with_open_playlist(&mut app, "mine");
+    for given in [true, false] {
+        app.update(covered(None, given));
+        let (screen, sent) = asked_for_no_cover(&mut app);
+        assert!(
+            screen.contains("With none, the cover goes."),
+            "{given}: {screen}"
+        );
+        assert!(sent.is_some(), "{given}");
+    }
+}
+
+#[test]
+fn a_cover_given_here_comes_off_while_the_listing_goes_on_naming_the_service_s_own() {
+    let mut app = on_files();
+    app.playlists[0].cover_origin = music::CoverOrigin::Provider;
+    with_open_playlist(&mut app, "mine");
+    app.update(covered(Some("file:///covers/new.jpg"), true));
+    // Read again, as after any edit, from a listing that lags.
+    let mut lagging = owned_playlist("mine", "Mine", true);
+    lagging.cover_origin = music::CoverOrigin::Provider;
+    app.update(Action::PlaylistsLoaded(vec![lagging.clone()]));
+    let (screen, sent) = asked_for_no_cover(&mut app);
+    assert!(screen.contains("With none, the cover goes."), "{screen}");
+    assert!(sent.is_some());
+
+    // Taken off here, the listing's word holds again.
+    app.update(covered(None, false));
+    app.update(Action::PlaylistsLoaded(vec![lagging]));
+    let (screen, sent) = asked_for_no_cover(&mut app);
+    assert!(screen.contains("no cover of yours"), "{screen}");
+    assert!(sent.is_none(), "{sent:?}");
+}
+
+#[test]
+fn a_cover_that_may_have_landed_before_its_edit_failed_can_be_taken_off() {
+    let mut app = on_files();
+    app.playlists[0].cover_origin = music::CoverOrigin::Provider;
+    with_open_playlist(&mut app, "mine");
+    app.update(Action::CoverReplaceFailed("mine".into()));
+    let (screen, sent) = asked_for_no_cover(&mut app);
+    assert!(screen.contains("With none, the cover goes."), "{screen}");
+    assert!(sent.is_some());
+}
+
+#[test]
+fn c_takes_no_cover_off_on_a_service_that_only_replaces_them() {
+    let mut app = on_files();
+    let shelf = crate::catalogue::Shelf {
+        files: true,
+        covers_fixed: true,
+        ..Default::default()
+    };
+    app.session = Some(crate::catalogue::Session::sample_with(std::sync::Arc::new(
+        shelf,
+    )));
+    with_open_playlist(&mut app, "mine");
+    let (screen, sent) = asked_for_no_cover(&mut app);
+    let why = "This service replaces a cover and takes none off.";
+    assert!(screen.contains(why), "{screen}");
+    assert!(!screen.contains("the cover goes"), "{screen}");
+    assert!(sent.is_none(), "{sent:?}");
+}
+
 #[test]
 fn c_says_a_service_keeps_no_covers_and_takes_none_for_a_playlist_of_someone_else() {
     let mut app = signed_in(sidebar::Section::Tracks);
@@ -210,6 +328,7 @@ fn a_cover_answered_once_the_playlist_was_left_shows_on_its_heading_back_there_a
     app.update(Action::PlaylistCovered {
         uuid: "mine".into(),
         cover: Some("file:///covers/new.jpg".into()),
+        given: true,
     });
     let mine = app.playlists.iter().find(|p| p.uuid == "mine");
     assert_eq!(

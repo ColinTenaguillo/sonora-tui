@@ -751,6 +751,7 @@ fn playlist(p: music::Playlist) -> Playlist {
         duration: None,
         creator: p.owner,
         cover: p.cover,
+        cover_origin: p.cover_origin,
         owned: p.owned,
         public,
     }
@@ -1293,6 +1294,12 @@ impl Session {
     /// Whether an owned playlist takes a cover of the listener's own.
     pub fn covers_playlists(&self) -> bool {
         self.features.has::<dyn PlaylistCovers>()
+    }
+
+    /// Whether a cover given to a playlist can only be replaced, the
+    /// service having no call that takes one off: SoundCloud.
+    pub fn fixes_covers(&self) -> bool {
+        self.features.has::<music::features::FixedCovers>()
     }
 
     /// `image`, a picture's bytes, made the cover of the playlist `uuid`;
@@ -3930,6 +3937,19 @@ mod tests {
         assert_eq!(listed("pl-1", true), Some(true));
         let on_disk = format!("{}mix.m3u", music::LOCAL_PLAYLIST_PREFIX);
         assert_eq!(listed(&on_disk, false), None);
+    }
+
+    #[test]
+    fn a_playlist_keeps_whose_picture_its_service_says_its_cover_is() {
+        use music::CoverOrigin::{Own, Provider, Unknown};
+        for said in [Unknown, Provider, Own { fallback: None }] {
+            let listed = playlist(music::Playlist {
+                id: music::ItemId::provider("pl-1"),
+                cover_origin: said.clone(),
+                ..music::Playlist::default()
+            });
+            assert_eq!(listed.cover_origin, said);
+        }
     }
 
     #[test]

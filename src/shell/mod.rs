@@ -286,12 +286,16 @@ pub enum Action {
         /// again, which was the slow part.
         count_delta: i32,
     },
-    /// The cover the playlist `uuid` shows now, after one was given to it
-    /// or taken off.
+    /// The cover the playlist `uuid` shows now, after one was `given` to
+    /// it or taken off.
     PlaylistCovered {
         uuid: String,
         cover: Option<String>,
+        given: bool,
     },
+    /// Giving the playlist of this id a picture failed, perhaps after the
+    /// picture reached the service.
+    CoverReplaceFailed(String),
     /// Signed in, or a stored session resumed.
     SessionOpened(std::sync::Arc<crate::catalogue::Session>),
     BeginLogin,
@@ -4376,6 +4380,7 @@ impl App {
             | Action::RemovalRefused { .. }
             | Action::PlaylistEdited { .. }
             | Action::PlaylistCovered { .. }
+            | Action::CoverReplaceFailed(..)
             | Action::PlaylistReordered { .. }
             | Action::FavouriteChanged { .. }) => self.on_library_action(a),
             a @ (Action::SettingTyped(..)
@@ -5164,7 +5169,10 @@ impl App {
                 deleted,
                 count_delta,
             } => self.on_playlist_edited(message, uuid, deleted, count_delta),
-            Action::PlaylistCovered { uuid, cover } => self.on_playlist_covered(&uuid, cover),
+            Action::PlaylistCovered { uuid, cover, given } => {
+                self.on_playlist_covered(&uuid, cover, given)
+            }
+            Action::CoverReplaceFailed(uuid) => self.on_cover_replace_failed(&uuid),
             Action::FavouriteChanged { id, favourite } => self.on_favourite_changed(id, favourite),
             Action::PlaylistReordered {
                 uuid,
@@ -5616,6 +5624,16 @@ impl App {
                 .get(playlist.uuid.as_str())
                 .filter(|(count, _)| *count == playlist.track_count)
                 .map(|(_, length)| *length);
+        }
+        // A listing may go on naming the service's cover after a picture
+        // was given here, so that word does not undo a cover held as one
+        // that can come off: a removal that changes nothing costs less
+        // than one refused.
+        for playlist in playlists.iter_mut().filter(|p| !p.cover_origin.removable()) {
+            let held = self.playlists.iter().find(|h| h.uuid == playlist.uuid);
+            if let Some(held) = held.filter(|h| h.cover_origin.removable()) {
+                playlist.cover_origin = held.cover_origin.clone();
+            }
         }
         self.playlists = playlists;
         self.clamp_playlists();
@@ -6180,8 +6198,20 @@ impl App {
     /// open or gone back from. Only a cover edit changes a heading's
     /// cover: the one a playlist was opened with may come from elsewhere
     /// than the listing, a search or the home page.
-    fn on_playlist_covered(&mut self, uuid: &str, cover: Option<String>) -> Option<Action> {
+    fn on_playlist_covered(
+        &mut self,
+        uuid: &str,
+        cover: Option<String>,
+        given: bool,
+    ) -> Option<Action> {
         if let Some(p) = self.playlists.iter_mut().find(|p| p.uuid == uuid) {
+            // Told here, as the listing may name the old cover for a while.
+            let origin = std::mem::take(&mut p.cover_origin);
+            // What the cover falls back to is sonora's to preview: unread here.
+            p.cover_origin = match given {
+                true => origin.replaced(None),
+                false => origin.removed(),
+            };
             p.cover.clone_from(&cover);
         }
         let levels = self.back.iter_mut().chain(&mut self.forward);
@@ -6192,6 +6222,16 @@ impl App {
             }
         }
         self.refresh_collection_home();
+        None
+    }
+
+    /// The cover of the playlist `uuid` is no longer known to be the
+    /// service's own, so taking it off may be tried: Sonora's rule.
+    fn on_cover_replace_failed(&mut self, uuid: &str) -> Option<Action> {
+        let failed = self.playlists.iter_mut().find(|p| p.uuid == uuid);
+        if let Some(p) = failed.filter(|p| !p.cover_origin.removable()) {
+            p.cover_origin = music::CoverOrigin::Unknown;
+        }
         None
     }
 
@@ -9112,12 +9152,20 @@ impl App {
             self.say(crate::catalogue::NO_PLAYLIST_COVERS);
             return None;
         }
+        let fixed = self.session.as_ref().is_some_and(|s| s.fixes_covers());
         let p = self.own_playlist_in_hand()?;
+        // Sonora's rule for offering the removal.
+        let kept = match (fixed, p.cover_origin.removable()) {
+            (true, _) => Some("This service replaces a cover and takes none off."),
+            (false, false) => Some("This playlist has no cover of yours to take off."),
+            (false, true) => None,
+        };
         self.prompt = Some(playlistedit::Prompt::Cover {
             uuid: p.uuid,
             title: p.title,
             path: self.in_music_folder(""),
             before: p.cover,
+            kept,
         });
         None
     }

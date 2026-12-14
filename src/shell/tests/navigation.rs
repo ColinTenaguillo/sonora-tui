@@ -1244,6 +1244,7 @@ fn an_empty_home_is_built_from_the_collection_as_it_loads() {
         duration: None,
         creator: "me".into(),
         cover: None,
+        cover_origin: music::CoverOrigin::Unknown,
         owned: false,
         takes_tracks: false,
         public: Some(true),

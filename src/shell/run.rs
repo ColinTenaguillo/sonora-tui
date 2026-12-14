@@ -23,7 +23,14 @@ struct Edited {
     uuid: String,
     deleted: bool,
     count_delta: i32,
-    cover: Option<Option<String>>,
+    cover: Option<Covered>,
+}
+
+/// The cover a playlist shows once one was `given` to it or taken off.
+#[derive(Debug, PartialEq)]
+struct Covered {
+    shows: Option<String>,
+    given: bool,
 }
 
 impl Edited {
@@ -51,9 +58,12 @@ async fn finish_edit(
             }
             // After the reading: a service may list the old cover for a
             // while after it took the new one.
-            if let Some(cover) = edited.cover {
-                let uuid = edited.uuid.clone();
-                let _ = tx.send(Action::PlaylistCovered { uuid, cover });
+            if let Some(Covered { shows, given }) = edited.cover {
+                let _ = tx.send(Action::PlaylistCovered {
+                    uuid: edited.uuid.clone(),
+                    cover: shows,
+                    given,
+                });
             }
             let _ = tx.send(Action::PlaylistEdited {
                 message: edited.said,
@@ -1372,9 +1382,23 @@ fn edit_playlist(
     if let Some(session) = &app.session {
         let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
         let edit = edit.clone();
+        let replaced = match &edit {
+            playlistedit::Edit::Cover {
+                uuid,
+                image: Some(_),
+                ..
+            } => Some(uuid.clone()),
+            _ => None,
+        };
         tokio::spawn(async move {
             let done = apply_edit(&client, edit).await;
+            let failed = done.is_err();
             finish_edit(&client, &tx, done).await;
+            // After the playlists are read again: the picture may have
+            // reached the service before the edit failed.
+            if let Some(uuid) = replaced.filter(|_| failed) {
+                let _ = tx.send(Action::CoverReplaceFailed(uuid));
+            }
         });
     }
 }
@@ -1499,7 +1523,10 @@ async fn cover(
         None => "cover taken off",
     };
     Ok(Edited {
-        cover: Some(shown),
+        cover: Some(Covered {
+            shows: shown,
+            given: image.is_some(),
+        }),
         ..Edited::of(said, uuid)
     })
 }
@@ -6985,6 +7012,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_cover_given_where_the_service_s_own_showed_is_the_listener_s_until_it_is_taken_off()
+    {
+        use crate::shell::playlistedit::Edit;
+        use music::CoverOrigin::{Own, Provider};
+        // The listing goes on saying the cover is the service's own.
+        let shelf = crate::catalogue::Shelf {
+            files: true,
+            playlists: vec![music::Playlist {
+                id: music::ItemId::provider("mine"),
+                name: "Mine".into(),
+                owned: true,
+                cover_origin: Provider,
+                ..Default::default()
+            }],
+            tracks: [("mine".to_owned(), Vec::new())].into(),
+            saved_tracks: Some(Vec::new()),
+            saved_albums: Some(Vec::new().into()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Playlists).await;
+        let origin = |looped: &Looped| {
+            let mine = looped.app.playlists.iter().find(|p| p.uuid == "mine");
+            mine.map(|p| p.cover_origin.clone())
+        };
+        assert_eq!(origin(&looped), Some(Provider));
+        let dir = scratch("own-cover");
+        let sleeve = dir.join("sleeve.png");
+        let picture = [b"\x89PNG\r\n\x1a\n".as_slice(), &[0; 24]].concat();
+        std::fs::write(&sleeve, &picture).expect("a picture");
+        let cover = |image| Edit::Cover {
+            uuid: "mine".into(),
+            image,
+            before: None,
+        };
+        looped.carry_out(Action::Edit(cover(Some(sleeve)))).await;
+        assert_eq!(origin(&looped), Some(Own { fallback: None }));
+        looped.carry_out(Action::Edit(cover(None))).await;
+        assert_eq!(origin(&looped), Some(Provider));
+        // A replace that fails may have reached the service all the same.
+        // Its refusal is said as any error is, which `carry_out` fails on.
+        let mut next = Some(Action::Edit(cover(Some(dir.join("missing.png")))));
+        while let Some(action) = next {
+            super::settle(
+                &mut looped.app,
+                Some(action),
+                &looped.out,
+                &mut looped.fetched,
+            );
+            let quiet = Duration::from_millis(100);
+            let sent = tokio::time::timeout(quiet, looped.rx.recv()).await;
+            next = sent.ok().flatten();
+        }
+        assert!(looped.app.status.is_some(), "the refusal is said");
+        assert_eq!(origin(&looped), Some(music::CoverOrigin::Unknown));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn a_cover_the_service_does_not_name_shows_as_the_picture_itself() {
         use crate::shell::playlistedit::Edit;
         let shelf = crate::catalogue::Shelf {
@@ -7004,7 +7089,11 @@ mod tests {
         };
         let done = super::apply_edit(&session, given).await.expect("taken");
         let itself = format!("file://{}", sleeve.display());
-        assert_eq!(done.cover, Some(Some(itself)));
+        let shown = super::Covered {
+            shows: Some(itself),
+            given: true,
+        };
+        assert_eq!(done.cover, Some(shown));
         let _ = std::fs::remove_dir_all(dir);
     }
 
