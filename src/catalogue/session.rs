@@ -328,6 +328,25 @@ impl Session {
         Ok(playable.map(track).collect())
     }
 
+    /// What listeners made of the song `id`: its counts, who of the
+    /// people followed liked it and who played it the most. Each is its
+    /// own read, and one that fails leaves its part out.
+    pub async fn audience(&self, id: &TrackId) -> crate::library::Audience {
+        let (notes, likers, fans) = tokio::join!(
+            self.api.track_notes(&id.0),
+            self.api.followed_likers(&id.0),
+            self.api.fans(&id.0)
+        );
+        let read = |what: &str, error: anyhow::Error| {
+            tracing::warn!("no {what} for {}: {error:#}", id.0);
+        };
+        super::song::audience(
+            notes.map_err(|e| read("counts", e)).unwrap_or_default(),
+            likers.map_err(|e| read("likers", e)).unwrap_or_default(),
+            fans.map_err(|e| read("fans", e)).unwrap_or_default(),
+        )
+    }
+
     /// The songs a song's page offers after it, Sonora's "More like
     /// this": the start of the station built on `seed`, without the song
     /// itself.
@@ -2680,6 +2699,68 @@ mod tests {
         assert!(page.expect("its page").credits.is_empty());
         // A song the service does not have has no page.
         assert!(session.song(&TrackId("gone".into())).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn what_listeners_made_of_a_song_is_read_part_by_part_and_a_part_that_fails_left_out() {
+        let who = |name: &str| music::Contributor {
+            id: name.to_lowercase(),
+            name: name.into(),
+            avatar: None,
+        };
+        let fan = |name: &str, plays| music::Fan {
+            who: who(name),
+            plays,
+            verified: name == "Zed",
+        };
+        let notes = music::TrackNotes {
+            engagement: music::Engagement {
+                likes: Some(12),
+                reposts: None,
+                comments: Some(3),
+                closed: false,
+            },
+            description: None,
+            label: Some("  ".into()),
+        };
+        let fans = music::Fans {
+            top: vec![fan("Zed", 40), fan("Yan", 7)],
+            first: vec![fan("Yan", 5)],
+            first_days: 7,
+        };
+        let shelf = Arc::new(super::super::Shelf {
+            notes: ["1", "hidden"]
+                .map(|id| (id.to_owned(), notes.clone()))
+                .into(),
+            likers: [("1".to_owned(), vec![who("Ana"), who("Ben")])].into(),
+            fans: [("1".to_owned(), fans)].into(),
+            ..Default::default()
+        });
+        let session = super::Session::sample_with(shelf);
+        let audience = session.audience(&TrackId("1".into())).await;
+        assert_eq!(
+            (audience.likes, audience.reposts, audience.comments),
+            (Some(12), None, Some(3))
+        );
+        assert_eq!(audience.label, None, "a blank label is none");
+        assert_eq!(audience.likers, ["Ana", "Ben"]);
+        let board = |fans: &[crate::library::Fan]| {
+            let row = |fan: &crate::library::Fan| (fan.name.clone(), fan.plays, fan.verified);
+            fans.iter().map(row).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            board(&audience.top_fans),
+            [("Zed".into(), 40, true), ("Yan".into(), 7, false)]
+        );
+        assert_eq!(board(&audience.first_fans), [("Yan".into(), 5, false)]);
+        assert_eq!(audience.first_days, 7);
+        // Fans that fail to come leave the counts read.
+        let audience = session.audience(&TrackId("hidden".into())).await;
+        assert_eq!(audience.likes, Some(12));
+        assert!(!audience.has_fans());
+        // A song the service says nothing of has none of it.
+        let audience = session.audience(&TrackId("2".into())).await;
+        assert_eq!(audience, crate::library::Audience::default());
     }
 
     #[tokio::test]

@@ -3,7 +3,7 @@
 
 use music::{AlbumDetail, ArtistRef, Credit, CreditSection, ItemId};
 
-use crate::library::{CreditGroup, Day, Person, Place, SongPage};
+use crate::library::{Audience, CreditGroup, Day, Fan, Person, Place, SongPage};
 
 /// The page of `song`, with what its album lists of it filling in what
 /// the song was read without.
@@ -231,6 +231,32 @@ fn grouped(rows: Vec<Row>) -> Vec<CreditGroup> {
         }
     }
     groups
+}
+
+/// What listeners made of a song, from what its service answered: its
+/// counts and own label, who of the people followed liked it, and its
+/// fans where the service ranks them.
+pub(super) fn audience(
+    notes: music::TrackNotes,
+    likers: Vec<music::Contributor>,
+    fans: Option<music::Fans>,
+) -> Audience {
+    let fan = |fan: music::Fan| Fan {
+        name: fan.who.name,
+        plays: fan.plays,
+        verified: fan.verified,
+    };
+    let fans = fans.unwrap_or_default();
+    Audience {
+        likes: notes.engagement.likes,
+        reposts: notes.engagement.reposts,
+        comments: notes.engagement.comments,
+        label: notes.label.filter(|label| !label.trim().is_empty()),
+        likers: likers.into_iter().map(|liker| liker.name).collect(),
+        top_fans: fans.top.into_iter().map(fan).collect(),
+        first_fans: fans.first.into_iter().map(fan).collect(),
+        first_days: fans.first_days,
+    }
 }
 
 /// The page of a credited artist: a video channel has none to open.

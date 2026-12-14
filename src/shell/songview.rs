@@ -17,7 +17,7 @@ use super::carousel::{self, truncate};
 use super::nowplaying::format_time;
 use super::theme::Palette;
 use crate::domain::Track;
-use crate::library::{Person, SongPage};
+use crate::library::{Audience, Fan, Person, SongPage};
 
 /// What the cursor stops on, down the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +49,8 @@ pub struct Open {
     /// What its station plays after it, once that is read: Sonora's "More
     /// like this".
     pub like: Vec<Track>,
+    /// What listeners made of the song, once that is read.
+    pub audience: Audience,
     /// Where the cursor is among `items`.
     cursor: usize,
     /// Whether every credit is listed, where they are many enough to fold.
@@ -208,9 +210,7 @@ pub fn render<F>(
         height: area.height.saturating_sub(top),
         ..area
     };
-    let (shown, folds) = open.credits_shown(page);
-    let fold = folds.then_some(open.unfolded);
-    let drawn = body_lines((page, &open.like), on, (shown, fold), body.width, palette);
+    let drawn = body_lines(open, page, body.width, palette);
     let height = usize::from(body.height);
     let total = drawn.lines.len();
     let most = total.saturating_sub(height);
@@ -375,39 +375,135 @@ impl Column {
     }
 }
 
-/// The page under its hero: the column that leads beside the narrower
-/// one where there is room for both, over it where not, then the small
-/// print. The songs like it lead where its album does not, and stand
-/// under both columns where it does, as on Sonora's page. `credits` is
-/// how many of them show and, where they fold, whether they are unfolded.
-fn body_lines(
-    (page, like): (&SongPage, &[Track]),
-    on: Item,
-    credits: (usize, Option<bool>),
-    width: u16,
-    palette: &Palette,
-) -> Column {
+/// The page under its hero: how listeners took to the song, then the
+/// column that leads beside the narrower one where there is room for
+/// both, over it where not, then the small print. The songs like it lead
+/// where its album does not, and stand under both columns where it does,
+/// as on Sonora's page.
+fn body_lines(open: &Open, page: &SongPage, width: u16, palette: &Palette) -> Column {
+    let (on, like, audience) = (open.on(), open.like.as_slice(), &open.audience);
+    let (shown, folds) = open.credits_shown(page);
+    let credits = (shown, folds.then_some(open.unfolded));
     let placed = page.place.is_some();
-    let filled = (placed || !like.is_empty()) && !page.credits.is_empty();
+    let railed = !page.credits.is_empty() || audience.has_fans();
+    let filled = (placed || !like.is_empty()) && railed;
     let (main, side, beside) = columns(width, filled);
     let leading = match placed {
         true => place_lines(page, on, main, palette),
         false => like_lines(like, on, main, palette),
     };
-    let rail = credit_lines(page, on, credits, side, palette);
-    let mut body = match beside {
+    let mut rail = credit_lines(page, on, credits, side, palette);
+    rail.section(fan_lines(audience, side, palette));
+    let mut body = listener_lines(audience, width, palette);
+    body.section(match beside {
         true => leading.beside(rail, main),
         false => {
             let mut column = leading;
             column.section(rail);
             column
         }
-    };
+    });
     if placed {
         body.section(like_lines(like, on, width, palette));
     }
-    body.section(fine_print(page, width, palette));
+    let label = page.label.as_ref().or(audience.label.as_ref());
+    body.section(fine_print(page, label, width, palette));
     body
+}
+
+/// So many of `one`, as Sonora counts them: "1 like", "2.7K likes".
+fn counted(count: u64, one: &str) -> String {
+    match count {
+        1 => format!("1 {one}"),
+        _ => format!("{} {one}s", super::commentsview::short(count)),
+    }
+}
+
+/// How listeners took to the song: how many liked it, reposted it and
+/// commented on it, and who of the people followed liked it. Nothing
+/// where its service counts none of it.
+fn listener_lines(audience: &Audience, width: u16, palette: &Palette) -> Column {
+    let dim = Style::default().fg(palette.dim);
+    let tally: Vec<String> = [
+        (audience.likes, "like"),
+        (audience.reposts, "repost"),
+        (audience.comments, "comment"),
+    ]
+    .into_iter()
+    .filter_map(|(count, one)| Some(counted(count?, one)))
+    .collect();
+    let liked_by = match audience.likers.as_slice() {
+        [] => None,
+        [first] => Some(format!("Liked by {first}")),
+        [first, second] => Some(format!("Liked by {first} and {second}")),
+        [first, second, _] => Some(format!(
+            "Liked by {first}, {second} and one more you follow"
+        )),
+        [first, second, rest @ ..] => Some(format!(
+            "Liked by {first}, {second} and {} more you follow",
+            rest.len()
+        )),
+    };
+    let said = (!tally.is_empty()).then(|| tally.join(" · "));
+    let lines = [said, liked_by].into_iter().flatten();
+    Column {
+        lines: lines
+            .map(|line| Line::styled(truncate(&line, width), dim))
+            .collect(),
+        lit: None,
+    }
+}
+
+/// Who played the song the most, of all time and in its first days out,
+/// each board under what it ranks: Sonora's fans board, both its tabs.
+fn fan_lines(audience: &Audience, width: u16, palette: &Palette) -> Column {
+    let mut column = Column::default();
+    if !audience.has_fans() {
+        return column;
+    }
+    column.lines.push(heading("Fans", width, palette));
+    let first = match audience.first_days {
+        1 => "Played it the most in its first day".to_owned(),
+        days => format!("Played it the most in its first {days} days"),
+    };
+    let boards = [
+        ("Played it the most".to_owned(), &audience.top_fans),
+        (first, &audience.first_fans),
+    ];
+    for (caption, fans) in boards.into_iter().filter(|(_, fans)| !fans.is_empty()) {
+        if column.lines.len() > 1 {
+            column.lines.push(Line::default());
+        }
+        // Said in full, on as many lines as the column takes.
+        let dim = Style::default().fg(palette.dim);
+        let words = caption
+            .split(' ')
+            .map(|word| vec![Span::styled(word.to_owned(), dim)]);
+        column.lines.extend(wrapped(words.collect(), 1, width));
+        let rows = fans.iter().enumerate();
+        column
+            .lines
+            .extend(rows.map(|(at, fan)| fan_line(at + 1, fan, width, palette)));
+    }
+    column
+}
+
+/// A fan's place on the board, their name, marked where the service
+/// vouches for the account, and how many times they played the song.
+fn fan_line(place: usize, fan: &Fan, width: u16, palette: &Palette) -> Line<'static> {
+    let plays = counted(fan.plays, "play");
+    let taken = u16::try_from(2 + 2 + 2 + plays.chars().count()).unwrap_or(u16::MAX);
+    let room = width.saturating_sub(taken);
+    let name = match fan.verified {
+        true => format!("{} ✓", truncate(&fan.name, room.saturating_sub(2))),
+        false => truncate(&fan.name, room),
+    };
+    let (room, dim) = (usize::from(room), Style::default().fg(palette.dim));
+    Line::from(vec![
+        Span::styled(format!("{place:>2}  "), dim),
+        Span::styled(format!("{name:room$}  "), Style::default().fg(palette.text)),
+        Span::styled(plays, dim),
+    ])
 }
 
 /// How wide the leading column and the narrower one are in a pane `width`
@@ -575,7 +671,7 @@ fn fold_line(unfolded: bool, lit: bool, palette: &Palette) -> Line<'static> {
 /// The foot of the page: what kind of song it is, then under a rule the
 /// facts few look for, each a name and its value, and the copyright
 /// notice last. A page with none of it has no foot.
-fn fine_print(page: &SongPage, width: u16, palette: &Palette) -> Column {
+fn fine_print(page: &SongPage, label: Option<&String>, width: u16, palette: &Palette) -> Column {
     let dim = Style::default().fg(palette.dim);
     let text = Style::default().fg(palette.text);
     let chips = page.chips.iter().map(|chip| {
@@ -583,7 +679,7 @@ fn fine_print(page: &SongPage, width: u16, palette: &Palette) -> Column {
         vec![Span::styled(format!(" {chip} "), text.bg(palette.surface))]
     });
     let mut lines = wrapped(chips.collect(), 1, width);
-    let facts = facts(page).into_iter().map(|(name, value)| {
+    let facts = facts(page, label).into_iter().map(|(name, value)| {
         let room = width.saturating_sub(u16::try_from(name.len() + 1).unwrap_or(u16::MAX));
         vec![
             Span::styled(format!("{name} "), dim),
@@ -624,10 +720,11 @@ fn wrapped(units: Vec<Vec<Span<'static>>>, gap: usize, width: u16) -> Vec<Line<'
 }
 
 /// The small print's facts, in Sonora's order, those the service gave.
-fn facts(page: &SongPage) -> Vec<(&'static str, String)> {
+/// `label` is the album's, else the song's own.
+fn facts(page: &SongPage, label: Option<&String>) -> Vec<(&'static str, String)> {
     let languages: Vec<&str> = page.languages.iter().map(|code| language(code)).collect();
     [
-        ("Label", page.label.clone()),
+        ("Label", label.cloned()),
         ("Album artist", page.album_artist.clone()),
         ("Tempo", page.tempo.map(|bpm| format!("{bpm} BPM"))),
         (
