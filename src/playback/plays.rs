@@ -20,17 +20,29 @@ pub struct Plays {
 }
 
 impl Plays {
-    /// Those kept in `file`, none where it is not there or cannot be read.
+    /// Those kept in `file`, none where it is not there. One that cannot
+    /// be read is put aside under another name, or the next play would be
+    /// written over every count it holds.
     pub fn open(file: PathBuf) -> Self {
-        let counts = load(&file).unwrap_or_default();
+        let counts: HashMap<_, _> = load(&file).unwrap_or_default();
+        if counts.is_empty() && file.exists() {
+            let aside = file.with_extension("unread.json");
+            if let Err(e) = std::fs::rename(&file, aside) {
+                tracing::warn!("could not put {} aside: {e}", file.display());
+            }
+        }
         Self {
             file: Some(file),
             counts,
         }
     }
 
-    /// The song `id` of `service` started at `now`.
+    /// The song `id` of `service` started at `now`. Added to what the file
+    /// holds by then, as another window of the app counts there too.
     pub fn count(&mut self, service: &str, id: &TrackId, now: i64) {
+        if let Some(kept) = self.file.as_deref().and_then(load) {
+            self.counts = kept;
+        }
         let (count, last) = self.counts.entry(key(service, id)).or_default();
         (*count, *last) = (*count + 1, now);
         if let Some(file) = &self.file {
@@ -70,6 +82,19 @@ mod tests {
         assert_eq!(back.of("tidal", &song), Some((2, 250)));
         assert_eq!(back.of("deezer", &song), Some((1, 300)));
         assert_eq!(back.of("tidal", &TrackId::from(8)), None);
+        // Two windows of the app count on one another's plays.
+        let mut other = Plays::open(file.clone());
+        plays.count("tidal", &song, 400);
+        other.count("tidal", &song, 500);
+        assert_eq!(other.of("tidal", &song), Some((4, 500)));
+
+        // One that cannot be read is put aside, not written over.
+        std::fs::write(&file, "{broken").unwrap();
+        let mut plays = Plays::open(file.clone());
+        plays.count("tidal", &song, 600);
+        assert_eq!(Plays::open(file.clone()).of("tidal", &song), Some((1, 600)));
+        let aside = std::fs::read_to_string(dir.join("plays.unread.json")).unwrap();
+        assert_eq!(aside, "{broken");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

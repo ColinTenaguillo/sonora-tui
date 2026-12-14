@@ -398,12 +398,6 @@ fn start_track_from(
     if let Some(path) = &app.history_file {
         crate::playback::save_history(path, app.queue.history());
     }
-    // A station is tuned in to, not a song played once more.
-    let service = app.session.as_ref().map(|session| session.slug());
-    if let Some(service) = service.filter(|_| !crate::catalogue::Session::is_station(&track.id)) {
-        let now = crate::catalogue::unix_now();
-        app.plays.count(service, &track.id, now);
-    }
     // The engine fetches the stream itself and reports back as events: a
     // rejected session as `SessionExpired`, anything else as `Failed`.
     let load = match from.is_zero() {
@@ -419,6 +413,18 @@ fn start_track_from(
     app.unloaded = false;
     app.starting = Some(from);
     app.retuned = false;
+}
+
+/// The track chosen started, which one the service refuses never does: one
+/// play more of it. A station is tuned in to, not a song played.
+fn count_play(app: &mut App) {
+    let service = app.session.as_ref().map(|session| session.slug());
+    let track = app.now_playing.track.as_ref().map(|track| &track.id);
+    let song = track.filter(|id| !crate::catalogue::Session::is_station(id));
+    if let Some((service, song)) = service.zip(song) {
+        let now = crate::catalogue::unix_now();
+        app.plays.count(service, song, now);
+    }
 }
 
 /// The app a config opens on, before anything is spawned: the keys, the
@@ -1072,6 +1078,12 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         Action::ReadComments(ask) => read_comments(app, ask, action_tx),
         Action::ReadListening { request, seed } => {
             read_listening(app, *request, seed, action_tx);
+        }
+        // Only a track just chosen: a fresh engine starts the same one over.
+        Action::Playback(crate::playback::PlaybackEvent::Started { .. })
+            if app.starting.is_some() =>
+        {
+            count_play(app);
         }
         // The playlists came after the page did, or one of them changed.
         Action::PlaylistsLoaded(playlists) => read_holding(app, playlists, action_tx),
@@ -9903,11 +9915,24 @@ mod tests {
         }
 
         // Played twice over with the page open, and liked no more.
+        let started = || {
+            Action::Playback(crate::playback::PlaybackEvent::Started {
+                bit_depth: None,
+                sample_rate: 44_100,
+                delivered: crate::domain::Quality::Lossless,
+            })
+        };
         looped.press_code(KeyCode::Enter).await;
+        let drawn = screen(&mut looped);
+        assert!(!drawn.contains("Played"), "not before it plays: {drawn}");
+        looped.carry_out(started()).await;
         let drawn = screen(&mut looped);
         assert!(drawn.contains("Played once"), "{drawn}");
         assert!(drawn.contains("Just now"), "{drawn}");
+        // A fresh engine starting it over, and then a second play of it.
+        looped.carry_out(started()).await;
         looped.press_code(KeyCode::Enter).await;
+        looped.carry_out(started()).await;
         looped.press('A').await;
         let drawn = screen(&mut looped);
         assert!(drawn.contains("Played 2 times"), "{drawn}");
@@ -9948,6 +9973,7 @@ mod tests {
         looped.press('A').await;
         assert!(!screen(&mut looped).contains("YOURS"));
         looped.press_code(KeyCode::Enter).await;
+        looped.carry_out(started()).await;
         let drawn = screen(&mut looped);
         assert!(
             drawn.contains("Song c") && drawn.contains("YOURS"),
