@@ -360,6 +360,8 @@ pub enum Action {
     OpenSong,
     /// Open the page of the credit under the cursor on a song's page.
     OpenCredit,
+    /// Open the playlist under the cursor on a song's page.
+    OpenHolding,
     /// Open the artist of the selected track or album card, or ask which.
     OpenArtist,
     /// The radio built around the track that is playing.
@@ -569,6 +571,12 @@ pub enum Action {
     SongComments {
         request: RequestId,
         comments: Vec<music::Comment>,
+    },
+    /// Which of the account's own playlists hold the song, for the page
+    /// that asked.
+    SongHeld {
+        request: RequestId,
+        holding: Vec<String>,
     },
     ArtistLeft,
     ArtistRight,
@@ -2132,6 +2140,8 @@ pub struct App {
     /// Where the history is kept between runs. Set by `run` alone, so a
     /// test that plays a track writes nothing to the user's cache.
     pub history_file: Option<std::path::PathBuf>,
+    /// How often each song was played, over every run.
+    pub plays: crate::playback::Plays,
     pub playlists: Vec<crate::library::Playlist>,
     /// The folders the playlists are filed in, with what sits beside them
     /// at the top, as the service last listed them; none where it keeps
@@ -2944,6 +2954,7 @@ impl App {
             last_main_width: kept.last_main_width,
             last_main_height: kept.last_main_height,
             history_file: kept.history_file,
+            plays: kept.plays,
             equalizer: kept.equalizer,
             presence: kept.presence,
             scrobblers: kept.scrobblers,
@@ -4440,7 +4451,8 @@ impl App {
             | Action::SongsLike { .. }
             | Action::SongAudience { .. }
             | Action::SongWaveform { .. }
-            | Action::SongComments { .. }) => self.on_song_reply(a),
+            | Action::SongComments { .. }
+            | Action::SongHeld { .. }) => self.on_song_reply(a),
             a @ (Action::TracksLoaded { .. }
             | Action::CollectionLoaded { .. }
             | Action::ArtistLoaded { .. }
@@ -4481,6 +4493,7 @@ impl App {
             | Action::OpenTrackAlbum
             | Action::OpenSong
             | Action::OpenCredit
+            | Action::OpenHolding
             | Action::OpenArtist) => self.on_open_action(a),
             a @ (Action::FetchTrackAlbum(..)
             | Action::FetchTrackArtist(..)
@@ -5081,6 +5094,7 @@ impl App {
             Action::OpenTrackAlbum => self.open_track_album(),
             Action::OpenSong => self.open_song(),
             Action::OpenCredit => self.open_credit(),
+            Action::OpenHolding => self.open_holding(),
             Action::OpenArtist => self.open_selected_artist(),
             other => unreachable!("{other:?} is routed elsewhere by update"),
         }
@@ -5864,6 +5878,9 @@ impl App {
             }
             Action::SongComments { request, comments } => {
                 self.let_into_song(request, |song| song.comments = comments)
+            }
+            Action::SongHeld { request, holding } => {
+                self.let_into_song(request, |song| song.holding = holding)
             }
             other => unreachable!("{other:?} is routed elsewhere by update"),
         }
@@ -7305,6 +7322,15 @@ impl App {
         None
     }
 
+    /// The playlist under the cursor on a song's page, one that holds it.
+    fn open_holding(&mut self) -> Option<Action> {
+        let uuid = self.song.held_by()?;
+        let list = self.playlists.iter().find(|p| p.uuid == uuid)?.clone();
+        let target = Some(Collection::Playlist(list.uuid));
+        self.open_for(target, false, list.title, list.creator, list.cover);
+        None
+    }
+
     fn open_selected_artist(&mut self) -> Option<Action> {
         let mut artists = match self.selected_track() {
             Some(track) => track.artists,
@@ -8607,7 +8633,7 @@ impl App {
     /// Enter on a song's page: the song plays, or its album from the
     /// song of it the cursor is on; what its description or a comment
     /// names opens or plays; a credit opens its artist's page where it has
-    /// one; "Show all" opens the comments, or unfolds what it stands under.
+    /// one, and a playlist that holds it opens; "Show all" opens the comments, or unfolds what it stands under.
     fn song_enter_key(&mut self) -> Option<Action> {
         match self.song.on() {
             songview::Item::Song | songview::Item::OnAlbum(_) | songview::Item::Like(_) => {
@@ -8617,6 +8643,7 @@ impl App {
                 let linked = self.song.credit()?.artist.is_some();
                 linked.then_some(Action::OpenCredit)
             }
+            songview::Item::Playlist(_) => Some(Action::OpenHolding),
             songview::Item::Fold => {
                 self.song.fold();
                 None
@@ -8654,6 +8681,24 @@ impl App {
         match self.song_played() {
             Some(_) => self.reachable(at).map(Action::ResumeFrom),
             None => Some(Action::StartFrom(at)),
+        }
+    }
+
+    /// What the listener has to do with the page's song, as it stands: a
+    /// play or a like made with the page open shows there at once.
+    fn song_yours(&self) -> crate::library::Yours {
+        let song = self.song.page.as_ref().map(|page| &page.track.id);
+        let Some((id, session)) = song.zip(self.session.as_ref()) else {
+            return Default::default();
+        };
+        // A reading older than a star taken off since still has its day.
+        let starred = self.favourites.tracks.contains(id);
+        let held = |p: &&crate::library::Playlist| self.song.holding.contains(&p.uuid);
+        let held = self.playlists.iter().filter(held);
+        crate::library::Yours {
+            plays: self.plays.of(session.slug(), id),
+            liked: session.liked_on(id).filter(|_| starred),
+            playlists: held.map(|p| (p.uuid.clone(), p.title.clone())).collect(),
         }
     }
 

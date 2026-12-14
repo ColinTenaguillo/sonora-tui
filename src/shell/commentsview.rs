@@ -918,7 +918,7 @@ const UNITS: [(i64, &str); 6] = [
     (1, "minute"),
 ];
 
-fn age(posted: Option<i64>, now: i64) -> Option<String> {
+pub(super) fn age(posted: Option<i64>, now: i64) -> Option<String> {
     // A date ahead of the clock is no minute ago, and said as just now.
     let minutes = (now - posted?) / 60;
     let Some((count, unit)) = UNITS

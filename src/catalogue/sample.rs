@@ -716,8 +716,12 @@ impl MusicApi for Sample {
     async fn playlist(&self, _: &str) -> Result<PlaylistDetail> {
         nothing!()
     }
+    /// The playlist "slow" takes a moment to read, as a service far away.
     async fn playlist_tracks(&self, id: &str) -> Result<Vec<Track>> {
         self.write_down(|shelf| &shelf.read, format!("playlist {id}"))?;
+        if id == "slow" {
+            tokio::task::yield_now().await;
+        }
         self.tracks_under(id)
     }
     async fn playlist_covers(&self, _: &str, _: usize) -> Result<Vec<String>> {

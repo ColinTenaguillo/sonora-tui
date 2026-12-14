@@ -398,6 +398,12 @@ fn start_track_from(
     if let Some(path) = &app.history_file {
         crate::playback::save_history(path, app.queue.history());
     }
+    // A station is tuned in to, not a song played once more.
+    let service = app.session.as_ref().map(|session| session.slug());
+    if let Some(service) = service.filter(|_| !crate::catalogue::Session::is_station(&track.id)) {
+        let now = crate::catalogue::unix_now();
+        app.plays.count(service, &track.id, now);
+    }
     // The engine fetches the stream itself and reports back as events: a
     // rejected session as `SessionExpired`, anything else as `Failed`.
     let load = match from.is_zero() {
@@ -497,6 +503,13 @@ fn restore_history(app: &mut App) {
     if let Some(path) = &app.history_file {
         app.queue
             .restore_history(crate::playback::load_history(path));
+    }
+}
+
+/// How often each song was played, for its page to say.
+fn restore_plays(app: &mut App) {
+    if let Some(file) = crate::config::paths::plays_file() {
+        app.plays = crate::playback::Plays::open(file);
     }
 }
 
@@ -698,6 +711,7 @@ pub async fn run(
     app.apply_equalizer();
     choose_output(&config.audio);
     restore_history(&mut app);
+    restore_plays(&mut app);
     restore_state(&mut app, &config);
     // Kept whether or not an account is linked yet: one linked later from
     // Settings takes what an earlier run left.
@@ -1022,6 +1036,8 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         Action::ReadListening { request, seed } => {
             read_listening(app, *request, seed, action_tx);
         }
+        // The playlists came after the page did, or one of them changed.
+        Action::PlaylistsLoaded(playlists) => read_holding(app, playlists, action_tx),
         Action::LoadSkips(id) => load_skips(app, id, action_tx),
         Action::SkipTo(to) | Action::PlayFrom(to) => seek_to(app, *to, cmd_tx),
         Action::ResumeFrom(to) => {
@@ -2309,7 +2325,8 @@ fn read_comments(
 /// What a song's page shows beyond the page itself, each read on its
 /// own so the slower holds the others back from nothing: what listeners
 /// made of it, how loud it is along its length, the first comments on it,
-/// and the songs it offers after it, which a service that builds no station leaves out.
+/// which playlists hold it, and the songs it offers after it, which a
+/// service that builds no station leaves out.
 fn read_listening(
     app: &App,
     request: RequestId,
@@ -2338,6 +2355,7 @@ fn read_listening(
             }
         });
     }
+    read_holding(app, &app.playlists, action_tx);
     let (seed, tx) = (seed.clone(), action_tx.clone());
     let skip_ai = !app.config.playback.ai;
     tokio::spawn(async move {
@@ -2347,6 +2365,27 @@ fn read_listening(
             }
             Err(error) => tracing::info!(%error, "no songs like {seed:?}"),
         }
+    });
+}
+
+/// Which of the account's own `playlists` hold the song whose page is
+/// open.
+fn read_holding(
+    app: &App,
+    playlists: &[crate::library::Playlist],
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    let opened = app.open.as_ref().zip(app.song.page.as_ref());
+    let (Some(session), Some((open, page))) = (app.session.clone(), opened) else {
+        return;
+    };
+    let (request, song) = (open.request, page.track.id.clone());
+    let own = playlists.iter().filter(|p| p.owned || p.takes_tracks);
+    let own: Vec<String> = own.map(|p| p.uuid.clone()).collect();
+    let tx = action_tx.clone();
+    tokio::spawn(async move {
+        let holding = session.holding(&song, &own).await;
+        let _ = tx.send(Action::SongHeld { request, holding });
     });
 }
 
@@ -5669,6 +5708,10 @@ mod tests {
         looped.press('l').await;
         looped.press_code(KeyCode::Enter).await;
         assert_eq!(played(&looped), ["station:http://talk.test:8000/live"]);
+        // Tuned in to, it is no song played once more.
+        let service = looped.app.session.as_ref().expect("signed in").slug();
+        let talk = "station:http://talk.test:8000/live".into();
+        assert_eq!(looped.app.plays.of(service, &talk), None);
         assert!(looped.bar().contains("Talk"), "{}", looped.bar());
 
         // Another account's stations are its own: signed in again, Radio
@@ -9767,6 +9810,112 @@ mod tests {
         radio.press('W').await;
         assert_eq!(said(&mut radio).as_deref(), Some(nothing));
         assert!(comments_read(&radio).is_empty());
+    }
+
+    #[tokio::test]
+    async fn w_says_how_often_the_song_was_played_the_day_it_was_liked_and_which_playlists_hold_it()
+    {
+        let song = |id: &str| music::Track {
+            id: Some(id.into()),
+            name: format!("Song {id}"),
+            playable: true,
+            duration: Duration::from_secs(240),
+            ..Default::default()
+        };
+        let list = |id: &str, name: &str, owned: bool| music::Playlist {
+            id: music::ItemId::provider(id),
+            name: name.into(),
+            owned,
+            ..Default::default()
+        };
+        let mut liked = song("a");
+        // Mar 20, 2021.
+        liked.added_at = Some(1_616_247_907);
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(vec![liked]),
+            all_tracks: Some(["a", "b", "c"].map(song).to_vec()),
+            playlists: vec![
+                list("road", "Road", true),
+                list("rest", "Rest", true),
+                list("gone", "Gone", true),
+                list("other", "Someone's", false),
+            ],
+            tracks: [
+                ("road".to_owned(), vec![song("b"), song("a")]),
+                ("rest".to_owned(), vec![song("b")]),
+                ("other".to_owned(), vec![song("a")]),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        looped.press('w').await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("YOURS"), "{drawn}");
+        assert!(drawn.contains("Liked on Mar 20, 2021"), "{drawn}");
+        assert!(drawn.contains("Road"), "{drawn}");
+        assert!(drawn.contains("In your playlist "), "{drawn}");
+        for not in ["Rest", "Gone", "Someone's", "Played"] {
+            assert!(!drawn.contains(not), "{not} in {drawn}");
+        }
+
+        // Played twice over with the page open, and liked no more.
+        looped.press_code(KeyCode::Enter).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Played once"), "{drawn}");
+        assert!(drawn.contains("Just now"), "{drawn}");
+        looped.press_code(KeyCode::Enter).await;
+        looped.press('A').await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Played 2 times"), "{drawn}");
+        assert!(!drawn.contains("Liked on"), "{drawn}");
+        looped.press('A').await;
+        let drawn = screen(&mut looped);
+        let session = looped.app.session.as_ref().expect("signed in");
+        let today = session.liked_on(&"a".into()).expect("just liked");
+        assert!(
+            today.year > 2021 && drawn.contains(&format!("Liked on {today}")),
+            "{drawn}"
+        );
+
+        // Their list read again, as after an edit of one or where it came
+        // after the page, has them asked anew.
+        looped.app.song.holding.clear();
+        assert!(!screen(&mut looped).contains("Road"));
+        let listed = looped.app.playlists.clone();
+        looped.carry_out(Action::PlaylistsLoaded(listed)).await;
+        assert!(screen(&mut looped).contains("Road"));
+
+        // Enter on the playlist opens it.
+        key(&mut looped, KeyCode::Char('j')).await;
+        looped.press_code(KeyCode::Enter).await;
+        let opened = looped.app.open.as_ref().expect("a playlist");
+        assert_eq!(opened.title, "Road");
+        assert_eq!(looped.app.tracks.len(), 2);
+
+        // One in no playlist has none of it until it is liked or played.
+        looped.press_code(KeyCode::Esc).await;
+        looped.press_code(KeyCode::Esc).await;
+        looped.press('j').await;
+        looped.press('j').await;
+        looped.press('w').await;
+        assert!(!screen(&mut looped).contains("YOURS"));
+        looped.press('A').await;
+        assert!(screen(&mut looped).contains("YOURS"));
+        looped.press('A').await;
+        assert!(!screen(&mut looped).contains("YOURS"));
+        looped.press_code(KeyCode::Enter).await;
+        let drawn = screen(&mut looped);
+        assert!(
+            drawn.contains("Song c") && drawn.contains("YOURS"),
+            "{drawn}"
+        );
+
+        // Another service signed in to counts on, the plays here kept.
+        let service = looped.app.session.as_ref().expect("signed in").slug();
+        looped.app.update(Action::SwitchProvider);
+        let plays = looped.app.plays.of(service, &"a".into());
+        assert_eq!(plays.map(|(count, _)| count), Some(2));
     }
 
     #[tokio::test]

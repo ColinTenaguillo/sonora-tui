@@ -5,6 +5,7 @@
 //! does not have — the feed, the mixes, the rest of a cut row — comes back
 //! empty rather than failing, so the view it fills is simply blank.
 
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -25,8 +26,8 @@ use crate::domain::{Card, Target};
 use crate::domain::{Credit, Track, TrackId};
 use crate::library::outline::Entry;
 use crate::library::{
-    Album, Artist, ArtistPage, FavouriteIds, Filed, Folder, Heard, PageKind, Playlist, Release,
-    SongPage,
+    Album, Artist, ArtistPage, Day, FavouriteIds, Filed, Folder, Heard, PageKind, Playlist,
+    Release, SongPage,
 };
 use crate::search::Results;
 
@@ -106,6 +107,43 @@ pub struct Session {
     /// on a card of one, for the opening that follows.
     pages_ahead: Held<ArtistPage>,
     playlists_ahead: Held<Vec<Track>>,
+    /// The day each favourite was liked, where the service tells, as its
+    /// favourites were last read.
+    liked: std::sync::Mutex<HashMap<TrackId, Day>>,
+    /// What the playlists of the account's own hold.
+    memberships: Memberships,
+}
+
+/// The songs each playlist read for them holds, by the playlist's id.
+#[derive(Default)]
+struct Memberships {
+    known: std::sync::Mutex<Known>,
+    /// Held over a reading, so a second asked for meanwhile finds what the
+    /// first read.
+    reading: tokio::sync::Mutex<()>,
+}
+
+#[derive(Default)]
+struct Known {
+    tracks: HashMap<String, HashSet<music::TrackId>>,
+    /// How many changes were made to a playlist so far: what was read
+    /// across one may be from before it.
+    changes: u64,
+}
+
+impl Memberships {
+    fn known(&self) -> std::sync::MutexGuard<'_, Known> {
+        self.known
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The playlist `uuid` changed: what it holds is read again.
+    fn forget(&self, uuid: &str) {
+        let mut known = self.known();
+        known.tracks.remove(uuid);
+        known.changes += 1;
+    }
 }
 
 /// How many readings of the favourites have been asked for, by every
@@ -138,6 +176,8 @@ impl Session {
             deleted: Default::default(),
             pages_ahead: Default::default(),
             playlists_ahead: Default::default(),
+            liked: Default::default(),
+            memberships: Default::default(),
         }
     }
 
@@ -1192,6 +1232,12 @@ fn page(id: &str, a: music::Artist) -> ArtistPage {
     }
 }
 
+/// The time, in seconds since the Unix epoch.
+pub fn unix_now() -> i64 {
+    let now = SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.unwrap_or_default().as_secs() as i64
+}
+
 /// `YYYY-MM-DDTHH:MM:SS` in UTC from unix seconds. The ADDED column shows
 /// the day and sorts to the second, as Sonora does, or the songs liked on
 /// one day would keep the service's order whichever way the column runs.
@@ -1864,6 +1910,7 @@ impl Session {
         let ids = |tracks: &[Track]| tracks.iter().map(|t| t.id.clone()).collect();
         if !self.whole() {
             let saved = tracks(self.api.saved_tracks().await)?;
+            self.note_liked(&saved);
             let favourites = Some(ids(&saved));
             return Ok((saved, favourites));
         }
@@ -1872,7 +1919,10 @@ impl Session {
         // limit, which would drop the stars.
         let all = tracks(self.api.all_tracks().await)?;
         let saved = match tracks(self.api.saved_tracks().await) {
-            Ok(saved) => Some(ids(&saved)),
+            Ok(saved) => {
+                self.note_liked(&saved);
+                Some(ids(&saved))
+            }
             Err(Error::Unauthorized) => return Err(Error::Unauthorized),
             Err(e) => {
                 tracing::warn!("no favourite tracks: {e}");
@@ -1881,6 +1931,63 @@ impl Session {
         };
         // Last, so a file deleted while the stars were read is left out too.
         Ok((self.on_disk(all), saved))
+    }
+
+    /// The day each of the `favourites` was liked, for `liked_on`.
+    fn note_liked(&self, favourites: &[Track]) {
+        let day = |track: &Track| {
+            let day = Day::of(track.added.as_deref()?)?;
+            Some((track.id.clone(), day))
+        };
+        *self.liked() = favourites.iter().filter_map(day).collect();
+    }
+
+    fn liked(&self) -> std::sync::MutexGuard<'_, HashMap<TrackId, Day>> {
+        self.liked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The day the track `id` was liked, where the service said it among
+    /// the favourites last read. One liked no more keeps its day until the
+    /// next reading.
+    pub fn liked_on(&self, id: &TrackId) -> Option<Day> {
+        self.liked().get(id).copied()
+    }
+
+    /// Those of `playlists` that hold the track `id`. Each is read the
+    /// first time it is asked about, and again once it changed here; one
+    /// on disk every time, as its file changes without a word. One that
+    /// cannot be read is left out.
+    pub async fn holding(&self, id: &TrackId, playlists: &[String]) -> Vec<String> {
+        let id = music::TrackId::from(id.as_str());
+        let _reading = self.memberships.reading.lock().await;
+        // Each with how many of its covers are wanted: none.
+        let (requests, changes): (Vec<(String, usize)>, _) = {
+            let known = self.memberships.known();
+            let unread = |uuid: &&String| !known.tracks.contains_key(*uuid);
+            let unread = playlists.iter().filter(unread).cloned();
+            (unread.map(|uuid| (uuid, 0)).collect(), known.changes)
+        };
+        let read = self.api.playlist_memberships(&requests).await;
+        let mut fresh = HashMap::new();
+        for ((uuid, _), read) in requests.into_iter().zip(read) {
+            match read {
+                Ok(membership) => drop(fresh.insert(uuid, membership.tracks)),
+                Err(error) => tracing::info!(%error, "what the playlist {uuid} holds not read"),
+            }
+        }
+        let mut known = self.memberships.known();
+        let held = |uuid: &&String| {
+            let tracks = fresh.get(*uuid).or_else(|| known.tracks.get(*uuid));
+            tracks.is_some_and(|tracks| tracks.contains(&id))
+        };
+        let holding = playlists.iter().filter(held).cloned().collect();
+        if known.changes == changes {
+            fresh.retain(|uuid, _| !music::ItemId::read(uuid).is_local());
+            known.tracks.extend(fresh);
+        }
+        holding
     }
 
     /// Read off the saved listings: sonora has no list of ids on its own.
@@ -1953,7 +2060,11 @@ impl Session {
     }
 
     pub async fn set_track_favourite(&self, id: &TrackId, on: bool) -> Result<()> {
-        self.api.set_track_saved(&id.0, on).await.map_err(error)
+        self.api.set_track_saved(&id.0, on).await.map_err(error)?;
+        if let Some(today) = Day::of(&iso_time(unix_now())).filter(|_| on) {
+            self.liked().insert(id.clone(), today);
+        }
+        Ok(())
     }
 
     pub async fn set_favourite(&self, what: &Favourable, on: bool) -> Result<()> {
@@ -2025,6 +2136,7 @@ impl Session {
     async fn changing<R>(&self, uuid: &str, change: impl Future<Output = Result<R>>) -> Result<R> {
         let changed = change.await;
         self.forget_ahead(&Peek::Playlist(uuid.to_owned()));
+        self.memberships.forget(uuid);
         changed
     }
 
@@ -3412,6 +3524,74 @@ mod tests {
         assert_eq!(on(Arc::new(Sample::default())), None);
     }
 
+    /// Every playlist is read once, until one of them changes.
+    #[test]
+    fn the_playlists_holding_a_song_are_read_once_and_again_after_a_change_to_one() {
+        let song = |id: &str| music::Track {
+            id: Some(id.into()),
+            ..Default::default()
+        };
+        let shelf = Arc::new(crate::catalogue::Shelf {
+            tracks: [
+                ("one".to_owned(), vec![song("a"), song("b")]),
+                ("two".to_owned(), vec![song("b")]),
+                ("local:/three.m3u".to_owned(), vec![song("b")]),
+            ]
+            .into(),
+            ..Default::default()
+        });
+        let client = Session::sample_with(Arc::clone(&shelf));
+        let lists = ["one", "gone", "local:/three.m3u", "two"].map(str::to_owned);
+        let holding = |id: &str| wait(client.holding(&TrackId::from(id), &lists));
+        let read = || std::mem::take(&mut *shelf.read.lock().unwrap());
+        assert_eq!(holding("a"), ["one"]);
+        let every = lists.clone().map(|id| format!("playlist {id}"));
+        assert_eq!(read(), every);
+        // In the order of the lists, whether read now or before.
+        assert_eq!(holding("b"), ["one", "local:/three.m3u", "two"]);
+        assert_eq!(read(), ["playlist gone", "playlist local:/three.m3u"]);
+        let _ = wait(client.add_tracks_to_playlist("two", &[TrackId::from("c")]));
+        assert!(holding("c").is_empty());
+        let again = ["gone", "local:/three.m3u", "two"].map(|id| format!("playlist {id}"));
+        assert_eq!(read(), again);
+    }
+
+    #[test]
+    fn a_playlist_changed_while_it_is_read_is_read_again_and_one_being_read_is_waited_for() {
+        let shelf = Arc::new(crate::catalogue::Shelf {
+            tracks: [("slow".to_owned(), Vec::new())].into(),
+            ..Default::default()
+        });
+        let client = Session::sample_with(Arc::clone(&shelf));
+        let (lists, a) = (["slow".to_owned()], TrackId::from("a"));
+        let read = || std::mem::take(&mut *shelf.read.lock().unwrap()).len();
+        let adding = client.add_tracks_to_playlist("slow", std::slice::from_ref(&a));
+        let _ = wait(async { tokio::join!(client.holding(&a, &lists), adding) });
+        assert_eq!(read(), 1);
+        let twice = async { tokio::join!(client.holding(&a, &lists), client.holding(&a, &lists)) };
+        wait(twice);
+        assert_eq!(read(), 1, "again, and once for the two");
+    }
+
+    #[test]
+    fn the_day_a_song_was_liked_is_told_where_the_library_is_the_stars_as_where_it_is_everything() {
+        let song = music::Track {
+            id: Some("a".into()),
+            added_at: Some(1_616_247_907),
+            ..Default::default()
+        };
+        for all_tracks in [None, Some(Vec::new())] {
+            let client = Session::sample_with(Arc::new(crate::catalogue::Shelf {
+                saved_tracks: Some(vec![song.clone()]),
+                all_tracks,
+                ..Default::default()
+            }));
+            wait(client.favourite_tracks()).expect("the stars");
+            let day = client.liked_on(&TrackId::from("a")).expect("its day");
+            assert_eq!(day.to_string(), "Mar 20, 2021");
+        }
+    }
+
     fn session_with(extras: Radio) -> super::Session {
         use crate::catalogue::sample::Sample;
         let signed_in = Sample::session();
@@ -3427,6 +3607,8 @@ mod tests {
             deleted: Default::default(),
             pages_ahead: Default::default(),
             playlists_ahead: Default::default(),
+            liked: Default::default(),
+            memberships: Default::default(),
         }
     }
 
