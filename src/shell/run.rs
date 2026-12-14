@@ -1086,7 +1086,14 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
             count_play(app);
         }
         // The playlists came after the page did, or one of them changed.
-        Action::PlaylistsLoaded(playlists) => read_holding(app, playlists, action_tx),
+        Action::PlaylistsLoaded(playlists) => {
+            let pages = app.song_pages();
+            read_holding(app, pages, playlists, action_tx);
+        }
+        Action::PlaylistEdited { .. } => {
+            let pages = app.song_pages();
+            read_holding(app, pages, &app.playlists, action_tx);
+        }
         Action::LoadSkips(id) => load_skips(app, id, action_tx),
         Action::SkipTo(to) | Action::PlayFrom(to) => seek_to(app, *to, cmd_tx),
         Action::ResumeFrom(to) => {
@@ -2404,7 +2411,12 @@ fn read_listening(
             }
         });
     }
-    read_holding(app, &app.playlists, action_tx);
+    read_holding(
+        app,
+        vec![(request, seed.clone())],
+        &app.playlists,
+        action_tx,
+    );
     let (seed, tx) = (seed.clone(), action_tx.clone());
     let skip_ai = !app.config.playback.ai;
     tokio::spawn(async move {
@@ -2417,24 +2429,25 @@ fn read_listening(
     });
 }
 
-/// Which of the account's own `playlists` hold the song whose page is
-/// open.
+/// Which of the account's own `playlists` hold the song of each of the
+/// `pages`, named by the request they were read for.
 fn read_holding(
     app: &App,
+    pages: Vec<(RequestId, crate::domain::TrackId)>,
     playlists: &[crate::library::Playlist],
     action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
-    let opened = app.open.as_ref().zip(app.song.page.as_ref());
-    let (Some(session), Some((open, page))) = (app.session.clone(), opened) else {
+    let Some(session) = app.session.clone() else {
         return;
     };
-    let (request, song) = (open.request, page.track.id.clone());
     let own = playlists.iter().filter(|p| p.owned || p.takes_tracks);
     let own: Vec<String> = own.map(|p| p.uuid.clone()).collect();
     let tx = action_tx.clone();
     tokio::spawn(async move {
-        let holding = session.holding(&song, &own).await;
-        let _ = tx.send(Action::SongHeld { request, holding });
+        for (request, song) in pages {
+            let holding = session.holding(&song, &own).await;
+            let _ = tx.send(Action::SongHeld { request, holding });
+        }
     });
 }
 
@@ -9960,9 +9973,24 @@ mod tests {
         let opened = looped.app.open.as_ref().expect("a playlist");
         assert_eq!(opened.title, "Road");
         assert_eq!(looped.app.tracks.len(), 2);
+        // A track taken out of it there: the page gone back to knows.
+        for (_, song) in looped.app.songs() {
+            song.holding = vec!["rest".to_owned()];
+        }
+        let edited = Action::PlaylistEdited {
+            message: String::new(),
+            uuid: "rest".into(),
+            deleted: false,
+            count_delta: -1,
+        };
+        looped.carry_out(edited).await;
+        let held: Vec<_> = looped.app.songs().map(|(_, s)| s.holding.clone()).collect();
+        assert_eq!(held, [["road"]]);
+        looped.press_code(KeyCode::Esc).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Road") && !drawn.contains("Rest"), "{drawn}");
 
         // One in no playlist has none of it until it is liked or played.
-        looped.press_code(KeyCode::Esc).await;
         looped.press_code(KeyCode::Esc).await;
         looped.press('j').await;
         looped.press('j').await;

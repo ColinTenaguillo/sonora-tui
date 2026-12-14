@@ -21,7 +21,7 @@ use super::songwave;
 use super::songwords::{self, Pressed, Run};
 use super::theme::Palette;
 use crate::catalogue::Waveform;
-use crate::domain::Track;
+use crate::domain::{Track, TrackId};
 use crate::library::{Audience, Fan, Person, SongPage, Yours};
 
 /// What the cursor stops on, down the page.
@@ -291,6 +291,28 @@ impl Open {
         let on = self.on();
         change(self);
         self.rest_on(on);
+    }
+
+    /// Every list of songs the page holds, its own song among them.
+    pub fn each_list(&mut self, change: &mut dyn FnMut(&mut [Track])) {
+        if let Some(page) = &mut self.page {
+            change(std::slice::from_mut(&mut page.track));
+            if let Some(place) = &mut page.place {
+                change(&mut place.tracks);
+            }
+        }
+        change(&mut self.like);
+    }
+
+    /// The song `id` gone from the songs of the album and from those like
+    /// this one: its file is.
+    pub fn without(&mut self, id: &TrackId) {
+        self.let_in(|song| {
+            song.like.retain(|track| track.id != *id);
+            if let Some(page) = &mut song.page {
+                page.place = page.place.take().and_then(|place| place.without(id));
+            }
+        });
     }
 
     /// The cursor on `item`, which folded or unfolded what is above it,

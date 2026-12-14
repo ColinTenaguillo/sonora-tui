@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use crate::domain::Track;
+use crate::domain::{Track, TrackId};
 
 /// Everything the song page shows that its service says of the song
 /// itself. A fact the service did not give is `None` or empty, and left
@@ -62,6 +62,17 @@ impl Place {
         }
         let start = self.at.saturating_sub(AROUND / 2).min(count - AROUND);
         start..start + AROUND
+    }
+
+    /// The album without the song `id`: none once only the page's own is
+    /// left, as of a song that came out alone.
+    pub fn without(mut self, id: &TrackId) -> Option<Self> {
+        if let Some(gone) = self.tracks.iter().position(|track| track.id == *id) {
+            self.tracks.remove(gone);
+            self.numbers.remove(gone);
+            self.at -= usize::from(gone < self.at);
+        }
+        (self.tracks.len() > 1).then_some(self)
     }
 }
 

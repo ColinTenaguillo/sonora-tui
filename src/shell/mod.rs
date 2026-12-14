@@ -5913,10 +5913,33 @@ impl App {
         request: RequestId,
         change: impl FnOnce(&mut songview::Open),
     ) -> Option<Action> {
-        if self.open.as_ref().is_some_and(|o| o.request == request) {
-            self.song.let_in(change);
+        let asked = self.songs().find(|(asked, _)| *asked == request);
+        if let Some((_, song)) = asked {
+            song.let_in(change);
         }
         None
+    }
+
+    /// The song of each page held, by the request the page was read for.
+    fn song_pages(&mut self) -> Vec<(RequestId, crate::domain::TrackId)> {
+        let song = |(request, song): (RequestId, &mut songview::Open)| {
+            let page = song.page.as_ref()?;
+            Some((request, page.track.id.clone()))
+        };
+        self.songs().filter_map(song).collect()
+    }
+
+    /// Every song's page held with the request it was read for: the one on
+    /// screen, and those in the views back and forward.
+    fn songs(&mut self) -> impl Iterator<Item = (RequestId, &mut songview::Open)> {
+        let held = self.back.iter_mut().chain(&mut self.forward);
+        let held = held.map(|level| (level.open.as_ref(), &mut level.song));
+        std::iter::once((self.open.as_ref(), &mut self.song))
+            .chain(held)
+            .filter_map(|(open, song)| {
+                song.page.as_ref()?;
+                Some((open?.request, song))
+            })
     }
 
     fn on_page_loaded(
@@ -9922,6 +9945,9 @@ impl App {
         retag(&mut self.tracks);
         self.find_again(lit);
         retag(self.now_playing.track.as_mut_slice());
+        for (_, song) in self.songs() {
+            song.each_list(&mut |tracks| retag(tracks));
+        }
         let lists = &mut |held: HeldList<'_>| {
             let lit = lit_in(held.tracks, held.cursor, held.hearts);
             retag(held.tracks);
@@ -9962,6 +9988,9 @@ impl App {
             },
             &mut |page| without_card(id, page),
         );
+        for (_, song) in self.songs() {
+            song.without(id);
+        }
         // The page of the song deleted closes, as a playlist deleted while
         // open does: enter there played a file that is gone.
         let shown = self
