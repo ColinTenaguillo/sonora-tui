@@ -10,6 +10,51 @@ fn r_does_nothing_where_there_is_no_track() {
     assert!(key(&mut app, KeyCode::Char('R')).is_none());
 }
 
+/// The column headers of the list drawn.
+fn headers(app: &mut App) -> String {
+    let screen = drawn(app);
+    let line = screen.lines().find(|line| line.contains("TITLE"));
+    line.unwrap_or_default().to_owned()
+}
+
+#[test]
+fn a_column_no_row_fills_is_left_out_and_a_filter_that_finds_nothing_keeps_the_ones_it_had() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    let song = |title: &str, album: &str| {
+        let lasts = std::time::Duration::from_secs(200);
+        let mut track = crate::domain::Track::sample(title, "", lasts);
+        track.album = album.into();
+        track
+    };
+    // No row names an artist: a column of blanks says nothing.
+    app.tracks = vec![song("One", "First"), song("Two", "Second")];
+    let shown = headers(&mut app);
+    assert!(!shown.contains("ARTIST"), "{shown}");
+    assert!(shown.contains("ALBUM"), "{shown}");
+    app.tracks[1].artist = "Someone".into();
+    let shown = headers(&mut app);
+    assert!(shown.contains("ARTIST"), "{shown}");
+    assert!(shown.contains("TIME"), "{shown}");
+
+    // A filter that finds nothing keeps the columns of the rows it was
+    // typed over, rather than fold them away under the box.
+    press(&mut app, KeyCode::Char('/'));
+    for letter in "zzz".chars() {
+        press(&mut app, KeyCode::Char(letter));
+    }
+    assert!(!drawn(&mut app).contains("Two"), "nothing is found");
+    assert_eq!(headers(&mut app), shown);
+
+    // A list that has no rows at all is not one searched in vain: it
+    // has the columns of an empty list, the artist's among them.
+    press(&mut app, KeyCode::Esc);
+    assert!(drawn(&mut app).contains("Two"), "the filter is gone");
+    app.tracks.clear();
+    let empty = headers(&mut app);
+    assert!(empty.contains("ARTIST"), "{empty}");
+    assert!(!empty.contains("TIME"), "{empty}");
+}
+
 #[test]
 fn b_puts_the_sidebar_away_and_brings_it_back() {
     let mut app = signed_in(sidebar::Section::Tracks);
