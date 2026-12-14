@@ -30,13 +30,26 @@ use super::layout::centred;
 use super::theme::Palette;
 use super::Queueable;
 
-/// What `P` puts into a playlist: the selected track, or every track of
-/// the album or playlist whose card is selected, which the card does not
-/// carry and the loop fetches once a playlist is picked.
+/// What `P` puts into a playlist: the selected track, those picked, or
+/// every track of the album or playlist whose card is selected, which the
+/// card does not carry and the loop fetches once a playlist is picked.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Addable {
     Track(TrackId),
     Tracks(Queueable),
+    /// The tracks picked with `v`, each once, in the order of their list.
+    Picked(Vec<TrackId>),
+}
+
+impl Addable {
+    /// What a question calls it: its title in quotes, or how many tracks
+    /// were picked, which is no name.
+    fn called(&self, title: &str) -> String {
+        match self {
+            Addable::Picked(_) => title.to_owned(),
+            Addable::Track(_) | Addable::Tracks(_) => format!("\"{title}\""),
+        }
+    }
 }
 
 /// The question up, and what has been typed or picked so far.
@@ -544,16 +557,17 @@ pub fn render(
     artwork: Option<&mut Artwork>,
 ) {
     if let Prompt::AddTo {
+        what,
         title,
         selected,
         naming: None,
         filter,
         typing,
-        ..
     } = prompt
     {
+        let adding = what.called(title);
         return render_list(
-            frame, area, palette, title, *selected, filter, *typing, takers, artwork,
+            frame, area, palette, &adding, *selected, filter, *typing, takers, artwork,
         );
     }
     if let Prompt::Folder(Ask::Move(pick @ super::folderpick::Pick { naming: None, .. })) = prompt {
@@ -693,11 +707,12 @@ fn question(prompt: &Prompt, palette: &Palette) -> Vec<Line<'static>> {
     let field = |label: &str, text: &str| field_line(label, text, palette);
     match prompt {
         Prompt::AddTo {
+            what,
             title,
             naming: Some(name),
             ..
         } => vec![
-            Line::from(format!("A new playlist for \"{title}\"")),
+            Line::from(format!("A new playlist for {}", what.called(title))),
             Line::from(""),
             field("name", name),
             Line::from(""),
@@ -821,7 +836,7 @@ fn render_list(
     frame: &mut Frame,
     area: Rect,
     palette: &Palette,
-    title: &str,
+    adding: &str,
     selected: usize,
     filter: &str,
     typing: bool,
@@ -841,7 +856,7 @@ fn render_list(
     let inner = block.inner(modal);
     frame.render_widget(block, modal);
 
-    let heading = Paragraph::new(Line::from(format!("Add \"{title}\" to a playlist")));
+    let heading = Paragraph::new(Line::from(format!("Add {adding} to a playlist")));
     frame.render_widget(heading, Rect { height: 1, ..inner });
     super::inputbox::render(
         frame,

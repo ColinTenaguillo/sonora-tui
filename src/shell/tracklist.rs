@@ -86,6 +86,26 @@ pub struct TrackListState {
     /// then on the sort is O and I's alone: a pane narrowed or widened,
     /// or a way back to it, leaves the rows under the cursor as they are.
     pub recalled: bool,
+    /// What `v` picked: each a track, and which of its copies in the
+    /// list. Not a row, which a filter, a sort or a queue playing on gives
+    /// to another track: what was picked stays picked wherever it is
+    /// drawn, and while it is not.
+    pub(super) picked: std::collections::HashSet<Pick>,
+}
+
+/// A track of a list and which of its copies there, counted from the top:
+/// a playlist may hold a song twice, and one copy picked is not the other.
+type Pick = (crate::domain::TrackId, usize);
+
+/// What a pick of each of `rows` is kept as, top down.
+fn picks_of<'a>(rows: impl IntoIterator<Item = &'a Track>) -> Vec<Pick> {
+    let mut copies = std::collections::HashMap::new();
+    let pick = |track: &'a Track| {
+        let copy: &mut usize = copies.entry(&track.id).or_default();
+        *copy += 1;
+        (track.id.clone(), *copy - 1)
+    };
+    rows.into_iter().map(pick).collect()
 }
 
 impl TrackListState {
@@ -166,6 +186,43 @@ impl TrackListState {
     pub fn step(&mut self, down: bool, len: usize, visible: usize) {
         super::cursor::step(&mut self.selected, down, 1, len);
         self.scroll_into_view(visible);
+    }
+
+    /// Whether anything is picked, drawn or not.
+    pub fn has_picks(&self) -> bool {
+        !self.picked.is_empty()
+    }
+
+    /// The picked rows of `rows`, the list as it is drawn, top down.
+    pub fn picked_of<'a>(&self, rows: impl IntoIterator<Item = &'a Track>) -> Vec<usize> {
+        if self.picked.is_empty() {
+            return Vec::new();
+        }
+        let picked = |(row, pick)| self.picked.contains(&pick).then_some(row);
+        let picks = picks_of(rows).into_iter().enumerate();
+        picks.filter_map(picked).collect()
+    }
+
+    /// Exactly `picked` of `rows` picked, and nothing else.
+    pub fn pick(&mut self, rows: &[Track], picked: impl IntoIterator<Item = usize>) {
+        let picks = picks_of(rows);
+        let pick = |row: usize| picks.get(row).cloned();
+        self.picked = picked.into_iter().filter_map(pick).collect();
+    }
+
+    /// Every one of `rows` picked, with what was already.
+    pub fn pick_all(&mut self, rows: &[Track]) {
+        self.picked.extend(picks_of(rows));
+    }
+
+    /// The highlighted row of `rows` picked, or let go if it was.
+    pub fn toggle_pick(&mut self, rows: &[Track]) {
+        let Some(pick) = picks_of(rows).into_iter().nth(self.selected) else {
+            return;
+        };
+        if !self.picked.remove(&pick) {
+            self.picked.insert(pick);
+        }
     }
 
     /// A step for `j` or `k` or an arrow, and whether `code` was one.
@@ -641,6 +698,7 @@ fn render_rows<F>(
     // stopped short of the player was measuring something nobody scrolls.
     super::scrollbar::render(frame, area, palette, tracks.len(), state.offset, visible);
 
+    let picked = state.picked_of(tracks.iter().copied());
     for (i, track) in tracks.iter().enumerate().skip(state.offset).take(visible) {
         // Every row `fit` counts starts above the bottom.
         let y = area.y + (i - state.offset) as u16 * ROW_HEIGHT;
@@ -657,6 +715,7 @@ fn render_rows<F>(
             cols,
             track,
             i + 1,
+            picked.binary_search(&i).is_ok(),
             list.focused && i == state.selected,
             list.playing.as_ref() == Some(&track.id),
             list.favourites.contains(&track.id),
@@ -810,6 +869,7 @@ fn render_row<F>(
     cols: &Columns,
     track: &Track,
     number: usize,
+    picked: bool,
     selected: bool,
     playing: bool,
     favourite: bool,
@@ -853,6 +913,12 @@ fn render_row<F>(
     } else {
         let plain = (palette.title(), palette.subtitle());
         (number.to_string(), palette.subtitle(), plain.0, plain.1)
+    };
+    // A picked row shows that before anything else its number's place
+    // could say: it is what the next key acts on.
+    let (number, mark) = match picked {
+        true => (super::icons::picked().to_string(), palette.accent_text()),
+        false => (number, mark),
     };
     cells.put(frame, cols.number, |_| {
         Paragraph::new(Line::styled(number, mark))

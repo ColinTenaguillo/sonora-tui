@@ -1466,6 +1466,18 @@ pub enum Queueable {
     Playlist(String),
 }
 
+/// Whether `action` puts the tracks picked with `v` into a playlist, one
+/// there or one it makes.
+fn adds_picked(action: &Action) -> bool {
+    use playlistedit::{Addable, Edit};
+    let what = match action {
+        Action::Edit(Edit::AddTo { what, .. }) => Some(what),
+        Action::Edit(Edit::Create { then_add, .. }) => then_add.as_ref(),
+        _ => None,
+    };
+    matches!(what, Some(Addable::Picked(_)))
+}
+
 /// The playlists `action` writes to or reads the tracks of.
 fn playlists_of(action: &Action) -> Vec<&str> {
     use playlistedit::{Addable, Edit};
@@ -3830,6 +3842,93 @@ impl App {
                 state.in_tracks(tab).then_some(&mut state.tracks)
             }
             _ => None,
+        }
+    }
+
+    /// The track list on screen, whose rows `v` picks: the queue and the
+    /// history too, which the sort keys leave in their own order.
+    fn pick_target(&mut self) -> Option<&mut tracklist::TrackListState> {
+        // Under the help, a pane or a biography the list is out of sight,
+        // and nothing in it is picked from there.
+        if self.list_is_covered() {
+            return None;
+        }
+        match self.showing() {
+            Showing::Queue => Some(&mut self.queue_list),
+            Showing::History => Some(&mut self.history_list),
+            _ => self.sort_target(),
+        }
+    }
+
+    /// Whether something is drawn over the main pane's list.
+    fn list_is_covered(&self) -> bool {
+        let panes = self.showing_help || self.lyrics.open || self.comments.open;
+        panes || self.cdm.asking() || (self.on_artist() && self.artist.bio_open)
+    }
+
+    /// The tracks that list shows, row by row.
+    fn listed_tracks(&self) -> Vec<crate::domain::Track> {
+        let listed = |track: &crate::domain::Track| track.clone();
+        match self.showing() {
+            Showing::Queue => (self.queue.entries().iter())
+                .map(|(track, _)| listed(track))
+                .collect(),
+            Showing::History => self.queue.history().map(listed).collect(),
+            _ => self.selected_list().0,
+        }
+    }
+
+    /// The rows picked in the list on screen, top down, and its tracks;
+    /// no row where what is on screen is not a list of tracks.
+    fn picked(&mut self) -> (Vec<usize>, Vec<crate::domain::Track>) {
+        let listed = self.listed_tracks();
+        let picked = self.pick_target().map(|list| list.picked_of(&listed));
+        (picked.unwrap_or_default(), listed)
+    }
+
+    /// The tracks picked in the list on screen, in its order, picked no
+    /// more: what a key that acts on them takes.
+    fn take_picked(&mut self) -> Vec<crate::domain::Track> {
+        let (picked, listed) = self.picked();
+        self.let_picks_go();
+        let track = |row: &usize| listed.get(*row).cloned();
+        picked.iter().filter_map(track).collect()
+    }
+
+    /// The tracks a key acts on: those picked in the list on screen,
+    /// picked no more, or with none picked the highlighted one.
+    fn picked_or_selected(&mut self) -> Vec<crate::domain::Track> {
+        let mut tracks = self.take_picked();
+        if tracks.is_empty() {
+            tracks.extend(self.selected_track());
+        }
+        tracks
+    }
+
+    /// Nothing of the list on screen picked, drawn or not, and whether
+    /// anything was.
+    fn let_picks_go(&mut self) -> bool {
+        let Some(list) = self.pick_target().filter(|list| list.has_picks()) else {
+            return false;
+        };
+        list.pick(&[], None);
+        true
+    }
+
+    /// `v`: the highlighted row picked, or let go, and the cursor on the
+    /// next, as `j` puts it there in whichever list this is. On the last
+    /// it stays: on a page `j` would leave the list for the cards under
+    /// it, where the keys act on a card and not on what was picked.
+    fn pick_key(&mut self) -> Option<Action> {
+        let listed = self.listed_tracks();
+        let list = self.pick_target()?;
+        list.toggle_pick(&listed);
+        if list.selected + 1 >= listed.len() {
+            return None;
+        }
+        match self.on_list_key(KeyCode::Down) {
+            Some(stepped) => stepped,
+            None => self.on_signed_in_key(KeyCode::Down),
         }
     }
 
@@ -7460,15 +7559,18 @@ impl App {
     /// The highlighted track, in its turn: after an album asked for before
     /// it, even one whose tracks are still on their way.
     fn queue_track(&mut self, next: bool) {
-        let Some(track) = self.selected_track() else {
-            return;
+        // The picked tracks, when any are, wherever the cursor is.
+        let tracks = self.picked_or_selected();
+        let title = match tracks.as_slice() {
+            [] => return,
+            [track] => track.title.clone(),
+            several => format!("{} tracks", several.len()),
         };
-        let title = track.title.clone();
         self.asked.push_back(Asked {
             whole: None,
             title: title.clone(),
             next,
-            tracks: Some(Ok(vec![track])),
+            tracks: Some(Ok(tracks)),
         });
         self.queue_what_was_asked();
         // Still behind it, or the key would look as if it did nothing.
@@ -7793,7 +7895,13 @@ impl App {
     /// What it asks of a playlist waits on the rows `x` took out of it.
     pub fn on_key(&mut self, key: KeyEvent) -> Option<Action> {
         let asked = self.asked_by(key)?;
-        self.after_its_removal(asked)
+        let asked = self.after_its_removal(asked)?;
+        // Added, the picked tracks are picked no more; held back by a
+        // removal, they wait for the key to be pressed again.
+        if adds_picked(&asked) {
+            self.let_picks_go();
+        }
+        Some(asked)
     }
 
     /// Whatever has the keyboard is asked first, in this order; each takes
@@ -7802,8 +7910,8 @@ impl App {
         if let Some(taken) = self.on_modal_key(key) {
             return taken;
         }
-        if let Some(half) = self.half_page_key(key) {
-            return Some(half);
+        if let Some(taken) = self.on_ctrl_key(key) {
+            return taken;
         }
         if let Some(taken) = self.on_text_key(key.code) {
             return taken;
@@ -8057,7 +8165,9 @@ impl App {
         None
     }
 
-    fn half_page_key(&self, key: KeyEvent) -> Option<Action> {
+    /// The keys held with Ctrl: half a screen either way, and every row
+    /// picked.
+    fn on_ctrl_key(&mut self, key: KeyEvent) -> Option<Option<Action>> {
         // Read before the keymap: the map knows keys, not modifiers, and
         // would translate the `d` of ctrl-d as a bare `d`. Not while a box
         // has the keyboard, where nothing is a command.
@@ -8067,8 +8177,15 @@ impl App {
             && !self.filtering
             && !self.search.as_ref().is_some_and(|s| s.typing);
         match key.code {
-            KeyCode::Char('d') if command => Some(Action::HalfPage { down: true }),
-            KeyCode::Char('u') if command => Some(Action::HalfPage { down: false }),
+            KeyCode::Char('d') if command => Some(Some(Action::HalfPage { down: true })),
+            KeyCode::Char('u') if command => Some(Some(Action::HalfPage { down: false })),
+            // Every row of a track list picked, as Sonora's own Ctrl+A.
+            // Anywhere else the key is read on, as it was before.
+            KeyCode::Char('a') if command && self.pick_target().is_some() => {
+                let listed = self.listed_tracks();
+                self.pick_target()?.pick_all(&listed);
+                Some(None)
+            }
             _ => None,
         }
     }
@@ -8206,7 +8323,8 @@ impl App {
         }
         match code {
             // Bringing a played track back means queuing it next; `n`
-            // then reaches it. Taken even with nothing to queue, or it
+            // then reaches it: `e` under another name, so those picked go
+            // when some are. Taken even with nothing to queue, or it
             // would open whatever the hidden page had selected.
             KeyCode::Enter => Some((len > 0).then_some(Action::QueueTrackNext)),
             KeyCode::Char('H') => Some(Some(Action::GoBack)),
@@ -8541,12 +8659,15 @@ impl App {
     /// what is on screen.
     fn on_back_key(&mut self, code: KeyCode) -> Option<Action> {
         match code {
+            // What is picked is let go first, as in Sonora: the way out
+            // of a selection is not the way out of its list.
+            KeyCode::Esc if self.let_picks_go() => None,
             // Only when the results are what is on screen: an album opened
             // from a result stands on top of them, and escape there closed
             // the search out from under it -- taking away both views at
             // once when the user meant to leave the one they were in.
             KeyCode::Esc if self.on_search() => Some(Action::CloseSearch),
-            KeyCode::Char('/') if self.on_search() => Some(Action::BeginSearch),
+            KeyCode::Char('/') => self.slash_key(),
             // The bio is drawn over the artist's page rather than pushed as
             // a view, so back closes it first. Otherwise it popped the page
             // from under the reader, who landed on whatever the artist had
@@ -8565,13 +8686,18 @@ impl App {
             // sections as well as of opened views, and forward again, which
             // escape alone cannot do.
             KeyCode::Esc | KeyCode::Char('[') if self.session.is_some() => Some(Action::GoBack),
-            // Every view but the home page has a filter box.
-            KeyCode::Char('/') if self.session.is_some() && !self.on_home() => {
-                self.filtering = true;
-                None
-            }
             _ => None,
         }
+    }
+
+    /// `/`: the keyboard back in the search's box, or in the filter box
+    /// of the view, which every view but the home page has.
+    fn slash_key(&mut self) -> Option<Action> {
+        if self.on_search() {
+            return Some(Action::BeginSearch);
+        }
+        self.filtering = self.session.is_some() && !self.on_home();
+        None
     }
 
     /// The keys that act on the highlighted track.
@@ -9035,9 +9161,12 @@ impl App {
     }
 
     /// What `P` adds to a playlist, under the title its pick list names:
-    /// the selected track, else all the tracks of the card selected, as `e`
-    /// takes them.
-    fn what_p_adds(&self) -> Option<(playlistedit::Addable, String)> {
+    /// the tracks picked, else the selected track, else all the tracks of
+    /// the card selected, as `e` takes them.
+    fn what_p_adds(&mut self) -> Option<(playlistedit::Addable, String)> {
+        if let Some(picked) = self.picked_to_add() {
+            return Some(picked);
+        }
         if let Some(track) = self.selected_track() {
             return Some((playlistedit::Addable::Track(track.id), track.title));
         }
@@ -9046,6 +9175,26 @@ impl App {
             playlistedit::Addable::Tracks(target),
             self.selected_card()?.title,
         ))
+    }
+
+    /// The tracks picked in the list on screen, as `P` adds them: each
+    /// once, as Sonora leaves out the repeats of a selection, and none
+    /// that the service gives no id -- a local file in a Spotify
+    /// playlist -- which would fail the call it went in with.
+    fn picked_to_add(&mut self) -> Option<(playlistedit::Addable, String)> {
+        let (picked, listed) = self.picked();
+        let mut ids: Vec<crate::domain::TrackId> = Vec::new();
+        for id in picked.iter().filter_map(|row| Some(&listed.get(*row)?.id)) {
+            if !id.0.is_empty() && !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+        let title = match ids.len() {
+            0 => return None,
+            1 => "1 track".to_owned(),
+            several => format!("{several} tracks"),
+        };
+        Some((playlistedit::Addable::Picked(ids), title))
     }
 
     /// The link `y` asks for: the selected track's, else the card's.
@@ -9479,6 +9628,7 @@ impl App {
             }
             KeyCode::Char('L') => Some(Action::ToggleLyrics),
             KeyCode::Char('W') => Some(Action::ToggleComments),
+            KeyCode::Char('v') if self.pick_target().is_some() => self.pick_key(),
             // Covers or a line each, kept for next time.
             KeyCode::Char('v')
                 if matches!(
