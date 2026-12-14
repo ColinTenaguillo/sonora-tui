@@ -9492,8 +9492,98 @@ mod tests {
         let mut looped = commented(Some(vec![page])).await;
         looped.press('W').await;
         key(&mut looped, KeyCode::Char('j')).await;
+        key(&mut looped, KeyCode::Char('m')).await;
         assert_eq!(picked(&mut looped), ["Talker"]);
-        assert_eq!(comments_pane(&mut looped)[1], "Line 1");
+        let pane = comments_pane(&mut looped);
+        assert_eq!(pane[..2], ["Talker", "Line 1"]);
+        assert!(pane.contains(&"Line 19".to_owned()), "read in full");
+        // What stands under a comment cut by the pane's foot stays unseen.
+        let foot = format!("╰{}╯", "─".repeat(70));
+        assert!(screen(&mut looped).contains(&foot), "{pane:#?}");
+    }
+
+    #[tokio::test]
+    async fn a_comment_longer_than_four_rows_is_cut_there_until_m_reads_the_rest() {
+        let long = comment("Poet", "one\ntwo\nthree\nfour\nfive\nsix");
+        let fits = comment("Fan", "one\ntwo\nthree\nfour");
+        let mut looped = commented(Some(vec![vec![long, fits]])).await;
+        looped.press('W').await;
+        let fan = ["Fan", "one", "two", "three", "four", ""];
+        let cut = ["Poet", "one", "two", "three", "four", "… Read more", ""];
+        let folded = [cut.as_slice(), &fan].concat();
+        assert_eq!(comments_pane(&mut looped)[..folded.len()], folded);
+
+        key(&mut looped, KeyCode::Char('m')).await;
+        let all = [
+            "Poet",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "Show less",
+            "",
+        ];
+        let whole = [all.as_slice(), &fan].concat();
+        assert_eq!(comments_pane(&mut looped)[..whole.len()], whole);
+        key(&mut looped, KeyCode::Char('m')).await;
+        assert_eq!(comments_pane(&mut looped)[..folded.len()], folded);
+
+        // One that fits has nothing more to read.
+        key(&mut looped, KeyCode::Char('j')).await;
+        assert_eq!(picked(&mut looped), ["Fan"]);
+        key(&mut looped, KeyCode::Char('m')).await;
+        assert_eq!(comments_pane(&mut looped)[..folded.len()], folded);
+    }
+
+    #[tokio::test]
+    async fn a_line_that_wraps_past_four_rows_is_cut_as_one_written_on_as_many() {
+        let said = "word ".repeat(80);
+        let page = vec![comment("Rambler", said.trim_end()), comment("Fan", "Hi")];
+        let mut looped = commented(Some(vec![page])).await;
+        looped.press('W').await;
+        let pane = comments_pane(&mut looped);
+        assert!(pane[1..5].iter().all(|row| row.starts_with("word word")));
+        assert_eq!(pane[5..8], ["… Read more", "", "Fan"], "{pane:#?}");
+        key(&mut looped, KeyCode::Char('m')).await;
+        let pane = comments_pane(&mut looped);
+        assert!(pane[5].starts_with("word word"), "{pane:#?}");
+        assert!(pane.contains(&"Show less".to_owned()), "{pane:#?}");
+    }
+
+    #[tokio::test]
+    async fn a_reply_is_cut_as_a_comment_is_and_a_new_song_folds_everything_again() {
+        let reply = comment("Fan", "one\ntwo\nthree\nfour\nfive");
+        let shelf = crate::catalogue::Shelf {
+            comments: Some(vec![vec![answered("Singer", "Hello", 1, "under-singer")]]),
+            replies: [("under-singer".to_owned(), vec![vec![reply]])].into(),
+            ..Default::default()
+        };
+        let mut looped = playing_song(shelf).await;
+        looped.press('W').await;
+        looped.press('l').await;
+        key(&mut looped, KeyCode::Char('j')).await;
+        assert_eq!(picked(&mut looped), ["    Fan"]);
+        let pane = comments_pane(&mut looped);
+        assert_eq!(pane[6..8], ["    four", "    … Read more"], "{pane:#?}");
+        key(&mut looped, KeyCode::Char('m')).await;
+        let pane = comments_pane(&mut looped);
+        assert_eq!(pane[6..9], ["    four", "    five", "    Show less"]);
+
+        // Another song, then this one again: read afresh, and folded.
+        let started = crate::playback::PlaybackEvent::Started {
+            bit_depth: None,
+            sample_rate: 44_100,
+            delivered: crate::domain::Quality::Lossless,
+        };
+        for song in ["other", "song"] {
+            play_on(&mut looped, song);
+            looped.carry_out(Action::Playback(started.clone())).await;
+        }
+        looped.press('l').await;
+        let pane = comments_pane(&mut looped);
+        assert_eq!(pane[6..8], ["    four", "    … Read more"], "{pane:#?}");
     }
 
     #[tokio::test]

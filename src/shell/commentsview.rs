@@ -5,10 +5,11 @@
 //! As Sonora's Comments panel reads them: a page at a time as the cursor
 //! nears the end of what is in hand, and forgotten when the song changes.
 //! The replies to a comment are read the first time they are shown, under
-//! it, and kept while they are hidden. The comments left at a moment pop
-//! up at the foot of the pane as playback passes them.
+//! it, and kept while they are hidden. One that runs past a few rows is
+//! cut there until it is asked for in full. The comments left at a moment
+//! pop up at the foot of the pane as playback passes them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use ratatui::layout::{Alignment, Rect};
@@ -45,6 +46,9 @@ const JUMP: Duration = Duration::from_millis(1500);
 const RUN: Duration = Duration::from_secs(2);
 /// How many lines of what a comment that pops up says show.
 const POP_LINES: usize = 3;
+/// How many rows of what a comment in the list says show until the rest
+/// is asked for: Sonora's four lines.
+const FOLD: usize = 4;
 
 #[derive(Debug, Default)]
 pub struct Pane {
@@ -60,6 +64,8 @@ pub struct Pane {
     /// the order they are drawn.
     cursor: Spot,
     top: usize,
+    /// The comments and replies read in full, by id.
+    unfolded: HashSet<String>,
     /// The comments playback passed, oldest first.
     pops: Vec<Pop>,
     /// Where playback was when last seen with the pane open on comments
@@ -344,6 +350,17 @@ impl Pane {
         of.and(self.picked())?.at
     }
 
+    /// The comment or reply picked shown in full, or cut to its first
+    /// rows again. One that fits is drawn the same either way.
+    pub fn read_more(&mut self) {
+        let Some(id) = self.picked().map(|comment| comment.id.clone()) else {
+            return;
+        };
+        if !self.unfolded.remove(&id) {
+            self.unfolded.insert(id);
+        }
+    }
+
     /// The comment or reply picked.
     fn picked(&self) -> Option<&music::Comment> {
         let State::Ready {
@@ -565,7 +582,14 @@ pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, pane: &mut Pane,
             return;
         }
     };
-    let pieces = pieces(comments, threads, pane.cursor, now, palette);
+    let drawn = Drawn {
+        cursor: pane.cursor,
+        unfolded: &pane.unfolded,
+        width: inner.width,
+        now,
+        palette,
+    };
+    let pieces = pieces(comments, threads, &drawn);
     let cursor = pieces.iter().position(|piece| piece.at == pane.cursor);
     let heights: Vec<usize> = pieces
         .iter()
@@ -588,7 +612,19 @@ pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, pane: &mut Pane,
             width: inner.width.saturating_sub(piece.indent),
             height: u16::try_from(height).unwrap_or(u16::MAX).min(left),
         };
-        frame.render_widget(wrapped(piece.lines), area);
+        // What it says stops at its rows, cut or not; the rest is under.
+        let rows = u16::try_from(piece.rows).unwrap_or(u16::MAX);
+        let said = Rect {
+            height: area.height.min(rows),
+            ..area
+        };
+        let under = Rect {
+            y: said.bottom(),
+            height: area.height - said.height,
+            ..area
+        };
+        frame.render_widget(wrapped(piece.said), said);
+        frame.render_widget(wrapped(piece.under), under);
         y += area.height;
     }
     if more && y < inner.bottom() {
@@ -632,18 +668,31 @@ fn draw_pops(frame: &mut Frame, area: Rect, palette: &Palette, pops: &[Pop]) {
     }
 }
 
-/// A comment or a reply as drawn: which, how far in, and its lines.
+/// A comment or a reply as drawn: which, how far in, who wrote it and
+/// what it says on the `rows` that show of it, and what stands under.
 struct Piece {
     at: Spot,
     indent: u16,
-    lines: Vec<Line<'static>>,
+    said: Vec<Line<'static>>,
+    rows: usize,
+    under: Vec<Line<'static>>,
 }
 
 impl Piece {
     fn height(&self, width: u16) -> usize {
         let width = width.saturating_sub(self.indent);
-        wrapped(self.lines.clone()).line_count(width)
+        self.rows + wrapped(self.under.clone()).line_count(width)
     }
+}
+
+/// How the comments are drawn: where the cursor is, which are read in
+/// full, how wide the pane is, and the time their ages are counted to.
+struct Drawn<'a> {
+    cursor: Spot,
+    unfolded: &'a HashSet<String>,
+    width: u16,
+    now: i64,
+    palette: &'a Palette,
 }
 
 /// The comments, each with the replies shown under it, the line that
@@ -651,9 +700,7 @@ impl Piece {
 fn pieces(
     comments: &[music::Comment],
     threads: &HashMap<String, Thread>,
-    cursor: Spot,
-    now: i64,
-    palette: &Palette,
+    drawn: &Drawn,
 ) -> Vec<Piece> {
     let mut pieces = Vec::new();
     for (at, comment) in comments.iter().enumerate() {
@@ -662,20 +709,56 @@ fn pieces(
         let replies = replies.map(|(reply, said)| (Some(reply), said, INDENT));
         for (reply, said, indent) in [(None, comment, 0)].into_iter().chain(replies) {
             let at = Spot { comment: at, reply };
-            let lines = row(said, at == cursor, now, palette);
-            pieces.push(Piece { at, indent, lines });
+            pieces.push(piece(said, at, indent, drawn));
         }
         let Some(last) = pieces.last_mut() else {
             continue;
         };
         if let Some(said) = threaded(comment, thread) {
             let under = " ".repeat(usize::from(INDENT - last.indent));
-            let said = Line::styled(format!("{under}{said}"), palette.subtitle());
-            last.lines.push(said);
+            let said = Line::styled(format!("{under}{said}"), drawn.palette.subtitle());
+            last.under.push(said);
         }
-        last.lines.push(Line::default());
+        last.under.push(Line::default());
     }
     pieces
+}
+
+/// One comment or reply: who wrote it, the cursor on it or not, and what
+/// they wrote, cut at `FOLD` rows of the pane until it is read in full;
+/// under it, the way to the rest or back, how long ago and how liked.
+fn piece(comment: &music::Comment, at: Spot, indent: u16, drawn: &Drawn) -> Piece {
+    let palette = drawn.palette;
+    let head = head(comment, palette);
+    let head = match at == drawn.cursor {
+        true => head.style(palette.row_focused()),
+        false => head,
+    };
+    let width = drawn.width.saturating_sub(indent);
+    let named = wrapped(vec![head.clone()]).line_count(width);
+    let mut said = vec![head];
+    said.extend(body(comment));
+    let whole = wrapped(said.clone()).line_count(width);
+    let open = drawn.unfolded.contains(&comment.id);
+    let long = whole > named + FOLD;
+    let rows = match long && !open {
+        true => named + FOLD,
+        false => whole,
+    };
+    let way = long.then_some(match open {
+        true => "Show less",
+        false => "… Read more",
+    });
+    let mut under: Vec<Line> = Vec::new();
+    under.extend(way.map(|way| Line::styled(way, palette.subtitle())));
+    under.extend(notes(comment, drawn.now).map(|notes| Line::styled(notes, palette.subtitle())));
+    Piece {
+        at,
+        indent,
+        said,
+        rows,
+        under,
+    }
 }
 
 /// The line under a comment's replies, in Sonora's words: how many there
@@ -724,15 +807,8 @@ fn top(heights: &[usize], cursor: usize, top: usize, height: usize) -> usize {
     top
 }
 
-/// One comment or reply: who wrote it, the cursor on it or not, then what
-/// they wrote, and how long ago and how liked.
-fn row(comment: &music::Comment, picked: bool, now: i64, palette: &Palette) -> Vec<Line<'static>> {
-    let head = head(comment, palette);
-    let mut lines = vec![match picked {
-        true => head.style(palette.row_focused()),
-        false => head,
-    }];
-    lines.extend(body(comment));
+/// How long ago a comment was left and how liked, where anything is said.
+fn notes(comment: &music::Comment, now: i64) -> Option<String> {
     let notes: Vec<String> = [
         age(comment.posted, now),
         comment.likes.filter(|n| *n > 0).map(likes),
@@ -744,10 +820,7 @@ fn row(comment: &music::Comment, picked: bool, now: i64, palette: &Palette) -> V
     .into_iter()
     .flatten()
     .collect();
-    if !notes.is_empty() {
-        lines.push(Line::styled(notes.join(" · "), palette.subtitle()));
-    }
-    lines
+    (!notes.is_empty()).then(|| notes.join(" · "))
 }
 
 /// Who wrote a comment, the artist's own marked, and the moment of the

@@ -402,7 +402,7 @@ Press `?` in the app for the full list.
 | `r` | Repeat: off, all, one |
 | `S` | Sleep timer: 15, 30, 45, 60 minutes, end of track, off |
 | `L` | The lyrics, synced where they are — `j`/`k` to scroll, `Esc` to close |
-| `W` | YouTube Music, SoundCloud: what listeners wrote about the song playing — `j`/`k` to move, `l`/`h` to show and hide the replies, `Enter` to play from the moment a comment was left at, `Esc` to close |
+| `W` | YouTube Music, SoundCloud: what listeners wrote about the song playing — `j`/`k` to move, `l`/`h` to show and hide the replies, `m` to read a long comment in full and to cut it again, `Enter` to play from the moment a comment was left at, `Esc` to close |
 | `Z` | Zen: the playing track's cover alone over the bar — `Z` or `Esc` to leave |
 | `?` | The key list; `j`/`k` scroll it on a short terminal, `/` searches it |
 | `q` | Quit |
@@ -543,7 +543,9 @@ cursor nears the end of what is in hand, and the lyrics and the comments
 take turns over the main pane. `l` shows the replies to the comment
 picked under it, and more of them when they show already; `h` hides
 them. SoundCloud lists the replies among the comments, so they come with
-them. A comment left at a moment of the song says when, and `Enter` on
+them. A comment or a reply that runs past four rows of the pane is cut
+there, as in Sonora: `m` on it reads it in full, and cuts it again. A
+comment left at a moment of the song says when, and `Enter` on
 it plays the song from there. While the pane is open, those comments pop
 up at its foot as playback passes them, as in Sonora: the first three of
 each stretch of two seconds, three at most at once, for five seconds

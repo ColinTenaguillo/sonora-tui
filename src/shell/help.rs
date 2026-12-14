@@ -250,7 +250,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "W",
-        what: "YouTube Music, SoundCloud: the comments on the song playing; j k to move, l h for the replies, enter to play from a comment's moment, esc to close",
+        what: "YouTube Music, SoundCloud: the comments on the song playing; j k to move, l h for the replies, m to read a long one in full, enter to play from a comment's moment, esc to close",
     },
     Binding {
         keys: "Z",
