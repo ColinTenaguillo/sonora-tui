@@ -11,4 +11,4 @@ pub(crate) mod queue;
 pub use engine::{spawn, Bands, Cmd, Options, PlaybackEvent};
 pub use history::{load_history, save_history};
 pub use plays::Plays;
-pub use queue::{clock_rng, Queue, Repeat, Source, Taken};
+pub use queue::{clock_rng, Origin, Queue, Repeat, Shared, Source, Taken};

@@ -45,6 +45,8 @@ pub(super) struct Sample {
 #[doc(hidden)]
 #[derive(Default)]
 pub struct Shelf {
+    /// Whether the service has a player of its own, as Spotify does.
+    pub soloist: bool,
     pub playlists: Vec<Playlist>,
     /// The tracks starred; none, and asking for them fails.
     pub saved_tracks: Option<Vec<Track>>,
@@ -466,6 +468,9 @@ impl MusicProvider for Sample {
     }
     fn slug(&self) -> &'static str {
         "sample"
+    }
+    fn soloist(&self) -> bool {
+        self.shelf.as_ref().is_some_and(|shelf| shelf.soloist)
     }
     fn sign_in_options(&self) -> Vec<SignIn> {
         vec![SignIn::Default]

@@ -400,6 +400,7 @@ fn start_track_from(
     }
     // The engine fetches the stream itself and reports back as events: a
     // rejected session as `SessionExpired`, anything else as `Failed`.
+    share_queue(app, cmd_tx);
     let load = match from.is_zero() {
         true => crate::playback::Cmd::Play(track.id.clone()),
         false => crate::playback::Cmd::PlayAt(track.id.clone(), from),
@@ -895,6 +896,15 @@ fn settle(app: &mut App, action: Option<Action>, out: &Outlets, fetched: &mut Re
         side_effects(app, &action, out);
         next = app.update(action);
         fetch_opened(app, &out.action_tx, fetched);
+        share_queue(app, &out.cmd_tx);
+    }
+}
+
+/// The service's player told of the queue as it is now, where it has a use
+/// for it and does not know it yet.
+fn share_queue(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>) {
+    if let Some(shared) = app.queue_to_share() {
+        let _ = cmd_tx.send(crate::playback::Cmd::Share(shared));
     }
 }
 
@@ -1985,7 +1995,7 @@ fn activate_selection(
     // Playing from a list queues the whole list, so what
     // follows this track is already decided.
     let (list, at, named) = app.selected_list();
-    let playlist = app.selected_playlist();
+    let origin = app.selected_origin(&list);
     tracing::debug!(
         list = list.len(),
         at,
@@ -2002,7 +2012,7 @@ fn activate_selection(
         // queued over, and the radio trailing the old one
         // goes. Repeat is the player's mode, not the
         // queue's contents, so it is left alone.
-        app.queue.start_context(list, at, named.clone(), playlist);
+        app.queue.start_context(list, at, named.clone(), origin);
         if shuffled {
             app.queue
                 .set_shuffled(true, &mut crate::playback::clock_rng());
@@ -8062,6 +8072,111 @@ mod tests {
             let said =
                 super::opened(&client, &blend, "", crate::shell::RequestId(7), skip_ai).await;
             assert_eq!(listed(said), of_pl, "skipping AI: {skip_ai}");
+        }
+    }
+
+    /// Tracks "Song a" to "Song d" on a service with a player of its own,
+    /// or on one without.
+    async fn beside_soloist(soloist: bool) -> Looped {
+        let song = |id: &str| music::Track {
+            id: Some(id.into()),
+            name: format!("Song {id}"),
+            playable: id != "c",
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            soloist,
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(["a", "b", "c", "d"].map(song).to_vec()),
+            ..Default::default()
+        };
+        Looped::signed_in(shelf, Section::Tracks).await
+    }
+
+    #[tokio::test]
+    async fn spotify_s_player_is_told_of_the_queue_before_each_track_and_as_it_changes() {
+        use crate::playback::Cmd;
+        let told = |looped: &Looped| -> Vec<String> {
+            let each = looped.commands.try_iter().filter_map(|cmd| match cmd {
+                Cmd::Share(shared) => {
+                    let ahead = shared.queue.upcoming.into_iter().map(|track| track.id);
+                    Some(format!("then {}", ahead.collect::<Vec<_>>().join(" ")))
+                }
+                Cmd::Play(id) => Some(format!("play {id}")),
+                _ => None,
+            });
+            each.collect()
+        };
+        let mut looped = beside_soloist(true).await;
+        looped.press_code(KeyCode::Enter).await;
+        // Without the one it may not play.
+        assert_eq!(told(&looped), ["then b d", "play a"]);
+        looped.carry_out(Action::Tick).await;
+        assert!(told(&looped).is_empty(), "nothing changed");
+        looped.press('n').await;
+        assert_eq!(told(&looped), ["then d", "play b"]);
+        // It would go on by itself to what it knows to follow.
+        looped.app.sleep = Some(crate::shell::Sleep::EndOfTrack);
+        looped.carry_out(Action::Tick).await;
+        assert_eq!(told(&looped), ["then "]);
+
+        let mut looped = beside_soloist(false).await;
+        looped.press_code(KeyCode::Enter).await;
+        assert_eq!(told(&looped), ["play a"]);
+    }
+
+    #[tokio::test]
+    async fn spotify_s_player_is_told_which_album_or_playlist_a_track_plays_in() {
+        use music::connect::Collection as Within;
+        let song = |id: &str| music::Track {
+            id: Some(id.into()),
+            name: format!("Song {id}"),
+            playable: true,
+            ..Default::default()
+        };
+        let shelf = || crate::catalogue::Shelf {
+            soloist: true,
+            saved_tracks: Some(Vec::new()),
+            saved_albums: Some(std::sync::Mutex::new(vec![music::Album {
+                id: music::ItemId::provider("al-1"),
+                name: "Waves".into(),
+                ..Default::default()
+            }])),
+            playlists: vec![music::Playlist {
+                id: music::ItemId::provider("pl-1"),
+                name: "Road".into(),
+                ..Default::default()
+            }],
+            tracks: [
+                ("al-1".to_owned(), vec![song("a"), song("b")]),
+                ("pl-1".to_owned(), vec![song("a"), song("b")]),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let each = [
+            (Section::Albums, Within::Album("al-1".into())),
+            (Section::Playlists, Within::Playlist("pl-1".into())),
+        ];
+        for (section, within) in each {
+            let mut looped = Looped::signed_in(shelf(), section).await;
+            looped.press_code(KeyCode::Enter).await;
+            looped.press_code(KeyCode::Enter).await;
+            let told = |looped: &Looped| {
+                looped.commands.try_iter().find_map(|cmd| match cmd {
+                    crate::playback::Cmd::Share(shared) => Some(shared.within),
+                    _ => None,
+                })
+            };
+            assert_eq!(told(&looped), Some(Some(within)), "{}", screen(&mut looped));
+            // Not where a filter leaves some of it out: the player would
+            // go on to those.
+            looped.app.tracklist.filter = "Song b".into();
+            looped.app.artist.tracks.filter = "Song b".into();
+            looped.app.tracklist.selected = 0;
+            looped.app.artist.tracks.selected = 0;
+            looped.press_code(KeyCode::Enter).await;
+            assert_eq!(told(&looped), Some(None), "{}", screen(&mut looped));
         }
     }
 
