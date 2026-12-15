@@ -335,7 +335,11 @@ impl Sample {
             .with_if::<Qualities>(levels, || Arc::new(Qualities(LEVELS)))
             .with::<dyn PlaylistVisibility>(api.clone());
         ProviderSession {
-            profile: UserProfile::default(),
+            profile: UserProfile {
+                display_name: "Sam".into(),
+                avatar: Some("https://pictures.test/sam.jpg".into()),
+                ..UserProfile::default()
+            },
             api,
             playback: Arc::new(Sample::default()),
             shape: match whole {

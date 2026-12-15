@@ -87,6 +87,8 @@ pub struct Streamed {
 
 pub struct Session {
     name: &'static str,
+    /// Who signed in, as the service names them.
+    profile: music::UserProfile,
     provider: Arc<dyn Provider>,
     api: Arc<dyn MusicApi>,
     /// What the service has beyond `api`.
@@ -166,6 +168,7 @@ impl Session {
     pub fn open(provider: Arc<dyn Provider>, session: ProviderSession) -> Self {
         Self {
             name: provider.label(),
+            profile: session.profile,
             extras: super::extras_for(provider.slug(), &session.api),
             api: session.api,
             playback: session.playback,
@@ -358,6 +361,29 @@ impl Session {
     /// The lyrics the service keeps itself, where it has any.
     pub fn lyrics(&self) -> Option<Arc<dyn music::LyricsProvider>> {
         self.lyrics.clone()
+    }
+
+    /// Who the listener is to the others in a Sonora Session: their name
+    /// and picture. A picture only this account can fetch, as a server of
+    /// the listener's own hands out with its credentials, is left out.
+    pub fn me(&self) -> (String, Option<String>) {
+        let picture = self.profile.avatar.clone().filter(|_| self.public_art());
+        (self.profile.display_name.clone(), picture)
+    }
+
+    /// Whether anyone can fetch the service's covers, so they may go to
+    /// the others in a Sonora Session.
+    pub fn public_art(&self) -> bool {
+        self.provider.public_art()
+    }
+
+    /// Looks for the songs of a Sonora Session on this service.
+    pub async fn find_for_session(
+        &self,
+        wanted: Vec<crate::listening::Wanted>,
+    ) -> Vec<(crate::listening::Wanted, crate::listening::Found)> {
+        let isrc = self.features.get::<dyn music::features::IsrcLookup>();
+        crate::listening::matches::find(wanted, Arc::clone(&self.api), isrc).await
     }
 
     /// The engine that plays this session's tracks.
@@ -710,6 +736,26 @@ fn asked(track: &Track) -> music::Track {
     };
     asked.meta.edit(|meta| meta.ai = track.ai);
     asked
+}
+
+/// The track as a Sonora Session hands it to the others: what lets them
+/// find it on their own service and show it.
+pub fn shared_track(track: &Track) -> music::Track {
+    let mut shared = asked(track);
+    shared.name = track.title.clone();
+    shared.artists = track.artist.as_str().into();
+    shared.album = track.album.as_str().into();
+    shared.duration = track.duration;
+    shared.cover = track.cover.as_deref().map(Into::into);
+    shared.explicit = track.explicit;
+    shared.playable = !track.unavailable;
+    shared.meta.edit(|meta| meta.isrc = track.isrc.clone());
+    shared
+}
+
+/// A track a Sonora Session handed over, as the app keeps it.
+pub fn session_track(track: music::Track) -> Track {
+    self::track(track)
 }
 
 /// sonora's id as the shell keeps it: its text form, which is also what
@@ -2446,6 +2492,11 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_picture_only_this_app_can_fetch_is_not_who_the_others_see() {
+        assert_eq!(Session::sample().me(), ("Sam".to_owned(), None));
+    }
     #[tokio::test]
     async fn the_new_releases_are_read_eight_artists_to_a_call_and_answered_artist_by_artist() {
         use music::ReleaseType::{Album, Ep, Single};
@@ -3621,6 +3672,7 @@ mod tests {
         let signed_in = Sample::session();
         super::Session {
             name: "Sample",
+            profile: signed_in.profile,
             provider: std::sync::Arc::new(Sample::default()),
             api: signed_in.api,
             extras: std::sync::Arc::new(extras),
