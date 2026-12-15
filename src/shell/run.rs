@@ -3723,7 +3723,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_opened_list_answers_its_request_with_its_tracks_and_a_failure_is_said() {
         use crate::shell::{Collection, RequestId};
         let track = |id: &str| music::Track {
@@ -3876,7 +3876,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn what_a_view_opened_is_fetched_off_the_loop_and_its_reply_reaches_it() {
         use crate::shell::{Collection, RequestId};
         let held = music::Track {
@@ -3979,7 +3979,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_playlist_made_from_a_file_says_how_many_tracks_it_holds_and_how_many_were_left_out()
     {
         use crate::shell::playlistedit::Edit;
@@ -4031,7 +4031,7 @@ mod tests {
         assert!(matches!(&refused, Action::Error(why) if why == "cannot write"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn p_adds_an_album_a_hundred_tracks_at_a_time_and_reads_it_before_making_a_playlist() {
         use crate::shell::playlistedit::{Addable, Edit};
         use crate::shell::Queueable;
@@ -4115,7 +4115,7 @@ mod tests {
         assert_eq!(edits()[6..], ["add 7 8 to mine"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_restarted_engine_has_the_next_lined_up_again_once_the_track_is_fetched_again() {
         use crate::playback::{Cmd, PlaybackEvent};
         let mut tracks = vec![
@@ -4169,7 +4169,7 @@ mod tests {
         looped
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_song_the_service_will_not_stream_takes_no_press_and_the_queue_passes_over_it() {
         let song = |id: &str, playable| music::Track {
             id: Some(id.into()),
@@ -4215,7 +4215,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_track_played_from_an_opened_playlist_is_told_to_its_service_as_played_from_it() {
         use crate::playback::PlaybackEvent;
         let song = |id: &str| music::Track {
@@ -4269,7 +4269,7 @@ mod tests {
         assert_eq!(began, ["1 began", "2 began from pl-9", "3 began from pl-9"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn taking_the_next_out_of_the_queue_lines_up_the_one_after_it_instead() {
         let mut looped = playing(&["1", "2", "3"]).await;
         // Opening the queue and moving in it are the view's own.
@@ -4290,7 +4290,7 @@ mod tests {
         assert_eq!(looped.line_up(), ["unline", "preload 3"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn taking_out_the_last_track_while_it_plays_moves_on_as_next_does_rather_than_back() {
         let mut looped = playing(&["1", "2", "3", "4"]).await;
         let j = KeyCode::Char('j');
@@ -4314,7 +4314,7 @@ mod tests {
         assert_eq!(queue_drawn(&mut looped, &songs).await, songs);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_row_moved_up_the_queue_to_play_next_is_lined_up_in_place_of_the_one_that_was() {
         let mut looped = playing(&["1", "2", "3", "4"]).await;
         let (j, up) = (KeyCode::Char('j'), KeyCode::Char('<'));
@@ -4329,7 +4329,7 @@ mod tests {
         assert_eq!(queue_drawn(&mut looped, &songs).await, songs);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn x_takes_the_picked_rows_of_the_queue_out_together_and_u_brings_them_back() {
         let mut looped = playing(&["1", "2", "3", "4"]).await;
         let said = |looped: &mut Looped, text: &str| screen(looped).contains(text);
@@ -4353,7 +4353,7 @@ mod tests {
         assert_eq!(queue_drawn(&mut looped, &songs).await, songs);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn x_on_what_plays_and_what_played_takes_both_out_before_the_next_starts_and_u_brings_both_back(
     ) {
         let song = |id: &str, playable| music::Track {
@@ -4398,7 +4398,7 @@ mod tests {
         assert_eq!(queued(&looped), ["Song 1", "Song 2", "Song 3", "Song 4"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn play_after_x_stopped_the_music_starts_the_queue_again_rather_than_silence() {
         let mut looped = playing(&["1", "2"]).await;
         let j = KeyCode::Char('j');
@@ -4411,7 +4411,7 @@ mod tests {
         assert!(bar.contains("Song 1"), "{bar}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn u_puts_back_in_the_queue_what_x_took_out_while_the_word_of_it_is_up() {
         let mut looped = playing(&["1", "2", "3", "4"]).await;
         let songs = ["Song 1", "Song 2", "Song 3", "Song 4"];
@@ -4467,7 +4467,7 @@ mod tests {
         assert_eq!(queue_drawn(&mut looped, &songs).await, ["Song 1", "Song 2"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn u_puts_nothing_back_into_a_queue_that_changed_since_x() {
         let mut looped = playing(&["1", "2", "3", "4"]).await;
         let said = |looped: &mut Looped, text: &str| screen(looped).contains(text);
@@ -4506,7 +4506,7 @@ mod tests {
         assert_eq!(queue_drawn(&mut looped, &all).await, left);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_sleep_timer_set_to_the_end_of_the_track_takes_the_next_back_and_off_lines_it_up_again(
     ) {
         let mut looped = playing(&["1", "2"]).await;
@@ -4547,7 +4547,7 @@ mod tests {
         looped.carry_out(Action::Playback(ended)).await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn after_the_end_of_track_timer_the_next_track_waits_paused_and_only_play_starts_it() {
         use crate::playback::PlaybackEvent;
         let _plain = crate::shell::icons::Fixed::at(false);
@@ -4584,7 +4584,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_engine_started_again_loads_the_track_and_keeps_it_paused_only_if_it_was() {
         let mut looped = playing(&["1", "2"]).await;
         let _ = told(&looped);
@@ -4596,7 +4596,7 @@ mod tests {
         assert_eq!(told(&looped), ["load 1 paused"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_track_repeated_waits_after_the_end_of_track_timer_with_nothing_lined_up() {
         let mut looped = playing(&["1", "2"]).await;
         while looped.app.queue.repeat != crate::playback::Repeat::One {
@@ -4612,7 +4612,7 @@ mod tests {
         assert_eq!(told(&looped), ["play 1"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn skipping_to_the_next_takes_nothing_back_and_lines_up_the_one_after_once_it_is_here() {
         let mut looped = playing(&["1", "2", "3"]).await;
         looped.press('n').await;
@@ -4621,7 +4621,7 @@ mod tests {
         assert_eq!(looped.line_up(), ["preload 3"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_track_playing_started_again_has_the_next_lined_up_again_once_it_is_here() {
         // A fresh load drops what the engine had lined up behind it.
         let mut looped = playing(&["1", "2"]).await;
@@ -4752,7 +4752,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_service_hears_each_start_pause_seek_and_stop_and_each_listen_earned() {
         use crate::playback::PlaybackEvent;
         use std::time::Duration;
@@ -4887,7 +4887,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_edit_the_service_no_longer_takes_the_session_for_signs_out() {
         let client = crate::catalogue::Session::sample();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -4897,7 +4897,7 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Action::SessionExpired)));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_refused_edit_says_why_and_reads_the_playlists_again() {
         // Part of a long add may be in before the service refused the rest,
         // or the playlist made for it.
@@ -4925,7 +4925,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_other_playlist_edits_reach_the_service_and_say_what_they_did() {
         use crate::shell::playlistedit::Edit;
         let shelf = std::sync::Arc::new(crate::catalogue::Shelf::default());
@@ -5014,6 +5014,12 @@ mod tests {
         /// `action`, and everything sent back until nothing more comes. A
         /// test's runtime has one thread and the sample answers at once, so
         /// by then every task spawned has run.
+        ///
+        /// The tests start with tokio's clock paused, so the quiet wait ends as
+        /// soon as nothing is left to run instead of after 100 ms of real time
+        /// per action, which made the suite five times longer. A test that
+        /// talks to a session server over a real socket keeps the real clock:
+        /// a paused one moves past the wait while the reply is in flight.
         async fn carry_out(&mut self, action: Action) {
             let quiet = std::time::Duration::from_millis(100);
             let mut next = Some(action);
@@ -5201,7 +5207,7 @@ mod tests {
         day.strftime("%-d %b %Y").to_string()
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn new_releases_lists_what_the_artists_followed_brought_out_and_j_at_the_end_reads_back()
     {
         let _plain = crate::shell::icons::Fixed::at(false);
@@ -5411,7 +5417,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn new_releases_say_when_no_artist_is_followed_and_are_not_listed_where_the_service_has_none(
     ) {
         let _plain = crate::shell::icons::Fixed::at(false);
@@ -5679,7 +5685,7 @@ mod tests {
         listed.iter().filter(|l| *l == "the pins").count()
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn what_is_pinned_comes_first_in_its_list_marked_and_bang_pins_or_unpins_the_one_lit() {
         use music::PinTargetKind as Kind;
         let _plain = crate::shell::icons::Fixed::at(false);
@@ -5745,7 +5751,7 @@ mod tests {
         assert!(drawn.find("Omar") < drawn.find("Nina"), "{drawn}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_pin_turned_away_or_not_yet_listed_is_said_and_a_refused_sign_in_signs_out() {
         let _plain = crate::shell::icons::Fixed::at(false);
         let mut shelf = pinned(&[]);
@@ -5804,7 +5810,7 @@ mod tests {
         assert!(looped.app.session.is_none());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn pins_of_another_session_are_dropped_and_a_service_without_any_says_so() {
         use crate::catalogue::Favourable;
         use crate::shell::PinsRead;
@@ -5908,7 +5914,7 @@ mod tests {
         assert!(looped.shelf.edits.lock().expect("edits").is_empty());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_album_pinned_from_its_page_stays_lit_in_the_grid_behind() {
         let _plain = crate::shell::icons::Fixed::at(false);
         let mut shelf = pinned(&[]);
@@ -5935,7 +5941,7 @@ mod tests {
         assert_eq!(lit(&looped).as_deref(), Some("Beta"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_page_of_the_card_the_cursor_rests_on_is_read_ahead_and_opens_from_that_read() {
         let mut shelf = pinned(&[]);
         let track = |name: &str| music::Track {
@@ -5988,7 +5994,7 @@ mod tests {
         looped.carry_out(Action::Tick).await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_card_is_not_read_ahead_where_its_page_is_dear_or_long_or_in_a_folder_of_files() {
         let mut shelf = pinned(&[]);
         shelf.dear = vec![music::MediaKind::Artist];
@@ -6013,7 +6019,7 @@ mod tests {
         assert_eq!(read(&looped), ["playlist pc"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_card_rested_on_while_another_page_is_read_ahead_is_read_once_that_read_ends() {
         let mut looped = Looped::signed_in(pinned(&[]), Section::Albums).await;
         let read = |looped: &Looped| looped.shelf.read.lock().expect("read").clone();
@@ -6034,7 +6040,7 @@ mod tests {
         assert_eq!(read(&looped), ["album al2"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_card_whose_page_is_held_read_ahead_already_is_not_asked_for_again() {
         let mut shelf = pinned(&[]);
         for page in ["al1", "al2", "pa"] {
@@ -6069,7 +6075,7 @@ mod tests {
         assert!(again.is_none(), "{again:?}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_playlist_card_saying_it_holds_over_500_tracks_is_not_read_ahead_wherever_it_shows() {
         let playlist = |id: &str, track_count| {
             music::GenreItem::Playlist(music::Playlist {
@@ -6101,7 +6107,7 @@ mod tests {
         assert_eq!(read(&looped), ["playlist short"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_page_is_read_ahead_on_the_session_of_its_card_and_on_none_once_signed_out() {
         let mut looped = Looped::signed_in(pinned(&[]), Section::Albums).await;
         let read = |looped: &Looped| looped.shelf.read.lock().expect("read").clone();
@@ -6126,7 +6132,7 @@ mod tests {
         assert!(signed_out.is_none(), "{signed_out:?}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn bang_before_the_pins_are_read_reads_them_and_a_change_on_its_way_is_not_sent_again() {
         use crate::catalogue::Favourable;
         let pins = [(music::PinTargetKind::Playlist, "pc")];
@@ -6172,7 +6178,7 @@ mod tests {
         assert_eq!(looped.edits(), ["unpin Playlist pa"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_reading_after_a_pin_refused_signs_out_and_one_that_fails_leaves_the_pin_as_said() {
         use crate::catalogue::Error;
         let client = crate::catalogue::Session::sample_with(pinned(&[]).into());
@@ -6197,7 +6203,7 @@ mod tests {
         assert!(kept, "{failed:?}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn with_both_radio_and_new_releases_listed_9_goes_to_settings() {
         let _plain = crate::shell::icons::Fixed::at(false);
         let shelf = crate::catalogue::Shelf {
@@ -6216,7 +6222,7 @@ mod tests {
         assert_eq!(looped.app.sidebar.section(), Section::Settings);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn radio_lists_the_stations_the_server_keeps_and_enter_plays_the_one_selected() {
         let _plain = crate::shell::icons::Fixed::at(false);
         let mut looped = Looped::signed_in(stations(true), Section::Music).await;
@@ -6300,7 +6306,7 @@ mod tests {
         })
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_song_a_station_names_shows_in_the_bar_over_it_until_it_names_none() {
         let _plain = crate::shell::icons::Fixed::at(false);
         let mut looped = Looped::signed_in(stations(true), Section::Radio).await;
@@ -6383,7 +6389,7 @@ mod tests {
         assert_eq!(renamed(&mut looped), (true, false), "{}", looped.bar());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_station_is_told_to_no_service_seeks_nowhere_and_leads_no_autoplay() {
         let mut looped = Looped::signed_in(stations(true), Section::Radio).await;
         looped.app.config.playback.autoplay = true;
@@ -6459,7 +6465,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_home_row_sonora_names_by_a_translation_key_is_headed_in_english() {
         // As Navidrome's newest releases and Jellyfin's most played come.
         let shelf = crate::catalogue::Shelf {
@@ -6479,7 +6485,7 @@ mod tests {
         assert!(!text.contains("home-"), "{text}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn o_on_a_home_row_the_service_shows_in_full_reads_it_whole_from_the_service() {
         let link = Some(music::SectionLink::Shelf("s1".into()));
         let whole = music::GenreDetail {
@@ -6526,7 +6532,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn editors_picks_is_listed_where_the_service_keeps_them_and_leads_with_what_they_feature()
     {
         let _plain = crate::shell::icons::Fixed::at(false);
@@ -6581,7 +6587,7 @@ mod tests {
         assert_eq!(read, 2, "{listed:?}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn home_adds_the_new_releases_and_the_editors_picks_after_its_first_row_and_o_opens_their_entries(
     ) {
         let mut shelf = releases(true);
@@ -6646,7 +6652,7 @@ mod tests {
         assert_eq!((picks, releases), (1, 1), "{listed:?}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn o_on_a_service_row_of_new_releases_it_does_not_list_opens_the_row_held() {
         let shelf = crate::catalogue::Shelf {
             feed: vec![shelf_of(
@@ -6667,7 +6673,7 @@ mod tests {
         assert_eq!(held, ["Fresh"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_home_page_the_service_leaves_empty_gets_no_added_rows_and_hears_of_no_refusal() {
         let mut shelf = releases(true);
         shelf.picks = Some(music::GenreDetail {
@@ -6722,7 +6728,7 @@ mod tests {
         crate::shell::geometry::text(&buf)
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_search_shows_its_tracks_while_its_albums_are_on_their_way_and_stops_waiting_once_all_answer(
     ) {
         let prelude = music::Track {
@@ -6754,7 +6760,7 @@ mod tests {
         assert!(!drawn.contains("Searching"), "{drawn}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_search_typed_with_spaces_around_it_shows_what_it_found() {
         let prelude = music::Track {
             name: "Prelude".into(),
@@ -6780,7 +6786,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn n_adds_a_station_with_a_name_and_a_web_address_and_radio_lists_it() {
         let _plain = crate::shell::icons::Fixed::at(false);
         let mut looped = Looped::signed_in(stations(true), Section::Radio).await;
@@ -6844,7 +6850,7 @@ mod tests {
         assert!(!looped.app.should_quit);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn m_changes_the_station_selected_and_esc_or_nothing_changed_sends_nothing() {
         let _plain = crate::shell::icons::Fixed::at(false);
         let mut looped = Looped::signed_in(stations(true), Section::Radio).await;
@@ -6888,7 +6894,7 @@ mod tests {
         assert!(screen(&mut looped).contains("Talk Radio"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn d_removes_the_station_selected_only_after_a_y() {
         let _plain = crate::shell::icons::Fixed::at(false);
         let mut looped = Looped::signed_in(stations(true), Section::Radio).await;
@@ -6921,7 +6927,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_station_keys_are_the_playlists_away_from_radio() {
         let mut looped = Looped::signed_in(stations(true), Section::Playlists).await;
         let key =
@@ -6934,7 +6940,7 @@ mod tests {
         assert!(looped.app.station_form.is_none());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_service_that_keeps_no_stations_lists_no_radio() {
         let _plain = crate::shell::icons::Fixed::at(false);
         let mut looped = Looped::signed_in(stations(false), Section::Music).await;
@@ -6953,7 +6959,7 @@ mod tests {
             .is_none());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_tracks_hearted_are_the_stars_even_where_the_section_lists_every_track() {
         // A server or a folder of files lists every track it holds in the
         // Tracks section, and only the ones starred there are favourites:
@@ -7025,7 +7031,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn stars_that_could_not_be_read_leave_the_hearts_as_they_were() {
         let _plain = crate::shell::icons::Fixed::at(false);
         let song = |id: &str| music::Track {
@@ -7052,7 +7058,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_artists_hearted_are_the_followed_even_where_the_section_lists_every_artist() {
         // A server or a folder of files lists every artist it holds in the
         // Artists section, and only the ones followed there are hearted:
@@ -7140,7 +7146,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn f_reads_the_followed_again_so_one_unfollowed_elsewhere_loses_its_heart() {
         let _plain = crate::shell::icons::Fixed::at(false);
         let shelf = artists_on_a_server(&["Nina", "Otis"]);
@@ -7160,7 +7166,7 @@ mod tests {
         assert_eq!(looped.hearts(&ARTISTS), after.map(|(n, h)| hearted(n, h)));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_reading_of_the_followed_asked_for_before_f_does_not_undo_it() {
         // A reading the sign-in or a playlist edit asked for can land after
         // F: taken as it came, it would take the new follow off, and the
@@ -7181,7 +7187,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_reading_from_the_service_signed_out_of_does_not_mark_the_next_ones() {
         let _plain = crate::shell::icons::Fixed::at(false);
         let left = crate::catalogue::Session::sample_with(artists_on_a_server(&["Ella"]).into());
@@ -7196,7 +7202,7 @@ mod tests {
         assert_eq!(looped.hearts(&ARTISTS), hearts.map(|(n, h)| hearted(n, h)));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_reading_of_the_stars_asked_for_before_a_does_not_undo_it() {
         // On a server the reading is two walks of the library long, and `A`
         // can be pressed while it is under way.
@@ -7259,7 +7265,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_star_the_listing_does_not_show_yet_keeps_its_heart_until_it_does() {
         // Apple Music's library lists an album starred a while after, so
         // the reading F asks for at once does not have it yet.
@@ -7314,7 +7320,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_star_taken_back_before_the_listing_shows_it_stays_taken_back() {
         // F twice: the listing read after the second shows the first at
         // last, which is not the user's last word.
@@ -7339,7 +7345,7 @@ mod tests {
         assert_eq!(sent[2], "album ascension saved: true", "{sent:?}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_star_no_listing_shows_gives_way_to_the_listing_a_minute_on() {
         // However many listings are read meanwhile: every F reads one, and
         // a second F while the library still lags took the first one's
@@ -7419,7 +7425,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn g_opens_the_rules_of_the_playlist_selected_and_s_writes_what_was_changed() {
         let _plain = crate::shell::icons::Fixed::at(false);
         let mut looped = Looped::signed_in(smart(true), Section::Playlists).await;
@@ -7524,7 +7530,7 @@ mod tests {
         assert!(!screen(&mut looped).contains("Smart playlist"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn shift_g_makes_a_smart_playlist_and_g_gives_rules_to_your_own_alone() {
         let _plain = crate::shell::icons::Fixed::at(false);
         let mut looped = Looped::signed_in(smart(true), Section::Playlists).await;
@@ -7584,7 +7590,7 @@ mod tests {
         assert!(!screen(&mut looped).contains("Smart playlist"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn g_and_shift_g_say_why_where_the_service_fills_no_such_playlist() {
         let _plain = crate::shell::icons::Fixed::at(false);
         let status = |looped: &mut Looped, code| {
@@ -7625,7 +7631,7 @@ mod tests {
         dir
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_cover_given_to_a_playlist_shows_on_its_card_and_its_heading_and_none_takes_it_off() {
         use crate::shell::playlistedit::Edit;
         let shelf = crate::catalogue::Shelf {
@@ -7700,7 +7706,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_cover_given_where_the_service_s_own_showed_is_the_listener_s_until_it_is_taken_off()
     {
         use crate::shell::playlistedit::Edit;
@@ -7758,7 +7764,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_cover_the_service_does_not_name_shows_as_the_picture_itself() {
         use crate::shell::playlistedit::Edit;
         let shelf = crate::catalogue::Shelf {
@@ -7786,7 +7792,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_cover_that_is_no_picture_or_no_file_is_refused_before_the_service_hears_of_it() {
         use crate::shell::playlistedit::Edit;
         let shelf = std::sync::Arc::new(crate::catalogue::Shelf {
@@ -7830,7 +7836,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_track_added_to_a_playlist_leaves_its_heart_to_the_listing() {
         // The playlist is listed already: a track in or out says nothing of
         // whether it stays in the library.
@@ -7866,7 +7872,7 @@ mod tests {
         assert_eq!(looped.hearts(&["Mine"]), [hearted("Mine", false)]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_folders_are_read_with_the_playlists_at_sign_in_and_again_after_an_edit() {
         use music::OutlineEntry::{Folder, Playlist};
         let _plain = crate::shell::icons::Fixed::at(false);
@@ -7953,7 +7959,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_folder_deleted_has_what_it_holds_moved_up_first_even_what_only_the_service_lists() {
         let _plain = crate::shell::icons::Fixed::at(false);
         let mut looped = Looped::signed_in(moods(), Section::Playlists).await;
@@ -7978,7 +7984,7 @@ mod tests {
         assert!(drawn.contains("Rain") && drawn.contains("Dusk"), "{drawn}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_folder_made_shows_at_once_though_the_service_does_not_list_it_yet() {
         let _plain = crate::shell::icons::Fixed::at(false);
         let mut looped = Looped::signed_in(moods(), Section::Playlists).await;
@@ -7994,7 +8000,7 @@ mod tests {
         assert!(drawn.contains("Spare"), "{drawn}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_playlist_moved_or_a_folder_filed_in_a_new_one_shows_there_at_once() {
         use crate::library::outline::Entry;
         use crate::shell::folderedit::FolderEdit;
@@ -8031,7 +8037,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn n_in_a_folder_makes_the_playlist_there_though_the_service_lists_it_at_the_top() {
         let _plain = crate::shell::icons::Fixed::at(false);
         let mut looped = Looped::signed_in(moods(), Section::Playlists).await;
@@ -8088,7 +8094,7 @@ mod tests {
         sent
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_playlist_made_in_a_folder_is_read_again_with_the_folders_even_when_it_stayed_out() {
         let looped = Looped::signed_in(moods(), Section::Playlists).await;
         let made = |name: &str| crate::shell::folderedit::FolderEdit::NewPlaylist {
@@ -8121,7 +8127,7 @@ mod tests {
         assert_eq!(looped.edits(), written);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_folder_write_refused_part_way_keeps_what_was_taken_and_reads_the_folders_again() {
         let looped = Looped::signed_in(moods(), Section::Playlists).await;
         file_in_moods(&looped, "stuck");
@@ -8155,7 +8161,7 @@ mod tests {
         assert_eq!(looped.edits(), ["move p2 to the top", "move p4 to the top"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn z_in_a_folder_plays_the_tracks_of_every_playlist_inside_leaving_out_one_that_fails() {
         let mut looped = Looped::signed_in(moods(), Section::Playlists).await;
         looped.press('h').await;
@@ -8182,7 +8188,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_folder_asked_for_with_no_session_is_answered_with_no_tracks() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let asked = crate::shell::RequestId(3);
@@ -8195,7 +8201,7 @@ mod tests {
         assert!(answered, "{answer:?}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_list_the_listener_starts_while_a_folder_is_read_wins_over_it() {
         let mut looped = Looped::signed_in(moods(), Section::Playlists).await;
         looped.press('h').await;
@@ -8230,7 +8236,7 @@ mod tests {
         assert_eq!(playing.as_deref(), Some("Own"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_playlist_made_or_deleted_here_is_hearted_so_whatever_an_older_reading_says() {
         // Each edit reads the hearts again, and a reading asked for before
         // it can land after.
@@ -8273,7 +8279,7 @@ mod tests {
         assert_eq!(looped.hearts(&["Mine", "Road"]), after);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_albums_hearted_are_the_starred_even_where_the_section_lists_every_album() {
         // As the artists: the Albums section of a server or a folder of
         // files holds every album, and only the ones starred are hearted.
@@ -8326,7 +8332,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_stars_read_say_they_are_newer_than_a_reading_asked_for_before() {
         // So that one asked for before, landing after them, is dropped.
         let shelf = crate::catalogue::Shelf {
@@ -8344,7 +8350,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_session_starts_by_reading_every_list_it_draws() {
         // Each fetch is a task of its own, and a signed-in app missing one
         // would just show that section empty.
@@ -8416,7 +8422,7 @@ mod tests {
         looped
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_radios_opened_leave_out_the_songs_made_by_ai_where_they_are_not_allowed() {
         let looped = marking(true).await;
         let listed = |said: Vec<Action>| match said.as_slice() {
@@ -8857,7 +8863,7 @@ mod tests {
         Looped::signed_in(shelf, Section::Tracks).await
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn spotify_s_player_is_told_of_the_queue_before_each_track_and_as_it_changes() {
         use crate::playback::Cmd;
         let told = |looped: &Looped| -> Vec<String> {
@@ -8889,7 +8895,7 @@ mod tests {
         assert_eq!(told(&looped), ["play a"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn what_spotify_s_other_apps_ask_of_its_player_the_queue_follows() {
         use crate::playback::{Cmd, PlaybackEvent, Repeat};
         use music::connect::{Collection, Command, QueuedTrack, Snapshot, Start};
@@ -8978,7 +8984,7 @@ mod tests {
         looped.carry_out(asked(Command::Released)).await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_newer_soloist_starts_the_engine_over_and_is_looked_for_again_only_after_a_failure() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let checked = std::sync::atomic::AtomicBool::new(false);
@@ -8993,7 +8999,7 @@ mod tests {
         assert!(rx.try_recv().is_err(), "the build there is");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn what_another_app_starts_plays_on_from_where_it_was_started() {
         use crate::playback::{Cmd, PlaybackEvent};
         use music::connect::{Collection, Command, QueuedTrack, Snapshot, Start};
@@ -9059,7 +9065,7 @@ mod tests {
         assert!(matches!(sent[..], [Cmd::Stop]), "{} sent", sent.len());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn what_another_app_asked_of_a_queue_changed_since_is_dropped() {
         use crate::playback::{Cmd, Wanted};
         let mut looped = beside_soloist(true).await;
@@ -9113,7 +9119,7 @@ mod tests {
         assert!(!looped.app.now_playing.playing);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn spotify_s_player_is_told_which_album_or_playlist_a_track_plays_in() {
         use music::connect::Collection as Within;
         let song = |id: &str| music::Track {
@@ -9168,7 +9174,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn r_opens_a_radio_without_the_songs_made_by_ai_once_they_are_not_allowed() {
         for (ai, shown, left) in [(false, "Song b", "Song m1"), (true, "Song m1", "nothing")] {
             let mut looped = marking(ai).await;
@@ -9178,7 +9184,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn w_says_how_listeners_took_to_the_song_opened_once_that_is_read() {
         let song = |id: &str| music::Track {
             id: Some(id.into()),
@@ -9208,7 +9214,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn enter_on_a_moment_a_song_s_description_names_starts_the_song_from_there() {
         let song = |id: &str| music::Track {
             id: Some(id.into()),
@@ -9266,7 +9272,7 @@ mod tests {
         assert!(looped.app.now_playing.playing);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn w_lists_the_songs_like_the_one_opened_under_its_page_once_they_are_read() {
         let song = |id: &str| music::Track {
             id: Some(id.into()),
@@ -9302,7 +9308,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_song_s_page_offers_no_song_made_by_ai_after_it_once_they_are_not_allowed() {
         for (ai, shown) in [(false, false), (true, true)] {
             let mut looped = marking(ai).await;
@@ -9332,7 +9338,7 @@ mod tests {
         shown.into_iter().map(|(_, song)| song).collect()
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn songs_made_by_ai_leave_what_is_to_come_once_not_allowed_and_one_started_by_hand_plays()
     {
         let song = |id: &str| music::Track {
@@ -9441,7 +9447,7 @@ mod tests {
         assert_eq!(app.queue_list.selected, 1, "the highlight stays on Song 3");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn autoplay_queues_no_song_made_by_ai_once_they_are_not_allowed() {
         for (ai, queued) in [
             (false, vec!["Song a", "Song b"]),
@@ -9506,7 +9512,7 @@ mod tests {
         listed.iter().filter(|l| *l == "sections of v1").count()
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_section_marked_in_the_video_playing_is_jumped_over_once_and_again_when_sought_back_into(
     ) {
         let mut looped = marked_video(true).await;
@@ -9555,7 +9561,7 @@ mod tests {
         assert_eq!(seeks(&looped), [Duration::from_secs(80)]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn nothing_is_looked_up_until_skipping_is_turned_on_and_then_the_video_playing_is() {
         let mut looped = marked_video(false).await;
         at(&mut looped, 0).await;
@@ -9568,7 +9574,7 @@ mod tests {
         assert_eq!(seeks(&looped), [Duration::from_secs(80)]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_file_deleted_as_it_plays_leaves_the_queue_and_the_list_and_the_next_track_starts() {
         let song = |n: &str| music::Track {
             id: Some(format!("local:/music/{n}.flac").as_str().into()),
@@ -9622,7 +9628,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_file_deleted_as_it_is_paused_leaves_the_next_track_waiting_paused() {
         use crate::playback::Cmd;
         let song = |n: &str| music::Track {
@@ -9694,7 +9700,7 @@ mod tests {
         assert!(looped.app.now_playing.playing);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_deleted_file_playing_last_stops_the_music_and_leaves_the_history() {
         use crate::playback::Cmd;
         let song = |n: &str| music::Track {
@@ -9750,7 +9756,7 @@ mod tests {
         assert_eq!(cursors, (0, 0), "on what is left");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_file_s_date_ticked_in_the_tags_form_is_kept_by_the_write_and_remembered() {
         let song = music::Track {
             id: Some("local:/music/1.flac".into()),
@@ -9798,7 +9804,7 @@ mod tests {
         assert!(screen(&mut looped).contains("  [x] Keep file date"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn tags_written_to_the_track_playing_rename_it_everywhere_and_the_music_goes_on() {
         use crate::playback::Cmd;
         let song = |n: &str| music::Track {
@@ -9861,7 +9867,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn tags_written_after_the_service_was_left_leave_the_queue_and_the_history_alone() {
         let shelf = crate::catalogue::Shelf {
             files: true,
@@ -9895,7 +9901,7 @@ mod tests {
         assert_eq!(played, ["Song 1"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_deleted_file_all_the_repeating_queue_held_stops_the_music() {
         use crate::playback::Cmd;
         let shelf = crate::catalogue::Shelf {
@@ -9971,7 +9977,7 @@ mod tests {
         looped
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_tracks_x_took_out_of_a_playlist_reach_the_service_in_one_write_once_their_word_has_gone(
     ) {
         let mut looped = mine_holding(&["1", "2", "3"]).await;
@@ -9993,7 +9999,7 @@ mod tests {
         assert_eq!(looped.app.status, None);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn u_puts_the_tracks_x_took_out_of_a_playlist_back_on_screen_and_nothing_is_written() {
         let mut looped = mine_holding(&["1", "2", "3"]).await;
         key(&mut looped, KeyCode::Char('x')).await;
@@ -10010,7 +10016,7 @@ mod tests {
         assert!(looped.edits().is_empty());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_track_a_playlist_holds_twice_is_named_to_the_service_once() {
         let mut looped = mine_holding(&["1", "2", "1"]).await;
         key(&mut looped, KeyCode::Char('x')).await;
@@ -10019,7 +10025,7 @@ mod tests {
         assert_eq!(looped.edits(), ["remove 1 from mine"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_track_x_took_out_of_a_playlist_is_written_as_the_app_closes() {
         let mut looped = mine_holding(&["1", "2", "3"]).await;
         key(&mut looped, KeyCode::Char('x')).await;
@@ -10027,7 +10033,7 @@ mod tests {
         assert_eq!(looped.edits(), ["remove 1 from mine"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_track_x_took_out_of_a_playlist_is_written_as_its_service_is_left() {
         let mut looped = mine_holding(&["1", "2", "3"]).await;
         key(&mut looped, KeyCode::Char('x')).await;
@@ -10038,7 +10044,7 @@ mod tests {
         assert_eq!(looped.edits(), ["remove 1 from mine"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_removal_answers_with_the_edit_or_with_the_playlist_that_kept_its_track() {
         let client = crate::catalogue::Session::sample();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -10064,7 +10070,7 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Action::SessionExpired)));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn jellyfin_with_no_user_is_asked_for_with_no_user_and_no_password() {
         // Both empty is what makes sonora sign in by Quick Connect.
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -10452,7 +10458,7 @@ mod tests {
         now.map_or(0, |now| now.as_secs() as i64)
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn w_shows_who_commented_on_the_song_playing_what_they_said_when_and_how_liked() {
         let mut thanks = comment("Singer", "Thanks for listening\nSee you on tour");
         thanks.by_artist = true;
@@ -10502,7 +10508,7 @@ mod tests {
         assert_eq!(picked(&mut looped), ["Lurker"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_comments_are_read_a_page_at_a_time_as_the_cursor_nears_the_end() {
         let pages = vec![listeners(0..20), listeners(20..40), listeners(40..45)];
         let mut looped = commented(Some(pages)).await;
@@ -10554,7 +10560,7 @@ mod tests {
         assert_eq!(picked(&mut looped), ["Listener 0"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn l_shows_the_replies_to_the_comment_picked_under_it_a_page_at_a_time_and_h_hides_them()
     {
         let mut answer = comment("Singer", "Our drummer");
@@ -10621,7 +10627,7 @@ mod tests {
         assert_eq!(picked(&mut looped), ["    Fan"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn enter_plays_the_song_from_the_moment_a_comment_or_a_reply_was_left_at() {
         let mut bridge = answered("Fan", "That bridge", 1, "bridge");
         bridge.at = Some(Duration::from_secs(83));
@@ -10856,7 +10862,7 @@ mod tests {
         assert_eq!(popped(&mut looped), late);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_reply_too_long_for_a_line_wraps_under_its_indent() {
         let long = ["word"; 14].join(" ");
         let shelf = crate::catalogue::Shelf {
@@ -10886,7 +10892,7 @@ mod tests {
         assert_eq!(comments_pane(&mut looped)[2..8], wrapped);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_replies_counted_are_those_read_where_more_came_than_the_comment_said() {
         let shelf = crate::catalogue::Shelf {
             comments: Some(vec![vec![answered("Fan", "Hm", 1, "busy")]]),
@@ -10903,7 +10909,7 @@ mod tests {
         assert_eq!(comments_pane(&mut looped)[2], "    2 replies");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn replies_listed_among_the_comments_sit_under_the_comment_they_answer() {
         // SoundCloud's way: no count and no thread, the reply naming its
         // comment and listed after it, the second on the next page.
@@ -10935,7 +10941,7 @@ mod tests {
         assert_eq!(comments_read(&looped), ["comments on song"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn replies_that_could_not_be_read_are_asked_for_again_the_next_time_they_are_shown() {
         let shelf = crate::catalogue::Shelf {
             comments: Some(vec![vec![answered("Fan", "Anyone?", 2, "unreachable")]]),
@@ -10967,7 +10973,7 @@ mod tests {
         assert_eq!(comments_pane(&mut looped)[2], "    Hide replies");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_empty_page_or_a_failed_one_ends_the_replies_and_keeps_those_read() {
         let short = vec![
             vec![comment("Fan", "Agreed")],
@@ -11031,7 +11037,7 @@ mod tests {
         assert_eq!(comments_read(&looped)[1..], asked);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_comments_pane_says_why_it_shows_none() {
         let said = |looped: &mut Looped| {
             let pane = comments_pane(looped);
@@ -11084,7 +11090,7 @@ mod tests {
         assert!(comments_read(&radio).is_empty());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn w_says_how_often_the_song_was_played_the_day_it_was_liked_and_which_playlists_hold_it()
     {
         let song = |id: &str| music::Track {
@@ -11219,7 +11225,7 @@ mod tests {
         assert_eq!(plays.map(|(count, _)| count), Some(2));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn w_draws_how_loud_the_song_opened_is_along_its_length_once_that_is_read() {
         let song = |id: &str| music::Track {
             id: Some(id.into()),
@@ -11245,7 +11251,7 @@ mod tests {
         assert!(drawn.contains("Song b") && !drawn.contains("██"), "{drawn}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn w_shows_the_first_comments_on_the_song_opened_and_show_all_lists_them_in_the_pane() {
         let song = |id: &str| music::Track {
             id: Some(id.into()),
@@ -11311,7 +11317,7 @@ mod tests {
         assert_eq!(picked(&mut looped), ["Singer"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_comments_are_read_once_a_song_and_again_for_the_next() {
         let page = vec![comment("Fan", "Hi"), comment("Other", "Yo")];
         let mut looped = commented(Some(vec![page])).await;
@@ -11343,7 +11349,7 @@ mod tests {
         assert_eq!(comments_read(&looped)[2], "comments on last");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_read_asked_for_the_last_song_is_not_taken_for_the_next() {
         let pages = vec![listeners(0..20), listeners(20..40), listeners(40..45)];
         let mut looped = commented(Some(pages)).await;
@@ -11377,7 +11383,7 @@ mod tests {
         assert!(!pane.contains(&"Listener 40".to_owned()), "{pane:#?}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_comment_taller_than_the_pane_is_shown_from_its_first_line() {
         let long: Vec<String> = (1..=30).map(|n| format!("Line {n}")).collect();
         let page = vec![comment("Fan", "Hi"), comment("Talker", &long.join("\n"))];
@@ -11394,7 +11400,7 @@ mod tests {
         assert!(screen(&mut looped).contains(&foot), "{pane:#?}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_comment_longer_than_four_rows_is_cut_there_until_m_reads_the_rest() {
         let long = comment("Poet", "one\ntwo\nthree\nfour\nfive\nsix");
         let fits = comment("Fan", "one\ntwo\nthree\nfour");
@@ -11429,7 +11435,7 @@ mod tests {
         assert_eq!(comments_pane(&mut looped)[..folded.len()], folded);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_line_that_wraps_past_four_rows_is_cut_as_one_written_on_as_many() {
         let said = "word ".repeat(80);
         let page = vec![comment("Rambler", said.trim_end()), comment("Fan", "Hi")];
@@ -11444,7 +11450,7 @@ mod tests {
         assert!(pane.contains(&"Show less".to_owned()), "{pane:#?}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_reply_is_cut_as_a_comment_is_and_a_new_song_folds_everything_again() {
         let reply = comment("Fan", "one\ntwo\nthree\nfour\nfive");
         let shelf = crate::catalogue::Shelf {
@@ -11478,7 +11484,7 @@ mod tests {
         assert_eq!(pane[6..8], ["    four", "    … Read more"], "{pane:#?}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_comments_and_the_lyrics_take_turns_over_the_main_pane() {
         let page = vec![comment("Fan", "Hi"), comment("Other", "Yo")];
         let mut looped = commented(Some(vec![page])).await;
