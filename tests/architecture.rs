@@ -327,6 +327,29 @@ fn no_unwrap_outside_tests_and_main() {
     }
 }
 
+#[test]
+fn run_loop_tests_start_on_a_paused_clock() {
+    // `carry_out` waits 100 ms of quiet after every action: on the real clock
+    // that is idle time, and it made the lib suite, and every mutant, five
+    // times longer. A test that talks to a SessionServer over a real socket
+    // needs the real clock, as a paused one moves past a reply in flight.
+    let path = "src/shell/run.rs";
+    let text = std::fs::read_to_string(path).expect("run.rs is read");
+    for (at, _) in text.match_indices("#[tokio::test]") {
+        let body = &text[at..];
+        let body = body
+            .find('{')
+            .and_then(|open| end_of_block(&body[open..]).map(|end| &body[..open + end]))
+            .expect("the test has a body");
+        let line = text[..at].matches('\n').count() + 1;
+        assert!(
+            body.contains("SessionServer"),
+            "{path}:{line}: write #[tokio::test(start_paused = true)], as only a \
+             test talking to a SessionServer needs the real clock"
+        );
+    }
+}
+
 // The guard needs its own guard. A stripper that silently swallows the rest of
 // a file makes every test above pass no matter what the code does, so these
 // pin the two failure modes that have actually bitten: truncating at the marker,
