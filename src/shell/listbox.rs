@@ -24,11 +24,13 @@ pub struct ListBox<'a> {
 pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, list: ListBox) {
     // The rows that fit under the heading and over the hint, moved down
     // with the selection so the one Enter takes is always drawn.
-    // As wide as its widest row, heading or hint, within the screen: two
-    // folders deep in the same ones differ by their ends.
+    // As wide as its widest row, heading, line under it or hint, within
+    // the screen: two folders deep in the same ones differ by their ends.
     let texts = (list.rows.iter().map(String::as_str)).chain([list.heading, list.hint]);
+    let searched = list.search.as_ref().map(Line::width);
     let widest = texts
         .map(|text| Line::from(text).width())
+        .chain(searched)
         .max()
         .unwrap_or(0);
     let width = u16::try_from(widest + 4).unwrap_or(u16::MAX).max(44);
