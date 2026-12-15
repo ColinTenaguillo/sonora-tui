@@ -102,8 +102,8 @@ brew install ColinTenaguillo/tap/sonora-tui
 
 ### Installer script
 
-Downloads the binary for your platform into `~/.cargo/bin`. Run it again
-for a newer release.
+Downloads the binary for your platform into `~/.cargo/bin`, with
+`sonora-tui-update` beside it: run that to move to the latest release.
 
 ```sh
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/ColinTenaguillo/sonora-tui/releases/latest/download/sonora-tui-installer.sh | sh
