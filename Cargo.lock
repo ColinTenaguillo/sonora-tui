@@ -4914,6 +4914,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tidal",
  "tokio",
+ "tokio-tungstenite",
  "toml",
  "tracing",
  "tracing-appender",
