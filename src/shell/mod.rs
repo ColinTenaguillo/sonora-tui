@@ -58,6 +58,7 @@ pub mod nowplaying;
 pub mod playlistedit;
 pub mod scrollbar;
 pub mod searchview;
+pub mod sessionview;
 pub mod settings;
 pub mod sharing;
 pub mod sidebar;
@@ -681,6 +682,18 @@ pub enum Action {
     SwitchProvider,
     /// The lyrics pane, over the main pane and off again.
     ToggleLyrics,
+    /// The Sonora Sessions box, up and down again.
+    ToggleSession,
+    /// What the session server said, on the link counted `link`.
+    SessionHeard {
+        link: u64,
+        heard: crate::listening::Heard,
+    },
+    /// What looking for the session's songs on `provider` came back with.
+    SessionFound {
+        provider: String,
+        found: Vec<(crate::listening::Wanted, crate::listening::Found)>,
+    },
     /// The comments pane, over the main pane and off again.
     ToggleComments,
     /// Read a page of the comments on the song playing, or of the replies
@@ -2026,6 +2039,21 @@ enum Stage {
     Answered,
 }
 
+/// What playback here did, counted for a Sonora Session: a count that
+/// moved since it last looked is something the listener did.
+#[derive(Debug, Default, Clone)]
+pub struct Tally {
+    pub seeks: u64,
+    pub ends: u64,
+    pub fails: u64,
+    pub starts: u64,
+    /// The track that failed last.
+    pub failed: Option<crate::domain::TrackId>,
+    /// A session's song the listener keeps from playing, counted as a
+    /// failure once what the session asked is carried out.
+    pub refused: Option<crate::domain::TrackId>,
+}
+
 #[derive(Debug, Default)]
 pub struct App {
     pub should_quit: bool,
@@ -2074,6 +2102,15 @@ pub struct App {
     /// What the service's player was told of the queue, where it has a use
     /// for it.
     pub sharing: sharing::Sharing,
+    /// The Sonora Session the listener is in, or is starting or joining.
+    pub listening: crate::listening::Listening,
+    /// The `U` box, while it is up.
+    pub session_box: Option<sessionview::SessionBox>,
+    /// How many links to a session server were opened: what one let go of
+    /// still says, as its connection drops, is not the session in hand's.
+    pub session_link: u64,
+    /// What playback here did, counted for the session.
+    pub tally: Tally,
     /// The sections marked in the track playing, once it was asked about.
     pub skips: Option<skips::Skips>,
     /// What the service said of the songs to come, where AI music is not
@@ -2984,6 +3021,7 @@ impl App {
             | settings::Setting::TealfmPassword
             | settings::Setting::Discord
             | settings::Setting::Proxy
+            | settings::Setting::SessionServer
             | settings::Setting::ServerAddress(_)
             | settings::Setting::ServerUser(_)
             | settings::Setting::LocalFolders => None,
@@ -3030,6 +3068,11 @@ impl App {
             // every open on the new service below that mark, and none of
             // them would ever be fetched.
             requests: kept.requests,
+            // A session goes on from one service to the next, where its
+            // members each play their own.
+            listening: kept.listening,
+            session_link: kept.session_link,
+            tally: kept.tally,
             repaint: Repaint::Wipe,
             ..App::default()
         };
@@ -4599,6 +4642,9 @@ impl App {
             | Action::Tick
             | Action::TerminalAttached) => self.on_app_action(a),
             Action::ReadAheadDone => self.read_ahead_done(),
+            a @ (Action::ToggleSession
+            | Action::SessionHeard { .. }
+            | Action::SessionFound { .. }) => self.on_listening_action(a),
             a @ (Action::BeginLogin
             | Action::BeginGuest
             | Action::Answer(..)
@@ -4842,12 +4888,14 @@ impl App {
         match action {
             Action::Quit => {
                 self.should_quit = true;
+                self.listening.leave();
                 None
             }
             Action::Key(key) => self.on_key(key),
             Action::Error(message) => self.on_error(message),
             Action::Tick => {
                 let now = tokio::time::Instant::now();
+                self.tick_session();
                 self.expire_status();
                 self.comments.expire(now);
                 self.let_go()
@@ -5778,6 +5826,10 @@ impl App {
     }
 
     fn on_session_ready(&mut self) -> Option<Action> {
+        if self.listening.room().is_some() {
+            let here = self.session_here();
+            self.listening.signed_in(&here);
+        }
         let protected = self.provider.as_ref().is_some_and(|p| p.protected());
         if protected && self.cdm == drmview::Cdm::Unneeded {
             self.cdm = drmview::Cdm::Looking;
@@ -7131,6 +7183,8 @@ impl App {
             // The engine's verdicts on a track it could not play,
             // handled where the shell already handles them.
             PlaybackEvent::Failed { id, message } => {
+                self.tally.fails += 1;
+                self.tally.failed = Some(id.clone());
                 // A track that failed before it started is no listen; the
                 // one heard before it was left for it, however far it got.
                 // One the engine gave up on as it played stopped there.
@@ -7429,6 +7483,7 @@ impl App {
     }
 
     fn on_finished(&mut self) -> Option<Action> {
+        self.tally.ends += 1;
         // The sleep timer set to the end of the track: this
         // is it. Nothing is lined up behind it while the
         // timer is set, so the engine stops here.
@@ -8146,7 +8201,128 @@ impl App {
         if self.setting_edit.is_some() {
             return Some(self.on_setting_edit_key(code));
         }
+        if self.session_box.is_some() {
+            return Some(self.on_session_box_key(code));
+        }
         None
+    }
+
+    fn on_session_box_key(&mut self, pressed: KeyCode) -> Option<Action> {
+        // A code is typed in digits, whatever they are bound to.
+        let code = match pressed {
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Backspace => pressed,
+            KeyCode::Char(digit) if digit.is_ascii_digit() => pressed,
+            other => self.keymap.resolve(other),
+        };
+        let open = self.session_box.as_mut()?;
+        let outcome = sessionview::on_key(open, &self.listening, code);
+        // A cover under the box is a cell the diff skips.
+        self.repaint = self.repaint.max(Repaint::Redraw);
+        self.act_on_session(outcome);
+        None
+    }
+
+    fn act_on_session(&mut self, outcome: sessionview::Outcome) {
+        match outcome {
+            sessionview::Outcome::Kept => {}
+            sessionview::Outcome::Closed => self.session_box = None,
+            sessionview::Outcome::Start => self.start_session(None),
+            sessionview::Outcome::Join(code) => self.start_session(Some(&code)),
+            sessionview::Outcome::Kick(id) => self.listening.kick(&id),
+            sessionview::Outcome::Copy(code) => {
+                self.clipboard = Some(code);
+                self.say("Session code copied");
+            }
+            sessionview::Outcome::Leave => self.listening.leave(),
+        }
+    }
+
+    /// Starts a session, or joins the one `code` names, as the account
+    /// signed in. A folder of files has nothing the others could play.
+    fn start_session(&mut self, code: Option<&str>) {
+        let session = self.session.as_ref();
+        let streaming = session.filter(|s| s.service() != Some(crate::config::ProviderKind::Local));
+        let Some(me) = streaming.map(|session| session.me()) else {
+            return self.say("Sign in to a streaming service to start or join a Session.");
+        };
+        let server = crate::listening::server::address(&self.config.sessions.server);
+        let here = self.session_here();
+        match code {
+            Some(code) => self.listening.join(code, server, me, &here),
+            None => self.listening.start(server, me, &here),
+        }
+    }
+
+    fn on_listening_action(&mut self, action: Action) -> Option<Action> {
+        match action {
+            Action::ToggleSession => {
+                self.session_box = match self.session_box.take() {
+                    Some(_) => None,
+                    None => Some(sessionview::SessionBox::default()),
+                };
+                self.repaint = self.repaint.max(Repaint::Redraw);
+            }
+            Action::SessionHeard { link, heard } if link == self.session_link => {
+                let here = self.session_here();
+                self.listening.heard(heard, &here);
+            }
+            Action::SessionFound { provider, found } => {
+                let here = self.session_here();
+                self.listening.found(found, &provider, &here);
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn tick_session(&mut self) {
+        if self.listening.active() {
+            let here = self.session_here();
+            self.listening.tick(&here);
+        }
+    }
+
+    /// What plays here, as the session reads it.
+    pub fn session_here(&self) -> crate::listening::Here {
+        let session = self.session.as_deref();
+        let shared = crate::catalogue::shared_track;
+        let entries = self.queue.entries();
+        let coming = entries.into_iter().skip(self.queue.position() + 1);
+        let coming =
+            coming.map(|(track, source)| (shared(track), source == crate::playback::Source::User));
+        let failed = self.tally.failed.as_ref();
+        crate::listening::Here {
+            provider: session.map_or("", |session| session.kind()),
+            public_art: session.is_some_and(|session| session.public_art()),
+            track: self.now_playing.track.as_ref().map(shared),
+            upcoming: crate::listening::shared_upcoming(coming),
+            playing: self.now_playing.playing,
+            loading: self.starting.is_some(),
+            position: self.now_playing.live(),
+            seeks: self.tally.seeks,
+            ends: self.tally.ends,
+            fails: self.tally.fails,
+            starts: self.tally.starts,
+            failed: failed.map(|id| music::TrackId::from(id.as_str())),
+        }
+    }
+
+    /// Why `action` waits, while a Sonora Session holds playback here for
+    /// a song this service lacks: play, pause and seeks wait for the
+    /// session to move on, and so does moving on, for all but its host.
+    pub fn session_holds(&self, action: &Action) -> Option<String> {
+        let held = self.listening.held()?;
+        let moving_on = self.listening.held_from_moving_on();
+        match action {
+            Action::TogglePause
+            | Action::SeekForward
+            | Action::SeekBack
+            | Action::SkipTo(_)
+            | Action::PlayFrom(_)
+            | Action::ResumeFrom(_) => Some(held),
+            Action::QueueNext | Action::QueuePrevious if moving_on => Some(held),
+            _ => None,
+        }
     }
 
     fn on_prompt_key(&mut self, code: KeyCode) -> Option<Action> {
@@ -9972,6 +10148,7 @@ impl App {
             KeyCode::Char('z') => Some(Action::ToggleShuffle),
             KeyCode::Char('r') => Some(Action::CycleRepeat),
             KeyCode::Char('S') => Some(Action::CycleSleep),
+            KeyCode::Char('U') => Some(Action::ToggleSession),
             // Shift-J/K reach the sidebar without moving focus first. Kept
             // alongside the focus-aware j/k rather than replaced by them:
             // it is a shortcut people learn and then rely on.

@@ -285,6 +285,43 @@ fn the_proxy_row_takes_an_address_and_refuses_what_is_not_one() {
 }
 
 #[test]
+fn the_sessions_server_row_takes_an_address_and_refuses_what_is_not_one() {
+    let mut app = signed_in(sidebar::Section::Settings);
+    while app.settings.current() != settings::Setting::SessionServer {
+        app.settings.next();
+    }
+    let screen = drawn(&mut app);
+    let row = |screen: &str, shown: &str| {
+        let line = screen.lines().find(|line| line.contains("Sessions server"));
+        line.is_some_and(|line| line.contains(shown))
+    };
+    assert!(row(&screen, "Sonora's"), "{screen}");
+    let type_in = |app: &mut App, text: &str| {
+        app.update(Action::ActivateSelection);
+        for c in text.chars() {
+            key(app, KeyCode::Char(c));
+        }
+        let typed = key(app, KeyCode::Enter).expect("Enter sends the text");
+        app.update(typed)
+    };
+    assert!(type_in(&mut app, "ftp://sessions.example.com").is_none());
+    assert_eq!(app.config.sessions.server, "");
+    let screen = drawn(&mut app);
+    assert!(
+        screen.contains("That does not read as a server address"),
+        "{screen}"
+    );
+    key(&mut app, KeyCode::Esc);
+    type_in(&mut app, "sessions.example.com");
+    assert_eq!(app.config.sessions.server, "sessions.example.com");
+    assert!(row(&drawn(&mut app), "sessions.example.com"));
+    assert_eq!(
+        crate::listening::server::address(&app.config.sessions.server),
+        "wss://sessions.example.com/ws"
+    );
+}
+
+#[test]
 fn a_text_setting_is_typed_in_its_box_and_written_on_enter() {
     let mut app = signed_in(sidebar::Section::Settings);
     while app.settings.current() != settings::Setting::Discord {
@@ -1280,4 +1317,103 @@ fn y_and_n_answer_the_widevine_question_whatever_the_keymap_moved() {
         matches!(answered, Some(Action::AnswerCdm(true))),
         "{answered:?}"
     );
+}
+
+/// What the server said, as the link hands it on.
+fn heard(said: serde_json::Value) -> crate::listening::link::Heard {
+    crate::listening::link::Heard::Reply(Box::new(serde_json::from_value(said).expect("a reply")))
+}
+
+/// Joined to the session `123456` on `provider`, hosting it or not, while
+/// it plays `playing` from Spotify.
+fn joined(hosting: bool, provider: &str, playing: Option<&str>) -> crate::listening::link::Heard {
+    let track = |name: &str| {
+        serde_json::json!({"id": "sp-1", "name": name, "playable": true, "provider": "spotify",
+            "duration": {"secs": 200, "nanos": 0}})
+    };
+    let state = playing.map(|name| {
+        serde_json::json!({"track": track(name), "upcoming": [], "playing": true,
+            "position": 0, "at": crate::listening::link::now()})
+    });
+    let needs: &[&str] = match provider {
+        "sample" => &["cross-provider"],
+        _ => &[],
+    };
+    heard(serde_json::json!({
+        "type": "joined", "code": "123456", "provider": provider, "needs": needs,
+        "you": "me", "state": state,
+        "members": [
+            {"id": "me", "name": "Sam", "host": hosting, "provider": "sample"},
+            {"id": "them", "name": "Kim", "host": !hosting, "provider": "spotify"},
+        ],
+    }))
+}
+
+fn in_session() -> App {
+    App {
+        session: Some(sample_session()),
+        ..App::default()
+    }
+}
+
+#[test]
+fn a_reply_of_a_session_left_before_is_not_heard_and_one_of_this_one_is() {
+    let mut app = in_session();
+    let link = app.session_link;
+    let late = joined(false, "sample", None);
+    app.update(Action::SessionHeard {
+        link: link + 1,
+        heard: late,
+    });
+    assert!(app.listening.room().is_none());
+    let heard = joined(false, "sample", None);
+    app.update(Action::SessionHeard { link, heard });
+    assert!(app.listening.room().is_some());
+}
+
+#[test]
+fn while_a_song_is_looked_for_play_waits_and_only_the_host_may_move_on() {
+    for hosting in [true, false] {
+        let mut app = in_session();
+        let heard = joined(hosting, "sample", Some("Gone"));
+        let link = app.session_link;
+        app.update(Action::SessionHeard { link, heard });
+        let held = app.session_holds(&Action::TogglePause);
+        assert_eq!(held.as_deref(), Some("Looking for Gone on your service"));
+        let next = app.session_holds(&Action::QueueNext);
+        assert_eq!(next.is_some(), !hosting, "hosting: {hosting}");
+    }
+}
+
+#[test]
+fn signed_in_to_another_service_than_the_session_s_own_leaves_it() {
+    let mut app = in_session();
+    let heard = joined(false, "spotify", None);
+    let link = app.session_link;
+    app.update(Action::SessionHeard { link, heard });
+    assert!(app.listening.room().is_some());
+    app.on_session_ready();
+    assert!(app.listening.room().is_none());
+}
+
+#[test]
+fn the_session_is_told_where_the_song_is_now_not_where_it_was_last_reported() {
+    let mut app = in_session();
+    app.now_playing.playing = true;
+    app.now_playing.place(Duration::from_secs(10));
+    std::thread::sleep(Duration::from_millis(30));
+    assert!(app.session_here().position >= Duration::from_millis(10_030));
+}
+
+#[test]
+fn a_session_is_not_started_from_the_music_folders() {
+    let mut app = App::default();
+    app.config.provider.kind = crate::config::ProviderKind::Local;
+    let local = crate::catalogue::provider_for(&app.config).expect("the folders");
+    app.session = Some(crate::catalogue::Session::sample_on(local));
+    app.update(Action::ToggleSession);
+    key(&mut app, KeyCode::Enter);
+    let said = "Sign in to a streaming service to start or join a Session.";
+    assert_eq!(app.status.as_deref(), Some(said));
+    assert!(!app.listening.active());
 }

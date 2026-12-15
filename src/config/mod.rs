@@ -99,6 +99,9 @@ pub struct Config {
     pub discord: DiscordConfig,
     /// How the services are reached. Directly, unless a proxy is named.
     pub network: NetworkConfig,
+    /// The server Sonora Sessions go through: Sonora's own, unless another
+    /// is named.
+    pub sessions: SessionsConfig,
     /// Rebound keys, as `action = "key"`. Empty is the normal case, and the
     /// defaults are in `shell::keymap::ACTIONS`.
     #[serde(default)]
@@ -267,6 +270,14 @@ impl Config {
 #[serde(default)]
 pub struct DiscordConfig {
     pub application_id: String,
+}
+
+/// A Sonora Sessions server of the listener's own, as `wss://host`;
+/// empty means Sonora's.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SessionsConfig {
+    pub server: String,
 }
 
 /// A proxy the requests to the services go through; empty means none.
