@@ -13,6 +13,7 @@ pub mod listening;
 pub mod notify;
 pub mod playback;
 pub mod presence;
+pub mod release;
 pub mod scrobble;
 pub mod search;
 pub mod shell;

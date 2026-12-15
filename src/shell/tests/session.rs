@@ -1417,3 +1417,17 @@ fn a_session_is_not_started_from_the_music_folders() {
     assert_eq!(app.status.as_deref(), Some(said));
     assert!(!app.listening.active());
 }
+
+#[test]
+fn a_newer_release_is_said_with_the_command_that_installs_it() {
+    let mut app = App {
+        session: Some(sample_session()),
+        ..App::default()
+    };
+    app.update(Action::ReleaseOut("v9.1.0".to_string()));
+    let screen = drawn(&mut app);
+    assert!(
+        screen.contains("sonora-tui v9.1.0 is out: run sonora-tui-update"),
+        "{screen}"
+    );
+}

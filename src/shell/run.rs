@@ -800,6 +800,14 @@ pub async fn run(
         let _ = action_tx.send(Action::BeginLogin);
     }
     link_scrobblers(&mut app, &config, &action_tx);
+    if crate::release::can_update() {
+        let tx = action_tx.clone();
+        tokio::spawn(async move {
+            if let Some(tag) = crate::release::newer().await {
+                let _ = tx.send(Action::ReleaseOut(tag));
+            }
+        });
+    }
     let (cmd_tx, playback_rx) = crate::playback::spawn();
 
     // The OS media keys. They reach the desktop, never the terminal, so the

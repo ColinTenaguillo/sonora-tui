@@ -733,6 +733,8 @@ pub enum Action {
     /// The scrobbling services the config names, linked at start-up.
     /// The accounts linked, and what was refused, in words.
     ScrobblersLinked(Vec<crate::scrobble::Linked>, Vec<String>),
+    /// The tag of a release newer than this build, heard at start-up.
+    ReleaseOut(String),
     /// The Widevine module: search the machine, what was found, download
     /// Google's with its terms, what the user said to each question, and
     /// how it ended.
@@ -4661,7 +4663,8 @@ impl App {
             | Action::NextService
             | Action::LoginPrompt { .. }
             | Action::ReloadSession
-            | Action::ScrobblersLinked(..)) => self.on_session_action(a),
+            | Action::ScrobblersLinked(..)
+            | Action::ReleaseOut(..)) => self.on_session_action(a),
             a @ (Action::CdmFound(..)
             | Action::AnswerCdm(..)
             | Action::CdmOffered { .. }
@@ -4981,6 +4984,10 @@ impl App {
             // a service that does not need it.
             Action::SessionReady => self.on_session_ready(),
             Action::ScrobblersLinked(linked, refused) => self.on_scrobblers_linked(linked, refused),
+            Action::ReleaseOut(tag) => {
+                self.tell(format!("sonora-tui {tag} is out: run sonora-tui-update"));
+                None
+            }
             Action::SwitchProvider | Action::ReloadSession => {
                 self.leave_service();
                 Some(Action::BeginLogin)
