@@ -91,22 +91,11 @@ Runs on macOS 12 or later (Apple Silicon, Intel), Linux (x86_64,
 aarch64) and Windows (x86_64). On Linux it plays through ALSA, which every
 desktop has.
 
-### Homebrew
+### Installer script (recommended)
 
-macOS or Linux. The one way in that follows the releases: `brew upgrade`
-brings the next version.
-
-```sh
-brew install ColinTenaguillo/tap/sonora-tui
-```
-
-### Installer script
-
-Downloads the binary for your platform into `~/.cargo/bin`, with
-`sonora-tui-update` beside it: run that to move to the latest release.
-At start, a copy installed this way offers to update when a newer release
-is out, and starts again on the new version (on Windows, it names
-`sonora-tui-update` instead).
+macOS, Linux and Windows, with no administrator rights: the binary goes
+into `~/.cargo/bin`, which the script adds to your `PATH` if it is not
+there yet.
 
 ```sh
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/ColinTenaguillo/sonora-tui/releases/latest/download/sonora-tui-installer.sh | sh
@@ -116,6 +105,27 @@ On Windows, in PowerShell:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -c "irm https://github.com/ColinTenaguillo/sonora-tui/releases/latest/download/sonora-tui-installer.ps1 | iex"
+```
+
+#### Updating
+
+At start, a copy installed this way asks GitHub for the latest release.
+When a newer one is out, a popup offers to update: `y` quits, installs it
+and starts the new version, `n` leaves it until the next start. On
+Windows, which cannot replace a program while it runs, the status line
+names the command instead.
+
+That command, `sonora-tui-update`, is installed beside the binary: run it
+whenever you like to move to the latest release. Running the installer
+again does the same.
+
+### Homebrew
+
+macOS or Linux. `brew upgrade` brings the next version; the app does not
+check for one itself.
+
+```sh
+brew install ColinTenaguillo/tap/sonora-tui
 ```
 
 ### Nix
@@ -130,7 +140,8 @@ nix run github:ColinTenaguillo/sonora-tui
 
 Each [release](https://github.com/ColinTenaguillo/sonora-tui/releases/latest)
 carries an archive per platform and its SHA-256. Unpack it and put
-`sonora-tui` (`sonora-tui.exe` on Windows) on your `PATH`.
+`sonora-tui` (`sonora-tui.exe` on Windows) on your `PATH`. A newer version
+is downloaded the same way, by hand.
 
 ### From source
 
