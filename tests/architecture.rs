@@ -228,6 +228,7 @@ fn components_never_import_the_shell() {
         "src/search",
         "src/state",
         "src/domain",
+        "src/listening",
     ] {
         for (path, text) in sources_in(dir) {
             let body = without_tests(&text);
@@ -310,6 +311,7 @@ fn no_unwrap_outside_tests_and_main() {
         "src/domain",
         "src/shell",
         "src/config",
+        "src/listening",
     ] {
         for (path, text) in sources_in(dir) {
             let body = without_tests(&text);

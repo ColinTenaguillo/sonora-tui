@@ -8,7 +8,7 @@ use anyhow::{ensure, Result};
 use futures::{SinkExt as _, StreamExt as _};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio_tungstenite::tungstenite::handshake::{client::generate_key, derive_accept_key};
-use tokio_tungstenite::tungstenite::{protocol::Role, Message};
+use tokio_tungstenite::tungstenite::{protocol::Role, Error as WsError, Message};
 use tokio_tungstenite::WebSocketStream;
 
 use super::server::over_http;
@@ -25,6 +25,7 @@ const BURST_GAP: Duration = Duration::from_millis(150);
 const CONNECT: Duration = Duration::from_secs(10);
 
 /// What the link hears.
+#[derive(Clone, Debug)]
 pub enum Heard {
     Reply(Box<Reply>),
     /// The connection could not be made or dropped. Nothing more comes after it.
@@ -32,8 +33,10 @@ pub enum Heard {
 }
 
 /// An open link. Dropping it closes the socket once the requests already sent are written.
+#[derive(Debug)]
 pub struct Link {
     requests: UnboundedSender<Request>,
+    task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Link {
@@ -42,12 +45,31 @@ impl Link {
     pub fn open(url: String, first: Request) -> (Self, UnboundedReceiver<Heard>) {
         let (requests, outgoing) = mpsc::unbounded_channel();
         let (heard, incoming) = mpsc::unbounded_channel();
-        tokio::spawn(run(url, first, outgoing, heard));
-        (Self { requests }, incoming)
+        let task = Some(tokio::spawn(run(url, first, outgoing, heard)));
+        (Self { requests, task }, incoming)
+    }
+
+    /// A link whose requests are only kept, for a test to read.
+    #[cfg(test)]
+    pub fn kept() -> (Self, UnboundedReceiver<Request>) {
+        let (requests, sent) = mpsc::unbounded_channel();
+        (
+            Self {
+                requests,
+                task: None,
+            },
+            sent,
+        )
     }
 
     pub fn send(&self, request: Request) {
         self.requests.send(request).ok();
+    }
+
+    /// Closes the link once what was sent on it has gone out, and hands
+    /// back the task to wait for that.
+    pub fn close(self) -> Option<tokio::task::JoinHandle<()>> {
+        self.task
     }
 }
 
@@ -101,18 +123,9 @@ async fn run(
     mut outgoing: UnboundedReceiver<Request>,
     heard: UnboundedSender<Heard>,
 ) {
-    let socket = match tokio::time::timeout(CONNECT, connect(&url)).await {
-        Ok(Ok(socket)) => socket,
-        Ok(Err(error)) => {
-            tracing::warn!("listening: cannot reach {url}: {error:#}");
-            heard.send(Heard::Lost).ok();
-            return;
-        }
-        Err(_) => {
-            tracing::warn!("listening: {url} did not answer in time");
-            heard.send(Heard::Lost).ok();
-            return;
-        }
+    let Some(socket) = reached(&url).await else {
+        heard.send(Heard::Lost).ok();
+        return;
     };
     let (mut sink, mut stream) = socket.split();
     let mut ping = tokio::time::interval(BURST_GAP);
@@ -121,36 +134,21 @@ async fn run(
 
     loop {
         let request = match pending.take() {
-            Some(request) => Some(request),
+            Some(request) => request,
             None => tokio::select! {
                 request = outgoing.recv() => match request {
-                    Some(request) => Some(request),
+                    Some(request) => request,
                     None => {
                         sink.close().await.ok();
                         return;
                     }
                 },
-                message = stream.next() => {
-                    match message {
-                        Some(Ok(Message::Text(text))) => match serde_json::from_str(&text) {
-                            Ok(reply) => {
-                                heard.send(Heard::Reply(Box::new(reply))).ok();
-                            }
-                            Err(error) => tracing::warn!("listening: unreadable reply: {error}"),
-                        },
-                        Some(Ok(Message::Close(_))) | Some(Err(_)) | None => {
-                            heard.send(Heard::Lost).ok();
-                            return;
-                        }
-                        Some(Ok(_)) => {}
-                    }
-                    None
-                }
-                _ = ping.tick() => Some(Request::Ping { t: now() }),
+                message = stream.next() => match hear(message, &heard) {
+                    true => continue,
+                    false => return,
+                },
+                _ = ping.tick() => Request::Ping { t: now() },
             },
-        };
-        let Some(request) = request else {
-            continue;
         };
         if matches!(request, Request::Ping { .. }) {
             pinged += 1;
@@ -158,19 +156,56 @@ async fn run(
                 ping = tokio::time::interval_at(tokio::time::Instant::now() + PING, PING);
             }
         }
-        let text = match serde_json::to_string(&request) {
-            Ok(text) => text,
-            Err(error) => {
-                tracing::error!("listening: cannot encode a request: {error}");
-                continue;
-            }
-        };
-        if let Err(error) = sink.send(Message::Text(text.into())).await {
-            tracing::warn!("listening: cannot send to the server: {error}");
+        if let Err(error) = send(&mut sink, &request).await {
+            tracing::warn!("listening: cannot send to the server: {error:#}");
             heard.send(Heard::Lost).ok();
             return;
         }
     }
+}
+
+/// The socket at `url`, or none, said in the log, where it could not be
+/// opened in time.
+async fn reached(url: &str) -> Option<WebSocketStream<reqwest::Upgraded>> {
+    match tokio::time::timeout(CONNECT, connect(url)).await {
+        Ok(Ok(socket)) => Some(socket),
+        Ok(Err(error)) => {
+            tracing::warn!("listening: cannot reach {url}: {error:#}");
+            None
+        }
+        Err(_) => {
+            tracing::warn!("listening: {url} did not answer in time");
+            None
+        }
+    }
+}
+
+/// Passes on what the server said, and answers whether the link goes on.
+/// What cannot be read is passed over.
+fn hear(message: Option<Result<Message, WsError>>, heard: &UnboundedSender<Heard>) -> bool {
+    match message {
+        Some(Ok(Message::Text(text))) => match serde_json::from_str(&text) {
+            Ok(reply) => {
+                heard.send(Heard::Reply(Box::new(reply))).ok();
+            }
+            Err(error) => tracing::warn!("listening: unreadable reply: {error}"),
+        },
+        Some(Ok(Message::Close(_)) | Err(_)) | None => {
+            heard.send(Heard::Lost).ok();
+            return false;
+        }
+        Some(Ok(_)) => {}
+    }
+    true
+}
+
+async fn send(
+    sink: &mut futures::stream::SplitSink<WebSocketStream<reqwest::Upgraded>, Message>,
+    request: &Request,
+) -> Result<()> {
+    let text = serde_json::to_string(request)?;
+    sink.send(Message::Text(text.into())).await?;
+    Ok(())
 }
 
 #[cfg(test)]
