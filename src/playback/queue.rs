@@ -725,6 +725,43 @@ impl Queue {
         self.current()
     }
 
+    /// The queue as a Sonora Session plays it: `now`, when it moves to
+    /// another song, which is the `n`th of what is to come or one this
+    /// queue does not have, and then `upcoming`, each with whether it was
+    /// queued by hand. The session shares only the next stretch of a list:
+    /// the rest of the list here past the last of it plays on after it,
+    /// and what autoplay added stays at the end. A session plays the order
+    /// it shares, so the shuffle is dropped.
+    pub fn follow(&mut self, now: Option<(Track, Option<usize>)>, upcoming: Vec<(Track, bool)>) {
+        let mut list: Vec<Option<Entry>> = self.list.drain(..).map(Some).collect();
+        let played = match self.order.is_empty() {
+            true => 0,
+            false => self.at + 1,
+        };
+        let (before, after) = self.order.split_at(played.min(self.order.len()));
+        let mut behind: Vec<Entry> = before.iter().filter_map(|i| list[*i].take()).collect();
+        let mut coming: Vec<Entry> = after.iter().filter_map(|i| list[*i].take()).collect();
+        match now {
+            Some((_, Some(n))) if n < coming.len() => behind.extend(coming.drain(..=n)),
+            Some((track, _)) => behind.push(Entry::new(track, Source::User)),
+            None => {}
+        }
+        let (tail, kept) = beyond_shared(coming, &upcoming);
+        let shared = upcoming.into_iter().map(|(track, queued)| match queued {
+            true => Entry::new(track, Source::User),
+            false => Entry::new(track, Source::Context),
+        });
+        self.at = behind.len().saturating_sub(1);
+        self.list = behind
+            .into_iter()
+            .chain(shared)
+            .chain(tail)
+            .chain(kept)
+            .collect();
+        self.order = (0..self.list.len()).collect();
+        self.shuffled = false;
+    }
+
     /// How many tracks are still to play after this one.
     ///
     /// What autoplay watches: waiting for the queue to empty means the
@@ -1069,6 +1106,26 @@ fn asked_for_at(queue: &Queue, row: usize) -> bool {
 fn queued(tracks: Vec<Track>, source: Source) -> Vec<Entry> {
     let entry = |track| Entry::new(track, source);
     tracks.into_iter().map(entry).collect()
+}
+
+/// What stays of `coming` behind a session's `upcoming`: the list's
+/// tracks past the last of the list it shares, then what autoplay added.
+/// What was queued by hand is the session's to share.
+fn beyond_shared(coming: Vec<Entry>, upcoming: &[(Track, bool)]) -> (Vec<Entry>, Vec<Entry>) {
+    let last = upcoming.iter().rev().find(|(_, queued)| !queued);
+    let last = last.map(|(track, _)| &track.id);
+    let mut beyond = last.is_none();
+    let (mut tail, mut kept) = (Vec::new(), Vec::new());
+    for entry in coming {
+        let named = last == Some(&entry.track.id);
+        match entry.source {
+            Source::Autoplay => kept.push(entry),
+            Source::Context if beyond => tail.push(entry),
+            _ => {}
+        }
+        beyond |= named;
+    }
+    (tail, kept)
 }
 
 /// `items` in a random order: Fisher-Yates, with the caller's source of
@@ -1902,6 +1959,58 @@ mod tests {
 
         let titles: Vec<&str> = q.entries().iter().map(|(t, _)| t.title.as_str()).collect();
         assert!(!titles.contains(&"Radio"), "the old radio went: {titles:?}");
+    }
+
+    #[test]
+    fn a_session_s_queue_is_followed_with_the_rest_of_the_list_and_autoplay_behind_it() {
+        let named = |q: &Queue| {
+            let entries = q.entries();
+            let row = |(t, s): &(&Track, Source)| {
+                format!("{}{}", t.title, if *s == Source::User { "*" } else { "" })
+            };
+            let mut rows: Vec<String> = entries.iter().map(row).collect();
+            rows[q.position()] = format!("[{}]", rows[q.position()]);
+            rows.join(" ")
+        };
+        let titled = |n: &str| Track {
+            id: TrackId::from(n),
+            ..Track::sample(n, "A", Duration::from_secs(1))
+        };
+        let mut q = Queue::new(["T0", "T1", "T2", "T3", "T4", "T5"].map(titled).to_vec(), 0);
+        q.append_autoplay(vec![Track {
+            id: TrackId::from("r"),
+            ..Track::sample("R", "A", Duration::from_secs(1))
+        }]);
+        assert_eq!(named(&q), "[T0] T1 T2 T3 T4 T5 R");
+        let session = |names: &[(&str, bool)]| -> Vec<(Track, bool)> {
+            let track = |n: &str| Track {
+                id: TrackId::from(n),
+                ..Track::sample(n, "A", Duration::from_secs(1))
+            };
+            names.iter().map(|(n, q)| (track(n), *q)).collect()
+        };
+        // What is to come shared as: one queued by hand, then the list's
+        // next two. The rest of the list follows the last of them.
+        let t = |n: usize| format!("T{n}");
+        let (t1, t2, t3) = (t(1), t(2), t(3));
+        let shared = session(&[("X", true), (&t1, false), (&t2, false)]);
+        q.follow(None, shared);
+        assert_eq!(named(&q), "[T0] X* T1 T2 T3 T4 T5 R");
+        // Moved on to the second of what is to come: those before it are
+        // behind.
+        let now = q.entries()[2].0.clone();
+        q.follow(Some((now, Some(1))), session(&[(&t2, false), (&t3, false)]));
+        assert_eq!(named(&q), "T0 X* [T1] T2 T3 T4 T5 R");
+        // A song the queue does not have plays after what played.
+        let other = session(&[("Y", false)]).remove(0).0;
+        q.follow(Some((other, None)), Vec::new());
+        assert_eq!(named(&q), "T0 X* T1 [Y*] T2 T3 T4 T5 R");
+        let mut empty = Queue::default();
+        empty.set_shuffled(true, &mut |_| 0);
+        let first = session(&[("Z", false)]).remove(0).0;
+        empty.follow(Some((first, Some(0))), session(&[("W", false)]));
+        assert_eq!(named(&empty), "[Z*] W");
+        assert!(!empty.shuffled());
     }
 
     fn tracks(n: usize) -> Vec<Track> {

@@ -19,6 +19,8 @@ pub struct NowPlaying {
     /// The last seek's target, and when it was asked for, until the engine
     /// reports from there.
     seeking: Option<(Duration, std::time::Instant)>,
+    /// When `position` was last read off the engine or set here.
+    placed: Option<std::time::Instant>,
 }
 
 /// How near a report must land to the target to be the seek arriving: the
@@ -27,12 +29,26 @@ const SEEK_LANDED: Duration = Duration::from_secs(2);
 /// How long the bar waits for a seek to arrive before following the engine
 /// again, wherever it is.
 const SEEK_PATIENCE: Duration = Duration::from_secs(5);
+/// How long after a report the position is carried on from it. The engine
+/// reports every 250 ms while it plays: a report older than this is from
+/// before a pause or a stall, and carrying it on would run ahead.
+const CARRIED: Duration = Duration::from_millis(300);
 
 impl NowPlaying {
     /// Move the bar to a seek's target at once, ahead of the engine.
     pub fn seek_to(&mut self, to: Duration) {
-        self.position = to;
+        self.place(to);
         self.seeking = Some((to, std::time::Instant::now()));
+    }
+
+    /// Where the track is now, to the millisecond rather than to the last
+    /// report: what a Sonora Session keeps its members in step by.
+    pub fn live(&self) -> Duration {
+        let since = self.placed.map(|at| at.elapsed());
+        match since.filter(|since| self.playing && *since < CARRIED) {
+            Some(since) => self.position + since,
+            None => self.position,
+        }
     }
 
     /// A position from the engine. Ignored while a seek is on its way and
@@ -51,6 +67,7 @@ impl NowPlaying {
     /// Put the bar here, whatever seek was on its way: a new track, an end.
     pub fn place(&mut self, at: Duration) {
         self.position = at;
+        self.placed = Some(std::time::Instant::now());
         self.seeking = None;
     }
 
@@ -745,6 +762,27 @@ fn render_badges(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_live_position_carries_on_from_a_fresh_report_while_playing() {
+        let mut state = super::NowPlaying {
+            playing: true,
+            ..Default::default()
+        };
+        assert_eq!(state.live(), Duration::ZERO, "never placed");
+        state.report(Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(40));
+        let live = state.live();
+        assert!(live >= Duration::from_millis(10_040), "{live:?}");
+        assert!(live < Duration::from_millis(10_300), "{live:?}");
+        state.playing = false;
+        assert_eq!(state.live(), Duration::from_secs(10), "paused");
+        // A report from before a pause is not carried on.
+        state.playing = true;
+        state.placed = state.placed.map(|at| at - super::CARRIED);
+        assert_eq!(state.live(), Duration::from_secs(10));
+        state.seek_to(Duration::from_secs(30));
+        assert!(state.live() >= Duration::from_secs(30));
+    }
 
     #[test]
     fn the_spectrum_folds_its_bands_into_the_cells_by_their_loudest() {
