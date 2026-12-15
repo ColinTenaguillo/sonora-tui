@@ -77,6 +77,8 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
 - Scrobbling to Last.fm, Libre.fm, ListenBrainz, Maloja and teal.fm, and
   play counts and now playing kept on your Plex, Subsonic or Jellyfin server
 - Discord Rich Presence
+- Sonora Sessions: listening together, in step, with people on Sonora or
+  here, each on their own service
 - The keyboard's media keys and the desktop's player widget — MPRIS on
   Linux, Now Playing on macOS (none yet on Windows)
 - Cover art through the terminal's image protocol, or half blocks where
@@ -412,6 +414,7 @@ Press `?` in the app for the full list.
 | `W` | YouTube Music, SoundCloud: what listeners wrote about the song playing — `j`/`k` to move, `l`/`h` to show and hide the replies, `m` to read a long comment in full and to cut it again, `Enter` to play from the moment a comment was left at, `Esc` to close |
 | `Z` | Zen: the playing track's cover alone over the bar — `Z` or `Esc` to leave |
 | `B` | Put the sidebar away, the pane taking its width; again to bring it back. Kept for the next start |
+| `U` | Sonora Sessions: listen together with people on Sonora, or here. Start a Session and read its six-digit code out, or join a friend's with theirs; whatever anyone in it plays, pauses or seeks to plays the same for everyone, each on the service they are signed in to, a song of another service found on yours. A song yours lacks holds playback here until the Session moves on. The box shows who is in it; its host removes someone with `x`, and leaving ends it for everyone when you host it |
 | `?` | The key list; `j`/`k` scroll it on a short terminal, `/` searches it |
 | `q` | Quit |
 
@@ -434,12 +437,13 @@ The names are `down`, `up`, `left`, `right`, `sidebar_next`,
 `open_artist`, `song`, `track_radio`, `sleep`, `lyrics`, `comments`, `zen`,
 `sidebar`, `next_tab`, `play_pause`, `favourite`, `share`, `queue_next`,
 `queue_previous`, `seek_forward`, `seek_back`, `shuffle`, `repeat`, `queue`,
-`history`, `queue_track_next`, `queue_track_last`, `help` and `quit`. A key is
-one character, or `space`, `tab`, `enter` or `esc`. A rebound action leaves
-its default key: binding `quit` to `x` frees `q`. An unknown action, an
-unreadable key or a key bound twice is reported in the status bar and skipped.
-A key that was another action's default is reported too when that action was
-left where it was: it has no key until it is given one. Text typed into a box is never remapped.
+`history`, `queue_track_next`, `queue_track_last`, `session`, `help` and
+`quit`. A key is one character, or `space`, `tab`, `enter` or `esc`. A rebound
+action leaves its default key: binding `quit` to `x` frees `q`. An unknown
+action, an unreadable key or a key bound twice is reported in the status bar
+and skipped. A key that was another action's default is reported too when that
+action was left where it was: it has no key until it is given one. Text typed
+into a box is never remapped.
 
 ### The queue
 
@@ -646,6 +650,25 @@ application_id = "1234567890123456789"
 ```
 
 Discord not running is not an error: it is tried again a little later.
+
+## Sonora Sessions
+
+`U` starts a Session, or joins one by the six-digit code a friend read
+out. Whatever anyone in it plays, pauses or seeks to then plays the same
+for everyone, in step to a fraction of a second, and its queue is
+everyone's queue. Each member listens on the service they are signed in
+to: a song from another service is looked for on yours, by its ISRC or
+its title, artists and length, and one yours lacks holds playback here
+until the Session moves on. Local files are not shared.
+
+Sessions go through Sonora's own server. To use one of your own, name it
+in Settings or in the config; `SONORA_SESSION_SERVER` in the environment
+wins over both:
+
+```toml
+[sessions]
+server = "wss://sessions.example.com"   # empty: Sonora's
+```
 
 ## Themes
 

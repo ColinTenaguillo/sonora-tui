@@ -268,6 +268,10 @@ const BINDINGS: &[Binding] = &[
         keys: "B",
         what: "put the sidebar away, the pane taking its width; again to bring it back",
     },
+    Binding {
+        keys: "U",
+        what: "Sonora Sessions: listen together; start one, join one by its code, see who is in it, leave it",
+    },
     Binding { keys: "", what: "" },
     Binding {
         keys: "?",

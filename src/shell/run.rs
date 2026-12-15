@@ -406,6 +406,7 @@ fn load_track(
     // Remembered as it starts rather than as it ends: a track skipped half
     // way through is still one the user heard and may want to name later.
     app.queue.remember(&track);
+    app.tally.starts += 1;
     if let Some(path) = &app.history_file {
         crate::playback::save_history(path, app.queue.history());
     }
@@ -878,6 +879,7 @@ async fn run_loop(
             let _ = notices.send(notice);
         }
     }
+    app.listening.closed().await;
     Ok(())
 }
 
@@ -911,11 +913,163 @@ fn settle(app: &mut App, action: Option<Action>, out: &Outlets, fetched: &mut Re
     let mut next = action;
     while let Some(action) = next {
         log_action(app, &action);
+        if let Some(held) = app.session_holds(&action) {
+            app.say(held);
+            break;
+        }
         side_effects(app, &action, out);
         next = app.update(action);
         fetch_opened(app, &out.action_tx, fetched);
         share_queue(app, &out.cmd_tx);
+        // Followed once what the action led to is done: a track that
+        // played out is followed with the next one loading, as the engine
+        // has it, and not as the queue left it in between.
+        if next.is_none() {
+            follow_session(app, out);
+        }
     }
+}
+
+/// What a Sonora Session asked for carried out, then playback here told
+/// to it, so what the listener changed goes to the others.
+fn follow_session(app: &mut App, out: &Outlets) {
+    carry_out_session(app, out);
+    if app.listening.active() {
+        let here = app.session_here();
+        app.listening.playback(&here);
+        carry_out_session(app, out);
+    }
+}
+
+fn carry_out_session(app: &mut App, out: &Outlets) {
+    let orders = app.listening.orders();
+    let moved = orders.iter().any(crate::listening::Order::moves_playback);
+    for order in orders {
+        carry_out(app, order, out);
+    }
+    if moved {
+        let here = app.session_here();
+        app.listening.carried_out(&here);
+    }
+    if let Some(refused) = app.tally.refused.take() {
+        app.tally.fails += 1;
+        app.tally.failed = Some(refused);
+    }
+}
+
+fn carry_out(app: &mut App, order: crate::listening::Order, out: &Outlets) {
+    use crate::listening::Order;
+    match order {
+        Order::Hear(heard) => hear_session(app, heard, &out.action_tx),
+        Order::Play {
+            track,
+            at,
+            playing,
+            ahead,
+            upcoming,
+        } => {
+            let track = crate::catalogue::session_track(*track);
+            let upcoming = ours(upcoming);
+            play_for_session(app, (track, ahead), upcoming, (at, playing), out);
+        }
+        Order::Upcoming(upcoming) => app.queue.follow(None, ours(upcoming)),
+        Order::Pause => pause_for_session(app, &out.cmd_tx),
+        Order::Resume => resume_for_session(app, &out.cmd_tx),
+        Order::Seek(at) => {
+            app.move_to(at);
+            seek_to(app, at, &out.cmd_tx);
+        }
+        Order::Find(wanted) => find_for_session(app, wanted, &out.action_tx),
+        Order::Say(said) => app.say(said),
+    }
+}
+
+/// Plays the session's `track`, found `ahead` in the queue or not, from
+/// `from`, with `upcoming` behind it.
+fn play_for_session(
+    app: &mut App,
+    (track, ahead): (crate::domain::Track, Option<usize>),
+    upcoming: Vec<(crate::domain::Track, bool)>,
+    from: (Duration, bool),
+    out: &Outlets,
+) {
+    // A song the listener keeps from playing is, to the session, one that
+    // will not play here: it holds there until it moves on.
+    if app.refused(&track) {
+        app.tally.refused = Some(track.id);
+        return;
+    }
+    app.queue.follow(Some((track.clone(), ahead)), upcoming);
+    load_track(app, Some(track), from, &out.cmd_tx);
+}
+
+/// A session's upcoming songs as this app's tracks.
+fn ours(upcoming: Vec<(music::Track, bool)>) -> Vec<(crate::domain::Track, bool)> {
+    let each = upcoming.into_iter();
+    each.map(|(track, queued)| (crate::catalogue::session_track(track), queued))
+        .collect()
+}
+
+fn pause_for_session(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>) {
+    if app.now_playing.playing && !app.unloaded {
+        let _ = cmd_tx.send(crate::playback::Cmd::Pause);
+        app.now_playing.playing = false;
+        app.tell_moved();
+    }
+}
+
+/// Play again where it was, loading the track first where nothing is.
+fn resume_for_session(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>) {
+    if app.now_playing.playing {
+        return;
+    }
+    if app.unloaded {
+        let track = app.now_playing.track.clone();
+        return load_track(app, track, (app.now_playing.position, true), cmd_tx);
+    }
+    let _ = cmd_tx.send(crate::playback::Cmd::Resume);
+    app.now_playing.playing = true;
+    app.tell_moved();
+}
+
+/// What the session server says, as actions stamped with the link they
+/// came on.
+fn hear_session(
+    app: &mut App,
+    mut heard: tokio::sync::mpsc::UnboundedReceiver<crate::listening::Heard>,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    app.session_link += 1;
+    let (link, tx) = (app.session_link, action_tx.clone());
+    tokio::spawn(async move {
+        while let Some(heard) = heard.recv().await {
+            if tx.send(Action::SessionHeard { link, heard }).is_err() {
+                return;
+            }
+        }
+    });
+}
+
+/// The session's songs looked for on the service signed in.
+fn find_for_session(
+    app: &App,
+    wanted: Vec<crate::listening::Wanted>,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    let tx = action_tx.clone();
+    let Some(session) = app.session.clone() else {
+        let provider = String::new();
+        let _ = tx.send(Action::SessionFound {
+            provider,
+            found: Vec::new(),
+        });
+        return;
+    };
+    tokio::spawn(async move {
+        let provider = session.kind().to_owned();
+        let found = session.find_for_session(wanted).await;
+        let _ = tx.send(Action::SessionFound { provider, found });
+    });
 }
 
 /// The service's player told of the queue as it is now, where it has a use
@@ -2787,6 +2941,7 @@ fn seek(app: &mut App, forward: bool, cmd_tx: &std::sync::mpsc::Sender<crate::pl
 
 fn seek_to(app: &mut App, to: Duration, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>) {
     let _ = cmd_tx.send(crate::playback::Cmd::Seek(to));
+    app.tally.seeks += 1;
     // Discord's clock starts again from where this lands.
     app.presence_shown = None;
 }
@@ -8267,6 +8422,391 @@ mod tests {
                 super::opened(&client, &blend, "", crate::shell::RequestId(7), skip_ai).await;
             assert_eq!(listed(said), of_pl, "skipping AI: {skip_ai}");
         }
+    }
+
+    /// A Sonora Sessions server on this machine, for one app: what the app
+    /// asks comes out of `asked`, its pings answered, and what is put in
+    /// `says` is sent to it.
+    struct SessionServer {
+        url: String,
+        asked: tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+        says: tokio::sync::mpsc::UnboundedSender<serde_json::Value>,
+    }
+
+    impl SessionServer {
+        async fn start() -> Self {
+            use futures::{SinkExt as _, StreamExt as _};
+            use tokio_tungstenite::tungstenite::Message;
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("a port");
+            let url = format!("ws://{}/ws", listener.local_addr().expect("an address"));
+            let (heard, asked) = tokio::sync::mpsc::unbounded_channel();
+            let (says, mut said) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
+            tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.expect("a client");
+                let mut socket = tokio_tungstenite::accept_async(stream)
+                    .await
+                    .expect("a socket");
+                loop {
+                    let answer = tokio::select! {
+                        got = socket.next() => {
+                            let Some(Ok(Message::Text(text))) = got else { return };
+                            let asked: serde_json::Value = serde_json::from_str(&text).expect("json");
+                            // A state is stamped and echoed to the member who
+                            // sent it, as the server does.
+                            let echo = (asked["type"] == "state").then(|| {
+                                let (state, seq) = (asked["state"].clone(), asked["seq"].clone());
+                                serde_json::json!({"type": "state", "by": "me", "seq": seq, "state": state})
+                            });
+                            if asked["type"] != "ping" {
+                                let _ = heard.send(asked);
+                                match echo {
+                                    Some(echo) => echo,
+                                    None => continue,
+                                }
+                            } else {
+                                let now = crate::listening::link::now();
+                                serde_json::json!({"type": "pong", "t": asked["t"], "now": now})
+                            }
+                        }
+                        Some(say) = said.recv() => say,
+                    };
+                    let sent = socket.send(Message::Text(answer.to_string().into())).await;
+                    sent.expect("sent");
+                }
+            });
+            Self { url, asked, says }
+        }
+
+        /// What the app asked since last looked, each as its type and what
+        /// matters of it.
+        fn asked(&mut self) -> Vec<String> {
+            let each = std::iter::from_fn(|| self.asked.try_recv().ok());
+            each.map(|asked| match asked["type"].as_str() {
+                Some("state") => {
+                    let state = &asked["state"];
+                    let name =
+                        |track: &serde_json::Value| track["name"].as_str().map(str::to_owned);
+                    let track = name(&state["track"]).unwrap_or_else(|| "nothing".into());
+                    let upcoming = state["upcoming"].as_array().into_iter().flatten();
+                    let ahead: Vec<String> = upcoming.filter_map(name).collect();
+                    format!("{track} {} then {}", state["playing"], ahead.join(", "))
+                }
+                Some("create") => format!("create as {} on {}", asked["name"], asked["provider"]),
+                Some("join") => format!("join {} as {}", asked["code"], asked["name"]),
+                other => format!("{other:?}"),
+            })
+            .collect()
+        }
+
+        fn say(&self, said: serde_json::Value) {
+            self.says.send(said).expect("the server is up");
+        }
+    }
+
+    /// The session `123456`, with this app in it as `me` and a friend on
+    /// Spotify, one of them its host, and what it plays.
+    fn session_joined(hosting: bool, state: Option<serde_json::Value>) -> serde_json::Value {
+        serde_json::json!({
+            "type": "joined", "code": "123456", "provider": "sample",
+            "needs": ["cross-provider"], "you": "me", "state": state,
+            "members": [
+                {"id": "me", "name": "Sam", "host": hosting, "provider": "sample"},
+                {"id": "them", "name": "Kim", "host": !hosting, "provider": "spotify"},
+            ],
+        })
+    }
+
+    /// A song as a member on `provider` shares it.
+    fn carried(id: &str, name: &str, provider: &str) -> serde_json::Value {
+        serde_json::json!({"id": id, "name": name, "playable": true, "provider": provider,
+            "duration": {"secs": 0, "nanos": 0}})
+    }
+
+    impl Looped {
+        /// A key, as the loop hands it to the app.
+        async fn key(&mut self, code: KeyCode) {
+            let pressed = KeyEvent::new(code, KeyModifiers::NONE);
+            self.carry_out(Action::Key(pressed)).await;
+        }
+
+        /// The whole screen, as drawn.
+        fn screen(&mut self) -> String {
+            let app = &mut self.app;
+            let buf = crate::shell::geometry::draw(100, 30, |f, _, _| crate::shell::draw(f, app));
+            crate::shell::geometry::text(&buf)
+        }
+
+        /// What the engine was told to play since last asked.
+        fn played(&self) -> Vec<String> {
+            use crate::playback::Cmd;
+            let told = self.commands.try_iter().filter_map(|cmd| match cmd {
+                Cmd::Play(id) => Some(format!("play {id}")),
+                Cmd::PlayAt(id, at) => Some(format!("play {id} at {}s", at.as_secs())),
+                Cmd::PausedAt(id, at) => Some(format!("{id} held at {}s", at.as_secs())),
+                Cmd::Pause => Some("pause".to_owned()),
+                Cmd::Resume => Some("resume".to_owned()),
+                _ => None,
+            });
+            told.collect()
+        }
+
+        /// The engine says the track it was given plays.
+        async fn started(&mut self) {
+            let started = crate::playback::PlaybackEvent::Started {
+                bit_depth: None,
+                sample_rate: 44_100,
+                delivered: crate::domain::Quality::High,
+            };
+            self.carry_out(Action::Playback(started)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_started_here_shows_its_code_and_who_is_in_it_and_plays_in_step() {
+        let mut server = SessionServer::start().await;
+        let mut looped = beside_soloist(false).await;
+        looped.app.config.sessions.server = server.url.clone();
+        looped.key(KeyCode::Char('U')).await;
+        assert!(
+            looped.screen().contains("Start a Session"),
+            "{}",
+            looped.screen()
+        );
+        looped.key(KeyCode::Enter).await;
+        assert!(looped.screen().contains("Connecting…"));
+        // The sample service's picture is its own to fetch: it is not sent.
+        assert_eq!(server.asked(), [r#"create as "Sam" on "sample""#]);
+        server.say(session_joined(true, None));
+        looped.carry_out(Action::Tick).await;
+        // Nothing plays here, and the session is told so.
+        assert_eq!(server.asked(), ["nothing false then "]);
+        let shown = looped.screen();
+        assert!(shown.contains("Session 123-456"), "{shown}");
+        assert!(shown.contains("Sam  Host · You · sample"), "{shown}");
+        assert!(shown.contains("Kim  Spotify"), "{shown}");
+        assert!(shown.contains("End Session"), "{shown}");
+        // Kim is taken out from their row, and the code copied from its own.
+        for key in [
+            KeyCode::Char('j'),
+            KeyCode::Char('x'),
+            KeyCode::Char('j'),
+            KeyCode::Enter,
+        ] {
+            looped.key(key).await;
+        }
+        assert_eq!(server.asked(), [r#"Some("kick")"#]);
+        assert_eq!(looped.app.clipboard.as_deref(), Some("123456"));
+        assert_eq!(looped.app.status.as_deref(), Some("Session code copied"));
+        looped.key(KeyCode::Esc).await;
+
+        // A song started here goes to the others once it plays.
+        looped.press_code(KeyCode::Enter).await;
+        looped.carry_out(Action::Tick).await;
+        assert_eq!(looped.played(), ["play a"]);
+        assert_eq!(server.asked(), ["Song a false then Song b, Song c, Song d"]);
+        looped.started().await;
+        assert_eq!(server.asked(), ["Song a true then Song b, Song c, Song d"]);
+        // A seek here goes to them too.
+        looped.press('.').await;
+        assert_eq!(server.asked(), ["Song a true then Song b, Song c, Song d"]);
+        // Played out here, the host moves everyone on, playing.
+        let finished = crate::playback::PlaybackEvent::Finished;
+        looped.carry_out(Action::Playback(finished)).await;
+        let asked = server.asked();
+        let first = asked.first().map(String::as_str);
+        assert_eq!(first, Some("Song b true then Song c, Song d"), "{asked:?}");
+        assert_eq!(looped.played(), ["play b"], "loaded once");
+        looped.started().await;
+        server.asked();
+        // A song that will not load here is this app's trouble alone.
+        let failed = crate::playback::PlaybackEvent::Failed {
+            id: "b".into(),
+            message: "gone".into(),
+        };
+        looped.carry_out(Action::Playback(failed)).await;
+        assert!(server.asked().is_empty());
+        looped.played();
+
+        // Another member's song plays here from where they are, and is not
+        // sent back.
+        let mut state = serde_json::json!({
+            "track": carried("d", "Song d", "sample"), "upcoming": [],
+            "playing": true, "position": 30_000, "at": crate::listening::link::now(),
+        });
+        let theirs =
+            |state| serde_json::json!({"type": "state", "by": "them", "seq": 1, "state": state});
+        server.say(theirs(state.clone()));
+        looped.carry_out(Action::Tick).await;
+        assert_eq!(looped.played(), ["play d at 30s"]);
+        looped.started().await;
+        assert!(server.asked().is_empty());
+        // Their pause pauses here.
+        state["playing"] = false.into();
+        server.say(theirs(state.clone()));
+        looped.carry_out(Action::Tick).await;
+        assert_eq!(looped.played(), ["pause"]);
+        assert!(!looped.app.now_playing.playing);
+        assert!(server.asked().is_empty());
+        // Their resume, once the end of the queue unloaded the track here,
+        // loads it again where it was.
+        looped.app.unloaded = true;
+        state["playing"] = true.into();
+        state["at"] = crate::listening::link::now().into();
+        server.say(theirs(state));
+        looped.carry_out(Action::Tick).await;
+        assert_eq!(looped.played(), ["play d at 30s"]);
+        assert!(server.asked().is_empty());
+        // Ended from its last row, for everyone.
+        looped.key(KeyCode::Char('U')).await;
+        for _ in 0..4 {
+            looped.key(KeyCode::Char('j')).await;
+        }
+        looped.key(KeyCode::Enter).await;
+        assert_eq!(server.asked(), [r#"Some("leave")"#]);
+        assert_eq!(looped.app.status.as_deref(), Some("Session ended"));
+        assert!(looped.screen().contains("Start a Session"));
+    }
+
+    #[tokio::test]
+    async fn a_song_the_service_here_lacks_holds_playback_until_the_session_moves_on() {
+        let mut server = SessionServer::start().await;
+        let mut looped = beside_soloist(false).await;
+        looped.app.config.sessions.server = server.url.clone();
+        looped.key(KeyCode::Char('U')).await;
+        looped.key(KeyCode::Char('j')).await;
+        looped.key(KeyCode::Enter).await;
+        assert!(
+            looped.screen().contains("Code: ___-___"),
+            "{}",
+            looped.screen()
+        );
+        for digit in "123456".chars() {
+            looped.key(KeyCode::Char(digit)).await;
+        }
+        assert!(looped.screen().contains("Code: 123-456"));
+        looped.key(KeyCode::Enter).await;
+        assert_eq!(server.asked(), [r#"join "123456" as "Sam""#]);
+
+        let state = serde_json::json!({
+            "track": carried("sp-z", "Gone", "spotify"),
+            "upcoming": [carried("d", "Song d", "sample")],
+            "playing": true, "position": 0, "at": crate::listening::link::now(),
+        });
+        server.say(session_joined(false, Some(state)));
+        looped.carry_out(Action::Tick).await;
+        let said = "Gone is not on this service. Playback pauses here until the Session moves on.";
+        assert_eq!(looped.app.status.as_deref(), Some(said));
+        let shown = looped.screen();
+        assert!(
+            shown.contains("Waiting until the Session moves on from Gone"),
+            "{shown}"
+        );
+        assert!(looped.played().is_empty(), "nothing plays");
+        // Play, seeks and moving on wait for it.
+        looped.key(KeyCode::Esc).await;
+        for key in [' ', '.', 'n'] {
+            looped.key(KeyCode::Char(key)).await;
+            let held = "Waiting until the Session moves on from Gone";
+            assert_eq!(looped.app.status.as_deref(), Some(held), "{key}");
+        }
+        assert!(looped.played().is_empty() && server.asked().is_empty());
+
+        // The session moves on to a song this service has.
+        // Taken by the server a second ago.
+        let next = serde_json::json!({
+            "track": carried("d", "Song d", "sample"), "upcoming": [],
+            "playing": true, "position": 0, "at": crate::listening::link::now() - 1_000,
+        });
+        server.say(serde_json::json!({"type": "state", "by": "them", "seq": 1, "state": next}));
+        looped.carry_out(Action::Tick).await;
+        // From where the session got to since.
+        assert_eq!(looped.played(), ["play d at 1s"]);
+        looped.started().await;
+        looped.press(' ').await;
+        assert_eq!(looped.played(), ["pause"]);
+        assert_eq!(server.asked(), ["Song d false then "]);
+    }
+
+    #[tokio::test]
+    async fn quitting_in_a_session_leaves_it_so_the_others_are_not_left_waiting() {
+        let mut server = SessionServer::start().await;
+        let mut looped = beside_soloist(false).await;
+        looped.app.config.sessions.server = server.url.clone();
+        looped.key(KeyCode::Char('U')).await;
+        looped.key(KeyCode::Enter).await;
+        server.say(session_joined(true, None));
+        looped.carry_out(Action::Tick).await;
+        server.asked();
+        looped.carry_out(Action::Quit).await;
+        looped.app.listening.closed().await;
+        assert_eq!(server.asked(), [r#"Some("leave")"#]);
+    }
+
+    #[tokio::test]
+    async fn a_member_whose_song_plays_out_waits_for_the_host_to_say_what_comes_next() {
+        let mut server = SessionServer::start().await;
+        let mut looped = beside_soloist(false).await;
+        looped.app.config.sessions.server = server.url.clone();
+        looped.key(KeyCode::Char('U')).await;
+        looped.key(KeyCode::Char('j')).await;
+        looped.key(KeyCode::Enter).await;
+        for digit in "123456".chars() {
+            looped.key(KeyCode::Char(digit)).await;
+        }
+        looped.key(KeyCode::Enter).await;
+        let state = serde_json::json!({
+            "track": carried("a", "Song a", "sample"),
+            "upcoming": [carried("b", "Song b", "sample")],
+            "playing": true, "position": 0, "at": crate::listening::link::now(),
+        });
+        server.say(session_joined(false, Some(state)));
+        looped.carry_out(Action::Tick).await;
+        // From where the session got to meanwhile, a few milliseconds in.
+        let played = looped.played();
+        assert!(
+            matches!(played.as_slice(), [a] if a.starts_with("play a")),
+            "{played:?}"
+        );
+        looped.started().await;
+        server.asked();
+        let finished = crate::playback::PlaybackEvent::Finished;
+        looped.carry_out(Action::Playback(finished)).await;
+        assert_eq!(looped.played(), ["play b"]);
+        looped.started().await;
+        assert_eq!(server.asked(), Vec::<String>::new(), "the host says it");
+    }
+
+    #[tokio::test]
+    async fn a_session_song_the_listener_keeps_from_playing_holds_playback_here() {
+        let mut server = SessionServer::start().await;
+        let mut looped = beside_soloist(false).await;
+        looped.app.config.sessions.server = server.url.clone();
+        looped.app.config.playback.explicit = false;
+        looped.key(KeyCode::Char('U')).await;
+        looped.key(KeyCode::Enter).await;
+        let state = serde_json::json!({
+            "track": carried("a", "Song a", "sample"), "upcoming": [],
+            "playing": true, "position": 0, "at": crate::listening::link::now(),
+        });
+        server.say(session_joined(false, Some(state)));
+        looped.carry_out(Action::Tick).await;
+        looped.started().await;
+        looped.played();
+        server.asked();
+        let mut song = carried("d", "Song d", "sample");
+        song["explicit"] = true.into();
+        let state = serde_json::json!({
+            "track": song, "upcoming": [],
+            "playing": true, "position": 0, "at": crate::listening::link::now(),
+        });
+        server.say(serde_json::json!({"type": "state", "by": "them", "seq": 1, "state": state}));
+        looped.carry_out(Action::Tick).await;
+        assert_eq!(looped.played(), ["pause"], "a stops");
+        let said = "Song d will not play here. Playback pauses here until the Session moves on.";
+        assert_eq!(looped.app.status.as_deref(), Some(said));
+        assert!(server.asked().is_empty());
     }
 
     /// Tracks "Song a" to "Song d" on a service with a player of its own,

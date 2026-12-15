@@ -163,6 +163,7 @@ pub const ACTIONS: &[(&str, char)] = &[
     ("history", 'H'),
     ("queue_track_next", 'e'),
     ("queue_track_last", 'E'),
+    ("session", 'U'),
     ("help", '?'),
     ("quit", 'q'),
 ];
@@ -235,6 +236,19 @@ mod tests {
             .filter(|p| p.contains("share has none"))
             .count();
         assert_eq!((problems.len(), taken), (2, 1), "{problems:?}");
+    }
+
+    #[test]
+    fn the_session_box_s_key_is_one_to_rebind_and_to_be_warned_about() {
+        let (keymap, problems) = map(&[("session", "Y")]);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(keymap.resolve(KeyCode::Char('Y')), KeyCode::Char('U'));
+        // Its key given to another action leaves it without one, and says so.
+        let (_, problems) = map(&[("song", "U")]);
+        assert!(
+            problems.iter().any(|p| p.contains("session has none")),
+            "{problems:?}"
+        );
     }
 
     #[test]

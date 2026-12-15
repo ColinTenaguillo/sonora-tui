@@ -770,6 +770,9 @@ fn draw_overlays(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layou
     if let Some(edit) = &app.setting_edit {
         settings::render_edit(frame, frame.area(), &palette, edit);
     }
+    if let Some(open) = &app.session_box {
+        super::sessionview::render(frame, frame.area(), &palette, open, &app.listening);
+    }
     // Over the boxes, as it takes the keys first.
     if let Some(form) = &app.tag_form {
         super::form::render(frame, frame.area(), &palette, form);
