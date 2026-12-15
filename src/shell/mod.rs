@@ -30,6 +30,7 @@ mod mediakeys_linux;
 #[cfg(target_os = "macos")]
 pub mod mediakeys_macos;
 pub mod queueview;
+pub mod releaseview;
 mod run;
 pub mod screen;
 pub mod zenview;
@@ -82,7 +83,7 @@ use ratatui::widgets::Paragraph;
 use crate::domain::sorting::SortKey;
 
 pub use draw::draw;
-pub use run::run;
+pub use run::{run, Exit};
 
 /// Everything that can change the app's state. Components emit these; only the
 /// loop applies them.
@@ -2059,6 +2060,8 @@ pub struct Tally {
 #[derive(Debug, Default)]
 pub struct App {
     pub should_quit: bool,
+    /// A newer release offered to install, and the user's answer.
+    pub release: releaseview::Release,
     /// Text for the terminal's clipboard, which the loop writes out after
     /// the frame: a share link.
     pub clipboard: Option<String>,
@@ -3988,7 +3991,8 @@ impl App {
     /// Whether something is drawn over the main pane's list.
     fn list_is_covered(&self) -> bool {
         let panes = self.showing_help || self.lyrics.open || self.comments.open;
-        panes || self.cdm.asking() || (self.on_artist() && self.artist.bio_open)
+        let asking = self.cdm.asking() || self.offering_release();
+        panes || asking || (self.on_artist() && self.artist.bio_open)
     }
 
     /// The tracks that list shows, row by row.
@@ -4985,7 +4989,13 @@ impl App {
             Action::SessionReady => self.on_session_ready(),
             Action::ScrobblersLinked(linked, refused) => self.on_scrobblers_linked(linked, refused),
             Action::ReleaseOut(tag) => {
-                self.tell(format!("sonora-tui {tag} is out: run sonora-tui-update"));
+                // Windows will not overwrite the .exe of a running app, so
+                // the updater cannot run under it there: it is only named.
+                if cfg!(windows) {
+                    self.tell(format!("sonora-tui {tag} is out: run sonora-tui-update"));
+                } else {
+                    self.release = releaseview::Release::Offered(tag);
+                }
                 None
             }
             Action::SwitchProvider | Action::ReloadSession => {
@@ -8163,6 +8173,9 @@ impl App {
         if self.cdm.asking() {
             return self.on_cdm_key(key.code);
         }
+        if self.offering_release() {
+            return self.on_release_key(key.code);
+        }
         if let Some(taken) = self.on_pane_key(code) {
             return taken;
         }
@@ -8700,6 +8713,30 @@ impl App {
             | KeyCode::Right
             | KeyCode::Char('j' | 'k' | 'h' | 'l' | 'J' | 'K' | '/' | 'o' | 't' | 'B')
             | KeyCode::Tab => Some(None),
+            _ => None,
+        }
+    }
+
+    fn offering_release(&self) -> bool {
+        matches!(self.release, releaseview::Release::Offered(_))
+    }
+
+    /// The question about a newer release takes every key, as the
+    /// Widevine one does, and is matched on the letter for the same reason.
+    fn on_release_key(&mut self, code: KeyCode) -> Option<Action> {
+        let typed = match code {
+            KeyCode::Char(c) => Some(c),
+            _ => None,
+        };
+        match (typed, code) {
+            (Some('y'), _) => {
+                self.release = releaseview::Release::Accepted;
+                Some(Action::Quit)
+            }
+            (Some('n'), _) | (_, KeyCode::Esc) => {
+                self.release = releaseview::Release::Current;
+                None
+            }
             _ => None,
         }
     }

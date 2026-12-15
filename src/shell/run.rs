@@ -758,10 +758,18 @@ struct Outlets {
     cmd_tx: std::sync::mpsc::Sender<crate::playback::Cmd>,
 }
 
+/// How the app ended, for `main` to act on once the terminal is back.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Exit {
+    Quit,
+    /// The user said yes to a newer release: run the updater, start again.
+    Update,
+}
+
 pub async fn run(
     terminal: &mut screen::Terminal,
     picker: ratatui_image::picker::Picker,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Exit> {
     let config = crate::config::Config::load()?;
     // Before the first frame: the icons are read as the screen is drawn, so
     // setting this afterwards would open the app on the wrong set.
@@ -843,7 +851,11 @@ pub async fn run(
     // After a loop that failed too: the listen in progress and the rows
     // `x` held back are written all the same.
     shut_down(&mut app).await;
-    ended
+    ended?;
+    Ok(match app.release {
+        super::releaseview::Release::Accepted => Exit::Update,
+        _ => Exit::Quit,
+    })
 }
 
 /// Draw, wait for the next action, apply it and what it cascades into,

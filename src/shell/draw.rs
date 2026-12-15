@@ -724,6 +724,7 @@ fn draw_overlays(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layou
     if app.cdm.shown() {
         drmview::render(frame, main, &palette, &app.cdm);
     }
+    releaseview::render(frame, main, &palette, &app.release);
 
     // The lyrics and the comments: centred on the whole terminal's width,
     // not the main pane's, but above the now-playing bar so the progress
