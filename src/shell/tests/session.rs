@@ -1418,13 +1418,49 @@ fn a_session_is_not_started_from_the_music_folders() {
     assert!(!app.listening.active());
 }
 
-#[test]
-fn a_newer_release_is_said_with_the_command_that_installs_it() {
+/// The app as it stands once it heard of v9.1.0.
+fn told_of_a_release() -> App {
     let mut app = App {
         session: Some(sample_session()),
         ..App::default()
     };
     app.update(Action::ReleaseOut("v9.1.0".to_string()));
+    app
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_newer_release_asks_to_update_and_y_quits_to_update_and_restart() {
+    let mut app = told_of_a_release();
+    let screen = drawn(&mut app);
+    assert!(screen.contains("sonora-tui v9.1.0 is out"), "{screen}");
+    assert!(
+        screen.contains("y update and restart   n not now"),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Char('y'));
+    assert!(app.should_quit);
+    assert_eq!(app.release, releaseview::Release::Accepted);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn n_puts_the_release_question_away_and_the_app_carries_on() {
+    let mut app = told_of_a_release();
+    // The question takes the keys: n is its answer, not the app's binding.
+    press(&mut app, KeyCode::Char('n'));
+    let screen = drawn(&mut app);
+    assert!(!screen.contains("is out"), "{screen}");
+    assert!(!app.should_quit);
+    assert_eq!(app.release, releaseview::Release::Current);
+}
+
+/// On Windows the running .exe cannot be overwritten, so the updater
+/// cannot run under the app: it is only named.
+#[cfg(windows)]
+#[test]
+fn a_newer_release_is_said_with_the_command_that_installs_it() {
+    let mut app = told_of_a_release();
     let screen = drawn(&mut app);
     assert!(
         screen.contains("sonora-tui v9.1.0 is out: run sonora-tui-update"),

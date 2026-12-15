@@ -23,8 +23,43 @@ pub async fn newer() -> Option<String> {
 /// Whether `sonora-tui-update` sits beside this binary, as the installer
 /// puts it: the only copies worth checking for.
 pub fn can_update() -> bool {
-    let name = format!("sonora-tui-update{}", std::env::consts::EXE_SUFFIX);
-    std::env::current_exe().is_ok_and(|exe| exe.with_file_name(name).exists())
+    std::env::current_exe().is_ok_and(|exe| updater(&exe).exists())
+}
+
+fn updater(exe: &std::path::Path) -> std::path::PathBuf {
+    exe.with_file_name(format!("sonora-tui-update{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// Runs `sonora-tui-update` on the terminal, where what it says can be
+/// read, then starts the version it installed in place of this one, with
+/// the same arguments. A failed update starts nothing, leaving its words
+/// on the screen.
+pub fn update_and_restart() -> anyhow::Result<()> {
+    // Read before the update: on Linux, once the installer has moved the
+    // new binary over this one, this process's path ends in " (deleted)".
+    let exe = std::env::current_exe()?;
+    let status = std::process::Command::new(updater(&exe)).status()?;
+    anyhow::ensure!(
+        status.success(),
+        "sonora-tui-update failed ({status}), so sonora-tui was not started again"
+    );
+    restart(&exe)
+}
+
+#[cfg(unix)]
+fn restart(exe: &std::path::Path) -> anyhow::Result<()> {
+    use std::os::unix::process::CommandExt;
+    // exec becomes the new version, and returns only when it could not.
+    let args = std::env::args_os().skip(1);
+    Err(std::process::Command::new(exe).args(args).exec().into())
+}
+
+#[cfg(not(unix))]
+fn restart(exe: &std::path::Path) -> anyhow::Result<()> {
+    std::process::Command::new(exe)
+        .args(std::env::args_os().skip(1))
+        .spawn()?;
+    Ok(())
 }
 
 /// The tag (`v1.2.3`) the latest release's URL ends on, when it names a

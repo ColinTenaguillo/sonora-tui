@@ -165,7 +165,10 @@ fn app() -> anyhow::Result<()> {
         diverted.restore();
     }
 
-    result
+    if result? == sonora_tui::shell::Exit::Update {
+        sonora_tui::release::update_and_restart()?;
+    }
+    Ok(())
 }
 
 /// Sends what libraries print to stderr into the log while the TUI is up:
