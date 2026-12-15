@@ -1,0 +1,699 @@
+use super::*;
+
+/// A song of `provider`'s, 200 seconds long.
+fn song(id: &str) -> Track {
+    Track {
+        id: Some(TrackId::Provider(id.into())),
+        name: format!("Song {id}"),
+        playable: true,
+        duration: Duration::from_secs(200),
+        ..Track::default()
+    }
+}
+
+/// Playing `id` at `at` seconds here on Deezer, with `ahead` to come.
+fn here(id: &str, at: u64, ahead: &[&str]) -> Here {
+    Here {
+        provider: "deezer",
+        public_art: true,
+        track: Some(song(id)),
+        upcoming: ahead.iter().map(|id| (song(id), false)).collect(),
+        playing: true,
+        position: Duration::from_secs(at),
+        ..Here::default()
+    }
+}
+
+/// A reply as the server writes it.
+fn reply(json: serde_json::Value) -> Heard {
+    Heard::Reply(Box::new(serde_json::from_value(json).expect("a reply")))
+}
+
+/// A carried track, as a member on `provider` shares it.
+fn carried(id: &str, provider: &str) -> serde_json::Value {
+    serde_json::json!({"id": id, "name": format!("Song {id}"), "duration": {"secs": 200, "nanos": 0}, "playable": true, "provider": provider})
+}
+
+fn state(track: &str, provider: &str, playing: bool, position: u64) -> serde_json::Value {
+    serde_json::json!({
+        "track": carried(track, provider),
+        "upcoming": [carried("b", provider)],
+        "playing": playing,
+        "position": position,
+        "at": link::now(),
+    })
+}
+
+/// In a session on Deezer, hosting it or not, with what it plays, and what
+/// is sent to the server.
+fn joined(
+    hosting: bool,
+    playing: Option<serde_json::Value>,
+    here: &Here,
+) -> (Listening, UnboundedReceiver<Request>) {
+    let (link, sent) = Link::kept();
+    let mut listening = Listening {
+        link: Some(link),
+        asking: true,
+        ..Listening::default()
+    };
+    let members = serde_json::json!([
+        {"id": "me", "name": "Me", "host": hosting, "provider": "deezer", "features": ["cross-provider"]},
+        {"id": "them", "name": "Them", "host": !hosting, "provider": "spotify", "features": ["cross-provider"]},
+    ]);
+    let joined = serde_json::json!({
+        "type": "joined", "code": "123456", "provider": "deezer", "needs": ["cross-provider"],
+        "you": "me", "members": members, "state": playing,
+    });
+    listening.heard(reply(joined), here);
+    (listening, sent)
+}
+
+/// The states sent, as what each said plays.
+fn shared(sent: &mut UnboundedReceiver<Request>) -> Vec<String> {
+    let mut shared = Vec::new();
+    while let Ok(request) = sent.try_recv() {
+        if let Request::State { state, .. } = request {
+            let track = state
+                .track
+                .as_ref()
+                .map_or("nothing".into(), |c| c.name.clone());
+            let ahead = state
+                .upcoming
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>();
+            shared.push(format!(
+                "{track} {} then {}",
+                state.playing,
+                ahead.join(", ")
+            ));
+        }
+    }
+    shared
+}
+
+/// The orders, written out.
+fn orders(listening: &mut Listening) -> Vec<String> {
+    let each = listening.orders().into_iter().map(|order| match order {
+        Order::Play {
+            track,
+            at,
+            playing,
+            ahead,
+            upcoming,
+        } => {
+            let ahead = ahead.map_or(String::new(), |row| format!(" ({row} ahead)"));
+            let next = upcoming
+                .iter()
+                .map(|(t, _)| t.name.as_str())
+                .collect::<Vec<_>>();
+            format!(
+                "play {} at {}s {playing}{ahead} then {}",
+                track.name,
+                at.as_secs(),
+                next.join(", ")
+            )
+        }
+        Order::Upcoming(upcoming) => {
+            let next = upcoming
+                .iter()
+                .map(|(t, _)| t.name.as_str())
+                .collect::<Vec<_>>();
+            format!("then {}", next.join(", "))
+        }
+        Order::Seek(at) => format!("seek {}s", at.as_secs()),
+        Order::Find(wanted) => {
+            let songs = wanted
+                .iter()
+                .map(|w| w.song().name.as_str())
+                .collect::<Vec<_>>();
+            format!("find {}", songs.join(", "))
+        }
+        Order::Say(said) => format!("say {said}"),
+        other => format!("{other:?}").to_lowercase(),
+    });
+    each.collect()
+}
+
+#[test]
+fn a_session_joined_plays_here_where_it_is() {
+    let idle = Here {
+        provider: "deezer",
+        ..Here::default()
+    };
+    let (mut listening, mut sent) = joined(false, Some(state("a", "deezer", true, 30_000)), &idle);
+    assert_eq!(
+        orders(&mut listening),
+        ["play Song a at 30s true then Song b"]
+    );
+    assert!(listening.room().is_some_and(|room| room.cross_provider()));
+    // What it was told to play is not the listener's doing.
+    let now = here("a", 30, &["b"]);
+    listening.carried_out(&now);
+    listening.playback(&now);
+    assert!(shared(&mut sent).is_empty());
+    assert!(orders(&mut listening).is_empty());
+
+    // A session with nothing playing is told what plays here.
+    let (_, mut sent) = joined(true, None, &now);
+    assert_eq!(shared(&mut sent), ["Song a true then Song b"]);
+}
+
+#[test]
+fn what_the_listener_does_here_is_shared_and_what_the_others_do_is_followed() {
+    let mut now = here("a", 30, &["b"]);
+    let (mut listening, mut sent) = joined(false, Some(state("a", "deezer", true, 30_000)), &now);
+    orders(&mut listening);
+    listening.carried_out(&now);
+    now.playing = false;
+    listening.playback(&now);
+    assert_eq!(shared(&mut sent), ["Song a false then Song b"]);
+    now.seeks += 1;
+    now.position = Duration::from_secs(90);
+    listening.playback(&now);
+    assert_eq!(shared(&mut sent), ["Song a false then Song b"]);
+    now.upcoming.clear();
+    listening.playback(&now);
+    assert_eq!(shared(&mut sent), ["Song a false then "]);
+    let echo = |seq| {
+        reply(
+            serde_json::json!({"type": "state", "by": "me", "seq": seq, "state": state("a", "deezer", false, 90_000)}),
+        )
+    };
+    listening.heard(echo(3), &now);
+
+    // Another member resumes further on: played from there, and not sent
+    // back.
+    let theirs = serde_json::json!({"type": "state", "by": "them", "seq": 1, "state": state("a", "deezer", true, 120_000)});
+    listening.heard(reply(theirs), &now);
+    assert_eq!(
+        orders(&mut listening),
+        ["then Song b", "resume", "seek 120s"]
+    );
+    now.playing = true;
+    now.position = Duration::from_secs(120);
+    now.upcoming = vec![(song("b"), false)];
+    now.seeks += 1;
+    listening.carried_out(&now);
+    listening.playback(&now);
+    assert!(shared(&mut sent).is_empty());
+
+    // A state of theirs sent before ours was echoed is older than it.
+    now.playing = false;
+    listening.playback(&now);
+    let older = serde_json::json!({"type": "state", "by": "them", "seq": 5, "state": state("b", "deezer", true, 0)});
+    listening.heard(reply(older), &now);
+    assert!(orders(&mut listening).is_empty());
+    listening.heard(echo(4), &now);
+    let newer = serde_json::json!({"type": "state", "by": "them", "seq": 6, "state": state("b", "deezer", true, 0)});
+    listening.heard(reply(newer), &now);
+    assert_eq!(
+        orders(&mut listening),
+        ["play Song b at 0s true (0 ahead) then Song b"]
+    );
+}
+
+/// A song found here, as a lookup answers.
+fn hit(id: &str) -> Found {
+    Found::Here(std::sync::Arc::new(logic::matching::Hit {
+        track: song(id),
+        proof: logic::matching::Proof::Isrc,
+        drift: None,
+        score: None,
+    }))
+}
+
+/// The songs asked to be looked for, and the other orders written out.
+fn finds(listening: &mut Listening) -> (Vec<Wanted>, Vec<String>) {
+    let mut wanted = Vec::new();
+    let mut rest = Vec::new();
+    for order in listening.orders() {
+        match order {
+            Order::Find(asked) => wanted.extend(asked),
+            other => {
+                listening.orders.push(other);
+                rest.extend(orders(listening));
+            }
+        }
+    }
+    (wanted, rest)
+}
+
+#[test]
+fn a_song_from_another_service_is_looked_for_here_and_held_for_until_found() {
+    let mut now = here("a", 30, &[]);
+    let (mut listening, mut sent) = joined(false, Some(state("x", "spotify", true, 10_000)), &now);
+    let (wanted, rest) = finds(&mut listening);
+    let songs: Vec<&str> = wanted.iter().map(|w| w.song().name.as_str()).collect();
+    assert_eq!(songs, ["Song x", "Song b"]);
+    assert_eq!(rest, ["pause"]);
+    assert_eq!(
+        listening.held().as_deref(),
+        Some("Looking for Song x on your service")
+    );
+    assert!(listening.held_from_moving_on());
+    now.playing = false;
+    listening.playback(&now);
+    assert!(shared(&mut sent).is_empty(), "a hold is not the listener's");
+
+    // Found as another song here, and played as such; the one not found is
+    // left out here.
+    let found = wanted.into_iter().map(|w| {
+        let found = match w.song().name.as_str() {
+            "Song x" => hit("x-dz"),
+            _ => Found::Missing,
+        };
+        (w, found)
+    });
+    listening.found(found.collect(), "deezer", &now);
+    assert_eq!(orders(&mut listening), ["play Song x-dz at 10s true then "]);
+    assert_eq!(listening.held(), None);
+
+    // Played here, it goes back as the song the session shares, with the
+    // one missing here kept.
+    let mut now = here("x-dz", 10, &[]);
+    listening.carried_out(&now);
+    now.playing = false;
+    listening.playback(&now);
+    assert_eq!(shared(&mut sent), ["Song x false then Song b"]);
+}
+
+#[test]
+fn a_song_missing_here_holds_playback_and_says_so_once() {
+    let now = here("a", 30, &[]);
+    let (mut listening, _sent) = joined(false, Some(state("x", "spotify", true, 10_000)), &now);
+    let (wanted, _) = finds(&mut listening);
+    let missing = wanted.into_iter().map(|w| (w, Found::Missing));
+    listening.found(missing.collect(), "deezer", &now);
+    let said = orders(&mut listening);
+    assert_eq!(
+        said,
+        [
+            "pause",
+            "say Song x is not on this service. Playback pauses here until the Session moves on."
+        ]
+    );
+    assert_eq!(
+        listening.held().as_deref(),
+        Some("Waiting until the Session moves on from Song x")
+    );
+    listening.tick(&now);
+    assert_eq!(orders(&mut listening), ["pause"], "said once");
+    // A lookup that answers for another service says nothing of this one.
+    listening.found(Vec::new(), "spotify", &now);
+    assert!(orders(&mut listening).is_empty());
+}
+
+#[test]
+fn the_host_moves_the_session_on_when_its_song_ends_here_and_a_member_does_not() {
+    let mut now = here("a", 199, &["b"]);
+    for hosting in [true, false] {
+        let (mut listening, mut sent) =
+            joined(hosting, Some(state("a", "deezer", true, 199_000)), &now);
+        orders(&mut listening);
+        listening.carried_out(&now);
+        let mut ended = here("b", 0, &[]);
+        ended.ends = now.ends + 1;
+        listening.playback(&ended);
+        let told = shared(&mut sent);
+        match hosting {
+            true => assert_eq!(told, ["Song b true then "]),
+            false => assert!(told.is_empty(), "{told:?}"),
+        }
+    }
+    // A host whose copy here is over before the session's moves it on too.
+    now = here("x-dz", 0, &[]);
+    now.playing = false;
+    let (mut listening, mut sent) = joined(true, Some(state("a", "deezer", true, 200_000)), &now);
+    listening.orders();
+    listening.tick(&now);
+    assert_eq!(shared(&mut sent), ["Song b true then "]);
+}
+
+#[test]
+fn playback_here_out_of_step_is_moved_back_on_the_next_check() {
+    let mut now = here("a", 30, &["b"]);
+    let (mut listening, _sent) = joined(false, Some(state("a", "deezer", true, 30_000)), &now);
+    orders(&mut listening);
+    listening.carried_out(&now);
+    listening.tick(&now);
+    assert!(orders(&mut listening).is_empty(), "in step");
+    now.position = Duration::from_secs(25);
+    listening.checked = None;
+    listening.tick(&now);
+    assert_eq!(orders(&mut listening), ["seek 30s"]);
+    // Not before the next check is due.
+    listening.tick(&now);
+    assert!(orders(&mut listening).is_empty());
+    // Past the end of the copy here, it waits paused.
+    listening.checked = None;
+    now.track.as_mut().expect("a track").duration = Duration::from_secs(20);
+    listening.tick(&now);
+    assert_eq!(orders(&mut listening), ["pause"]);
+}
+
+#[test]
+fn a_dropped_connection_is_tried_again_later_each_time_then_given_up() {
+    let now = here("a", 30, &[]);
+    let (mut listening, _sent) = joined(false, None, &now);
+    let mut waits = Vec::new();
+    for _ in 0..RETRIES {
+        listening.heard(Heard::Lost, &now);
+        let due = listening.retry.take().expect("tried again");
+        waits.push(
+            due.saturating_duration_since(Instant::now())
+                .as_secs_f64()
+                .round() as u64,
+        );
+        assert!(listening.reconnecting() || listening.room().is_some());
+    }
+    assert_eq!(waits, [1, 2, 4, 8, 16, 16, 16, 16]);
+    listening.heard(Heard::Lost, &now);
+    assert!(listening.room().is_none());
+    assert_eq!(
+        orders(&mut listening),
+        ["say Lost the connection to the Session"]
+    );
+    // A start that never reached the server says so.
+    listening.asking = true;
+    listening.heard(Heard::Lost, &now);
+    assert_eq!(
+        orders(&mut listening),
+        ["say Could not reach Sonora Session. Try again later."]
+    );
+}
+
+#[test]
+fn a_start_or_join_turned_down_says_why_and_anything_else_only_goes_to_the_log() {
+    let now = here("a", 30, &[]);
+    let refused = |reason: &str, provider: Option<&str>| {
+        let mut listening = Listening {
+            asking: true,
+            ..Listening::default()
+        };
+        let error = serde_json::json!({"type": "error", "reason": reason, "provider": provider});
+        listening.heard(reply(error), &now);
+        assert!(listening.room().is_none() && !listening.asking());
+        orders(&mut listening)
+    };
+    assert_eq!(
+        refused("not_found", None),
+        ["say No Session goes by that code."]
+    );
+    assert_eq!(refused("full", None), ["say That Session is full."]);
+    let other = refused("provider", Some("tidal"));
+    assert_eq!(
+        other,
+        ["say This Session plays from TIDAL. Sign in to TIDAL to join it."]
+    );
+    let unknown = refused("something_new", None);
+    assert_eq!(unknown, ["say The Session could not be started or joined."]);
+    let (mut listening, _) = joined(false, None, &now);
+    orders(&mut listening);
+    let error = serde_json::json!({"type": "error", "reason": "busy"});
+    listening.heard(reply(error), &now);
+    assert!(listening.room().is_some());
+    assert!(orders(&mut listening).is_empty());
+}
+
+#[test]
+fn only_the_host_removes_a_member_and_leaving_says_whose_session_ended() {
+    let now = here("a", 30, &[]);
+    for hosting in [true, false] {
+        let (mut listening, mut sent) = joined(hosting, None, &now);
+        while sent.try_recv().is_ok() {}
+        listening.kick("them");
+        let kicked = std::iter::from_fn(|| sent.try_recv().ok());
+        let kicked = kicked.filter(|r| matches!(r, Request::Kick { member } if member == "them"));
+        assert_eq!(kicked.count(), usize::from(hosting));
+        listening.orders();
+        listening.leave();
+        let said = match hosting {
+            true => "say Session ended",
+            false => "say You left the Session",
+        };
+        assert_eq!(orders(&mut listening), [said]);
+        assert!(matches!(sent.try_recv(), Ok(Request::Leave)));
+    }
+    let (mut listening, _) = joined(false, None, &now);
+    listening.heard(reply(serde_json::json!({"type": "kicked"})), &now);
+    assert!(listening.room().is_none());
+}
+
+#[test]
+fn the_session_sees_what_is_queued_by_hand_and_the_next_twenty_of_the_list() {
+    let list = (0..30).map(|i| (song(&i.to_string()), i % 10 == 0));
+    let seen = shared_upcoming(list);
+    let named: Vec<String> = seen.iter().map(|(t, _)| t.name.clone()).collect();
+    // Three by hand, among twenty of the list.
+    assert_eq!(named.len(), 23, "{named:?}");
+    assert_eq!(named.last().map(String::as_str), Some("Song 22"));
+    let many = (0..300).map(|i| (song(&i.to_string()), true));
+    assert_eq!(shared_upcoming(many).len(), UPCOMING);
+}
+
+#[test]
+fn a_song_that_will_not_load_here_keeps_the_session_on_it() {
+    let mut now = here("a", 30, &["b"]);
+    let (mut listening, mut sent) = joined(false, Some(state("a", "deezer", true, 30_000)), &now);
+    orders(&mut listening);
+    listening.carried_out(&now);
+    now.fails += 1;
+    now.failed = Some(TrackId::Provider("a".into()));
+    listening.playback(&now);
+    assert!(shared(&mut sent).is_empty(), "not shared as the listener's");
+    let said = orders(&mut listening);
+    assert_eq!(
+        said,
+        [
+            "pause",
+            "say Song a will not play here. Playback pauses here until the Session moves on."
+        ]
+    );
+    assert_eq!(
+        listening.held().as_deref(),
+        Some("Waiting until the Session moves on from Song a")
+    );
+}
+
+#[test]
+fn a_member_signed_in_to_another_service_stays_where_each_plays_their_own() {
+    let now = here("a", 30, &[]);
+    let (mut listening, mut sent) = joined(false, None, &now);
+    let mut tidal = now.clone();
+    tidal.provider = "tidal";
+    listening.signed_in(&tidal);
+    let told = std::iter::from_fn(|| sent.try_recv().ok());
+    let told = told.filter(|r| matches!(r, Request::Provider { provider } if provider == "tidal"));
+    assert_eq!(told.count(), 1);
+    assert!(listening.room().is_some());
+    // Where everyone plays the session's own service, another one leaves.
+    listening.room.as_mut().expect("in it").needs.clear();
+    listening.signed_in(&tidal);
+    assert!(listening.room().is_none());
+}
+
+#[test]
+fn the_session_s_next_song_waits_for_the_one_here_to_play_out() {
+    let mut now = here("a", 198, &["b"]);
+    let (mut listening, _sent) = joined(false, Some(state("a", "deezer", true, 198_000)), &now);
+    orders(&mut listening);
+    listening.carried_out(&now);
+    let next = serde_json::json!({"type": "state", "by": "them", "seq": 1, "state": state("b", "deezer", true, 0)});
+    listening.heard(reply(next), &now);
+    assert!(orders(&mut listening).is_empty(), "left to end");
+    listening.deferred = Some(Instant::now() - LATE);
+    now.position = Duration::from_secs(199);
+    listening.playback(&now);
+    assert_eq!(
+        orders(&mut listening),
+        ["play Song b at 0s true (0 ahead) then Song b"]
+    );
+}
+
+#[test]
+fn every_refusal_says_why_in_the_listener_s_words() {
+    let said = |reason: &str, provider: Option<&str>, rejoining| {
+        let reason = serde_json::from_value(serde_json::json!(reason)).expect("a reason");
+        refusal(reason, provider, rejoining)
+    };
+    assert_eq!(said("not_found", None, true), "Session ended");
+    assert_eq!(
+        said("rate_limited", None, false),
+        "Too many wrong codes. Try again in a few minutes."
+    );
+    assert!(said("too_many", None, false).starts_with("Your network already hosts"));
+    assert_eq!(
+        said("provider", None, false),
+        "This Session plays from another service. Sign in to another service to join it."
+    );
+    assert!(said("unsupported", None, false).contains("different services"));
+    for other in ["busy", "version", "invalid"] {
+        assert_eq!(
+            said(other, None, false),
+            "The Session could not be started or joined."
+        );
+    }
+}
+
+#[test]
+fn a_clean_copy_found_for_an_explicit_song_is_said_once() {
+    let now = here("a", 30, &[]);
+    let mut explicit = state("x", "spotify", true, 10_000);
+    explicit["track"]["explicit"] = true.into();
+    let (mut listening, _sent) = joined(false, Some(explicit.clone()), &now);
+    let (wanted, _) = finds(&mut listening);
+    let found = wanted.into_iter().map(|w| {
+        let found = match w.song().name.as_str() {
+            "Song x" => hit("x-clean"),
+            _ => Found::Missing,
+        };
+        (w, found)
+    });
+    listening.found(found.collect(), "deezer", &now);
+    let said =
+        "say Only a clean copy of Song x is on this service, so that is the one playing here.";
+    assert!(orders(&mut listening).contains(&said.to_owned()));
+    // Heard again, it is not said again.
+    let again = serde_json::json!({"type": "state", "by": "them", "seq": 1, "state": explicit});
+    listening.heard(reply(again), &now);
+    assert!(!orders(&mut listening).iter().any(|o| o.starts_with("say")));
+}
+
+#[test]
+fn a_lookup_s_outcome_prints_as_the_song_found_or_what_came_of_it() {
+    assert_eq!(format!("{:?}", hit("x-dz")), "Song x-dz");
+    assert_eq!(format!("{:?}", Found::Missing), "missing");
+    assert_eq!(format!("{:?}", Found::Failed), "failed");
+}
+
+#[test]
+fn the_members_follow_the_server_and_the_host_ending_it_ends_it_here() {
+    let now = here("a", 30, &[]);
+    let (mut listening, _sent) = joined(false, None, &now);
+    orders(&mut listening);
+    let members = serde_json::json!({"type": "members", "needs": [], "members": [
+        {"id": "me", "name": "Me", "host": false},
+        {"id": "them", "name": "Them", "host": true},
+        {"id": "new", "name": "New", "host": false},
+    ]});
+    listening.heard(reply(members), &now);
+    let room = listening.room().expect("in it");
+    assert_eq!(room.members.len(), 3);
+    assert!(!room.cross_provider(), "the session asks for less now");
+    listening.heard(reply(serde_json::json!({"type": "ended"})), &now);
+    assert!(listening.room().is_none());
+    assert_eq!(orders(&mut listening), ["say Session ended"]);
+}
+
+#[test]
+fn another_member_s_state_on_the_same_song_seeks_here_only_past_what_is_heard() {
+    // Playing, it seeks past a drift of a quarter of a second, not below.
+    for (at, seeks) in [(31_000, true), (30_100, false)] {
+        let mut now = here("a", 30, &[]);
+        now.position = Duration::from_millis(at);
+        let (mut listening, _sent) = joined(false, Some(state("a", "deezer", true, 30_000)), &now);
+        orders(&mut listening);
+        listening.carried_out(&now);
+        let theirs = serde_json::json!({"type": "state", "by": "them", "seq": 1, "state": state("a", "deezer", true, 30_000)});
+        listening.heard(reply(theirs), &now);
+        let told = orders(&mut listening);
+        assert_eq!(
+            told.contains(&"seek 30s".to_owned()),
+            seeks,
+            "{at}: {told:?}"
+        );
+    }
+    // Paused, a fifth of a second is already too far.
+    let mut now = here("a", 30, &[]);
+    now.playing = false;
+    now.position = Duration::from_millis(30_200);
+    let (mut listening, _sent) = joined(false, Some(state("a", "deezer", false, 30_000)), &now);
+    assert!(orders(&mut listening).contains(&"seek 30s".to_owned()));
+}
+
+#[test]
+fn what_the_shell_made_of_an_order_is_not_shared_back_as_the_listener_s() {
+    let now = here("x", 0, &[]);
+    let (mut listening, mut sent) = joined(false, Some(state("a", "deezer", true, 0)), &now);
+    orders(&mut listening);
+    // The shell played a, with the rest of its list behind what was shared.
+    let played = here("a", 0, &["b", "c"]);
+    listening.carried_out(&played);
+    listening.playback(&played);
+    assert!(shared(&mut sent).is_empty());
+}
+
+#[test]
+fn a_cover_only_this_app_can_fetch_is_not_shared() {
+    let mut now = here("a", 0, &[]);
+    now.public_art = false;
+    now.track.as_mut().expect("a track").cover = Some("https://private.test/a.jpg".into());
+    let (_listening, mut sent) = joined(false, None, &now);
+    let covers: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok())
+        .filter_map(|request| match request {
+            Request::State { state, .. } => state.track.map(|carried| carried.track.cover),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(covers, [None]);
+}
+
+#[test]
+fn the_host_moving_the_session_on_keeps_what_was_queued_by_hand_marked() {
+    let now = here("a", 199, &["b", "c"]);
+    let mut playing = state("a", "deezer", true, 199_000);
+    playing["upcoming"] = serde_json::json!([carried("b", "deezer"), carried("c", "deezer")]);
+    playing["queued"] = serde_json::json!([1]);
+    let (mut listening, mut sent) = joined(true, Some(playing), &now);
+    orders(&mut listening);
+    listening.carried_out(&now);
+    let mut ended = here("b", 0, &["c"]);
+    ended.ends = now.ends + 1;
+    listening.playback(&ended);
+    let queued: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok())
+        .filter_map(|request| match request {
+            Request::State { state, .. } => Some(state.queued),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(queued, [vec![0]]);
+}
+
+#[test]
+fn a_state_of_ours_the_server_turned_down_does_not_hold_back_the_others() {
+    let now = here("a", 30, &[]);
+    let (mut listening, mut sent) = joined(false, None, &now);
+    assert_eq!(shared(&mut sent).len(), 1, "what plays here went out");
+    let refused = serde_json::json!({"type": "error", "reason": "invalid"});
+    listening.heard(reply(refused), &now);
+    orders(&mut listening);
+    let theirs = serde_json::json!({"type": "state", "by": "them", "seq": 1, "state": state("b", "deezer", true, 0)});
+    listening.heard(reply(theirs), &now);
+    let told = orders(&mut listening);
+    assert!(
+        told.iter().any(|o| o.starts_with("play Song b")),
+        "{told:?}"
+    );
+}
+
+#[test]
+fn the_echo_of_an_older_state_of_ours_does_not_pull_playback_back_to_it() {
+    let mut now = here("a", 60, &[]);
+    let (mut listening, mut sent) = joined(false, Some(state("a", "deezer", true, 60_000)), &now);
+    orders(&mut listening);
+    listening.carried_out(&now);
+    // The listener seeks to 90s, then to 120s: two states out.
+    for at in [90, 120] {
+        now.position = Duration::from_secs(at);
+        now.seeks += 1;
+        listening.playback(&now);
+    }
+    assert_eq!(shared(&mut sent).len(), 2);
+    let first = serde_json::json!({"type": "state", "by": "me", "seq": 1, "state": state("a", "deezer", true, 90_000)});
+    listening.heard(reply(first), &now);
+    listening.checked = None;
+    listening.tick(&now);
+    assert!(orders(&mut listening).is_empty(), "stays at 120s");
+}

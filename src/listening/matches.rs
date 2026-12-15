@@ -36,6 +36,7 @@ pub struct Foreign {
 }
 
 /// A song to look for here, and the track the session carries it as.
+#[derive(Clone, Debug)]
 pub struct Wanted {
     foreign: Foreign,
     carried: Carried,
@@ -55,18 +56,31 @@ pub enum Localised {
 
 /// What looking for one song came back with. A lookup that failed is told apart from a song
 /// this provider does not have, since it is still there to be found once the provider answers.
+#[derive(Clone)]
 pub enum Found {
-    /// The song as it plays here, with what vouches for the match, boxed to keep the outcome of
-    /// a lookup small.
-    Here(Box<Hit>),
+    /// The song as it plays here, with what vouches for the match, behind a pointer so the
+    /// outcome of a lookup is small and cheap to pass on.
+    Here(std::sync::Arc<Hit>),
     /// Nothing on this provider is the song.
     Missing,
     /// The lookup itself failed, or took too long.
     Failed,
 }
 
+/// The outcome alone: a hit prints itself in the log as it is recorded.
+impl std::fmt::Debug for Found {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let what = match self {
+            Self::Here(hit) => hit.track.name.as_str(),
+            Self::Missing => "missing",
+            Self::Failed => "failed",
+        };
+        f.write_str(what)
+    }
+}
+
 /// What every foreign track of the session was found as here.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Matches {
     /// `None` marks a song looked for and not found, so it is not looked for again.
     found: HashMap<Foreign, Option<Track>>,
@@ -118,7 +132,7 @@ impl Matches {
     /// until it has failed as often as `BACKOFF` allows.
     pub fn record(&mut self, wanted: Wanted, found: Found) {
         let track = match found {
-            Found::Here(hit) => Some(hit.track),
+            Found::Here(hit) => Some(hit.track.clone()),
             Found::Missing => None,
             Found::Failed => {
                 let tries = self.tries(&wanted.foreign) + 1;
@@ -165,15 +179,9 @@ impl Matches {
     /// `state` with this provider's track in place of every foreign one.
     pub fn localise(&self, state: &Shared, session: &str, here: &str) -> Localised {
         let track = match &state.track {
-            Some(carried) => match self.here(carried, session, here) {
-                Some(Some(track)) => Some(track),
-                Some(None) => {
-                    return match self.unchecked(carried, session, here) {
-                        true => Localised::Unchecked(carried.track.clone()),
-                        false => Localised::Missing(carried.track.clone()),
-                    };
-                }
-                None => return Localised::Pending(carried.track.clone()),
+            Some(carried) => match self.held_for(carried, session, here) {
+                Some(held) => return held,
+                None => self.here(carried, session, here).flatten(),
             },
             None => None,
         };
@@ -196,6 +204,19 @@ impl Matches {
                 .collect(),
             ..state.clone()
         })
+    }
+
+    /// Why the session's playing `carried` cannot play here for now, if
+    /// it cannot.
+    fn held_for(&self, carried: &Carried, session: &str, here: &str) -> Option<Localised> {
+        match self.here(carried, session, here) {
+            Some(Some(_)) => None,
+            Some(None) if self.unchecked(carried, session, here) => {
+                Some(Localised::Unchecked(carried.track.clone()))
+            }
+            Some(None) => Some(Localised::Missing(carried.track.clone())),
+            None => Some(Localised::Pending(carried.track.clone())),
+        }
     }
 
     /// The id here of the session's `carried`, once it is known.
@@ -346,7 +367,7 @@ pub async fn find(
             return Found::Missing;
         };
         match tokio::time::timeout(TIMEOUT, matching::find(&song, place)).await {
-            Ok(Ok(Some(hit))) => Found::Here(Box::new(hit)),
+            Ok(Ok(Some(hit))) => Found::Here(std::sync::Arc::new(hit)),
             Ok(Ok(None)) => Found::Missing,
             Ok(Err(error)) => {
                 tracing::warn!("listening: cannot look for {}: {error:#}", song.title);
@@ -422,7 +443,7 @@ mod tests {
     /// `b` was not found.
     /// A lookup that found `name` here, however it was matched.
     fn hit(name: &str) -> Found {
-        Found::Here(Box::new(Hit {
+        Found::Here(std::sync::Arc::new(Hit {
             track: track(name),
             proof: matching::Proof::Isrc,
             drift: None,
