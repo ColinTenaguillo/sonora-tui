@@ -41,7 +41,7 @@ fn thumb_width() -> u16 {
 }
 /// Rows above the list for the plain Tracks view: the heading, a blank, the
 /// filter box's three rows, a blank, then the column headers and a blank.
-const HEADER_ROWS: u16 = super::inputbox::headed_rows(false) + 2;
+pub(super) const HEADER_ROWS: u16 = super::inputbox::headed_rows(false) + 2;
 
 /// Rows above the list when the caller has drawn its own heading and box:
 /// just the column headers and a blank line. Search reuses this view under

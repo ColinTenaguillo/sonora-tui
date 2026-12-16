@@ -2227,13 +2227,20 @@ impl Session {
         Ok(ArtistPage {
             kind: PageKind::Album,
             id: id.to_owned(),
-            year: (detail.album.year != 0).then(|| detail.album.year.to_string()),
+            about: Some(super::song::about_album(&detail.album, detail.tracks.len())),
             picture: detail.album.cover_large.or(detail.album.cover),
             top_tracks: self.on_disk(detail.tracks.into_iter().map(track).collect()),
             appears_on: rail.also_like.into_iter().map(album).collect(),
             similar: rail.similar.into_iter().map(artist).collect(),
             ..ArtistPage::default()
         })
+    }
+
+    /// What the album `id` says of itself now, for a page already open.
+    pub async fn about_album(&self, id: &str) -> Result<crate::library::AboutAlbum> {
+        let detail = self.api.album(id).await.map_err(error)?;
+        let listed = detail.tracks.len();
+        Ok(super::song::about_album(&detail.album, listed))
     }
 
     /// The artist's page, with what the service's catalogue adds to it:
@@ -3132,14 +3139,50 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_album_page_has_no_year_where_its_service_gives_none() {
+    async fn an_album_page_says_what_its_service_says_of_the_album_and_nothing_it_does_not() {
+        let bare = music::Album::default();
+        let said = music::Album {
+            artists: "Miles Davis".into(),
+            release_type: ReleaseType::Ep,
+            year: 1959,
+            track_count: 3,
+            label: "Columbia".into(),
+            ..bare.clone()
+        };
+        let noticed = music::Album {
+            release_date: music::ReleaseDate::from_parts(1959, 8, 17),
+            copyrights: vec![
+                "1959 Columbia".into(),
+                "℗ 1959 Sony".into(),
+                "[no label]".into(),
+            ],
+            ..said.clone()
+        };
+        let albums = [("bare", bare), ("said", said), ("noticed", noticed)];
         let shelf = Arc::new(super::super::Shelf {
-            tracks: [("al-1".to_owned(), vec![a_track("1")])].into(),
+            tracks: ["bare", "said", "noticed"]
+                .map(|id| (id.to_owned(), vec![a_track("1")]))
+                .into(),
+            albums: albums.map(|(id, album)| (id.to_owned(), album)).into(),
             ..Default::default()
         });
         let session = super::Session::sample_with(shelf);
-        let page = session.album_page("al-1", "Kind of Blue").await;
-        assert_eq!(page.expect("its page").year, None, "not 0");
+        let about = async |id| {
+            let page = session.album_page(id, "Kind of Blue").await;
+            let about = page.expect("its page").about.expect("what it says");
+            let day = about.released.map(|day| day.to_string());
+            let who = (about.kind, about.artist);
+            (who, day, about.unlisted, about.notices)
+        };
+        let nothing = (("Album", String::new()), None, 0, vec![]);
+        assert_eq!(about("bare").await, nothing, "no year 0");
+        let (year, label) = (Some("1959".into()), vec!["℗ Columbia".into()]);
+        let said = (("EP", "Miles Davis".into()), year, 2, label);
+        assert_eq!(about("said").await, said, "the label stands in");
+        let ((kind, artist), day, _, notices) = about("noticed").await;
+        assert_eq!((kind, artist.as_str()), ("EP", "Miles Davis"));
+        assert_eq!(day.as_deref(), Some("Aug 17, 1959"));
+        assert_eq!(notices, ["© 1959 Columbia", "℗ 1959 Sony"]);
     }
 
     #[tokio::test]

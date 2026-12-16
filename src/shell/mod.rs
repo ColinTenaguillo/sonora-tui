@@ -280,9 +280,12 @@ pub enum Action {
     },
     /// The file took them and the folder was read again: `session` lists
     /// it as it is now, and `track` is the track as its file now reads.
+    /// `albums` are the open albums that list it, by their id, with what
+    /// each now says of itself.
     TagsWritten {
         session: std::sync::Arc<crate::catalogue::Session>,
         track: Box<crate::domain::Track>,
+        albums: Vec<(String, crate::library::AboutAlbum)>,
     },
     /// The service took an edit. The playlists are reloaded alongside;
     /// an open playlist that was edited is reloaded, a deleted one closed.
@@ -4839,7 +4842,11 @@ impl App {
                 self.say(format!("writing the tags of {title}…"));
                 None
             }
-            Action::TagsWritten { session, track } => self.on_tags_written(session, &track),
+            Action::TagsWritten {
+                session,
+                track,
+                albums,
+            } => self.on_tags_written(session, &track, &albums),
             Action::SetPinned(pinning) => {
                 let change = if pinning.pinned {
                     "pinning"
@@ -10581,6 +10588,7 @@ impl App {
         &mut self,
         session: std::sync::Arc<crate::catalogue::Session>,
         fresh: &crate::domain::Track,
+        albums: &[(String, crate::library::AboutAlbum)],
     ) -> Option<Action> {
         if !self.on_the_service_of(&session) {
             return None;
@@ -10606,7 +10614,31 @@ impl App {
             follow(held.tracks, held.cursor, lit, held.hearts);
         };
         self.each_held(lists, &mut |page| recard(fresh, page));
+        let levels = self.back.iter_mut().chain(&mut self.forward);
+        let pages = levels.map(|level| &mut level.artist);
+        for page in pages.chain([&mut self.artist]).flat_map(|a| &mut a.page) {
+            let about = albums.iter().find(|(id, _)| page.is_album(id));
+            if let Some((_, about)) = about {
+                page.about = Some(about.clone());
+            }
+        }
         Some(Action::LoadFavourites)
+    }
+
+    /// The albums with a page open, or gone back or forward from, that
+    /// list the track `id`.
+    fn albums_listing(&self, id: &crate::domain::TrackId) -> Vec<String> {
+        let levels = self.back.iter().chain(&self.forward);
+        let pages = levels.map(|level| &level.artist).chain([&self.artist]);
+        let mut albums: Vec<String> = pages
+            .filter_map(|open| open.page.as_ref())
+            .filter(|page| page.kind == crate::library::PageKind::Album)
+            .filter(|page| page.top_tracks.iter().any(|t| t.id == *id))
+            .map(|page| page.id.clone())
+            .collect();
+        albums.sort();
+        albums.dedup();
+        albums
     }
 
     /// Whether `session` reads the service this one does. A write that
@@ -10751,7 +10783,7 @@ fn page_shows(page: &crate::library::ArtistPage, target: &Collection, title: &st
     page.name == title
         || match target {
             Collection::Artist(id) => page.kind == PageKind::Artist && page.id == *id,
-            Collection::Album(id) => page.kind == PageKind::Album && page.id == *id,
+            Collection::Album(id) => page.is_album(id),
             _ => false,
         }
 }

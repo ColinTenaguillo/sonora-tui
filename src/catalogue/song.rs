@@ -3,7 +3,7 @@
 
 use music::{AlbumDetail, ArtistRef, Credit, CreditSection, ItemId};
 
-use crate::library::{Audience, CreditGroup, Day, Fan, Person, Place, SongPage};
+use crate::library::{AboutAlbum, Audience, CreditGroup, Day, Fan, Person, Place, SongPage};
 
 /// The page of `song`, with what its album lists of it filling in what
 /// the song was read without.
@@ -25,10 +25,7 @@ pub(super) fn song_page(
     let released = song.release_date_with(header.and_then(|album| album.release_date));
     SongPage {
         album: album_name.map(str::to_owned),
-        released: released.map(|date| {
-            let (year, month, day) = date.parts();
-            Day { year, month, day }
-        }),
+        released: released.map(day),
         plays: listed.or(song.meta.playcount),
         place: album.and_then(|album| place(&song, album)),
         label: header
@@ -43,6 +40,31 @@ pub(super) fn song_page(
             .and_then(|album| album.copyright_lines().first().copied())
             .map(signed),
         track: super::session::track(song),
+    }
+}
+
+fn day(date: music::ReleaseDate) -> Day {
+    let (year, month, day) = date.parts();
+    Day { year, month, day }
+}
+
+/// What the page of `album` says of it, by the rules of Sonora's: the year
+/// alone where the day is not known, and the label behind ℗ where there is
+/// no copyright notice. `listed` is how many of its songs came with it.
+pub(super) fn about_album(album: &music::Album, listed: usize) -> AboutAlbum {
+    let year = || music::ReleaseDate::from_parts(album.year, 0, 0);
+    let copyrights = album.copyright_lines();
+    AboutAlbum {
+        kind: album.release_type.label(),
+        artist: album.artists.clone(),
+        released: album.release_date.or_else(year).map(day),
+        unlisted: (album.track_count as usize).saturating_sub(listed),
+        notices: match copyrights.is_empty() {
+            true => (album.label_name().iter())
+                .map(|label| format!("℗ {label}"))
+                .collect(),
+            false => copyrights.into_iter().map(signed).collect(),
+        },
     }
 }
 

@@ -56,6 +56,9 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
   and favourites, each in its own view. The page of the album, artist or
   playlist the cursor rests on is read ahead, so Enter opens it at once,
   and a search shows each kind it finds as it lands
+- An album's page as Sonora's: what kind of release it is, who it is by,
+  the day it came out, how many songs it has and how long they run, its
+  copyright or label, then its songs and the albums and artists like it
 - Playback up to **24-bit hi-res** where the service delivers it, gapless,
   normalised from the service's own loudness measure, an equaliser with
   presets, a sleep timer

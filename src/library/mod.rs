@@ -104,14 +104,30 @@ pub enum PageKind {
     Album,
 }
 
+/// What Sonora's album page says of the album around its tracks.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct AboutAlbum {
+    /// What kind of release it is: "Album", "EP".
+    pub kind: &'static str,
+    /// Who it is credited to, as the service writes it.
+    pub artist: String,
+    pub released: Option<Day>,
+    /// How many of its songs the service counts and does not list, as one
+    /// it no longer plays.
+    pub unlisted: usize,
+    /// Its copyright notices with their sign, or its label where it has
+    /// none.
+    pub notices: Vec<String>,
+}
+
 /// Everything an artist's page shows -- or an album's, see [`PageKind`].
 #[derive(Debug, Default, Clone)]
 pub struct ArtistPage {
     pub kind: PageKind,
     pub id: String,
     pub name: String,
-    /// The year an album came out, on an album's page. An artist has none.
-    pub year: Option<String>,
+    /// What an album's page says of it under its name. An artist has none.
+    pub about: Option<AboutAlbum>,
     /// How many follow them: the "23.8K fans" the web puts under the name.
     /// Only v2 has it, and that request is best-effort.
     pub fans: Option<u64>,
@@ -131,4 +147,11 @@ pub struct ArtistPage {
     pub similar: Vec<Artist>,
     /// The artist's radio, which the web client offers in its header.
     pub radio: Option<String>,
+}
+
+impl ArtistPage {
+    /// Whether this is the page of the album `id`.
+    pub fn is_album(&self, id: &str) -> bool {
+        self.kind == PageKind::Album && self.id == id
+    }
 }
