@@ -1433,11 +1433,14 @@ fn told_of_a_release() -> App {
 fn a_newer_release_asks_to_update_and_y_quits_to_update_and_restart() {
     let mut app = told_of_a_release();
     let screen = drawn(&mut app);
-    assert!(screen.contains("sonora-tui v9.1.0 is out"), "{screen}");
-    assert!(
-        screen.contains("y update and restart   n not now"),
-        "{screen}"
-    );
+    let now = concat!("You have ", env!("CARGO_PKG_VERSION"), ".");
+    for said in [
+        "sonora-tui v9.1.0 is out",
+        now,
+        "y  update and restart     n  not now",
+    ] {
+        assert!(screen.contains(said), "{said}:\n{screen}");
+    }
     read_the_question(&mut app);
     press(&mut app, KeyCode::Char('y'));
     assert!(app.should_quit);
@@ -1463,6 +1466,85 @@ fn read_the_question(app: &mut App) {
     app.take_repaint();
     let since = app.release_since.as_mut().expect("the question is up");
     *since -= std::time::Duration::from_secs(5);
+}
+
+/// What is on a 110 by 30 terminal, cell by cell.
+#[cfg(not(windows))]
+fn cells(app: &mut App) -> ratatui::buffer::Buffer {
+    geometry::draw(110, 30, |f, _, _| draw(f, app))
+}
+
+#[cfg(not(windows))]
+#[test]
+fn the_release_question_stands_in_the_sign_in_box_s_place_over_the_whole_terminal() {
+    // The columns of the box's top corners, on the row of its title.
+    let corners = |screen: &str| -> (usize, usize) {
+        let top = screen.lines().find(|row| row.contains("╭ sonora-tui "));
+        let top: Vec<char> = top.unwrap_or_else(|| panic!("{screen}")).chars().collect();
+        let at = |corner| top.iter().position(|c| *c == corner).unwrap();
+        (at('╭'), at('╮'))
+    };
+    let sign_in = corners(&geometry::text(&cells(&mut App::default())));
+    let asked = corners(&geometry::text(&cells(&mut told_of_a_release())));
+    assert_eq!(asked, sign_in);
+    assert_eq!(asked.0, 109 - asked.1, "as far from one edge as the other");
+}
+
+#[cfg(not(windows))]
+#[test]
+fn the_page_goes_dark_behind_the_release_question_and_comes_back_after() {
+    let mut app = signed_in(sidebar::Section::Albums);
+    let image = image::DynamicImage::ImageRgb8(image::RgbImage::new(64, 64));
+    let picker = ratatui_image::picker::Picker::halfblocks();
+    app.artwork = Some(artwork::Artwork::holding(picker, "u", image));
+    app.albums = vec![crate::library::Album {
+        id: "1".to_string(),
+        title: "An Album".into(),
+        artist: "An Artist".into(),
+        artists: Vec::new(),
+        year: None,
+        cover: Some("u".into()),
+        track_count: 1,
+        duration: None,
+    }];
+    let before = cells(&mut app);
+    app.update(Action::ReleaseOut("v9.1.0".to_string()));
+    let asked = cells(&mut app);
+    let dark = app.palette.placeholder;
+    // The sidebar, outside the box: still there, in the dark.
+    assert!(geometry::text(&asked).contains("Collection"));
+    let outside = (asked.content.iter())
+        .filter(|c| c.symbol() != " " && c.fg == dark)
+        .count();
+    assert!(outside > 50, "{outside} cells in the dark");
+    assert_eq!(asked[(0, 0)].bg, ratatui::style::Color::Reset);
+    let covers = |buf: &ratatui::buffer::Buffer| {
+        let black = ratatui::style::Color::Rgb(0, 0, 0);
+        (buf.content.iter())
+            .filter(|c| c.fg == black || c.bg == black)
+            .count()
+    };
+    assert!(covers(&before) > 0, "a cover to hide");
+    assert_eq!(
+        covers(&asked),
+        0,
+        "no picture is brighter than the question"
+    );
+
+    read_the_question(&mut app);
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(cells(&mut app), before);
+
+    let mut artists = signed_in(sidebar::Section::Profiles);
+    artists.artists = vec![crate::library::Artist {
+        id: "1".to_string(),
+        name: "An Artist".into(),
+        picture: None,
+    }];
+    let blocks = |app: &mut App| geometry::text(&cells(app)).matches('█').count();
+    assert!(blocks(&mut artists) > 0, "the shape of a missing picture");
+    artists.update(Action::ReleaseOut("v9.1.0".to_string()));
+    assert_eq!(blocks(&mut artists), 0);
 }
 
 #[cfg(not(windows))]
@@ -1582,6 +1664,30 @@ fn no_box_with_the_keyboard_loses_it_to_the_release_question() {
 
 #[cfg(not(windows))]
 #[test]
+fn nothing_under_the_release_question_shows_through_it_or_takes_a_key() {
+    // A sign-in that failed has the taller box of the two.
+    let mut signed_out = App {
+        login: login::LoginState::Failed("no answer from the server ".repeat(8)),
+        ..App::default()
+    };
+    assert!(drawn(&mut signed_out).contains("no answer"));
+    signed_out.update(Action::ReleaseOut("v9.1.0".to_string()));
+    let screen = drawn(&mut signed_out);
+    assert_eq!(screen.matches('╭').count(), 1, "{screen}");
+
+    let mut app = super::playback::with_mine_holding(&["A song"; 40]);
+    app.update(Action::ReleaseOut("v9.1.0".to_string()));
+    let screen = drawn(&mut app);
+    let blank = |row: &&str| row.contains(&format!("│{}│", " ".repeat(58)));
+    assert_eq!(screen.lines().filter(blank).count(), 3, "{screen}");
+    app.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
+    read_the_question(&mut app);
+    press(&mut app, KeyCode::Char('n'));
+    assert!(!drawn(&mut app).contains(icons::picked()), "no row picked");
+}
+
+#[cfg(not(windows))]
+#[test]
 fn a_key_already_on_its_way_does_not_answer_the_release_question() {
     // Enter closes the filter, y shares the track: the question comes up
     // between the two, unseen.
@@ -1599,6 +1705,35 @@ fn a_key_already_on_its_way_does_not_answer_the_release_question() {
     read_the_question(&mut app);
     press(&mut app, KeyCode::Char('n'));
     assert!(!drawn(&mut app).contains("is out"), "answered once read");
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_notice_gone_dark_behind_the_release_question_is_shown_in_full_after_it() {
+    let long_ago = || Some(std::time::Instant::now() - std::time::Duration::from_secs(30));
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.say("config: unknown key");
+    app.update(Action::ReleaseOut("v9.1.0".to_string()));
+    app.status_since = long_ago();
+    app.update(Action::Tick);
+    read_the_question(&mut app);
+    press(&mut app, KeyCode::Char('n'));
+    app.update(Action::Tick);
+    assert!(drawn(&mut app).contains("config: unknown key"));
+    app.status_since = long_ago();
+    app.update(Action::Tick);
+    assert!(!drawn(&mut app).contains("config: unknown key"));
+}
+
+#[cfg(not(windows))]
+#[test]
+fn the_release_question_is_drawn_over_the_panes_whose_keys_it_takes() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.lyrics.open = true;
+    app.update(Action::ReleaseOut("v9.1.0".to_string()));
+    assert!(drawn(&mut app).contains("v9.1.0 is out"));
+    app.showing_help = true;
+    assert!(drawn(&mut app).contains("v9.1.0 is out"));
 }
 
 #[cfg(not(windows))]

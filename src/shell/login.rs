@@ -138,16 +138,19 @@ fn link(url: &str) -> Span<'static> {
     )
 }
 
+/// The box the app itself speaks from: the sign-in, and a newer release.
+pub(super) fn app_box() -> Block<'static> {
+    Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .title(" sonora-tui ")
+}
+
 pub fn render(frame: &mut Frame, area: Rect, state: &LoginState, service: &str, guest: bool) {
     let paragraph = Paragraph::new(lines(state, service, guest))
         .alignment(Alignment::Center)
         .wrap(Wrap { trim: true })
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .title(" sonora-tui "),
-        );
+        .block(app_box());
     // As tall as the text once wrapped, borders included: counting the
     // lines cut the last one off whenever a long one wrapped.
     let width = BOX_WIDTH.min(area.width);
@@ -357,7 +360,7 @@ fn accounts_lines(choices: &music::AccountChoices, selected: usize) -> Vec<Line<
 }
 
 /// How wide the sign-in box is drawn, at most.
-const BOX_WIDTH: u16 = 60;
+pub(super) const BOX_WIDTH: u16 = 60;
 
 #[cfg(test)]
 mod tests {
