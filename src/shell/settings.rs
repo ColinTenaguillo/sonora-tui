@@ -930,28 +930,35 @@ fn label_width() -> usize {
         + GAP
 }
 
+/// What follows the last row: the keys, then the version.
+const FOOTER: usize = 2;
+
 /// The first row drawn on a pane `fits` lines tall, with `selected`
 /// picked and `first` drawn first last time.
 fn first_shown(selected: usize, first: usize, fits: usize) -> usize {
-    // Three lines a row and one more wherever a heading comes.
-    let height_of = |rows: &[Setting]| -> usize {
+    // Three lines a row, one more wherever a heading comes, and the footer
+    // after the last row: the keys reach no further, so a pane that left it
+    // out there would never show it.
+    let last = Setting::ALL.len() - 1;
+    let height_of = |from: usize, to: usize| -> usize {
+        let rows = &Setting::ALL[from..=to];
         let headings = rows
             .windows(2)
             .filter(|w| w[0].group() != w[1].group())
             .count()
             + 1;
-        rows.len() * 3 + headings
+        rows.len() * 3 + headings + if to == last { FOOTER } else { 0 }
     };
     // The window moves only when the selection leaves it: up to the
     // selection, or down just far enough that the selected row is whole.
     // And back up when the pane has grown, rather than leave the bottom of
     // the list hanging over blank lines.
-    let selected = selected.min(Setting::ALL.len() - 1);
+    let selected = selected.min(last);
     let mut first = first.min(selected);
-    while first < selected && height_of(&Setting::ALL[first..=selected]) > fits {
+    while first < selected && height_of(first, selected) > fits {
         first += 1;
     }
-    while first > 0 && height_of(&Setting::ALL[first - 1..]) <= fits {
+    while first > 0 && height_of(first - 1, last) <= fits {
         first -= 1;
     }
     first
@@ -1096,20 +1103,23 @@ pub fn render(
         shown,
     );
 
-    if y < bottom {
-        frame.render_widget(
-            Paragraph::new(Line::styled(
-                "  h l  change   Enter  type or do   x  drop a folder      saved to config.toml",
-                palette.subtitle(),
-            )),
-            Rect {
-                x: area.x,
-                y,
-                width: area.width,
-                height: 1,
-            },
-        );
-    }
+    let footer = [
+        "  h l  change   Enter  type or do   x  drop a folder      saved to config.toml".to_owned(),
+        format!("  {}", crate::release::NAME_AND_VERSION),
+    ];
+    let room = Rect {
+        y,
+        height: bottom.saturating_sub(y).min(FOOTER as u16),
+        ..area
+    };
+    frame.render_widget(
+        Paragraph::new(
+            footer
+                .map(|text| Line::styled(text, palette.subtitle()))
+                .to_vec(),
+        ),
+        room,
+    );
 }
 
 #[cfg(test)]
@@ -1126,7 +1136,9 @@ mod tests {
                 Some(*first)
             })
             .collect();
-        let expected: Vec<usize> = (0..n).map(|s| s.saturating_sub(2)).collect();
+        // The last row brings the footer with it, which costs one row more.
+        let mut expected: Vec<usize> = (0..n).map(|s| s.saturating_sub(2)).collect();
+        expected[n - 1] += 1;
         assert_eq!(
             down, expected,
             "moving down scrolls only once the row would be cut"
@@ -1138,16 +1150,16 @@ mod tests {
                 Some(*first)
             })
             .collect();
-        let expected: Vec<usize> = (0..n).rev().map(|s| s.min(n - 3)).collect();
+        let expected: Vec<usize> = (0..n).rev().map(|s| s.min(n - 2)).collect();
         assert_eq!(up, expected, "moving up scrolls with the selection");
 
-        // Three lines a row, one per heading: the whole list, and one line
-        // less leaves the first row off.
+        // Three lines a row, one per heading and the footer: the whole list,
+        // and one line less leaves the first row off.
         let groups = 1 + Setting::ALL
             .windows(2)
             .filter(|w| w[0].group() != w[1].group())
             .count();
-        let whole = n * 3 + groups;
+        let whole = n * 3 + groups + FOOTER;
         assert_eq!(
             first_shown(n - 1, n - 1, whole),
             0,
@@ -1500,6 +1512,38 @@ mod tests {
             !text.contains(Setting::Quality.label()),
             "and the top scrolled off:\n{text}"
         );
+    }
+
+    #[test]
+    fn the_page_ends_on_the_version_whatever_the_height_of_the_pane() {
+        let config = crate::config::Config::default();
+        let version = format!("sonora-tui {}", env!("CARGO_PKG_VERSION"));
+        // Under eight lines the title, a heading, a row and the footer do
+        // not fit together: the row is kept, and nothing is drawn outside.
+        for height in 1..140 {
+            let state = SettingsState {
+                selected: Setting::ALL.len() - 1,
+                ..SettingsState::default()
+            };
+            let buf = crate::shell::geometry::draw(120, height, |f, area, palette| {
+                render(f, area, palette, &config, &state, true, Live::default());
+            });
+            if height < 8 {
+                continue;
+            }
+            let text = crate::shell::geometry::text(&buf);
+            let end = text
+                .lines()
+                .rfind(|line| line.contains(char::is_alphanumeric));
+            assert!(
+                end.is_some_and(|line| line.contains(&version)),
+                "{height} lines tall:\n{text}"
+            );
+            assert!(
+                text.contains(state.current().label()),
+                "the last row stays beside it, {height} lines tall:\n{text}"
+            );
+        }
     }
 
     #[test]

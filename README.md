@@ -117,7 +117,8 @@ names the command instead.
 
 That command, `sonora-tui-update`, is installed beside the binary: run it
 whenever you like to move to the latest release. Running the installer
-again does the same.
+again does the same. `sonora-tui --version` (or `-V`) prints the version you
+have, as does the last line of Settings.
 
 ### Homebrew
 
