@@ -1836,6 +1836,7 @@ fn tags_written_show_on_the_page_gone_back_to_in_every_list_it_holds() {
         app.update(Action::TagsWritten {
             session: app.session.clone().expect("signed in"),
             track: Box::new(fresh),
+            albums: Vec::new(),
         });
     }
     app.update(Action::GoBack);

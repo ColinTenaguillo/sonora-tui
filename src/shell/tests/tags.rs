@@ -139,6 +139,7 @@ async fn written_tags_put_the_track_as_read_again_in_every_list_and_card_held_an
     let next = app.update(Action::TagsWritten {
         session: std::sync::Arc::clone(&session),
         track: Box::new(beta_live()),
+        albums: Vec::new(),
     });
     assert!(matches!(next, Some(Action::LoadFavourites)), "{next:?}");
     let in_place = app.session.as_ref().expect("a session");
@@ -215,6 +216,7 @@ async fn in_a_list_in_the_order_of_its_titles_the_cursor_goes_with_the_track_its
     app.update(Action::TagsWritten {
         session,
         track: Box::new(fresh),
+        albums: Vec::new(),
     });
     let lit = |tracks: &[crate::domain::Track], list: &tracklist::TrackListState| {
         let shown = tracklist::visible(tracks, list, &Default::default());
@@ -235,6 +237,7 @@ fn a_write_that_ends_after_the_service_was_left_changes_nothing() {
     let next = app.update(Action::TagsWritten {
         session: other,
         track: Box::new(beta_live()),
+        albums: Vec::new(),
     });
     assert!(next.is_none(), "{next:?}");
     let now = app.session.as_ref().expect("a session");

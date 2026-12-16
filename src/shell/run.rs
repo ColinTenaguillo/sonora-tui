@@ -1279,7 +1279,7 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         Action::ReadTags { id, title } => read_tags(app, id, title, action_tx),
         Action::ReadRules { uuid, .. } => read_rules(app, uuid, action_tx),
         Action::WriteTags { id, title, tags } => write_tags(app, id, title, tags, action_tx),
-        Action::TagsWritten { session, track } => retag_queue(app, session, track),
+        Action::TagsWritten { session, track, .. } => retag_queue(app, session, track),
         Action::DownloadCdm => download_cdm(app, action_tx),
         Action::Preload(id) => {
             let _ = cmd_tx.send(crate::playback::Cmd::Preload(id.clone()));
@@ -2060,6 +2060,7 @@ fn write_tags(
     let folders = app.config.local.folders();
     let keep_dates = app.state.keep_tag_dates;
     let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
+    let held = app.albums_listing(id);
     let (id, title, tags) = (id.clone(), title.to_owned(), tags.clone());
     tokio::spawn(async move {
         if let Err(e) = client.set_track_tags(&id, tags, keep_dates).await {
@@ -2069,12 +2070,20 @@ fn write_tags(
         let fresh = async {
             let session = client.rescanned(folders).await?;
             let track = session.track(&id).await?;
-            Ok::<_, crate::catalogue::Error>((session, track))
+            let mut albums = Vec::new();
+            for album in held {
+                // One that cannot be read keeps saying what it did.
+                if let Ok(about) = session.about_album(&album).await {
+                    albums.push((album, about));
+                }
+            }
+            Ok::<_, crate::catalogue::Error>((session, track, albums))
         };
         let _ = tx.send(match fresh.await {
-            Ok((session, track)) => Action::TagsWritten {
+            Ok((session, track, albums)) => Action::TagsWritten {
                 session: std::sync::Arc::new(session),
                 track: Box::new(track),
+                albums,
             },
             Err(e) => Action::Error(format!(
                 "the tags of {title} are written, but the folder was not read again: {e}"
@@ -9868,6 +9877,75 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn tags_written_on_an_album_s_page_have_what_it_says_read_again_there_and_behind_it() {
+        use crate::library::{AboutAlbum, ArtistPage, PageKind};
+        let song = music::Track {
+            id: Some("local:/music/1.flac".into()),
+            name: "Song 1".into(),
+            playable: true,
+            ..Default::default()
+        };
+        let album = |artists: &str| music::Album {
+            artists: artists.into(),
+            ..Default::default()
+        };
+        let ids = ["al-1", "al-2", "al-3"];
+        let shelf = crate::catalogue::Shelf {
+            files: true,
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(vec![song.clone()]),
+            tracks: ids.map(|id| (id.to_owned(), vec![song.clone()])).into(),
+            albums: ids.map(|id| (id.to_owned(), album("Miles Davis"))).into(),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        let tracks = looped.app.tracks.clone();
+        let page = |kind, id: &str, top_tracks| {
+            let about = Some(AboutAlbum {
+                artist: "Mile Davis".into(),
+                ..Default::default()
+            });
+            Some(ArtistPage {
+                kind,
+                id: id.into(),
+                about,
+                top_tracks,
+                ..Default::default()
+            })
+        };
+        // One behind lists the track, one does not, and two are artists',
+        // one of them under the id of an album.
+        let behind = [
+            page(PageKind::Album, "al-1", tracks.clone()),
+            page(PageKind::Album, "al-2", Vec::new()),
+            page(PageKind::Artist, "al-3", tracks.clone()),
+            page(PageKind::Artist, "al-1", tracks.clone()),
+        ];
+        for page in behind {
+            looped.app.artist.page = page;
+            looped.app.push_level();
+        }
+        looped.app.artist.page = page(PageKind::Album, "al-1", tracks.clone());
+        let written = Action::WriteTags {
+            id: tracks[0].id.clone(),
+            title: "Song 1".into(),
+            tags: Default::default(),
+        };
+        looped.carry_out(written).await;
+        let said = |open: &crate::shell::artistview::Open| {
+            let about = open.page.as_ref().and_then(|page| page.about.as_ref());
+            about.expect("what it says").artist.clone()
+        };
+        assert_eq!(said(&looped.app.artist), "Miles Davis");
+        let back = looped.app.back.iter().map(|level| said(&level.artist));
+        let back: Vec<String> = back.collect();
+        let left = "Mile Davis";
+        assert_eq!(back, ["Miles Davis", left, left, left]);
+        let read = looped.shelf.read.lock().expect("what was read").clone();
+        assert_eq!(read, ["album al-1"], "once, and no other");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn tags_written_after_the_service_was_left_leave_the_queue_and_the_history_alone() {
         let shelf = crate::catalogue::Shelf {
             files: true,
@@ -9892,6 +9970,7 @@ mod tests {
             .carry_out(Action::TagsWritten {
                 session: other,
                 track: Box::new(renamed),
+                albums: Vec::new(),
             })
             .await;
         let queued = looped.app.queue.entries();

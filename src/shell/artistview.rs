@@ -8,6 +8,7 @@
 //! left.
 
 use ratatui::layout::Rect;
+use ratatui::style::Modifier;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
@@ -146,13 +147,6 @@ fn heading_line<'a>(page: &'a ArtistPage, following: bool, palette: &Palette) ->
         page.name.clone(),
         palette.artist_name(),
     )];
-    // An album's year beside its title, as the web puts it under.
-    if let Some(year) = &page.year {
-        spans.push(ratatui::text::Span::styled(
-            format!("   {year}"),
-            palette.subtitle(),
-        ));
-    }
     // "23.8K fans" under the name on the web; beside it here, where the
     // one line is. Followed artists say so, which is what `F` toggles.
     if let Some(fans) = page.fans {
@@ -175,6 +169,81 @@ fn heading_line<'a>(page: &'a ArtistPage, following: bool, palette: &Palette) ->
         (_, false) => {}
     }
     Line::from(spans)
+}
+
+/// The rows of text a page is headed by on `width` columns: its name, and
+/// around an album's what Sonora says of the album, the copyright lines
+/// included: under the tracks as Sonora has them, they would stand past
+/// the fold of nearly every terminal. No more than `rows`, the name first.
+fn head_lines<'a>(
+    page: &'a ArtistPage,
+    following: bool,
+    (width, rows): (u16, u16),
+    palette: &Palette,
+) -> Vec<Line<'a>> {
+    let name = heading_line(page, following, palette);
+    if page.kind == PageKind::Artist || rows < 2 {
+        return vec![name];
+    }
+    let said = |text: &str| Line::styled(carousel::truncate(text, width), palette.subtitle());
+    let mut lines = vec![name];
+    if let Some(about) = &page.about {
+        let kind = palette.subtitle().add_modifier(Modifier::BOLD);
+        lines.insert(0, Line::styled(about.kind.to_uppercase(), kind));
+    }
+    lines.extend(facts(page, width).iter().map(|row| said(row)));
+    let notices = page.about.iter().flat_map(|about| &about.notices);
+    for (at, notice) in notices.enumerate() {
+        if at == 0 {
+            lines.push(Line::default());
+        }
+        lines.push(said(notice));
+    }
+    lines.truncate(rows.into());
+    lines
+}
+
+/// Who an album is by, when it came out, how many songs it has and how
+/// long they run, in rows of `width` columns: one that does not fit its
+/// row starts the next whole.
+fn facts(page: &ArtistPage, width: u16) -> Vec<String> {
+    let about = page.about.as_ref();
+    // Counted from the list, so a file deleted from it is no longer.
+    let count = page.top_tracks.len() + about.map_or(0, |about| about.unlisted);
+    let songs = match count {
+        1 => "1 song".to_owned(),
+        _ => format!("{count} songs"),
+    };
+    let length: std::time::Duration = page.top_tracks.iter().map(|t| t.duration).sum();
+    let facts = [
+        about.map(|about| about.artist.clone()),
+        about.and_then(|about| Some(about.released?.to_string())),
+        (count > 0).then_some(songs),
+        (!length.is_zero()).then(|| runtime(length)),
+    ];
+    let mut rows: Vec<String> = Vec::new();
+    for fact in facts.into_iter().flatten().filter(|fact| !fact.is_empty()) {
+        match rows.last_mut() {
+            Some(row) if carousel::wide(row) + 3 + carousel::wide(&fact) <= width.into() => {
+                row.push_str(" · ");
+                row.push_str(&fact);
+            }
+            _ => rows.push(fact),
+        }
+    }
+    rows
+}
+
+/// How long a whole album runs, in words as Sonora writes it: "46m 15s",
+/// or "1h 2m" past an hour. "46:15" would read as a track's.
+fn runtime(length: std::time::Duration) -> String {
+    let seconds = length.as_secs();
+    let (hours, minutes) = (seconds / 3600, seconds % 3600 / 60);
+    match (hours, minutes) {
+        (0, 0) => format!("{seconds}s"),
+        (0, _) => format!("{minutes}m {}s", seconds % 60),
+        _ => format!("{hours}h {minutes}m"),
+    }
 }
 
 /// A count the way the web writes it: 3701 as "3.7K", 1.2M past a million,
@@ -206,19 +275,26 @@ struct Header {
 fn header_layout(page: &ArtistPage, bio_open: bool, width: u16, height: u16) -> Header {
     // No picture: the name alone, and the hint beside it -- the radio works
     // whether or not TIDAL has a photograph.
-    let bare = Header {
-        portrait: None,
-        text: Some((0, width)),
-        bio: None,
-        height: HEADER_ROWS,
+    let bare = || {
+        // What the blank row under it, the list's own head and a first song
+        // leave of the pane, and no taller than a page with its picture.
+        let rows = height.saturating_sub(1 + tracklist::HEADER_ROWS + tracklist::ROW_HEIGHT);
+        let room = (width, rows.min(PORTRAIT_ROWS));
+        let lines = head_lines(page, false, room, &Palette::default());
+        Header {
+            portrait: None,
+            text: Some((0, width)),
+            bio: None,
+            height: lines.len() as u16 + 1,
+        }
     };
     if page.picture.is_none() {
-        return bare;
+        return bare();
     }
     let rows = PORTRAIT_ROWS.min(height);
     let cols = carousel::square_width(rows).min(width);
     if rows < 2 || cols == 0 {
-        return bare;
+        return bare();
     }
     let portrait = Some((rows, cols));
     let text_x = cols + 2;
@@ -322,13 +398,16 @@ where
         return header.height;
     };
     let text_x = area.x + x;
+    // The last row is the blank one over the sections.
+    let rows = header.height - 1;
+    let lines = head_lines(page, view.following, (text_w, rows), palette);
     frame.render_widget(
-        Paragraph::new(heading_line(page, view.following, palette)),
+        Paragraph::new(lines),
         Rect {
             x: text_x,
             y: area.y,
             width: text_w,
-            height: 1,
+            height: rows,
         },
     );
     if let (Some((lines, hint)), Some(bio)) = (header.bio, page.bio.as_deref()) {
@@ -662,17 +741,137 @@ mod tests {
     use crate::shell::geometry;
     use std::time::Duration;
 
-    #[test]
-    fn an_albums_page_is_headed_by_its_year() {
-        let page = ArtistPage {
+    /// An album's page with all its service says of it.
+    fn an_album() -> ArtistPage {
+        let length = Duration::from_secs(1387);
+        ArtistPage {
             kind: PageKind::Album,
             name: "Kind of Blue".into(),
-            year: Some("1959".into()),
+            about: Some(crate::library::AboutAlbum {
+                kind: "Album",
+                artist: "Miles Davis".into(),
+                released: Some(crate::library::Day {
+                    year: 1959,
+                    month: Some(8),
+                    day: Some(17),
+                }),
+                unlisted: 0,
+                notices: vec!["© 1959 Columbia".into(), "℗ 1959 Sony".into()],
+            }),
+            top_tracks: ["So What", "Blue in Green"]
+                .map(|title| Track::sample(title, "Miles Davis", length))
+                .into(),
             ..ArtistPage::default()
-        };
-        let line = heading_line(&page, false, &Palette::detect());
-        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-        assert_eq!(text, "Kind of Blue   1959");
+        }
+    }
+
+    /// The rows over an album's tracks, right of column `from`.
+    fn head(page: &ArtistPage, from: usize) -> Vec<String> {
+        let text = geometry::text(&draw_page(page, 40));
+        let rows = text.lines().map(|row| row.chars().skip(from).collect());
+        let rows = rows.map(|row: String| row.trim_end().to_owned());
+        rows.take_while(|row| row != "Tracks").collect()
+    }
+
+    #[test]
+    fn an_album_s_page_says_what_it_is_whose_when_how_long_and_its_notices() {
+        let mut page = an_album();
+        let said = [
+            "ALBUM",
+            "Kind of Blue",
+            "Miles Davis · Aug 17, 1959 · 2 songs · 46m 14s",
+            "",
+            "© 1959 Columbia",
+            "℗ 1959 Sony",
+            "",
+        ];
+        assert_eq!(head(&page, 0), said, "over the tracks without a cover");
+        page.picture = Some("http://x".into());
+        let beside = usize::from(carousel::square_width(PORTRAIT_ROWS)) + 2;
+        assert_eq!(head(&page, beside)[..said.len()], said, "beside its cover");
+    }
+
+    #[test]
+    fn an_album_s_page_leaves_out_what_its_service_does_not_say() {
+        let mut page = an_album();
+        page.about = Some(crate::library::AboutAlbum {
+            kind: "Single",
+            ..Default::default()
+        });
+        page.top_tracks.truncate(1);
+        page.top_tracks[0].duration = Duration::from_secs(3725);
+        let said = ["SINGLE", "Kind of Blue", "1 song · 1h 2m", ""];
+        assert_eq!(head(&page, 0), said);
+    }
+
+    #[test]
+    fn an_album_listing_no_song_says_neither_their_number_nor_their_length() {
+        let mut page = an_album();
+        page.top_tracks.clear();
+        assert_eq!(facts(&page, 80), ["Miles Davis · Aug 17, 1959"]);
+        assert!(facts(&ArtistPage::default(), 80).is_empty());
+        page.about.as_mut().expect("what it says").unlisted = 2;
+        let counted = ["Miles Davis · Aug 17, 1959 · 2 songs"];
+        assert_eq!(facts(&page, 80), counted, "those it counts and lists not");
+    }
+
+    #[test]
+    fn an_artist_s_page_is_headed_by_their_name_alone() {
+        let page = page();
+        let said = head_lines(&page, false, (80, 8), &Palette::detect());
+        assert_eq!(said.len(), 1, "not how many of their songs it shows");
+    }
+
+    #[test]
+    fn an_album_s_notices_stop_where_its_cover_would_and_stay_in_the_pane() {
+        let mut page = an_album();
+        let about = page.about.as_mut().expect("what it says");
+        about.notices = (1..=9).map(|n| format!("© Notice {n}")).collect();
+        for picture in [None, Some("http://x".into())] {
+            page.picture = picture;
+            let text = geometry::text(&draw_page(&page, 40));
+            assert!(text.contains("© Notice 4"), "{text}");
+            assert!(!text.contains("© Notice 5"), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_album_s_head_leaves_a_short_pane_its_first_song() {
+        let page = an_album();
+        for height in 12..30 {
+            let text = geometry::text(&draw_page(&page, height));
+            assert!(text.contains("Kind of Blue"), "{height} rows:\n{text}");
+            assert!(text.contains("So What"), "{height} rows:\n{text}");
+        }
+        let text = geometry::text(&draw_page(&page, 15));
+        assert!(text.contains("2 songs"), "what fits is said:\n{text}");
+    }
+
+    #[test]
+    fn what_an_album_s_page_says_wraps_whole_where_the_pane_is_narrow() {
+        let rows = |width| facts(&an_album(), width);
+        assert_eq!(rows(46).len(), 1, "it fits to the column");
+        assert_eq!(
+            rows(45),
+            ["Miles Davis · Aug 17, 1959 · 2 songs", "46m 14s"]
+        );
+        assert_eq!(
+            rows(15),
+            ["Miles Davis", "Aug 17, 1959", "2 songs", "46m 14s"]
+        );
+    }
+
+    #[test]
+    fn the_length_of_an_album_is_in_words() {
+        let words = [
+            (59, "59s"),
+            (60, "1m 0s"),
+            (3599, "59m 59s"),
+            (3600, "1h 0m"),
+        ];
+        for (seconds, said) in words {
+            assert_eq!(runtime(Duration::from_secs(seconds)), said);
+        }
     }
 
     #[test]
@@ -715,7 +914,7 @@ mod tests {
             fans: None,
             kind: PageKind::Artist,
             name: "Daft Punk".into(),
-            year: None,
+            about: None,
             picture: Some("http://x".into()),
             bio: Some("A duo from Paris.".into()),
             top_tracks: (0..4)
