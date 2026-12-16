@@ -91,10 +91,11 @@ pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
         false,
     );
 
-    // A picture cannot be darkened with the page behind the question, and
-    // one that arrived late was painted over the box: none is drawn.
+    // No cover is drawn behind a question: one that arrived late was
+    // painted over its box, and none can be darkened with the page.
     let release = app.release_asked_about().map(str::to_owned);
-    let covers = release.as_ref().and_then(|_| app.artwork.take());
+    let asking = release.is_some() || app.cdm.asking();
+    let covers = asking.then(|| app.artwork.take()).flatten();
     draw_main(frame, app, showing, regions.main);
     draw_bar(frame, app, showing, regions.now_playing);
     draw_status(frame, app, regions.main);
@@ -102,8 +103,8 @@ pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
     // Over everything, as it takes the keys of everything under it.
     if let Some(tag) = release {
         releaseview::render(frame, &palette, &tag);
-        app.artwork = covers;
     }
+    app.artwork = covers.or(app.artwork.take());
 }
 
 /// The heart test the renderers are handed. Borrowed by field, so the
@@ -716,9 +717,18 @@ fn draw_status(frame: &mut ratatui::Frame, app: &App, main: ratatui::layout::Rec
     }
 }
 
-/// What stands between the user and the service: its sign-in, and the
-/// module some need to play.
-fn draw_questions(frame: &mut ratatui::Frame, app: &App) {
+/// What opens over the page, each over those whose keys it takes first:
+/// the panes, the question about Widevine, then the boxes.
+fn draw_overlays(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layout::Rect) {
+    draw_panes(frame, app, main);
+    if app.cdm.shown() {
+        drmview::render(frame, frame.area(), &app.palette, &app.cdm);
+    }
+    draw_boxes(frame, app);
+}
+
+/// The sign-in, the lyrics, the comments and the help.
+fn draw_panes(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layout::Rect) {
     let palette = app.palette;
     // Not under the question about a release, which stands in its place.
     if app.session.is_none() && app.release_asked_about().is_none() {
@@ -730,17 +740,6 @@ fn draw_questions(frame: &mut ratatui::Frame, app: &App) {
             app.guest_allowed(),
         );
     }
-
-    if app.cdm.shown() {
-        drmview::render(frame, frame.area(), &palette, &app.cdm);
-    }
-}
-
-/// What opens over the panes: the sign-in, the DRM notice, the lyrics,
-/// the prompts and the help.
-fn draw_overlays(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layout::Rect) {
-    let palette = app.palette;
-    draw_questions(frame, app);
 
     // The lyrics and the comments: centred on the whole terminal's width,
     // not the main pane's, but above the now-playing bar so the progress
@@ -771,7 +770,25 @@ fn draw_overlays(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layou
         );
     }
 
-    // Last, so it covers whatever is underneath.
+    if app.showing_help {
+        // Clamped here, where the height is known: the key handler only
+        // counts.
+        app.help_scroll = app
+            .help_scroll
+            .min(help::overflow(frame.area().height, &app.help_search.query));
+        help::render(
+            frame,
+            frame.area(),
+            &palette,
+            app.help_scroll,
+            &app.help_search,
+        );
+    }
+}
+
+/// The prompts, the pickers and the forms.
+fn draw_boxes(frame: &mut ratatui::Frame, app: &mut App) {
+    let palette = app.palette;
     if let Some(prompt) = &app.prompt {
         let takers = app.playlists_taking_tracks();
         let mut art = app.artwork.take();
@@ -799,19 +816,5 @@ fn draw_overlays(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layou
     }
     if let Some(form) = &app.smart_form {
         super::smartedit::render(frame, frame.area(), &palette, form);
-    }
-    if app.showing_help {
-        // Clamped here, where the height is known: the key handler only
-        // counts.
-        app.help_scroll = app
-            .help_scroll
-            .min(help::overflow(frame.area().height, &app.help_search.query));
-        help::render(
-            frame,
-            frame.area(),
-            &palette,
-            app.help_scroll,
-            &app.help_search,
-        );
     }
 }

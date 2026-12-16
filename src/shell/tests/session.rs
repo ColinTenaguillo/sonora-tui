@@ -1026,8 +1026,8 @@ fn a_protected_service_asks_for_the_module_and_the_keys_answer_it() {
     });
     assert_eq!(
         app.take_repaint(),
-        Repaint::Redraw,
-        "the terms go over every cover"
+        Repaint::Wipe,
+        "every cover goes as the terms come up"
     );
     assert!(app.cdm.asking());
     assert!(matches!(
@@ -1474,8 +1474,32 @@ fn read_the_question(app: &mut App) {
     *since -= std::time::Duration::from_secs(5);
 }
 
+/// One album, with a cover all black.
+fn with_a_black_cover(app: &mut App) {
+    let image = image::DynamicImage::ImageRgb8(image::RgbImage::new(64, 64));
+    let picker = ratatui_image::picker::Picker::halfblocks();
+    app.artwork = Some(artwork::Artwork::holding(picker, "u", image));
+    app.albums = vec![crate::library::Album {
+        id: "1".to_string(),
+        title: "An Album".into(),
+        artist: "An Artist".into(),
+        artists: Vec::new(),
+        year: None,
+        cover: Some("u".into()),
+        track_count: 1,
+        duration: None,
+    }];
+}
+
+/// How many cells of the screen are of that cover.
+fn black_cells(app: &mut App) -> usize {
+    let black = ratatui::style::Color::Rgb(0, 0, 0);
+    (cells(app).content.iter())
+        .filter(|c| c.fg == black || c.bg == black)
+        .count()
+}
+
 /// What is on a 110 by 30 terminal, cell by cell.
-#[cfg(not(windows))]
 fn cells(app: &mut App) -> ratatui::buffer::Buffer {
     geometry::draw(110, 30, |f, _, _| draw(f, app))
 }
@@ -1500,20 +1524,9 @@ fn the_release_question_stands_in_the_sign_in_box_s_place_over_the_whole_termina
 #[test]
 fn the_page_goes_dark_behind_the_release_question_and_comes_back_after() {
     let mut app = signed_in(sidebar::Section::Albums);
-    let image = image::DynamicImage::ImageRgb8(image::RgbImage::new(64, 64));
-    let picker = ratatui_image::picker::Picker::halfblocks();
-    app.artwork = Some(artwork::Artwork::holding(picker, "u", image));
-    app.albums = vec![crate::library::Album {
-        id: "1".to_string(),
-        title: "An Album".into(),
-        artist: "An Artist".into(),
-        artists: Vec::new(),
-        year: None,
-        cover: Some("u".into()),
-        track_count: 1,
-        duration: None,
-    }];
+    with_a_black_cover(&mut app);
     let before = cells(&mut app);
+    assert!(black_cells(&mut app) > 0, "a cover to hide");
     app.update(Action::ReleaseOut("v9.1.0".to_string()));
     let asked = cells(&mut app);
     let dark = app.palette.placeholder;
@@ -1524,15 +1537,8 @@ fn the_page_goes_dark_behind_the_release_question_and_comes_back_after() {
         .count();
     assert!(outside > 50, "{outside} cells in the dark");
     assert_eq!(asked[(0, 0)].bg, ratatui::style::Color::Reset);
-    let covers = |buf: &ratatui::buffer::Buffer| {
-        let black = ratatui::style::Color::Rgb(0, 0, 0);
-        (buf.content.iter())
-            .filter(|c| c.fg == black || c.bg == black)
-            .count()
-    };
-    assert!(covers(&before) > 0, "a cover to hide");
     assert_eq!(
-        covers(&asked),
+        black_cells(&mut app),
         0,
         "no picture is brighter than the question"
     );
@@ -1711,6 +1717,63 @@ fn every_box_stands_in_the_middle_of_the_whole_terminal() {
         }
     }
     assert!(off.is_empty(), "{off:#?}");
+}
+
+#[test]
+fn the_box_that_takes_the_keys_is_the_one_on_top() {
+    // Under the comments, y accepted terms nobody could read.
+    let panes: [(&str, Open); 3] = [
+        ("the lyrics", |app| app.lyrics.open = true),
+        ("the comments", |app| app.comments.open = true),
+        ("the help", |app| app.showing_help = true),
+    ];
+    for (pane, open) in panes {
+        let mut app = signed_in(sidebar::Section::Tracks);
+        open(&mut app);
+        app.cdm = drmview::Cdm::Wanted;
+        assert!(drawn(&mut app).contains("y download   n not now"), "{pane}");
+        // A box opened by an answer that came late is asked before both.
+        let heading = "A new station".to_string();
+        let draft = music::StationDraft::default();
+        app.station_form = Some(form::Form::new(None, heading, &form::STATION, draft));
+        assert!(drawn(&mut app).contains("A new station"), "{pane}");
+    }
+}
+
+#[cfg(not(windows))]
+#[test]
+fn no_picture_is_sent_to_the_terminal_behind_the_release_question() {
+    // Darkening the page hides a cover made of characters, not one the
+    // terminal is sent as a picture.
+    let mut app = signed_in(sidebar::Section::Albums);
+    with_a_black_cover(&mut app);
+    let mut picker = ratatui_image::picker::Picker::halfblocks();
+    picker.set_protocol_type(ratatui_image::picker::ProtocolType::Iterm2);
+    let image = image::DynamicImage::ImageRgb8(image::RgbImage::new(64, 64));
+    app.artwork = Some(artwork::Artwork::holding(picker, "u", image));
+    let sent = |app: &mut App| {
+        let buf = cells(app);
+        let picture = |c: &&ratatui::buffer::Cell| c.symbol().contains('\x1b');
+        buf.content.iter().filter(picture).count()
+    };
+    assert!(sent(&mut app) > 0, "a picture to hold back");
+    app.update(Action::ReleaseOut("v9.1.0".to_string()));
+    assert_eq!(sent(&mut app), 0);
+}
+
+#[test]
+fn no_cover_is_drawn_while_widevine_is_asked_about() {
+    // One that arrived late was painted over the box.
+    let mut app = signed_in(sidebar::Section::Albums);
+    with_a_black_cover(&mut app);
+    let page = black_cells(&mut app);
+    assert!(page > 0, "a cover to hide");
+    app.cdm = drmview::Cdm::Wanted;
+    assert_eq!(black_cells(&mut app), 0);
+    app.update(Action::AnswerCdm(false));
+    // What it says of the answer is written in black.
+    app.status = None;
+    assert_eq!(black_cells(&mut app), page, "back once it is answered");
 }
 
 #[cfg(not(windows))]
