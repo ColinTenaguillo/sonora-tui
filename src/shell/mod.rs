@@ -5044,6 +5044,7 @@ impl App {
                     license,
                     scroll: 0,
                 };
+                self.repaint = self.repaint.max(Repaint::Redraw);
                 None
             }
             Action::CdmReady(origin) => {
