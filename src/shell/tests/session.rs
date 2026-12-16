@@ -1019,10 +1019,16 @@ fn a_protected_service_asks_for_the_module_and_the_keys_answer_it() {
     assert!(matches!(asked, Some(Action::DownloadCdm)), "got {asked:?}");
     assert_eq!(app.cdm, drmview::Cdm::Offering);
 
+    app.take_repaint();
     app.update(Action::CdmOffered {
         version: "4.10".into(),
         license: "terms".into(),
     });
+    assert_eq!(
+        app.take_repaint(),
+        Repaint::Redraw,
+        "the terms go over every cover"
+    );
     assert!(app.cdm.asking());
     assert!(matches!(
         key(&mut app, KeyCode::Char('n')),
@@ -1597,11 +1603,11 @@ fn the_release_question_waits_for_what_is_being_typed() {
     offered(&mut station);
 }
 
-#[cfg(not(windows))]
-#[test]
-fn no_box_with_the_keyboard_loses_it_to_the_release_question() {
-    type Open = fn(&mut App);
-    let boxes: [(&str, Open); 11] = [
+type Open = fn(&mut App);
+
+/// Every box that takes the keyboard, and how it comes up.
+fn boxes() -> Vec<(&'static str, Open)> {
+    vec![
         ("a smart playlist", |app| {
             let vocabulary = music::RuleVocabulary::NAVIDROME;
             app.smart_form = Some(smartedit::SmartForm::new(vocabulary));
@@ -1641,6 +1647,77 @@ fn no_box_with_the_keyboard_loses_it_to_the_release_question() {
         ("a session", |app| {
             app.session_box = Some(sessionview::SessionBox::default());
         }),
+        ("Widevine", |app| app.cdm = drmview::Cdm::Wanted),
+        ("a setting", |app| {
+            app.setting_edit = Some(settings::Edit {
+                setting: settings::Setting::Proxy,
+                typed: String::new(),
+            });
+        }),
+    ]
+}
+
+#[test]
+fn every_box_stands_in_the_middle_of_the_whole_terminal() {
+    let mut all = boxes();
+    all.extend::<[(&str, Open); 8]>([
+        ("the sign-in", |app| app.session = None),
+        ("Widevine on its way", |app| {
+            app.cdm = drmview::Cdm::Offering
+        }),
+        ("Widevine's terms", |app| {
+            app.cdm = drmview::Cdm::Offered {
+                version: "1".into(),
+                license: "a term\n".repeat(80),
+                scroll: 0,
+            };
+        }),
+        ("a playlist to name", |app| {
+            app.prompt = Some(playlistedit::Prompt::NewPlaylist {
+                name: String::new(),
+                folders: false,
+                within: None,
+            });
+        }),
+        ("the help", |app| app.showing_help = true),
+        ("the lyrics", |app| app.lyrics.open = true),
+        ("the comments", |app| app.comments.open = true),
+        ("a release", |app| {
+            app.release = releaseview::Release::Offered("v9.1.0".into());
+        }),
+    ]);
+    let mut off = Vec::new();
+    for (name, open) in all {
+        let (width, height) = (131, 45);
+        let drawn = |app: &mut App| geometry::draw(width, height, |f, _, _| draw(f, app));
+        let mut app = signed_in(sidebar::Section::Tracks);
+        let page = &drawn(&mut app);
+        open(&mut app);
+        let buf = &drawn(&mut app);
+        let cells = || (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
+        // The page has a box too, the search's.
+        let is = |symbol: &'static str| {
+            move |at: &(u16, u16)| buf[*at].symbol() == symbol && page[*at].symbol() != symbol
+        };
+        // The outer ones, as a form has boxes of its own inside.
+        let (left, top) = cells().find(is("╭")).expect(name);
+        let (right, bottom) = cells().rfind(is("╯")).expect(name);
+        // An odd cell left over goes after the box.
+        let middle = |before: u16, after: u16| after.wrapping_sub(before) <= 1;
+        // These two leave the bar of what is playing in sight.
+        let over_the_bar = ["the lyrics", "the comments"].contains(&name);
+        if !middle(left, width - 1 - right) || !(over_the_bar || middle(top, height - 1 - bottom)) {
+            off.push(format!("{name}: {left},{top} to {right},{bottom}"));
+        }
+    }
+    assert!(off.is_empty(), "{off:#?}");
+}
+
+#[cfg(not(windows))]
+#[test]
+fn no_box_with_the_keyboard_loses_it_to_the_release_question() {
+    let mut all = boxes();
+    all.extend::<[(&str, Open); 3]>([
         ("a search of the help", |app| {
             app.showing_help = true;
             app.help_search.typing = true;
@@ -1651,10 +1728,9 @@ fn no_box_with_the_keyboard_loses_it_to_the_release_question() {
                 ..SearchState::default()
             });
         }),
-        ("Widevine", |app| app.cdm = drmview::Cdm::Wanted),
         ("a filter", |app| app.filtering = true),
-    ];
-    for (name, open) in boxes {
+    ]);
+    for (name, open) in all {
         let mut app = signed_in(sidebar::Section::Tracks);
         open(&mut app);
         app.update(Action::ReleaseOut("v9.1.0".to_string()));

@@ -718,7 +718,7 @@ fn draw_status(frame: &mut ratatui::Frame, app: &App, main: ratatui::layout::Rec
 
 /// What stands between the user and the service: its sign-in, and the
 /// module some need to play.
-fn draw_questions(frame: &mut ratatui::Frame, app: &App, main: ratatui::layout::Rect) {
+fn draw_questions(frame: &mut ratatui::Frame, app: &App) {
     let palette = app.palette;
     // Not under the question about a release, which stands in its place.
     if app.session.is_none() && app.release_asked_about().is_none() {
@@ -732,7 +732,7 @@ fn draw_questions(frame: &mut ratatui::Frame, app: &App, main: ratatui::layout::
     }
 
     if app.cdm.shown() {
-        drmview::render(frame, main, &palette, &app.cdm);
+        drmview::render(frame, frame.area(), &palette, &app.cdm);
     }
 }
 
@@ -740,7 +740,7 @@ fn draw_questions(frame: &mut ratatui::Frame, app: &App, main: ratatui::layout::
 /// the prompts and the help.
 fn draw_overlays(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layout::Rect) {
     let palette = app.palette;
-    draw_questions(frame, app, main);
+    draw_questions(frame, app);
 
     // The lyrics and the comments: centred on the whole terminal's width,
     // not the main pane's, but above the now-playing bar so the progress
