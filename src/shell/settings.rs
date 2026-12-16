@@ -709,6 +709,19 @@ pub struct Live<'a> {
     pub service: Option<crate::config::ProviderKind>,
 }
 
+impl Live<'_> {
+    /// What the row of `setting` shows: read off the app where the config
+    /// alone does not say it.
+    fn value_of(&self, config: &crate::config::Config, setting: Setting) -> String {
+        match setting {
+            Setting::Output => output_label(&config.audio.output, self.outputs),
+            Setting::Library => library_label(self.libraries),
+            Setting::ScrobbleService => scrobbled_value(config, self.service),
+            _ => value_of(config, setting, self.linked),
+        }
+    }
+}
+
 /// The libraries of the server signed in to, for the Library row: those
 /// it offers, whether it reads several together, and those the account
 /// reads, none being the whole server.
@@ -973,13 +986,7 @@ pub fn render(
     focused: bool,
     live: Live,
 ) {
-    let Live {
-        linked,
-        outputs,
-        libraries,
-        service,
-    } = live;
-    if area.width == 0 || area.height == 0 {
+    if area.is_empty() {
         return;
     }
 
@@ -1049,15 +1056,7 @@ pub fn render(
                     format!("  {:width$}", setting.label(), width = label_width()),
                     palette.title(),
                 ),
-                Span::styled(
-                    match setting {
-                        Setting::Output => output_label(&config.audio.output, outputs),
-                        Setting::Library => library_label(libraries),
-                        Setting::ScrobbleService => scrobbled_value(config, service),
-                        _ => value_of(config, *setting, linked),
-                    },
-                    palette.accent_text(),
-                ),
+                Span::styled(live.value_of(config, *setting), palette.accent_text()),
             ])),
             Rect {
                 x: area.x,
