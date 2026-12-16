@@ -93,6 +93,28 @@ fn blank_before(screen: &str, text: &str) -> bool {
 }
 
 #[test]
+fn every_explicit_song_on_the_page_wears_the_mark_of_the_icon_set_in_use() {
+    let fixed = icons::Fixed::at(true);
+    let mut app = on_its_page();
+    let page = app.song.page.as_mut().expect("its page");
+    page.track.explicit = true;
+    page.place.as_mut().expect("its album").tracks[0].explicit = true;
+    let mut like = some_tracks(&["Epsilon"]);
+    like[0].explicit = true;
+    app.song.like = like;
+    for nerd in [true, false] {
+        fixed.set(nerd);
+        let mark = icons::explicit();
+        let screen = drawn_in(&mut app, 120, 60);
+        for title in ["Gamma", "Cut 1", "Epsilon"] {
+            // A space after it: kitty shrinks a glyph that has none.
+            let marked = format!("{title} {mark} ");
+            assert!(screen.contains(&marked), "{marked:?} in\n{screen}");
+        }
+    }
+}
+
+#[test]
 fn yours_alone_stands_beside_the_column_that_leads() {
     let mut app = on_its_page();
     app.song.page.as_mut().expect("its page").credits.clear();
@@ -312,6 +334,7 @@ fn the_credits_stand_beside_the_album_s_songs_where_there_is_room_and_under_them
 
 #[test]
 fn a_long_album_lists_the_songs_around_the_page_s_own_and_an_unplayable_one_faded() {
+    let _plain = icons::Fixed::at(false);
     let mut app = on_its_page();
     let page = app.song.page.as_mut().expect("its page");
     let mut place = on_an_album_of(20, 10, &page.track);
@@ -552,6 +575,7 @@ fn songs_like(titles: &[&str]) -> Vec<crate::domain::Track> {
 
 #[test]
 fn the_songs_like_it_are_asked_for_once_the_page_shows_and_listed_for_that_page_alone() {
+    let _plain = icons::Fixed::at(false);
     let mut app = signed_in(sidebar::Section::Tracks);
     app.tracks = some_tracks(&["Beta", "Gamma"]);
     let beta = app.tracks[1].clone();
@@ -1501,6 +1525,7 @@ fn a_song_s_page_that_lands_after_it_was_left_is_dropped() {
 
 #[test]
 fn the_small_print_lists_what_the_service_gave_and_wraps_it_whole_fact_by_fact() {
+    let _plain = icons::Fixed::at(false);
     let mut app = on_its_page();
     let page = app.song.page.as_mut().expect("its page");
     page.track.explicit = true;
