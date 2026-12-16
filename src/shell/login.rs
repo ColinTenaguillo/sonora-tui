@@ -57,6 +57,15 @@ pub enum LoginState {
     Failed(String),
 }
 
+impl LoginState {
+    /// Whether the keys are the sign-in's: typed into it, or stopping what
+    /// it waits for. Before it starts and once it failed, nothing is lost
+    /// by another box taking them.
+    pub fn under_way(&self) -> bool {
+        !matches!(self, LoginState::Idle | LoginState::Failed(_))
+    }
+}
+
 /// What a `Text` prompt asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
