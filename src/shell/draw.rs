@@ -91,10 +91,19 @@ pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
         false,
     );
 
+    // A picture cannot be darkened with the page behind the question, and
+    // one that arrived late was painted over the box: none is drawn.
+    let release = app.release_asked_about().map(str::to_owned);
+    let covers = release.as_ref().and_then(|_| app.artwork.take());
     draw_main(frame, app, showing, regions.main);
     draw_bar(frame, app, showing, regions.now_playing);
     draw_status(frame, app, regions.main);
     draw_overlays(frame, app, regions.main);
+    // Over everything, as it takes the keys of everything under it.
+    if let Some(tag) = release {
+        releaseview::render(frame, &palette, &tag);
+        app.artwork = covers;
+    }
 }
 
 /// The heart test the renderers are handed. Borrowed by field, so the
@@ -707,11 +716,12 @@ fn draw_status(frame: &mut ratatui::Frame, app: &App, main: ratatui::layout::Rec
     }
 }
 
-/// What opens over the panes: the sign-in, the DRM notice, the lyrics,
-/// the prompts and the help.
-fn draw_overlays(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layout::Rect) {
+/// What stands between the user and the service: its sign-in, and the
+/// module some need to play.
+fn draw_questions(frame: &mut ratatui::Frame, app: &App, main: ratatui::layout::Rect) {
     let palette = app.palette;
-    if app.session.is_none() {
+    // Not under the question about a release, which stands in its place.
+    if app.session.is_none() && app.release_asked_about().is_none() {
         login::render(
             frame,
             frame.area(),
@@ -724,9 +734,13 @@ fn draw_overlays(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layou
     if app.cdm.shown() {
         drmview::render(frame, main, &palette, &app.cdm);
     }
-    if app.release_asked_about().is_some() {
-        releaseview::render(frame, main, &palette, &app.release);
-    }
+}
+
+/// What opens over the panes: the sign-in, the DRM notice, the lyrics,
+/// the prompts and the help.
+fn draw_overlays(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layout::Rect) {
+    let palette = app.palette;
+    draw_questions(frame, app, main);
 
     // The lyrics and the comments: centred on the whole terminal's width,
     // not the main pane's, but above the now-playing bar so the progress

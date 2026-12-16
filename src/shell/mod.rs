@@ -3661,6 +3661,11 @@ impl App {
     /// what it reports has already happened, and the log keeps it.
     fn expire_status(&mut self) {
         const SHOWN_FOR: std::time::Duration = std::time::Duration::from_secs(6);
+        // Dark behind the question about a release, where it goes unread:
+        // its time starts once that is answered.
+        if self.release_asked_about().is_some() {
+            self.status_since = self.status_since.map(|_| std::time::Instant::now());
+        }
         if self
             .status_since
             .is_some_and(|at| at.elapsed() >= SHOWN_FOR)
@@ -3799,7 +3804,7 @@ impl App {
     /// marks the same cells `Skip` again and writes nothing. A full repaint
     /// is the only thing that puts the artwork back.
     ///
-    /// The question about a release comes up over the covers by itself, so
+    /// The question about a release hides every cover while it is up, so
     /// the screen is wiped as it comes and as it goes.
     pub fn take_repaint(&mut self) -> Repaint {
         let asking = self.release_asked_about().is_some();
