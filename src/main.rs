@@ -4,6 +4,9 @@
 /// main thread as usual.
 #[cfg(target_os = "macos")]
 fn main() {
+    if version_asked() {
+        return;
+    }
     probe_webview();
     if host_cdm() {
         return;
@@ -25,12 +28,27 @@ fn main() {
 
 #[cfg(not(target_os = "macos"))]
 fn main() -> anyhow::Result<()> {
+    if version_asked() {
+        return Ok(());
+    }
     probe_webview();
     if host_cdm() {
         return Ok(());
     }
     use_proxy()?;
     app()
+}
+
+/// Answers `--version` and `-V`, before anything that needs a terminal or
+/// touches a file. True when that was all this process was started for.
+fn version_asked() -> bool {
+    let asked = std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--version" || arg == "-V");
+    if asked {
+        println!("{}", sonora_tui::release::NAME_AND_VERSION);
+    }
+    asked
 }
 
 /// Names the config's proxy in the environment, where reqwest looks for one

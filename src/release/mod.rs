@@ -3,6 +3,9 @@
 //! to install it. A copy from Homebrew, Nix, the AUR or a checkout is
 //! updated some other way, so it is never told to run that.
 
+/// This build, as `--version` and the end of Settings name it.
+pub const NAME_AND_VERSION: &str = concat!("sonora-tui ", env!("CARGO_PKG_VERSION"));
+
 const LATEST: &str = "https://github.com/ColinTenaguillo/sonora-tui/releases/latest";
 
 /// The tag of the latest release when it is newer than this build. None
