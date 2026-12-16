@@ -16,6 +16,7 @@ use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
 use super::carousel::{self, truncate, wide};
+use super::icons;
 use super::nowplaying::format_time;
 use super::songwave;
 use super::songwords::{self, Pressed, Run};
@@ -511,11 +512,12 @@ fn title_lines(page: &SongPage, lit: bool, width: u16, palette: &Palette) -> Vec
         false => name,
     };
     let mut title = vec![Span::styled(
-        truncate(&track.title, width.saturating_sub(2)),
+        truncate(&track.title, width.saturating_sub(3)),
         name,
     )];
     if track.explicit {
-        title.push(Span::styled(" E", dim));
+        // With the space kitty needs to draw the mark full size.
+        title.push(Span::styled(format!(" {} ", icons::explicit()), dim));
     }
     let streams = page.plays.map(|plays| match plays {
         1 => "1 stream".to_owned(),
@@ -967,10 +969,7 @@ fn like_lines(like: &[Track], on: Item, width: u16, palette: &Palette) -> Column
         // The name and who it is by share what the time leaves.
         let taken = u16::try_from(2 + time.chars().count()).unwrap_or(u16::MAX);
         let room = width.saturating_sub(taken);
-        let name = match track.explicit {
-            true => format!("{} E", truncate(&track.title, room.saturating_sub(2))),
-            false => truncate(&track.title, room),
-        };
+        let name = marked(track, room);
         let left = usize::from(room).saturating_sub(wide(&name) + 2);
         let by = truncate(&track.artist, u16::try_from(left).unwrap_or(u16::MAX));
         let named = Style::default().fg(palette.text);
@@ -995,6 +994,17 @@ fn heading(text: &str, width: u16, palette: &Palette) -> Line<'static> {
         .fg(palette.heading)
         .add_modifier(Modifier::BOLD);
     Line::styled(truncate(&text.to_uppercase(), width), style)
+}
+
+/// A song's name cut to `room`, its explicit mark in it.
+fn marked(track: &Track, room: u16) -> String {
+    match track.explicit {
+        true => {
+            let name = truncate(&track.title, room.saturating_sub(2));
+            format!("{name} {}", icons::explicit())
+        }
+        false => truncate(&track.title, room),
+    }
 }
 
 /// A row's style, on the selection where the cursor is on it.
@@ -1023,14 +1033,8 @@ fn place_lines(page: &SongPage, on: Item, width: u16, palette: &Palette) -> Colu
         let time = format_time(track.duration);
         // The number, the name and the time, each a gap from the next.
         let taken = u16::try_from(3 + 2 + 2 + time.chars().count()).unwrap_or(u16::MAX);
-        let room = usize::from(width.saturating_sub(taken));
-        let name = match track.explicit {
-            true => format!(
-                "{} E",
-                truncate(&track.title, (room as u16).saturating_sub(2))
-            ),
-            false => truncate(&track.title, room as u16),
-        };
+        let room = width.saturating_sub(taken);
+        let name = marked(track, room);
         let own = at == place.at;
         let named = match (own, track.unavailable) {
             (true, _) => Style::default()
@@ -1042,7 +1046,10 @@ fn place_lines(page: &SongPage, on: Item, width: u16, palette: &Palette) -> Colu
         let dim = Style::default().fg(palette.dim);
         let line = Line::from(vec![
             Span::styled(format!("{number:>3}  "), lit_or(dim, lit, palette)),
-            Span::styled(padded(name, room + 2), lit_or(named, lit, palette)),
+            Span::styled(
+                padded(name, usize::from(room) + 2),
+                lit_or(named, lit, palette),
+            ),
             Span::styled(time, lit_or(dim, lit, palette)),
         ]);
         column.item(line, lit);
