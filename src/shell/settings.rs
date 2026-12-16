@@ -442,16 +442,7 @@ pub fn render_edit(frame: &mut Frame, area: Rect, palette: &Palette, edit: &Edit
             palette.subtitle(),
         ),
     ];
-    let (w, h) = (
-        62.min(area.width),
-        (lines.len() as u16 + 2).min(area.height),
-    );
-    let modal = Rect {
-        x: area.x + (area.width - w) / 2,
-        y: area.y + (area.height - h) / 2,
-        width: w,
-        height: h,
-    };
+    let modal = super::layout::centred(area, 62, lines.len() as u16 + 2);
     if modal.width < 4 || modal.height < 3 {
         return;
     }
