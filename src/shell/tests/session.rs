@@ -1438,6 +1438,7 @@ fn a_newer_release_asks_to_update_and_y_quits_to_update_and_restart() {
         screen.contains("y update and restart   n not now"),
         "{screen}"
     );
+    read_the_question(&mut app);
     press(&mut app, KeyCode::Char('y'));
     assert!(app.should_quit);
     assert_eq!(app.release, releaseview::Release::Accepted);
@@ -1448,11 +1449,169 @@ fn a_newer_release_asks_to_update_and_y_quits_to_update_and_restart() {
 fn n_puts_the_release_question_away_and_the_app_carries_on() {
     let mut app = told_of_a_release();
     // The question takes the keys: n is its answer, not the app's binding.
+    read_the_question(&mut app);
     press(&mut app, KeyCode::Char('n'));
     let screen = drawn(&mut app);
     assert!(!screen.contains("is out"), "{screen}");
     assert!(!app.should_quit);
     assert_eq!(app.release, releaseview::Release::Current);
+}
+
+/// The question about a release drawn, and up long enough to be read.
+#[cfg(not(windows))]
+fn read_the_question(app: &mut App) {
+    app.take_repaint();
+    let since = app.release_since.as_mut().expect("the question is up");
+    *since -= std::time::Duration::from_secs(5);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn the_screen_is_wiped_as_the_release_question_comes_and_goes() {
+    // A cover drawn by an image protocol is a cell the diff skips: what
+    // stood over one stayed there once the question was answered.
+    let mut app = told_of_a_release();
+    assert_eq!(app.take_repaint(), Repaint::Wipe, "as it comes");
+    assert_eq!(app.take_repaint(), Repaint::None, "once");
+    read_the_question(&mut app);
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(app.take_repaint(), Repaint::Wipe, "as it goes");
+    assert_eq!(app.take_repaint(), Repaint::None, "once");
+}
+
+#[cfg(not(windows))]
+#[test]
+fn the_release_question_waits_for_what_is_being_typed() {
+    // A password or a search with a y in it would have quit the app to
+    // update it.
+    let offered = |app: &mut App| {
+        app.update(Action::ReleaseOut("v9.1.0".to_string()));
+        assert!(!drawn(app).contains("is out"), "held back");
+        press(app, KeyCode::Char('y'));
+        assert!(!app.should_quit, "y is a letter");
+        press(app, KeyCode::Esc);
+        assert!(drawn(app).contains("is out"), "asked once it is done");
+        read_the_question(app);
+        press(app, KeyCode::Char('y'));
+        assert!(app.should_quit, "and then y is the answer");
+    };
+    let mut signing_in = App {
+        login: login::LoginState::Password {
+            server: "music.test".into(),
+            username: "me".into(),
+            typed: login::Secret::default(),
+        },
+        ..App::default()
+    };
+    offered(&mut signing_in);
+    let mut filtering = signed_in(sidebar::Section::Tracks);
+    filtering.filtering = true;
+    offered(&mut filtering);
+    let mut station = signed_in(sidebar::Section::Settings);
+    while station.settings.current() != settings::Setting::Proxy {
+        station.settings.next();
+    }
+    press(&mut station, KeyCode::Enter);
+    offered(&mut station);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn no_box_with_the_keyboard_loses_it_to_the_release_question() {
+    type Open = fn(&mut App);
+    let boxes: [(&str, Open); 11] = [
+        ("a smart playlist", |app| {
+            let vocabulary = music::RuleVocabulary::NAVIDROME;
+            app.smart_form = Some(smartedit::SmartForm::new(vocabulary));
+        }),
+        ("the tags", |app| {
+            let (id, tags) = (crate::domain::TrackId("1".into()), Default::default());
+            let file = "/music/one.flac".to_string();
+            app.tag_form = Some(form::TagForm::tags(id, "One".into(), file, tags, false));
+        }),
+        ("a station", |app| {
+            let draft = music::StationDraft::default();
+            let heading = "A new station".to_string();
+            app.station_form = Some(form::Form::new(None, heading, &form::STATION, draft));
+        }),
+        ("a playlist to add to", |app| {
+            app.prompt = Some(playlistedit::Prompt::AddTo {
+                what: playlistedit::Addable::Track(crate::domain::TrackId("1".into())),
+                title: "One".into(),
+                selected: 0,
+                naming: None,
+                filter: String::new(),
+                typing: false,
+            });
+        }),
+        ("an artist to open", |app| {
+            let two = credits(&[("1", "One"), ("2", "Two")]);
+            app.artist_pick = Some(artistpick::Pick::new(two));
+        }),
+        ("the libraries", |app| {
+            let libraries = settings::Libraries {
+                offered: Vec::new(),
+                several: true,
+                in_use: Vec::new(),
+            };
+            app.library_pick = Some(librarypick::Pick::new(&libraries));
+        }),
+        ("a session", |app| {
+            app.session_box = Some(sessionview::SessionBox::default());
+        }),
+        ("a search of the help", |app| {
+            app.showing_help = true;
+            app.help_search.typing = true;
+        }),
+        ("a search", |app| {
+            app.search = Some(SearchState {
+                typing: true,
+                ..SearchState::default()
+            });
+        }),
+        ("Widevine", |app| app.cdm = drmview::Cdm::Wanted),
+        ("a filter", |app| app.filtering = true),
+    ];
+    for (name, open) in boxes {
+        let mut app = signed_in(sidebar::Section::Tracks);
+        open(&mut app);
+        app.update(Action::ReleaseOut("v9.1.0".to_string()));
+        assert!(!drawn(&mut app).contains("is out"), "{name}");
+    }
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_key_already_on_its_way_does_not_answer_the_release_question() {
+    // Enter closes the filter, y shares the track: the question comes up
+    // between the two, unseen.
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.filtering = true;
+    app.update(Action::ReleaseOut("v9.1.0".to_string()));
+    press(&mut app, KeyCode::Enter);
+    for code in [KeyCode::Char('y'), KeyCode::Char('n'), KeyCode::Esc] {
+        press(&mut app, code);
+        app.take_repaint();
+        press(&mut app, code);
+        assert!(!app.should_quit, "{code:?}");
+        assert!(drawn(&mut app).contains("is out"), "{code:?}");
+    }
+    read_the_question(&mut app);
+    press(&mut app, KeyCode::Char('n'));
+    assert!(!drawn(&mut app).contains("is out"), "answered once read");
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_release_held_back_is_still_offered_after_a_change_of_service() {
+    let mut app = App {
+        login: login::LoginState::Busy("Connecting".into()),
+        ..App::default()
+    };
+    app.update(Action::ReleaseOut("v9.1.0".to_string()));
+    app.update(Action::SwitchProvider);
+    app.login = login::LoginState::Idle;
+    assert!(drawn(&mut app).contains("v9.1.0 is out"));
 }
 
 /// On Windows the running .exe cannot be overwritten, so the updater

@@ -2062,6 +2062,8 @@ pub struct App {
     pub should_quit: bool,
     /// A newer release offered to install, and the user's answer.
     pub release: releaseview::Release,
+    /// Since when the screen has asked about it. See `take_repaint`.
+    pub release_since: Option<std::time::Instant>,
     /// Text for the terminal's clipboard, which the loop writes out after
     /// the frame: a share link.
     pub clipboard: Option<String>,
@@ -3056,6 +3058,8 @@ impl App {
             keymap: kept.keymap,
             palette: kept.palette,
             artwork: kept.artwork,
+            release: kept.release,
+            release_since: kept.release_since,
             last_main_width: kept.last_main_width,
             last_main_height: kept.last_main_height,
             history_file: kept.history_file,
@@ -3794,7 +3798,15 @@ impl App {
     /// — the help modal — is therefore not undone by the next frame, which
     /// marks the same cells `Skip` again and writes nothing. A full repaint
     /// is the only thing that puts the artwork back.
+    ///
+    /// The question about a release comes up over the covers by itself, so
+    /// the screen is wiped as it comes and as it goes.
     pub fn take_repaint(&mut self) -> Repaint {
+        let asking = self.release_asked_about().is_some();
+        if self.release_since.is_some() != asking {
+            self.release_since = asking.then(std::time::Instant::now);
+            self.repaint = Repaint::Wipe;
+        }
         std::mem::take(&mut self.repaint)
     }
 
@@ -3991,7 +4003,7 @@ impl App {
     /// Whether something is drawn over the main pane's list.
     fn list_is_covered(&self) -> bool {
         let panes = self.showing_help || self.lyrics.open || self.comments.open;
-        let asking = self.cdm.asking() || self.offering_release();
+        let asking = self.cdm.asking() || self.release_asked_about().is_some();
         panes || asking || (self.on_artist() && self.artist.bio_open)
     }
 
@@ -8154,6 +8166,9 @@ impl App {
         if let Some(taken) = self.on_text_key(key.code) {
             return taken;
         }
+        if self.release_asked_about().is_some() {
+            return self.on_release_key(key.code);
+        }
         // What the user asked this key to mean, before anything reads it.
         // Rebinding is a translation rather than a table of its own: every
         // key below is guarded by what is on screen, and a table would have
@@ -8172,9 +8187,6 @@ impl App {
         // The letters it shows, whatever the keymap moved.
         if self.cdm.asking() {
             return self.on_cdm_key(key.code);
-        }
-        if self.offering_release() {
-            return self.on_release_key(key.code);
         }
         if let Some(taken) = self.on_pane_key(code) {
             return taken;
@@ -8717,13 +8729,49 @@ impl App {
         }
     }
 
-    fn offering_release(&self) -> bool {
-        matches!(self.release, releaseview::Release::Offered(_))
+    /// The release to ask about now. One heard of while the keyboard is
+    /// another box's waits for it to close: the y of a password would have
+    /// quit the app to update it.
+    fn release_asked_about(&self) -> Option<&str> {
+        match &self.release {
+            releaseview::Release::Offered(tag) if !self.keys_are_spoken_for() => Some(tag),
+            _ => None,
+        }
+    }
+
+    /// Whether something else on screen is being typed in or answered:
+    /// what `asked_by` hands a key to before the question about a release,
+    /// the question about Widevine, and a sign-in under way.
+    fn keys_are_spoken_for(&self) -> bool {
+        let boxes = [
+            self.smart_form.is_some(),
+            self.tag_form.is_some(),
+            self.station_form.is_some(),
+            self.prompt.is_some(),
+            self.artist_pick.is_some(),
+            self.library_pick.is_some(),
+            self.setting_edit.is_some(),
+            self.session_box.is_some(),
+            self.showing_help && self.help_search.typing,
+            self.search.as_ref().is_some_and(|s| s.typing),
+            self.filtering,
+            self.cdm.asking(),
+            self.session.is_none() && self.login.under_way(),
+        ];
+        boxes.contains(&true)
     }
 
     /// The question about a newer release takes every key, as the
     /// Widevine one does, and is matched on the letter for the same reason.
+    ///
+    /// It comes up by itself, maybe between two keys of a quick typist: one
+    /// pressed before it could be read was meant for the page, where y
+    /// shares and n skips, and answers nothing.
     fn on_release_key(&mut self, code: KeyCode) -> Option<Action> {
+        const READ_IN: std::time::Duration = std::time::Duration::from_millis(700);
+        if !(self.release_since).is_some_and(|since| since.elapsed() >= READ_IN) {
+            return None;
+        }
         let typed = match code {
             KeyCode::Char(c) => Some(c),
             _ => None,
