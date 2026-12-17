@@ -3458,13 +3458,22 @@ async fn sign_in(
     // A password typed is a sign-in of its own: resuming what is kept
     // instead would let any password in.
     let typed = matches!(method, music::SignIn::Credentials { .. });
+    let mut unreached = None;
     if provider.stored() && !typed {
-        if let Ok(Some(session)) = provider.restore().await {
-            tracing::info!("resumed the stored {name} session");
-            let session =
-                crate::catalogue::Session::open(std::sync::Arc::clone(&provider), session);
-            let _ = tx.send(Action::SessionOpened(std::sync::Arc::new(session)));
-            return;
+        match provider.restore().await {
+            Ok(Some(session)) => {
+                tracing::info!("resumed the stored {name} session");
+                let session =
+                    crate::catalogue::Session::open(std::sync::Arc::clone(&provider), session);
+                let _ = tx.send(Action::SessionOpened(std::sync::Arc::new(session)));
+                return;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                let why = format!("{e:#}");
+                tracing::warn!("the stored {name} session could not be resumed: {why}");
+                unreached = music::trouble::offline(&why).then_some(why);
+            }
         }
     }
     // A server's kept sign-in that did not resume: its password, rather
@@ -3475,6 +3484,12 @@ async fn sign_in(
         .any(|m| matches!(m, music::SignIn::Credentials { .. }));
     if server && !typed {
         let _ = tx.send(Action::AskPassword);
+        return;
+    }
+    // The sign-in kept may still be good, which asking for another would
+    // not tell: Enter tries it again.
+    if let Some(why) = unreached {
+        let _ = tx.send(Action::Error(why));
         return;
     }
     let prompt: music::PromptSink = {
@@ -10183,6 +10198,59 @@ mod tests {
         match rx.recv().await {
             Some(Action::Error(said)) => assert_eq!(said, r#"asked as "" with 0 password"#),
             other => panic!("the sign-in is attempted, got {other:?}"),
+        }
+    }
+
+    /// A service whose kept sign-in does not resume, for the reason given.
+    struct Unresumed(&'static str);
+
+    impl crate::catalogue::Provider for Unresumed {}
+
+    #[async_trait::async_trait]
+    impl music::MusicProvider for Unresumed {
+        fn name(&self) -> &'static str {
+            "YouTube Music"
+        }
+        fn slug(&self) -> &'static str {
+            "youtube"
+        }
+        fn sign_in_options(&self) -> Vec<music::SignIn> {
+            vec![music::SignIn::Secret]
+        }
+        fn stored(&self) -> bool {
+            true
+        }
+        async fn restore(&self) -> anyhow::Result<Option<music::ProviderSession>> {
+            anyhow::bail!(self.0)
+        }
+        async fn sign_in(
+            &self,
+            _: music::SignIn,
+            _: music::PromptSink,
+            _: music::InputSource,
+        ) -> anyhow::Result<music::ProviderSession> {
+            anyhow::bail!("asked for another")
+        }
+        fn sign_out(&self) {}
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_kept_sign_in_the_network_kept_from_resuming_is_not_asked_for_again() {
+        let cases = [
+            ("connection refused", "connection refused"),
+            ("the cookies are no longer taken", "asked for another"),
+        ];
+        for (why, told) in cases {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut app = App {
+                provider: Some(std::sync::Arc::new(Unresumed(why))),
+                ..App::default()
+            };
+            super::start_sign_in(&mut app, music::SignIn::Secret, &tx);
+            match rx.recv().await {
+                Some(Action::Error(said)) => assert_eq!(said, told),
+                other => panic!("{why}: {other:?}"),
+            }
         }
     }
 
