@@ -552,25 +552,40 @@ fn render_transport(
             ),
             if modes.repeat == Repeat::Off { off } else { on },
         ),
-        // The sleep timer, only while one is set: it is a thing the user
-        // did and will want to see is still on.
-        Span::styled(
-            match modes.sleep {
-                Some(SleepMark::Minutes(m)) => format!("  zz {m}m"),
-                Some(SleepMark::EndOfTrack) => "  zz end".to_string(),
-                None => String::new(),
-            },
-            on,
-        ),
     ]);
+    let row = Rect {
+        y: band.y,
+        height: 1,
+        ..full
+    };
+    // Where the centred row ends, rounded as ratatui rounds it.
+    let buttons_w = transport.width() as u16;
+    let buttons_end = (row.width / 2).saturating_sub(buttons_w / 2) + buttons_w;
     frame.render_widget(
         Paragraph::new(transport).alignment(ratatui::layout::Alignment::Center),
-        Rect {
-            y: band.y,
-            height: 1,
-            ..full
-        },
+        row,
     );
+
+    // The sleep timer, only while one is set: it is a thing the user did
+    // and will want to see is still on. Drawn beside the centred row, not
+    // in it, so setting one leaves the buttons where they are.
+    let sleep = match modes.sleep {
+        Some(SleepMark::Minutes(m)) => format!("  zz {m}m"),
+        Some(SleepMark::EndOfTrack) => "  zz end".to_string(),
+        None => String::new(),
+    };
+    let sleep_w = sleep.len() as u16;
+    // Whole or not at all: "zz 60m" cut to "zz 6" reads as six minutes.
+    if buttons_end + sleep_w <= row.width {
+        frame.render_widget(
+            Paragraph::new(ratatui::text::Line::styled(sleep, on)),
+            Rect {
+                x: row.x + buttons_end,
+                width: sleep_w,
+                ..row
+            },
+        );
+    }
 
     // The times sit either side of the bar rather than inside it, which is
     // what the web client does and what leaves the bar unbroken.
@@ -1109,6 +1124,74 @@ mod tests {
                 "{repeat:?} moved the row\n{}",
                 geometry::text(&buf)
             );
+        }
+    }
+
+    #[test]
+    fn the_sleep_mark_sits_after_the_buttons_without_moving_them() {
+        use crate::shell::geometry;
+        let _fixed = crate::shell::icons::Fixed::at(false);
+        let draw = |width: u16, sleep: Option<SleepMark>| {
+            let state = NowPlaying {
+                track: Some(track()),
+                playing: true,
+                ..Default::default()
+            };
+            geometry::draw(
+                width,
+                crate::shell::layout::NOW_PLAYING_HEIGHT,
+                move |f, a, p| {
+                    render(
+                        f,
+                        a,
+                        p,
+                        &state,
+                        Modes {
+                            sleep,
+                            ..Default::default()
+                        },
+                    )
+                },
+            )
+        };
+
+        // An odd width too: it is where centring rounds.
+        for width in [80, 81] {
+            let off = draw(width, None);
+            for (sleep, mark) in [
+                (SleepMark::Minutes(9), "zz 9m"),
+                (SleepMark::Minutes(60), "zz 60m"),
+                (SleepMark::EndOfTrack, "zz end"),
+            ] {
+                let on = draw(width, Some(sleep));
+                for button in [SHUFFLE, PLAY, crate::shell::icons::repeat()] {
+                    assert_eq!(
+                        geometry::find(&on, button).expect("the button").start,
+                        geometry::find(&off, button).expect("the button").start,
+                        "{mark} moved {button} at {width}\n{}",
+                        geometry::text(&on)
+                    );
+                }
+                let repeat = geometry::find(&on, crate::shell::icons::repeat()).expect("repeat");
+                let drawn = geometry::find(&on, mark).expect("the sleep mark");
+                assert_eq!(drawn.row, repeat.row);
+                assert_eq!(
+                    drawn.start,
+                    repeat.start + 4,
+                    "the mark follows repeat and its spaces\n{}",
+                    geometry::text(&on)
+                );
+            }
+        }
+
+        for width in 1..40 {
+            let shown = geometry::text(&draw(width, Some(SleepMark::Minutes(60))));
+            assert_eq!(
+                shown.contains("zz"),
+                width >= 35,
+                "at {width} columns\n{shown}"
+            );
+            assert_eq!(shown.contains("zz"), shown.contains("zz 60m"), "{shown}");
         }
     }
 
