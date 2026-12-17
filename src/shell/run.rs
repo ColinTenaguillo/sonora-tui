@@ -7903,13 +7903,21 @@ mod tests {
         let dir = scratch("not-a-cover");
         let words = dir.join("notes.png");
         std::fs::write(&words, "not a picture").expect("a text");
-        // A pipe would hold the open until something wrote to it.
-        let pipe = cfg!(unix).then(|| {
+        // A pipe would hold the open until something wrote to it. Made here,
+        // not by the mkfifo program: a process starting holds a copy of every
+        // file open in this one, and with it the lock another test let go of.
+        #[cfg(unix)]
+        let pipe = Some({
+            use std::os::unix::ffi::OsStrExt;
             let pipe = dir.join("pipe.png");
-            let made = std::process::Command::new("mkfifo").arg(&pipe).status();
-            assert!(made.is_ok_and(|s| s.success()), "a pipe");
+            let path = std::ffi::CString::new(pipe.as_os_str().as_bytes()).expect("a path");
+            // SAFETY: `path` ends in a nul and outlives the call.
+            let made = unsafe { libc::mkfifo(path.as_ptr(), 0o600) };
+            assert_eq!(made, 0, "a pipe");
             (pipe, "the file cannot be read")
         });
+        #[cfg(not(unix))]
+        let pipe = None;
         let refusals = [
             (words, "the file is not a picture Sonora can read"),
             (dir.join("missing.png"), "the file cannot be read"),
