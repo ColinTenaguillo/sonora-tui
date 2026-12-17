@@ -1,7 +1,9 @@
 //! Zen: the playing track alone. Its cover as large as the screen allows,
 //! its title and artist under it, centred; the bar below is the app's own.
+//! The lyrics, once opened, are part of it: beside the cover, or in its place
+//! on a narrow terminal.
 
-use ratatui::layout::{Alignment, Rect};
+use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
@@ -34,6 +36,38 @@ pub fn cover_area(area: Rect) -> Rect {
         width: cols,
         height: rows,
     }
+}
+
+/// The narrowest pane with room for the words beside the cover.
+const BESIDE_COLS: u16 = 80;
+
+/// The widest the track and its words spread: past it, the cover and the
+/// line sung are too far apart to be read together.
+const SPREAD_COLS: u16 = 144;
+
+/// Between the cover, or a title cut at the edge of its half, and the words.
+const GUTTER_COLS: u16 = 4;
+
+/// The title and the artist with a blank row over and under them, which is
+/// what `render` draws in a pane with no room for a cover.
+const NAMES_ROWS: u16 = 4;
+
+/// Where the track goes, then its words and how they are aligned, while
+/// both are shown.
+pub fn with_words(area: Rect) -> (Rect, Rect, Alignment) {
+    let beside = area.width >= BESIDE_COLS;
+    let area = area.inner(Margin::new(2, 0));
+    let (track, words, alignment) = if beside {
+        let spread = super::layout::centred(area, SPREAD_COLS, area.height);
+        let halves = Layout::horizontal([Constraint::Fill(1); 2]).spacing(GUTTER_COLS);
+        let [track, words] = halves.areas(spread);
+        (track, words, Alignment::Left)
+    } else {
+        let rows = [Constraint::Fill(1), Constraint::Length(NAMES_ROWS)];
+        let [words, track] = Layout::vertical(rows).areas(area);
+        (track, words, Alignment::Center)
+    };
+    (track, words.inner(Margin::new(0, 1)), alignment)
 }
 
 pub fn render<F>(

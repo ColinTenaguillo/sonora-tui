@@ -1,4 +1,5 @@
-//! The lyrics pane: what the track says, over the main pane, on `L`.
+//! The lyrics pane: what the track says, over the main pane, on `L`, or
+//! within Zen.
 //!
 //! Synced lyrics follow the position, the line being sung in the middle
 //! and lit, or the dots of the break it waits out; plain ones are a page to
@@ -87,6 +88,12 @@ impl Pane {
             self.restart();
         }
         self.found.insert(id, found);
+    }
+
+    /// The row scrolled to by hand, none while following the music: kept
+    /// as last drawn, so that the first key starts from what is on screen.
+    fn by_hand(&self) -> Option<usize> {
+        (!self.following).then_some(self.scroll)
     }
 
     /// Back to the top, following the music, for the track that starts.
@@ -417,11 +424,9 @@ fn sheet_lines<'a>(
     (lines, active)
 }
 
-/// `lines` as the pane draws them: centred, a long one on several rows.
-fn centred_lines(lines: Vec<Line<'_>>) -> Paragraph<'_> {
-    Paragraph::new(lines)
-        .alignment(Alignment::Center)
-        .wrap(Wrap { trim: true })
+/// `lines` as they are drawn: a long one on several rows.
+fn wrapped(lines: Vec<Line<'_>>) -> Paragraph<'_> {
+    Paragraph::new(lines).wrap(Wrap { trim: true })
 }
 
 /// Draw the pane over `area`. `at` is the position in the track, which a
@@ -452,23 +457,53 @@ pub fn render(
     let inner = block.inner(modal);
     frame.render_widget(block, modal);
 
-    let (lines, active_row) = body(found, track.is_some(), at, palette);
-    // Following: the active line sits in the middle of the pane. Scrolled
-    // by hand: wherever the user put it. Counted in the rows drawn, as a
-    // long line takes several, and kept, so that scrolling by hand starts
-    // from what is on screen.
-    let height = inner.height as usize;
-    pane.scroll = match (pane.following, active_row) {
-        (true, Some(row)) => {
-            let over = centred_lines(lines[..row].to_vec()).line_count(inner.width);
-            over.saturating_sub(height / 2)
-        }
-        _ => {
-            let all = centred_lines(lines.clone()).line_count(inner.width);
-            pane.scroll.min(all.saturating_sub(1))
-        }
+    let words = body(found, track.is_some(), at, palette);
+    pane.scroll = draw_words(frame, inner, Alignment::Center, pane.by_hand(), words);
+}
+
+/// Draw the words of `track` with no pane around them, as Zen shows them.
+/// What takes fewer rows than `area` has sits in the middle of it.
+pub fn render_bare(
+    frame: &mut Frame,
+    area: Rect,
+    alignment: Alignment,
+    palette: &Palette,
+    pane: &mut Pane,
+    track: &Track,
+    at: Duration,
+) {
+    let words = body(pane.found.get(&track.id), true, at, palette);
+    let rows = wrapped(words.0.clone()).line_count(area.width);
+    let spare = (area.height as usize).saturating_sub(rows) as u16;
+    let area = Rect {
+        y: area.y + spare / 2,
+        height: area.height - spare / 2,
+        ..area
     };
-    frame.render_widget(centred_lines(lines).scroll((pane.scroll as u16, 0)), inner);
+    pane.scroll = draw_words(frame, area, alignment, pane.by_hand(), words);
+}
+
+/// Draw `lines` over `area` from the row scrolled to by hand, or else with
+/// the active line in the middle where they do not all fit, and give back
+/// the row drawn first. Counted in the rows drawn, as a long line takes
+/// several.
+fn draw_words(
+    frame: &mut Frame,
+    area: Rect,
+    alignment: Alignment,
+    by_hand: Option<usize>,
+    (lines, active_row): (Vec<Line>, Option<usize>),
+) -> usize {
+    let rows = |lines: &[Line]| wrapped(lines.to_vec()).line_count(area.width);
+    let (all, height) = (rows(&lines), area.height as usize);
+    let scroll = match (by_hand, active_row) {
+        (Some(row), _) => row.min(all.saturating_sub(1)),
+        (None, Some(row)) if all > height => rows(&lines[..row]).saturating_sub(height / 2),
+        _ => 0,
+    };
+    let words = wrapped(lines).alignment(alignment);
+    frame.render_widget(words.scroll((scroll as u16, 0)), area);
+    scroll
 }
 
 /// The pane's width: 72 columns, or as wide as the longest word under a

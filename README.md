@@ -434,7 +434,7 @@ Press `?` in the app for the full list.
 | `S` | Sleep timer: 15, 30, 45, 60 minutes, end of track, off |
 | `L` | The lyrics, synced where they are — `j`/`k` to scroll, `Esc` to close |
 | `W` | YouTube Music, SoundCloud: what listeners wrote about the song playing — `j`/`k` to move, `l`/`h` to show and hide the replies, `m` to read a long comment in full and to cut it again, `Enter` to play from the moment a comment was left at, `Esc` to close |
-| `Z` | Zen: the playing track's cover alone over the bar; `Space`, `A`, `P` and `S` act on it there — `Z` or `Esc` to leave |
+| `Z` | Zen: the playing track's cover alone over the bar; `Space`, `A`, `P` and `S` act on it there, `L` puts its lyrics beside the cover — `Z` or `Esc` to leave |
 | `B` | Put the sidebar away, the pane taking its width; again to bring it back. Kept for the next start |
 | `U` | Sonora Sessions: listen together with people on Sonora, or here. Start a Session and read its six-digit code out, or join a friend's with theirs; whatever anyone in it plays, pauses or seeks to plays the same for everyone, each on the service they are signed in to, a song of another service found on yours. A song yours lacks holds playback here until the Session moves on. The box shows who is in it; its host removes someone with `x`, and leaving ends it for everyone when you host it |
 | `?` | The key list; `j`/`k` scroll it on a short terminal, `/` searches it |
@@ -565,7 +565,8 @@ untouched, keep the volume full and the equaliser and normalisation off.
 
 ## Lyrics
 
-`L` opens them over the main pane. Synced lyrics follow the position, the
+`L` opens them over the main pane, or in Zen beside the cover — in its place
+on a terminal under 80 columns wide. Synced lyrics follow the position, the
 line being sung in the middle, and three dots that light one by one where
 nothing is sung for five seconds or more; plain ones are a page to scroll.
 They come from the sources sonora asks — the file's own tags, YouTube Music, lrc.red,
