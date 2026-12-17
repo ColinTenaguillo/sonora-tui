@@ -763,7 +763,7 @@ fn draw_panes(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layout::
             frame,
             across,
             &palette,
-            &app.lyrics,
+            &mut app.lyrics,
             app.now_playing.track.as_ref(),
             app.now_playing.position,
         );
