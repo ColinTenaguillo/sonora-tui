@@ -8256,9 +8256,6 @@ impl App {
         // config that breaks typing.
         let code = self.keymap.resolve(key.code);
 
-        if let Some(taken) = self.on_list_key(code) {
-            return taken;
-        }
         // A question about the Widevine module takes every key: y or n
         // answer it, j and k scroll the terms, nothing else gets through.
         // The letters it shows, whatever the keymap moved.
@@ -8266,6 +8263,10 @@ impl App {
             return self.on_cdm_key(key.code);
         }
         if let Some(taken) = self.on_pane_key(code) {
+            return taken;
+        }
+        // After the question and the panes, which are drawn over the list.
+        if let Some(taken) = self.on_list_key(code) {
             return taken;
         }
         if self.session.is_none() {
