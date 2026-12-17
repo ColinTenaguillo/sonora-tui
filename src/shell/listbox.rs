@@ -2,6 +2,7 @@
 //! and a hint under them. What `a` asks which artist with, and the
 //! Library row which libraries.
 
+use crossterm::event::KeyCode;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
@@ -10,6 +11,48 @@ use ratatui::Frame;
 
 use super::layout::centred;
 use super::theme::Palette;
+
+/// One of `rows` to choose, in a list that takes the keys while it is up.
+#[derive(Debug, Clone)]
+pub struct Pick<T> {
+    pub rows: Vec<T>,
+    pub selected: usize,
+}
+
+/// What a key did to a [`Pick`].
+#[derive(Debug, PartialEq)]
+pub enum Picked<T> {
+    Kept,
+    Closed,
+    Chosen(T),
+}
+
+impl<T: Clone> Pick<T> {
+    pub fn new(rows: Vec<T>) -> Self {
+        Self { rows, selected: 0 }
+    }
+
+    /// Every key is the list's while it is up: one let through would act on
+    /// the view behind, which the list covers.
+    pub fn on_key(&mut self, code: KeyCode) -> Picked<T> {
+        match code {
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.selected = (self.selected + 1).min(self.rows.len().saturating_sub(1));
+            }
+            KeyCode::Char('k') | KeyCode::Up => self.selected = self.selected.saturating_sub(1),
+            KeyCode::Enter => {
+                return self
+                    .rows
+                    .get(self.selected)
+                    .cloned()
+                    .map_or(Picked::Closed, Picked::Chosen)
+            }
+            KeyCode::Esc | KeyCode::Char('q') => return Picked::Closed,
+            _ => {}
+        }
+        Picked::Kept
+    }
+}
 
 pub struct ListBox<'a> {
     pub title: &'a str,
