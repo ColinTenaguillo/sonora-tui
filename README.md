@@ -63,6 +63,9 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
   normalised from the service's own loudness measure, an equaliser with
   presets, a sleep timer
 - A queue with shuffle, repeat and autoplay, and favouriting from anywhere
+- Zen, to work or study by: the song playing alone on screen, with nothing
+  to browse. Pausing, favouriting, adding it to a playlist and the sleep
+  timer work from there
 - How many times each track was played, in a column of the track lists:
   your own plays on Plex, Subsonic or Jellyfin, and everyone's on
   SoundCloud and where Spotify gives them
@@ -430,7 +433,7 @@ Press `?` in the app for the full list.
 | `S` | Sleep timer: 15, 30, 45, 60 minutes, end of track, off |
 | `L` | The lyrics, synced where they are — `j`/`k` to scroll, `Esc` to close |
 | `W` | YouTube Music, SoundCloud: what listeners wrote about the song playing — `j`/`k` to move, `l`/`h` to show and hide the replies, `m` to read a long comment in full and to cut it again, `Enter` to play from the moment a comment was left at, `Esc` to close |
-| `Z` | Zen: the playing track's cover alone over the bar — `Z` or `Esc` to leave |
+| `Z` | Zen: the playing track's cover alone over the bar; `Space`, `A`, `P` and `S` act on it there — `Z` or `Esc` to leave |
 | `B` | Put the sidebar away, the pane taking its width; again to bring it back. Kept for the next start |
 | `U` | Sonora Sessions: listen together with people on Sonora, or here. Start a Session and read its six-digit code out, or join a friend's with theirs; whatever anyone in it plays, pauses or seeks to plays the same for everyone, each on the service they are signed in to, a song of another service found on yours. A song yours lacks holds playback here until the Session moves on. The box shows who is in it; its host removes someone with `x`, and leaving ends it for everyone when you host it |
 | `?` | The key list; `j`/`k` scroll it on a short terminal, `/` searches it |
