@@ -1,8 +1,9 @@
 //! The lyrics pane: what the track says, over the main pane, on `L`.
 //!
 //! Synced lyrics follow the position, the line being sung in the middle
-//! and lit; plain ones are a page to scroll. Found through sonora's lyrics
-//! providers, ranked by its own rules, and kept per track for the session.
+//! and lit, or the dots of the break it waits out; plain ones are a page to
+//! scroll. Found through sonora's lyrics providers, ranked by its own rules,
+//! and kept per track for the session.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -305,6 +306,49 @@ fn credit(hit: &music::LyricsHit) -> Vec<String> {
     lines
 }
 
+/// How long nothing is sung before a line for the wait to be a break, as
+/// in Sonora.
+const BREAK: Duration = Duration::from_secs(5);
+
+/// How long before the line after a break its last dot lights.
+const LEAD: Duration = Duration::from_millis(500);
+
+/// A break's three dots, lit one by one from `from` to `until`, which are
+/// `BREAK` apart or more.
+fn dots(from: Duration, until: Duration, at: Duration) -> &'static str {
+    const LIT: [&str; 4] = ["· · ·", "● · ·", "● ● ·", "● ● ●"];
+    let span = (until - from - LEAD).as_millis();
+    let lit = at.saturating_sub(from).as_millis() * 3 / span;
+    LIT[lit.min(3) as usize]
+}
+
+/// What a synced sheet draws, in turn: when it starts, its words, and
+/// those romanised where they are. A break is one of them, so that the line
+/// sung before it is over once it starts. None follows a line the source
+/// gives no end for: it may be sung until the next.
+type Cue<'a> = (Duration, &'a str, Option<&'a str>);
+
+fn cues(lines: &[music::LyricsLine], at: Duration) -> Vec<Cue<'_>> {
+    let mut cues = Vec::with_capacity(lines.len());
+    // When the last voice falls silent: a line may outlast the next.
+    let mut silent = Some(Duration::ZERO);
+    for line in lines {
+        let rest = silent.filter(|from| line.start.saturating_sub(*from) >= BREAK);
+        if let Some(from) = rest {
+            cues.push((from, dots(from, line.start, at), None));
+        }
+        let ends = line.sung_end();
+        silent = ends.map(|end| end.max(silent.unwrap_or_default()));
+        let text = match line.text.trim().is_empty() {
+            true => "♪",
+            false => line.text.as_str(),
+        };
+        let romanized = line.romanized.as_ref().map(|r| r.text.as_str());
+        cues.push((line.start, text, romanized));
+    }
+    cues
+}
+
 /// The lines a synced sheet draws, the active one marked, with the
 /// romanisation under a line that has one.
 fn synced_lines<'a>(
@@ -312,30 +356,22 @@ fn synced_lines<'a>(
     at: Duration,
     palette: &Palette,
 ) -> (Vec<Line<'a>>, Option<usize>) {
-    let active = lyrics::active(lines, at);
-    let mut out = Vec::with_capacity(lines.len() * 2);
+    use std::cmp::Ordering;
+    let cues = cues(lines, at);
+    let active = cues.iter().rposition(|(start, ..)| *start <= at);
+    let mut out = Vec::with_capacity(cues.len() * 2);
     let mut active_row = None;
-    for (i, line) in lines.iter().enumerate() {
-        let style = match active {
-            Some(a) if a == i => palette.title(),
-            Some(a) if i < a => palette.subtitle(),
+    for (i, (_, text, romanized)) in cues.into_iter().enumerate() {
+        let style = match active.map(|active| i.cmp(&active)) {
+            Some(Ordering::Less) => palette.subtitle(),
+            Some(Ordering::Equal) => {
+                active_row = Some(out.len());
+                palette.title()
+            }
             _ => palette.row_unfocused(),
         };
-        if active == Some(i) {
-            active_row = Some(out.len());
-        }
-        let text = if line.text.trim().is_empty() {
-            "♪"
-        } else {
-            line.text.as_str()
-        };
-        out.push(Line::from(Span::styled(text, style)));
-        if let Some(romanized) = &line.romanized {
-            out.push(Line::from(Span::styled(
-                romanized.text.as_str(),
-                palette.subtitle(),
-            )));
-        }
+        out.push(Line::styled(text, style));
+        out.extend(romanized.map(|text| Line::styled(text, palette.subtitle())));
     }
     (out, active_row)
 }
@@ -939,6 +975,141 @@ mod tests {
         assert_eq!((pane.scroll, pane.following), (0, true));
         let text = drawn(&pane, Some(&track), Duration::from_secs(12));
         assert!(text.contains("Dos"), "{text}");
+    }
+
+    /// A sheet whose lines are sung from and to the seconds given.
+    fn sung(lines: &[(u64, Option<u64>, &str)]) -> Pane {
+        let lines = lines
+            .iter()
+            .map(|&(start, end, text)| music::LyricsLine {
+                start: Duration::from_secs(start),
+                end: end.map(Duration::from_secs),
+                text: text.into(),
+                ..Default::default()
+            })
+            .collect();
+        let mut pane = Pane {
+            following: true,
+            ..Pane::default()
+        };
+        let found = Found::Sheet {
+            lyrics: music::Lyrics::Synced { lines },
+            credit: Vec::new(),
+        };
+        let track = Track::sample("Song", "Someone", Duration::from_secs(60));
+        pane.found.insert(track.id, found);
+        pane
+    }
+
+    /// What the pane draws of `pane` at `at` seconds: each row of the sheet
+    /// with something on it, and the style of its words.
+    fn rows_at(pane: &Pane, at: f64) -> Vec<(String, ratatui::style::Style)> {
+        let track = Track::sample("Song", "Someone", Duration::from_secs(60));
+        let at = Duration::from_secs_f64(at);
+        let buf = crate::shell::geometry::draw(80, 14, |f, area, p| {
+            render(f, area, p, pane, Some(&track), at)
+        });
+        let inside = buf.area.inner(ratatui::layout::Margin::new(5, 2));
+        inside
+            .rows()
+            .filter_map(|row| {
+                let cells = || row.columns().map(|cell| &buf[(cell.x, cell.y)]);
+                let text: String = cells().map(|cell| cell.symbol()).collect();
+                let word = cells().find(|cell| cell.symbol() != " ")?;
+                Some((text.trim().to_owned(), word.style()))
+            })
+            .collect()
+    }
+
+    /// Whether a row is drawn as the one being sung, in bold.
+    fn is_lit((_, style): &(String, ratatui::style::Style)) -> bool {
+        style.add_modifier.contains(ratatui::style::Modifier::BOLD)
+    }
+
+    /// The one row lit at `at` seconds.
+    fn lit_at(pane: &Pane, at: f64) -> Option<String> {
+        let mut lit = rows_at(pane, at).into_iter().filter(is_lit);
+        let row = lit.next().map(|(text, _)| text);
+        assert_eq!(lit.next(), None, "two rows lit at {at}");
+        row
+    }
+
+    #[test]
+    fn a_break_of_five_seconds_lights_three_dots_one_by_one_in_place_of_the_line_sung_before_it() {
+        let pane = sung(&[(1, Some(4), "First"), (14, Some(16), "Second")]);
+        let order: Vec<String> = rows_at(&pane, 2.0).into_iter().map(|(t, _)| t).collect();
+        assert_eq!(order, ["First", "· · ·", "Second"]);
+        let lit = |at| lit_at(&pane, at);
+        assert_eq!(lit(3.9).as_deref(), Some("First"));
+        // Ten seconds to wait, the last dot half a second before the words.
+        assert_eq!(lit(4.0).as_deref(), Some("· · ·"));
+        assert_eq!(lit(7.1).as_deref(), Some("· · ·"));
+        assert_eq!(lit(7.2).as_deref(), Some("● · ·"));
+        assert_eq!(lit(10.3).as_deref(), Some("● · ·"));
+        assert_eq!(lit(10.4).as_deref(), Some("● ● ·"));
+        assert_eq!(lit(13.4).as_deref(), Some("● ● ·"));
+        assert_eq!(lit(13.5).as_deref(), Some("● ● ●"));
+        assert_eq!(lit(13.9).as_deref(), Some("● ● ●"));
+        assert_eq!(lit(14.0).as_deref(), Some("Second"));
+    }
+
+    #[test]
+    fn only_a_wait_of_five_seconds_the_source_gives_both_ends_of_is_a_break() {
+        let texts = |pane: &Pane| -> Vec<String> {
+            rows_at(pane, 0.0).into_iter().map(|(t, _)| t).collect()
+        };
+        // The wait for the first line is one, from the start of the song.
+        let intro = sung(&[(5, Some(6), "First")]);
+        assert_eq!(texts(&intro), ["· · ·", "First"]);
+        assert_eq!(lit_at(&intro, 0.0).as_deref(), Some("· · ·"));
+        let short = sung(&[(4, Some(6), "First"), (10, None, "Second")]);
+        assert_eq!(texts(&short), ["First", "Second"], "four seconds each");
+        // A line no end is given for may be sung until the next.
+        let open = sung(&[(0, None, "First"), (20, None, "Second")]);
+        assert_eq!(texts(&open), ["First", "Second"]);
+        assert_eq!(lit_at(&open, 19.0).as_deref(), Some("First"));
+        // Nor is there one while a voice of an earlier line still sings.
+        let duet = sung(&[
+            (0, Some(20), "First"),
+            (5, Some(8), "Second"),
+            (16, None, "Third"),
+        ]);
+        assert_eq!(texts(&duet), ["First", "Second", "Third"]);
+    }
+
+    #[test]
+    fn a_break_is_dimmed_with_the_lines_gone_by_or_with_the_ones_to_come() {
+        let pane = sung(&[
+            (5, Some(6), "First"),
+            (11, Some(12), "Second"),
+            (17, Some(20), "Third"),
+        ]);
+        let styles = |at| -> Vec<_> { rows_at(&pane, at).into_iter().map(|(_, s)| s).collect() };
+        // A break and its line, three times over, in the second line.
+        let [gone, first, over, lit, to_come, third] = styles(11.5)[..] else {
+            panic!("{:?}", rows_at(&pane, 11.5));
+        };
+        assert_eq!((gone, over), (first, first), "the breaks gone by");
+        assert_eq!(to_come, third, "the break to come");
+        assert!(first != third && first != lit && third != lit);
+        // In the second break, the line sung before it is gone by too.
+        let [gone, first, waited, second, ..] = styles(8.0)[..] else {
+            panic!("{:?}", rows_at(&pane, 8.0));
+        };
+        assert_eq!(gone, first);
+        assert_eq!((waited, second), (lit, third));
+    }
+
+    #[test]
+    fn the_dots_of_a_break_stand_in_the_middle_of_a_long_sheet_while_it_lasts() {
+        let lines: Vec<(u64, Option<u64>, &str)> = (0..40)
+            .map(|i| (i * 10, Some(i * 10 + 2), "Words"))
+            .collect();
+        let pane = sung(&lines);
+        let rows = rows_at(&pane, 205.0);
+        let at = rows.iter().position(is_lit);
+        assert_eq!(at, Some(5), "{rows:?}");
+        assert_eq!(rows[5].0, "● · ·");
     }
 
     #[test]
