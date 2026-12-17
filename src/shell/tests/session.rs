@@ -1212,14 +1212,12 @@ fn a_reading_the_last_session_asked_for_lands_on_nothing() {
 }
 
 /// A Last.fm that files what it is sent, or refuses it while told to.
-#[cfg(unix)]
 #[derive(Default)]
 struct Taker {
     refusing: std::sync::atomic::AtomicBool,
     filed: std::sync::Mutex<Vec<String>>,
 }
 
-#[cfg(unix)]
 #[async_trait::async_trait]
 impl scrobbling::Service for Taker {
     fn id(&self) -> &'static str {
@@ -1257,6 +1255,165 @@ impl scrobbling::Service for Taker {
     }
 }
 
+/// `title` heard to its end, for the loop to send.
+fn play_out(app: &mut App, title: &str) {
+    let length = std::time::Duration::from_secs(200);
+    let track = crate::domain::Track::sample(title, "Someone", length);
+    let listen = crate::scrobble::Listen::of(&track, None, std::time::SystemTime::UNIX_EPOCH);
+    let play = listen.scrobbled(&app.config.scrobble).cloned();
+    app.scrobble_outbox
+        .finished
+        .push(crate::scrobble::Listened {
+            play: play.expect("a listen"),
+            played: length,
+            rule: scrobbling::Threshold::default(),
+        });
+}
+
+/// What waits sent to the scrobblers, and what they answer heard, as the
+/// loop does both.
+fn send_listens(app: &mut App) {
+    let sending = crate::scrobble::drain(&app.scrobblers, &mut app.scrobble_outbox);
+    let answers = futures::executor::block_on(futures::future::join_all(sending));
+    for (linked, answer) in answers.into_iter().flatten() {
+        app.update(Action::ScrobblerAnswered(linked, answer));
+    }
+}
+
+/// The account of `token` on the service of this id, switched on.
+fn linked_with(id: &str, token: &str) -> crate::scrobble::Linked {
+    let mut services = scrobbling::services().into_iter();
+    crate::scrobble::Linked {
+        service: services.find(|s| s.id() == id).expect("a service"),
+        account: scrobbling::Account {
+            session: token.into(),
+            ..Default::default()
+        },
+        enabled: true,
+    }
+}
+
+/// `linked` answers that it takes none of the listens.
+fn refuse(app: &mut App, linked: &crate::scrobble::Linked, why: &str) {
+    let answer = crate::scrobble::Answer::Refused(why.into());
+    app.update(Action::ScrobblerAnswered(linked.clone(), answer));
+}
+
+/// Every message the status line shows from now on, each read to its end.
+fn read_out(app: &mut App) -> Vec<String> {
+    let mut said = Vec::new();
+    while let Some(status) = app.status.clone().filter(|_| said.len() < 9) {
+        said.push(status);
+        app.status_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(6));
+        app.update(Action::Tick);
+    }
+    said
+}
+
+#[test]
+fn a_scrobbler_that_refuses_the_listens_is_said_once_until_it_takes_one() {
+    // A ListenBrainz account whose address was not verified refused every
+    // listen for days under "scrobbling to ListenBrainz".
+    use std::sync::atomic::Ordering::Relaxed;
+    let taker = std::sync::Arc::new(Taker::default());
+    taker.refusing.store(true, Relaxed);
+    let mut app = signed_in(sidebar::Section::Music);
+    app.scrobblers = vec![crate::scrobble::Linked {
+        service: taker.clone(),
+        account: scrobbling::Account::default(),
+        enabled: true,
+    }];
+    let refused = "Last.fm refuses your listens, see Settings";
+    play_out(&mut app, "One");
+    send_listens(&mut app);
+    let screen = drawn(&mut app);
+    assert!(screen.contains(refused), "{screen}");
+    assert_eq!(read_out(&mut app), [refused]);
+
+    play_out(&mut app, "Two");
+    send_listens(&mut app);
+    assert_eq!(app.status, None, "not again with every track");
+
+    // Linked again, as with another token: what it answers now is news.
+    app.update(Action::ScrobblersLinked(app.scrobblers.clone(), Vec::new()));
+    send_listens(&mut app);
+    assert_eq!(read_out(&mut app), ["scrobbling to Last.fm", refused]);
+
+    taker.refusing.store(false, Relaxed);
+    play_out(&mut app, "Three");
+    send_listens(&mut app);
+    assert_eq!(app.status, None, "nothing to say of a listen taken");
+    taker.refusing.store(true, Relaxed);
+    play_out(&mut app, "Four");
+    send_listens(&mut app);
+    assert_eq!(read_out(&mut app), [refused], "refusing anew");
+}
+
+#[test]
+fn a_scrobbler_s_refusal_waits_for_what_the_status_line_says() {
+    // Cut short, the word of a track taken out could not be taken back
+    // with `u`, and the first of two refusals was never read.
+    let (one, two) = (linked_with("lastfm", "a"), linked_with("maloja", "b"));
+    let mut app = signed_in(sidebar::Section::Music);
+    app.scrobblers = vec![one.clone(), two.clone()];
+    app.say("One is out of Mix, u puts it back");
+    refuse(&mut app, &one, "Invalid session key");
+    refuse(&mut app, &two, "Invalid key");
+    let refuses = |l: &crate::scrobble::Linked| {
+        let label = l.label();
+        format!("{label} refuses your listens, see Settings")
+    };
+    assert_eq!(
+        read_out(&mut app),
+        [
+            "One is out of Mix, u puts it back".to_string(),
+            refuses(&one),
+            refuses(&two)
+        ]
+    );
+}
+
+#[test]
+fn settings_says_why_a_scrobbler_refuses_the_listens_while_it_does() {
+    let why = "The listens were rejected because your MetaBrainz account does \
+               not have a verified email address.";
+    let mut app = signed_in(sidebar::Section::Settings);
+    // Both of the service's rows are in sight, and one says it.
+    let last = settings::Setting::ListenbrainzServer;
+    let at = settings::Setting::ALL.iter().position(|s| *s == last);
+    app.settings.selected = at.expect("the row");
+    let old = linked_with("listenbrainz", "old");
+    app.scrobblers = vec![old.clone()];
+    let told = |app: &mut App| drawn(app).matches("verified email address.").count();
+    assert_eq!(told(&mut app), 0);
+    refuse(&mut app, &old, why);
+    assert_eq!(told(&mut app), 1, "whole, on one row: {}", drawn(&mut app));
+
+    // Switched off, it is sent nothing to refuse.
+    app.scrobblers[0].enabled = false;
+    assert_eq!(told(&mut app), 0);
+    read_out(&mut app);
+    app.scrobble_outbox.send_waiting();
+    refuse(&mut app, &old, why);
+    assert_eq!(app.status, None, "nor is a late answer worth a word");
+    app.scrobblers[0].enabled = true;
+
+    // An answer still on its way when another token was linked is not
+    // that token's.
+    let new = linked_with("listenbrainz", "new");
+    app.update(Action::ScrobblersLinked(vec![new.clone()], Vec::new()));
+    assert_eq!(told(&mut app), 0);
+    refuse(&mut app, &old, why);
+    assert_eq!(told(&mut app), 0);
+    refuse(&mut app, &new, why);
+    assert_eq!(told(&mut app), 1);
+    app.update(Action::ScrobblerAnswered(
+        new,
+        crate::scrobble::Answer::Took,
+    ));
+    assert_eq!(told(&mut app), 0);
+}
+
 // Switching writes the accounts file, which only a unix test keeps away
 // from the user's own.
 #[cfg(unix)]
@@ -1275,24 +1432,8 @@ fn a_scrobbler_switched_back_on_is_sent_at_once_what_it_was_owed() {
         account: scrobbling::Account::default(),
         enabled: true,
     }];
-    let send = |app: &mut App| {
-        let sending = crate::scrobble::drain(&app.scrobblers, &mut app.scrobble_outbox);
-        futures::executor::block_on(futures::future::join_all(sending));
-    };
-    let track =
-        crate::domain::Track::sample("Owed", "Someone", std::time::Duration::from_secs(200));
-    let listen = crate::scrobble::Listen::of(&track, None, std::time::SystemTime::UNIX_EPOCH);
-    app.scrobble_outbox
-        .finished
-        .push(crate::scrobble::Listened {
-            play: listen
-                .scrobbled(&app.config.scrobble)
-                .cloned()
-                .expect("a listen"),
-            played: std::time::Duration::from_secs(200),
-            rule: scrobbling::Threshold::default(),
-        });
-    send(&mut app);
+    play_out(&mut app, "Owed");
+    send_listens(&mut app);
 
     press(&mut app, KeyCode::Enter);
     taker
@@ -1300,7 +1441,7 @@ fn a_scrobbler_switched_back_on_is_sent_at_once_what_it_was_owed() {
         .store(false, std::sync::atomic::Ordering::Relaxed);
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.status.as_deref(), Some("scrobbling to Last.fm again"));
-    send(&mut app);
+    send_listens(&mut app);
     assert_eq!(*taker.filed.lock().expect("filed"), ["Owed"]);
 }
 

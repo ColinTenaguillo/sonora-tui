@@ -448,6 +448,8 @@ pub struct Outbox {
     /// Whether what waits goes with the next drain even with nothing new:
     /// the accounts were just linked, and the last run left some.
     resend: bool,
+    /// Why each service that took nothing at the last send refused, by id.
+    refusing: HashMap<&'static str, String>,
     hearing: Hearing,
     announcing: Announcing,
 }
@@ -588,9 +590,28 @@ impl Outbox {
     }
 
     /// What waits in the backlog goes with the next drain, new listens or
-    /// not: the accounts it goes to are linked.
+    /// not: the accounts it goes to are linked. One that still refuses it
+    /// is worth saying again.
     pub fn send_waiting(&mut self) {
         self.resend = true;
+        self.refusing.clear();
+    }
+
+    /// Whether the answer of the service `id` is the first to refuse the
+    /// listens since it last took one: every track would bring it again.
+    pub fn answered(&mut self, id: &'static str, answer: Answer) -> bool {
+        match answer {
+            Answer::Took => {
+                self.refusing.remove(id);
+                false
+            }
+            Answer::Refused(why) => self.refusing.insert(id, why).is_none(),
+        }
+    }
+
+    /// Why the service `id` refuses the listens, while it does.
+    pub fn refusal_of(&self, id: &str) -> Option<&str> {
+        self.refusing.get(id).map(String::as_str)
     }
 
     /// The queue closed, for the way out: what it holds still goes, and
@@ -768,7 +789,18 @@ fn owed_by(l: &Linked) -> String {
     format!("{} {} {}", l.service.id(), account.server, account.name)
 }
 
-type Sending = Pin<Box<dyn Future<Output = ()> + Send>>;
+/// What a service made of the listens it was sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// It took one at least.
+    Took,
+    /// It took none, and why, in its own words.
+    Refused(String),
+}
+
+/// One request to a service, and what it answered the account when it was
+/// sent listens and could be reached.
+type Sending = Pin<Box<dyn Future<Output = Option<(Linked, Answer)>> + Send>>;
 
 /// What plays now, or that nothing does, as one request per service.
 fn announce(linked: &[Linked], announcing: &mut Announcing, now: Now) -> Vec<Sending> {
@@ -781,7 +813,7 @@ fn announce(linked: &[Linked], announcing: &mut Announcing, now: Now) -> Vec<Sen
         sending.push(Box::pin(async move {
             let _turn = turn.lock().await;
             if told.load(Ordering::Relaxed) > order {
-                return;
+                return None;
             }
             let told = match &now {
                 // Maybe sent later than told, after its turn: a service
@@ -800,6 +832,7 @@ fn announce(linked: &[Linked], announcing: &mut Announcing, now: Now) -> Vec<Sen
                 };
                 tracing::info!("scrobbling: {} {what} failed: {error:#}", l.service.id());
             }
+            None
         }));
     }
     sending
@@ -839,7 +872,8 @@ pub fn drain(linked: &[Linked], outbox: &mut Outbox) -> Vec<Sending> {
         let turn = Arc::clone(outbox.filing.entry(id).or_default());
         sending.push(Box::pin(async move {
             let _turn = turn.lock().await;
-            file(l, backlog).await;
+            let answer = file(&l, backlog).await?;
+            Some((l, answer))
         }));
     }
     sending
@@ -853,11 +887,12 @@ pub fn drain(linked: &[Linked], outbox: &mut Outbox) -> Vec<Sending> {
 /// takes another: teal.fm and Maloja answer a fault of the account or the
 /// address as a rejection too, which would drop every listen until it is
 /// mended. Any other failure stops here, and what is left waits.
-async fn file(l: Linked, backlog: Backlog) {
-    let (id, owed) = (l.service.id(), owed_by(&l));
+async fn file(l: &Linked, backlog: Backlog) -> Option<Answer> {
+    let (id, owed) = (l.service.id(), owed_by(l));
     let batch = l.service.batch().max(1);
     // The listens rejected, at the front, and how many more go one at a time.
     let (mut filed, mut rejected, mut alone) = (0, Vec::new(), 0);
+    let mut refused = None;
     loop {
         let size = if alone > 0 { 1 } else { batch };
         let plays = backlog.oldest(&owed, &rejected, size);
@@ -877,10 +912,12 @@ async fn file(l: Linked, backlog: Backlog) {
             }
             Err(error) if scrobbling::Rejected::in_error(&error) => {
                 tracing::warn!("scrobbling: {id} rejected a listen: {error:#}");
+                refused = refusal(&error);
                 rejected.extend(plays.iter().cloned());
             }
             Err(error) => {
                 tracing::warn!("scrobbling: {id} refused a listen: {error:#}");
+                refused = refusal(&error);
                 break;
             }
         }
@@ -888,6 +925,35 @@ async fn file(l: Linked, backlog: Backlog) {
     }
     let kept = backlog.plays().get(&owed).map_or(0, VecDeque::len);
     tracing::info!("scrobbled {filed} to {id}, {kept} kept for the next try");
+    match filed {
+        0 => refused.map(Answer::Refused),
+        _ => Some(Answer::Took),
+    }
+}
+
+/// Why a service that answered refused, and nothing for one that could not
+/// be reached: a listen earned on a train waits for the network.
+fn refusal(error: &anyhow::Error) -> Option<String> {
+    let request = error
+        .chain()
+        .find_map(|e| e.downcast_ref::<reqwest::Error>());
+    // Maloja's and Last.fm's answers are read as JSON whatever the status:
+    // a login page put in front of them is an answer all the same.
+    if request.is_some_and(|e| e.is_timeout() || !e.is_decode()) {
+        return None;
+    }
+    let said = format!("{error:#}");
+    // ListenBrainz's answer and an atproto server's are in the error as
+    // they came: JSON, with the words for a person in one field.
+    let answer = said
+        .find('{')
+        .and_then(|at| serde_json::from_str::<serde_json::Value>(&said[at..]).ok());
+    let words = answer.as_ref().and_then(|answer| {
+        ["message", "error"]
+            .iter()
+            .find_map(|field| answer.get(field)?.as_str())
+    });
+    Some(words.map_or_else(|| said.clone(), str::to_owned))
 }
 
 /// A failure goes to the log alone: a service's own record of what played
@@ -1404,6 +1470,8 @@ mod tests {
         /// A title whose call does not answer until this is cleared, as a
         /// service gone quiet.
         stall: Mutex<Option<String>>,
+        /// Whether no call gets through to it, as with the network down.
+        cut_off: std::sync::atomic::AtomicBool,
     }
 
     #[async_trait::async_trait]
@@ -1463,6 +1531,11 @@ mod tests {
                 if is(&self.refuse, play) {
                     anyhow::bail!("refused {}", play.title);
                 }
+                if self.cut_off.load(Ordering::Relaxed) {
+                    // The one error reqwest gives without a request made.
+                    let error = reqwest::Proxy::http("http://[").expect_err("no address");
+                    return Err(anyhow::Error::new(error).context("cannot reach fake"));
+                }
                 if is(&self.reject, play) {
                     let why = format!("rejected {}", play.title);
                     return Err(scrobbling::Rejected(why).into());
@@ -1505,6 +1578,110 @@ mod tests {
 
     fn send(linked: &[Linked], outbox: &mut Outbox) {
         futures::executor::block_on(futures::future::join_all(drain(linked, outbox)));
+    }
+
+    /// What the services answered to what was in the outbox.
+    fn answers(linked: &Linked, outbox: &mut Outbox) -> Vec<(&'static str, Answer)> {
+        let sending = drain(std::slice::from_ref(linked), outbox);
+        let answered = futures::executor::block_on(futures::future::join_all(sending));
+        let answered = answered.into_iter().flatten();
+        answered
+            .map(|(l, answer)| (l.service.id(), answer))
+            .collect()
+    }
+
+    #[test]
+    fn a_service_that_takes_nothing_says_why_and_one_out_of_reach_says_nothing() {
+        let fake = Arc::new(Fake::default());
+        let linked = linked_to(&fake);
+        let mut outbox = Outbox::default();
+        let mut hear = |title: &str| {
+            outbox.finished = vec![listened(&song(title), 100)];
+            answers(&linked, &mut outbox)
+        };
+
+        *fake.refuse.lock().expect("lock") = Some("One".into());
+        let refused = |why: &str| vec![("fake", Answer::Refused(why.into()))];
+        assert_eq!(hear("One"), refused("refused One"));
+        // A fault of the account, which some answer as a listen rejected.
+        *fake.refuse.lock().expect("lock") = None;
+        *fake.reject.lock().expect("lock") = Some("One".into());
+        fake.cut_off.store(true, Ordering::Relaxed);
+        assert_eq!(hear("Two"), [], "a train's tunnel is not worth a word");
+        fake.cut_off.store(false, Ordering::Relaxed);
+        assert_eq!(hear("Three"), [("fake", Answer::Took)]);
+
+        *fake.reject.lock().expect("lock") = Some("Four".into());
+        let why = "the scrobbling service rejected the listens: rejected Four";
+        assert_eq!(hear("Four"), refused(why));
+        assert_eq!(hear("Five"), [("fake", Answer::Took)], "the rest go");
+    }
+
+    #[test]
+    fn a_refusal_is_told_in_the_words_of_the_service_s_answer() {
+        // As ListenBrainz answered an account whose address was not
+        // verified, the rest of its message left out.
+        let listenbrainz = anyhow::anyhow!(
+            "listenbrainz refused the request (401 Unauthorized): {}",
+            r#"{"code":401,"error":"The listens were rejected because your MetaBrainz account does not have a verified email address."}"#
+        );
+        assert_eq!(
+            refusal(&listenbrainz).as_deref(),
+            Some(
+                "The listens were rejected because your MetaBrainz account \
+                 does not have a verified email address."
+            )
+        );
+        // An atproto server names the fault in `error` and says it in
+        // `message`.
+        let atproto = anyhow::anyhow!(
+            "the atproto server refused putRecord (403 Forbidden): {}",
+            r#"{"error":"AccountTakedown","message":"Account has been taken down"}"#
+        );
+        assert_eq!(
+            refusal(&atproto).as_deref(),
+            Some("Account has been taken down")
+        );
+        for plain in [
+            "the scrobbling service refused the request (9): Invalid session key",
+            "listenbrainz refused the request (502 Bad Gateway): {oops",
+        ] {
+            let error = anyhow::anyhow!("{plain}");
+            assert_eq!(refusal(&error).as_deref(), Some(plain));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_page_where_the_answer_should_be_is_a_refusal_and_a_closed_port_is_not() {
+        use std::io::{Read, Write};
+        crate::config::install_tls_provider();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let address = format!("http://{}", server.local_addr().expect("address"));
+        let answering = std::thread::spawn(move || {
+            let (mut client, _) = server.accept().expect("a request");
+            let _ = client.read(&mut [0; 1024]);
+            let page = "<html>Sign in</html>";
+            let head = format!("HTTP/1.1 403 Forbidden\r\nContent-Length: {}", page.len());
+            write!(client, "{head}\r\nConnection: close\r\n\r\n{page}").expect("answered");
+        });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("client");
+        let answer = client.get(&address).send().await.expect("an answer");
+        let unread = answer.json::<serde_json::Value>().await;
+        let unread = unread.expect_err("no JSON");
+        let error = anyhow::Error::new(unread).context("cannot read the maloja answer (403)");
+        let said = refusal(&error).expect("a refusal");
+        assert!(
+            said.starts_with("cannot read the maloja answer (403)"),
+            "{said}"
+        );
+
+        answering.join().expect("answered");
+        let closed = client.get(&address).send().await;
+        let closed = anyhow::Error::new(closed.expect_err("nobody listens"));
+        assert_eq!(refusal(&closed), None);
     }
 
     #[test]

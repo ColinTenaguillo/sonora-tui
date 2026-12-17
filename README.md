@@ -625,8 +625,12 @@ config, mode `0600`. A listen a service has not taken yet waits in
 `scrobble-backlog.json` beside it, oldest first and up to two hundred a
 service, and goes out with the next one, or on the next start once the
 accounts are linked: one earned offline, or still going out when the app
-quit, is filed later rather than lost. A second copy of the app open at the
-same time keeps its own in memory, so the two never send the same listen.
+quit, is filed later rather than lost. When a service answers but takes
+none, the status line says so once, and its row in Settings says why, in its
+words, until it takes one: ListenBrainz does so to an account whose e-mail
+address is not verified. One that cannot be reached only leaves a line in
+the log. A second copy of the app open at the same time keeps its own in
+memory, so the two never send the same listen.
 
 teal.fm reads the listens from your Bluesky or other atproto account, so
 the app writes them there itself, signed in with the handle (or the DID)

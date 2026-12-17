@@ -889,11 +889,7 @@ async fn run_loop(
         let action = inputs.next(app).await;
         settle(app, action, out, &mut fetched);
         write_clipboard(terminal.backend_mut(), app);
-        // What the actions above put in the outbox goes out now, off the
-        // loop: a service that is slow must not hold the keys.
-        for sending in crate::scrobble::drain(&app.scrobblers, &mut app.scrobble_outbox) {
-            tokio::spawn(sending);
-        }
+        send_scrobbles(app, &out.action_tx);
         app.tell_presence();
         if let Some(notice) = app.track_to_announce() {
             let _ = notices.send(notice);
@@ -901,6 +897,20 @@ async fn run_loop(
     }
     app.listening.closed().await;
     Ok(())
+}
+
+/// What the last actions put in the outbox goes out now, off the loop: a
+/// service that is slow must not hold the keys. Its answer comes back as an
+/// action.
+fn send_scrobbles(app: &mut App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
+    for sending in crate::scrobble::drain(&app.scrobblers, &mut app.scrobble_outbox) {
+        let tx = action_tx.clone();
+        tokio::spawn(async move {
+            if let Some((linked, answer)) = sending.await {
+                let _ = tx.send(Action::ScrobblerAnswered(linked, answer));
+            }
+        });
+    }
 }
 
 /// What the app holds for the clipboard, sent to the terminal, which passes
@@ -4764,6 +4774,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_service_hears_each_start_pause_seek_and_stop_and_each_listen_earned() {
         use crate::playback::PlaybackEvent;
+        use crate::scrobble::Answer;
         use std::time::Duration;
         let shelf = std::sync::Arc::new(crate::catalogue::Shelf::default());
         let shown = std::sync::Arc::new(Shown::default());
@@ -4778,7 +4789,7 @@ mod tests {
             }],
             ..App::default()
         };
-        let (action_tx, _actions) = tokio::sync::mpsc::unbounded_channel();
+        let (action_tx, mut actions) = tokio::sync::mpsc::unbounded_channel();
         let (cmd_tx, _commands) = std::sync::mpsc::channel();
         let out = super::Outlets { action_tx, cmd_tx };
         let mut fetched = crate::shell::RequestId::default();
@@ -4786,9 +4797,7 @@ mod tests {
         // next event, in which what was told goes out.
         let mut step = async |app: &mut App, action: Action| {
             super::settle(app, Some(action), &out, &mut fetched);
-            for sending in crate::scrobble::drain(&app.scrobblers, &mut app.scrobble_outbox) {
-                tokio::spawn(sending);
-            }
+            super::send_scrobbles(app, &out.action_tx);
             tokio::task::yield_now().await;
         };
         let play = |app: &mut App, id: u64| {
@@ -4821,6 +4830,9 @@ mod tests {
             step(&mut app, at(s)).await;
         }
         step(&mut app, Action::Playback(PlaybackEvent::Finished)).await;
+        let answered = std::iter::from_fn(|| actions.try_recv().ok())
+            .any(|a| matches!(a, Action::ScrobblerAnswered(_, Answer::Took)));
+        assert!(answered, "the loop hears what became of the listen");
         // Taken out of the queue while it plays, with nothing after it.
         let mut three = crate::domain::Track::sample("Song", "Someone", Duration::from_secs(200));
         three.id = crate::domain::TrackId::from(3);

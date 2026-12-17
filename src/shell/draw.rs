@@ -293,6 +293,13 @@ fn draw_section(
                 .iter()
                 .map(|l| (l.service.id().to_string(), l.label(), l.enabled))
                 .collect();
+            let refusing: Vec<(&str, &str)> = app
+                .scrobblers
+                .iter()
+                .filter(|l| l.enabled)
+                .map(|l| l.service.id())
+                .filter_map(|id| Some((id, app.scrobble_outbox.refusal_of(id)?)))
+                .collect();
             settings::render(
                 frame,
                 area,
@@ -302,6 +309,7 @@ fn draw_section(
                 MAIN_FOCUSED,
                 settings::Live {
                     linked: &linked,
+                    refusing: &refusing,
                     outputs: &app.outputs,
                     libraries: app.libraries.as_ref(),
                     service: app.session.as_ref().and_then(|s| s.service()),

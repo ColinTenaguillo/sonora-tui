@@ -737,6 +737,8 @@ pub enum Action {
     /// The scrobbling services the config names, linked at start-up.
     /// The accounts linked, and what was refused, in words.
     ScrobblersLinked(Vec<crate::scrobble::Linked>, Vec<String>),
+    /// What a scrobbling service made of the listens sent for the account.
+    ScrobblerAnswered(crate::scrobble::Linked, crate::scrobble::Answer),
     /// The tag of a release newer than this build, heard at start-up.
     ReleaseOut(String),
     /// The Widevine module: search the machine, what was found, download
@@ -4688,6 +4690,7 @@ impl App {
             | Action::LoginPrompt { .. }
             | Action::ReloadSession
             | Action::ScrobblersLinked(..)
+            | Action::ScrobblerAnswered(..)
             | Action::ReleaseOut(..)) => self.on_session_action(a),
             a @ (Action::CdmFound(..)
             | Action::AnswerCdm(..)
@@ -5012,6 +5015,7 @@ impl App {
             // a service that does not need it.
             Action::SessionReady => self.on_session_ready(),
             Action::ScrobblersLinked(linked, refused) => self.on_scrobblers_linked(linked, refused),
+            Action::ScrobblerAnswered(linked, answer) => self.on_scrobbler_answered(linked, answer),
             Action::ReleaseOut(tag) => {
                 // Windows will not overwrite the .exe of a running app, so
                 // the updater cannot run under it there: it is only named.
@@ -6331,6 +6335,30 @@ impl App {
         self.scrobblers = linked;
         // What the last run could not send goes to the accounts now linked.
         self.scrobble_outbox.send_waiting();
+        None
+    }
+
+    /// A service that refuses every listen is said, as the music plays on
+    /// and nothing else shows that none is filed.
+    fn on_scrobbler_answered(
+        &mut self,
+        to: crate::scrobble::Linked,
+        answer: crate::scrobble::Answer,
+    ) -> Option<Action> {
+        let id = to.service.id();
+        // Sent before the account was switched off or linked with another
+        // token, it says nothing of the one linked now.
+        let current = self
+            .scrobblers
+            .iter()
+            .any(|l| l.enabled && l.service.id() == id && l.account == to.account);
+        if current && self.scrobble_outbox.answered(id, answer) {
+            // After what is up, which may be the word `u` takes back, or
+            // another service's refusal: neither is said twice.
+            let refuses = format!("{} refuses your listens, see Settings", to.label());
+            self.held.push_back(refuses);
+            self.say_held();
+        }
         None
     }
 
