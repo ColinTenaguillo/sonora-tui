@@ -564,8 +564,9 @@ untouched, keep the volume full and the equaliser and normalisation off.
 ## Lyrics
 
 `L` opens them over the main pane. Synced lyrics follow the position, the
-line being sung in the middle; plain ones are a page to scroll. They come
-from the sources sonora asks — the file's own tags, YouTube Music, lrc.red,
+line being sung in the middle, and three dots that light one by one where
+nothing is sung for five seconds or more; plain ones are a page to scroll.
+They come from the sources sonora asks — the file's own tags, YouTube Music, lrc.red,
 Unison, LRCLIB, Kugou, NetEase, and the service you are signed in to
 where it keeps lyrics of its own: Spotify, Subsonic, Jellyfin or Plex — ranked its
 way: timed word by word over timed by line over plain, then the source Sonora
