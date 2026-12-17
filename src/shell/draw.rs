@@ -650,12 +650,23 @@ fn draw_list(
     app.artwork = art;
 }
 
-fn draw_zen(frame: &mut ratatui::Frame, app: &mut App, area: ratatui::layout::Rect) {
-    let liked = app
-        .now_playing
-        .track
-        .as_ref()
-        .is_some_and(|t| app.favourites.tracks.contains(&t.id));
+fn draw_zen(frame: &mut ratatui::Frame, app: &mut App, mut area: ratatui::layout::Rect) {
+    let track = app.now_playing.track.as_ref();
+    let liked = track.is_some_and(|t| app.favourites.tracks.contains(&t.id));
+    if let Some(track) = track.filter(|_| app.lyrics.open) {
+        let (beside, words, alignment) = zenview::with_words(area);
+        let at = app.now_playing.position;
+        lyricsview::render_bare(
+            frame,
+            words,
+            alignment,
+            &app.palette,
+            &mut app.lyrics,
+            track,
+            at,
+        );
+        area = beside;
+    }
     let mut art = app.artwork.take();
     zenview::render(
         frame,
@@ -758,7 +769,9 @@ fn draw_panes(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layout::
         width: frame.area().width,
         ..main
     };
-    if app.lyrics.open {
+    // Zen draws a track's words itself, within the view.
+    let within = app.showing() == Showing::Zen && app.now_playing.track.is_some();
+    if app.lyrics.open && !within {
         lyricsview::render(
             frame,
             across,

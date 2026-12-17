@@ -13,7 +13,12 @@ fn playing(section: sidebar::Section) -> App {
 }
 
 fn frame(app: &mut App) -> ratatui::buffer::Buffer {
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 40)).unwrap();
+    frame_of(app, 100)
+}
+
+fn frame_of(app: &mut App, width: u16) -> ratatui::buffer::Buffer {
+    let mut terminal =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 40)).unwrap();
     terminal.draw(|f| draw(f, app)).unwrap();
     terminal.backend().buffer().clone()
 }
@@ -140,8 +145,42 @@ fn in_zen_the_movement_keys_reach_nothing_hidden() {
     ));
 }
 
+/// The columns of `row` in the stand-in for the cover's colour.
+fn cover_on(buf: &ratatui::buffer::Buffer, app: &App, row: u16) -> Option<(u16, u16)> {
+    let cover = |x: &u16| buf[(*x, row)].bg == app.palette.placeholder;
+    let first = (0..buf.area.width).find(cover)?;
+    Some((first, (0..buf.area.width).rev().find(cover)? + 1))
+}
+
+/// Zen with the lyrics open on forty synced lines, `at` seconds in.
+fn reading(at: u64) -> App {
+    reading_of(40, "", at)
+}
+
+/// As `reading`, on `count` lines ten seconds apart that each end on `more`.
+fn reading_of(count: u64, more: &str, at: u64) -> App {
+    let mut app = playing(sidebar::Section::Tracks);
+    key(&mut app, KeyCode::Char('Z'));
+    let open = key(&mut app, KeyCode::Char('L')).expect("L opens the lyrics");
+    app.update(open);
+    let lines = (0..count).map(|i| music::LyricsLine {
+        start: std::time::Duration::from_secs(i * 10),
+        text: format!("Line {i} sung{more}"),
+        ..Default::default()
+    });
+    let lyrics = music::Lyrics::Synced {
+        lines: lines.collect(),
+    };
+    let id = app.now_playing.track.as_ref().unwrap().id.clone();
+    let credit = vec!["Lyrics from LrcLib".to_owned()];
+    let found = lyricsview::Found::Sheet { lyrics, credit };
+    app.update(Action::LyricsLoaded { id, found });
+    app.now_playing.position = std::time::Duration::from_secs(at);
+    app
+}
+
 #[test]
-fn the_lyrics_open_over_the_cover_and_ask_for_a_redraw_not_a_wipe() {
+fn the_lyrics_open_beside_the_cover_and_ask_for_a_redraw_not_a_wipe() {
     // A wipe blanked the screen and the terminal took a moment to put the
     // large cover back. A redraw writes every cell again over what is up.
     let mut app = playing(sidebar::Section::Tracks);
@@ -153,19 +192,132 @@ fn the_lyrics_open_over_the_cover_and_ask_for_a_redraw_not_a_wipe() {
     app.update(open);
     assert_eq!(app.take_repaint(), Repaint::Redraw);
     let with = frame(&mut app);
-    assert!(geometry::text(&with).contains("Looking for the words"));
-    let (top, bottom) = (
-        geometry::find(&with, "╭").expect("the pane's top"),
-        geometry::find(&with, "╰").expect("the pane's bottom"),
-    );
-    let cover = zenview::cover_area(layout::without_sidebar(with.area, 0).main);
-    assert!(
-        top.row < cover.top() && bottom.row >= cover.bottom(),
-        "over the cover, not beside it:\n{}",
-        geometry::text(&with)
-    );
+    let text = geometry::text(&with);
+    assert!(!text.contains('╭'), "no pane around them:\n{text}");
+    let words = geometry::find(&with, "Looking for the words").expect("the words");
+    let (left, right) = cover_on(&with, &app, words.row).expect("the cover on the same row");
+    assert!(right < words.start, "the words on its right:\n{text}");
+    let title = geometry::find(&with, "The Boat I Row").expect("the title");
+    let cover = geometry::Span {
+        start: left,
+        end: right,
+        row: words.row,
+    };
+    geometry::assert_centred_on(title, cover, &with);
 
-    let close = key(&mut app, KeyCode::Char('L')).expect("L closes them");
+    // A track whose words are not asked for yet is playing all the same.
+    app.lyrics.found.clear();
+    assert!(geometry::text(&frame(&mut app)).contains("Looking for the words"));
+
+    let close = key(&mut app, KeyCode::Esc).expect("esc closes them");
     app.update(close);
     assert_eq!(app.take_repaint(), Repaint::Redraw);
+    assert_eq!(app.showing(), Showing::Zen, "the lyrics alone closed");
+    let without = frame(&mut app);
+    let title = geometry::find(&without, "The Boat I Row").expect("the title");
+    geometry::assert_centred(title, &without);
+}
+
+#[test]
+fn in_zen_the_line_sung_is_level_with_the_middle_of_the_cover_until_j_scrolls_by_hand() {
+    let mut app = reading(205);
+    let buf = frame(&mut app);
+    let text = geometry::text(&buf);
+    let sung = geometry::find(&buf, "Line 20 sung").expect("the line sung");
+    let rows: Vec<u16> = (0..40)
+        .filter(|y| cover_on(&buf, &app, *y).is_some())
+        .collect();
+    let middle = (rows[0] + rows[rows.len() - 1]) / 2;
+    assert!(sung.row.abs_diff(middle) <= 2, "{middle}:\n{text}");
+    // One edge for every line, as a column beside a picture.
+    let next = geometry::find(&buf, "Line 21 sung").expect("the line to come");
+    assert_eq!(next.start, sung.start, "{text}");
+    // Clear of the window's edge, over them as beside them.
+    assert_eq!(geometry::occupied(&buf, 0), None, "{text}");
+
+    assert!(key(&mut app, KeyCode::Char('j')).is_none());
+    let buf = frame(&mut app);
+    let below = geometry::find(&buf, "Line 21 sung").expect("the next line");
+    assert_eq!(below.row, sung.row, "one row further, from where it was");
+}
+
+#[test]
+fn lines_that_wrap_beside_the_cover_leave_the_one_sung_level_with_its_middle() {
+    let mut app = reading_of(40, " on and on past the edge of its half", 205);
+    let buf = frame_of(&mut app, 80);
+    let sung = geometry::find(&buf, "Line 20 sung").expect("the line sung");
+    assert!(sung.row.abs_diff(17) <= 1, "{}", geometry::text(&buf));
+}
+
+#[test]
+fn a_sheet_short_enough_to_show_whole_in_zen_stays_put_in_the_middle_of_its_half() {
+    // Thirty, a blank one and the credit are as many as its rows.
+    for count in [20, 30] {
+        let mut app = reading_of(count, "", 5);
+        let first = geometry::find(&frame(&mut app), "Line 0 sung").expect("the first line");
+        app.now_playing.position = std::time::Duration::from_secs(count * 10 - 5);
+        let buf = frame(&mut app);
+        let text = geometry::text(&buf);
+        assert_eq!(geometry::find(&buf, "Line 0 sung"), Some(first), "{text}");
+        let credit = geometry::find(&buf, "Lyrics from LrcLib").expect("the credit");
+        let under = layout::split(buf.area).now_playing.y - 1 - credit.row;
+        assert!(first.row.abs_diff(under) <= 1, "{under} under it:\n{text}");
+    }
+}
+
+#[test]
+fn on_a_terminal_under_80_columns_the_lyrics_take_the_place_of_the_cover_in_zen() {
+    let mut app = reading(205);
+    let buf = frame_of(&mut app, 79);
+    let text = geometry::text(&buf);
+    let sung = geometry::find(&buf, "Line 20 sung").expect("the line sung");
+    geometry::assert_centred(sung, &buf);
+    assert!(
+        (0..40).all(|y| cover_on(&buf, &app, y).is_none()),
+        "no cover:\n{text}"
+    );
+    let title = geometry::find(&buf, "The Boat I Row").expect("the title");
+    geometry::assert_centred(title, &buf);
+    assert!(title.row > sung.row, "under the words:\n{text}");
+    assert_eq!(geometry::occupied(&buf, 0), None, "{text}");
+    assert!(text.contains("Tame Impala"), "{text}");
+
+    let buf = frame_of(&mut app, 80);
+    let sung = geometry::find(&buf, "Line 20 sung").expect("the line sung");
+    assert!(cover_on(&buf, &app, sung.row).is_some(), "beside it at 80");
+}
+
+#[test]
+fn the_lyrics_opened_in_zen_with_nothing_playing_say_so_until_esc_closes_them() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    key(&mut app, KeyCode::Char('Z'));
+    let open = key(&mut app, KeyCode::Char('L')).expect("L opens the lyrics");
+    app.update(open);
+    // Never open and out of sight: esc would close what nothing shows.
+    let said = geometry::text(&frame(&mut app));
+    assert!(said.contains("Nothing is playing."), "{said}");
+    let close = key(&mut app, KeyCode::Esc).expect("esc closes them");
+    app.update(close);
+    let left = geometry::text(&frame(&mut app));
+    assert!(!left.contains("Nothing is playing."), "{left}");
+    assert!(left.contains("Nothing playing"), "{left}");
+}
+
+#[test]
+fn a_title_cut_at_the_edge_of_its_half_stays_clear_of_the_words_beside_it() {
+    let mut app = reading(205);
+    let track = app.now_playing.track.as_mut().unwrap();
+    track.title = "A title that goes on and on ".repeat(4);
+    let buf = frame_of(&mut app, 80);
+    let text = geometry::text(&buf);
+    let title = geometry::find(&buf, "A title that goes on").expect("the title");
+    let words = geometry::find(&buf, "Line 20 sung")
+        .expect("the words")
+        .start;
+    let between = words.saturating_sub(4)..words;
+    assert!(title.start < words, "{text}");
+    assert_ne!(buf[(words - 5, title.row)].symbol(), " ", "{text}");
+    for x in between {
+        assert_eq!(buf[(x, title.row)].symbol(), " ", "column {x}:\n{text}");
+    }
 }
