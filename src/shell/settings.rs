@@ -690,11 +690,13 @@ fn set_or_not(text: &str) -> String {
 }
 
 /// What the rows show that the config does not hold: each scrobbler
-/// linked now, as (service id, label, whether it is on), the outputs the
+/// linked now, as (service id, label, whether it is on), why each that
+/// refuses the listens does, as (service id, reason), the outputs the
 /// system offers, and the service signed in to.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Live<'a> {
     pub linked: &'a [(String, String, bool)],
+    pub refusing: &'a [(&'a str, &'a str)],
     pub outputs: &'a [Output],
     pub libraries: Option<&'a Libraries>,
     pub service: Option<crate::config::ProviderKind>,
@@ -710,6 +712,15 @@ impl Live<'_> {
             Setting::ScrobbleService => scrobbled_value(config, self.service),
             _ => value_of(config, setting, self.linked),
         }
+    }
+
+    /// Why the scrobbler of `setting` refuses the listens, on the first of
+    /// its rows alone.
+    fn refusal(&self, setting: Setting) -> Option<&str> {
+        let id = setting.scrobbler()?;
+        let first = Setting::ALL.iter().find(|s| s.scrobbler() == Some(id));
+        let (_, why) = self.refusing.iter().find(|(service, _)| *service == id)?;
+        (first == Some(&setting)).then_some(why)
     }
 }
 
@@ -1058,7 +1069,21 @@ pub fn render(
         );
         y += 1;
 
-        if y < bottom {
+        if let Some(why) = live.refusal(*setting) {
+            // In place of the explanation and of the blank line after it,
+            // from the margin: a service's own words are long, and their
+            // end is often what tells what to do.
+            let room = Rect {
+                x: area.x + 2,
+                y,
+                width: area.width.saturating_sub(2),
+                height: bottom.saturating_sub(y).min(2),
+            };
+            let why = Paragraph::new(Line::styled(why, palette.accent_text()));
+            let wrap = ratatui::widgets::Wrap { trim: true };
+            frame.render_widget(why.wrap(wrap), room.intersection(area));
+            y += 2;
+        } else if y < bottom {
             frame.render_widget(
                 Paragraph::new(Line::styled(
                     format!(
