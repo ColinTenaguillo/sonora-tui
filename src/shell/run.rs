@@ -1281,8 +1281,9 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         Action::Share {
             target,
             title,
+            anywhere,
             request,
-        } => share(app, target, title, *request, action_tx),
+        } => share(app, target, title, anywhere, *request, action_tx),
         Action::ExportPlaylist { uuid, title, path } => export(app, uuid, title, path, action_tx),
         Action::DeleteFile { id, title } => delete_file(app, id, title, action_tx),
         Action::FileDeleted { id, .. } => forget_track(app, id, cmd_tx),
@@ -1956,19 +1957,24 @@ async fn apply_edit(
 }
 
 /// A link to `target`, asked of the service off the loop: its server may
-/// make one, which takes a request.
+/// make one, which takes a request, as sono.rs does for one that opens
+/// `anywhere`.
 fn share(
     app: &App,
     target: &crate::domain::Target,
     title: &str,
+    anywhere: &Option<String>,
     request: RequestId,
     action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
     if let Some(session) = &app.session {
         let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
-        let (target, title) = (target.clone(), title.to_owned());
+        let (target, title, anywhere) = (target.clone(), title.to_owned(), anywhere.clone());
         tokio::spawn(async move {
-            let link = client.share_link(&target).await;
+            let link = match anywhere {
+                Some(artist) => client.universal_link(&target, &title, &artist).await,
+                None => client.share_link(&target).await,
+            };
             let _ = tx.send(shared(request, title, link));
         });
     }

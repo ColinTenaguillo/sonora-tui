@@ -153,6 +153,7 @@ pub const ACTIONS: &[(&str, char)] = &[
     ("play_pause", ' '),
     ("favourite", 'A'),
     ("share", 'y'),
+    ("share_anywhere", 'Y'),
     ("queue_next", 'n'),
     ("queue_previous", 'p'),
     ("seek_forward", '.'),
@@ -222,7 +223,7 @@ mod tests {
         assert_eq!(problems, ["\"y\" was share's key: share has none now"]);
         // Moved along with it, or bound to a key no action had, nothing is
         // lost: the README's own example.
-        let (_, problems) = map(&[("queue_next", "y"), ("share", "Y")]);
+        let (_, problems) = map(&[("queue_next", "y"), ("share", "$")]);
         assert!(problems.is_empty(), "{problems:?}");
         let (_, problems) = map(&[("quit", "x"), ("play_pause", "p"), ("queue_previous", "P")]);
         assert!(problems.is_empty(), "{problems:?}");
@@ -240,9 +241,9 @@ mod tests {
 
     #[test]
     fn the_session_box_s_key_is_one_to_rebind_and_to_be_warned_about() {
-        let (keymap, problems) = map(&[("session", "Y")]);
+        let (keymap, problems) = map(&[("session", "$")]);
         assert!(problems.is_empty(), "{problems:?}");
-        assert_eq!(keymap.resolve(KeyCode::Char('Y')), KeyCode::Char('U'));
+        assert_eq!(keymap.resolve(KeyCode::Char('$')), KeyCode::Char('U'));
         // Its key given to another action leaves it without one, and says so.
         let (_, problems) = map(&[("song", "U")]);
         assert!(

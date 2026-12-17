@@ -6,10 +6,81 @@ fn asked(app: &mut App) -> (crate::domain::Target, String, RequestId) {
         Some(Action::Share {
             target,
             title,
+            anywhere: None,
             request,
         }) => (target, title, request),
         other => panic!("y asked for {other:?}"),
     }
+}
+
+/// What `Y` asked for, and the artist it named.
+fn asked_anywhere(app: &mut App) -> (crate::domain::Target, String, String) {
+    match key(app, KeyCode::Char('Y')) {
+        Some(Action::Share {
+            target,
+            title,
+            anywhere: Some(artist),
+            ..
+        }) => (target, title, artist),
+        other => panic!("Y asked for {other:?}"),
+    }
+}
+
+#[test]
+fn shift_y_asks_for_a_link_on_any_service_naming_who_the_track_or_the_album_is_by() {
+    use crate::domain::{Target, Track};
+    let mut app = signed_in(sidebar::Section::Tracks);
+    let track = Track::sample("Song", "Someone", std::time::Duration::from_secs(1));
+    app.tracks = vec![track.clone()];
+    let wanted = (
+        Target::Track(Box::new(track)),
+        "Song".into(),
+        "Someone".into(),
+    );
+    assert_eq!(asked_anywhere(&mut app), wanted);
+    // The lookup can take seconds.
+    let screen = drawn(&mut app);
+    assert!(
+        screen.contains("asking sono.rs for a link to Song"),
+        "{screen}"
+    );
+
+    let mut app = with_albums(3);
+    app.albums[0].artist = "One & Two".into();
+    let (target, title, artist) = asked_anywhere(&mut app);
+    assert_eq!(target, Target::Album("1".into()));
+    assert_eq!(
+        (title.as_str(), artist.as_str()),
+        ("Album 0", "One & Two"),
+        "the line on the card, where no artist has a page"
+    );
+    app.albums[0].artists = credits(&[("1", "One"), ("2", "Two")]);
+    let (.., artist) = asked_anywhere(&mut app);
+    assert_eq!(artist, "One", "the first one credited");
+}
+
+#[test]
+fn a_song_of_the_history_is_asked_for_by_name_as_it_may_be_another_service_s() {
+    use crate::domain::{Target, Track};
+    let mut app = signed_in(sidebar::Section::Tracks);
+    let song = Track::sample("Song", "Someone", std::time::Duration::from_secs(1));
+    assert!(!song.id.0.is_empty());
+    app.queue.restore_history(vec![song]);
+    press(&mut app, KeyCode::Char('H'));
+    let (target, ..) = asked_anywhere(&mut app);
+    let Target::Track(asked) = target else {
+        panic!("{target:?}");
+    };
+    assert_eq!((asked.id.0.as_str(), asked.title.as_str()), ("", "Song"));
+}
+
+#[test]
+fn a_station_has_no_link_on_any_service_either() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    let station = music::RadioStation::default();
+    app.tracks = vec![crate::catalogue::Session::station_track(&station)];
+    assert!(key(&mut app, KeyCode::Char('Y')).is_none());
+    assert!(drawn(&mut app).contains("a radio station has no link"));
 }
 
 #[test]

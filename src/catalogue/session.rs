@@ -1364,6 +1364,64 @@ impl Session {
             .map_err(error)
     }
 
+    /// A link to what `target` names that opens on any service, through
+    /// sono.rs, where `title` and `artist` are what it goes by.
+    pub async fn universal_link(
+        &self,
+        target: &Target,
+        title: &str,
+        artist: &str,
+    ) -> Result<String> {
+        let (lookup, address) = self.universal_lookup(target, title, artist)?;
+        music::universal::resolve(lookup, address)
+            .await
+            .map_err(|e| {
+                tracing::warn!("no link to {title} from sono.rs: {e:#}");
+                Error::Other(format!("sono.rs gave no link to {title}"))
+            })
+    }
+
+    /// What sono.rs is asked for `target`, and its address on this service
+    /// where that is a public one, which finds it exactly. A library of the
+    /// listener's own has none anyone else could open, and is asked for by
+    /// name.
+    fn universal_lookup(
+        &self,
+        target: &Target,
+        title: &str,
+        artist: &str,
+    ) -> Result<(music::universal::Lookup, Option<String>)> {
+        use music::universal::Lookup;
+        use music::MediaKind;
+        let none = || Error::Other("sono.rs only links songs, albums and artists".to_owned());
+        let (kind, id, lookup) = match target {
+            Target::Track(track) => {
+                let song = music::SongRef::of(&shared_track(track)).ok_or_else(none)?;
+                let id = music::TrackId::from(track.id.as_str());
+                let id = id.provider().unwrap_or_default().to_owned();
+                (MediaKind::Track, id, Lookup::Song(song))
+            }
+            Target::Album(id) => {
+                let (title, artist) = (title.to_owned(), artist.to_owned());
+                (
+                    MediaKind::Album,
+                    id.clone(),
+                    Lookup::Album { title, artist },
+                )
+            }
+            Target::Artist(id) => {
+                let name = title.to_owned();
+                (MediaKind::Artist, id.clone(), Lookup::Artist { name })
+            }
+            _ => return Err(none()),
+        };
+        let public = self.features.get::<music::features::PublicService>();
+        let address = public
+            .filter(|_| !id.is_empty())
+            .and_then(|_| self.api.share_url(kind, &id));
+        Ok((lookup, address))
+    }
+
     /// Where `track` played, when it is a song of a public streaming
     /// service with a page of its own: what a ListenBrainz listen names as
     /// its service and links to. A file, a station or a song of a server
@@ -3379,6 +3437,65 @@ mod tests {
         let folder = session.share_link(&Target::Folder("f1".into())).await;
         let said = folder.map_err(|e| e.to_string()).err();
         assert_eq!(said.as_deref(), Some("a folder has no link to share"));
+    }
+
+    #[tokio::test]
+    async fn a_song_whose_isrc_is_known_has_its_universal_link_without_asking_sono_rs() {
+        use crate::domain::{Target, Track};
+        let mut song = Track::sample("Song", "Artist", std::time::Duration::ZERO);
+        song.isrc = Some("gb-dUW-00-00059".into());
+        let session = super::Session::sample_sharing(true, true);
+        let link = session
+            .universal_link(&Target::Track(Box::new(song)), "Song", "Artist")
+            .await;
+        assert_eq!(link.unwrap(), "https://sono.rs/t/GBDUW0000059");
+        let playlist = session
+            .universal_link(&Target::Playlist("p".into()), "Mix", "Me")
+            .await;
+        let said = playlist.map_err(|e| e.to_string()).err();
+        assert_eq!(
+            said.as_deref(),
+            Some("sono.rs only links songs, albums and artists")
+        );
+    }
+
+    #[test]
+    fn sono_rs_is_asked_by_the_link_of_a_public_service_and_by_name_for_a_library_of_ones_own() {
+        use crate::domain::{Target, Track, TrackId};
+        use music::universal::Lookup;
+        let ids = music::features::ServiceIds::Page;
+        let public = super::Session::sample_public(ids);
+        let own = super::Session::sample_sharing(true, true);
+        let album = Target::Album("7".into());
+        let (lookup, address) = public.universal_lookup(&album, "Album", "Band").unwrap();
+        assert_eq!(address.as_deref(), Some("https://sample.test/album/7"));
+        assert!(
+            matches!(&lookup, Lookup::Album { title, artist } if title == "Album" && artist == "Band")
+        );
+        let (_, address) = own.universal_lookup(&album, "Album", "Band").unwrap();
+        assert_eq!(address, None, "a server of the listener's own");
+
+        let artist = Target::Artist("3".into());
+        let (lookup, address) = public.universal_lookup(&artist, "Band", "").unwrap();
+        assert_eq!(address.as_deref(), Some("https://sample.test/artist/3"));
+        assert!(matches!(&lookup, Lookup::Artist { name } if name == "Band"));
+
+        let mut song = Track::sample("Song", "Band", std::time::Duration::ZERO);
+        song.id = TrackId("9".into());
+        let asked = public.universal_lookup(&Target::Track(Box::new(song.clone())), "Song", "Band");
+        let (lookup, address) = asked.unwrap();
+        assert_eq!(address.as_deref(), Some("https://sample.test/track/9"));
+        assert!(
+            matches!(&lookup, Lookup::Song(song) if song.title == "Song" && song.artist() == "Band")
+        );
+        // A file of the listener's, in a playlist of the service's or played
+        // before it: its address would end in nothing, or in its path.
+        for id in ["", "local:/Users/jo/Song.flac"] {
+            song.id = TrackId(id.into());
+            let file = Target::Track(Box::new(song.clone()));
+            let asked = public.universal_lookup(&file, "Song", "Band");
+            assert_eq!(asked.unwrap().1, None, "{id:?}");
+        }
     }
 
     #[test]

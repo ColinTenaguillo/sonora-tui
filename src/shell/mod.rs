@@ -215,10 +215,13 @@ pub enum Action {
     UseOutput,
     /// The output opened, by its label, or why it did not.
     OutputOpened(Result<String, String>),
-    /// Ask the service for a link to `target`, which `title` names.
+    /// Ask the service for a link to `target`, which `title` names; or,
+    /// with the artist it is by in `anywhere`, sono.rs for one that opens
+    /// on any service.
     Share {
         target: crate::domain::Target,
         title: String,
+        anywhere: Option<String>,
         request: RequestId,
     },
     /// The link, under the title it was asked for by, or why there is none.
@@ -9677,28 +9680,41 @@ impl App {
         Some((playlistedit::Addable::Picked(ids), title))
     }
 
-    /// The link `y` asks for: the selected track's, else the card's.
-    fn share_key(&mut self) -> Option<Action> {
-        let (target, title) = match self.selected_track() {
+    /// The link `y` asks for, or `Y` for one that opens on any service:
+    /// the selected track's, else the card's.
+    fn share_key(&mut self, anywhere: bool) -> Option<Action> {
+        use crate::domain::Target;
+        let (mut target, title, artist) = match self.selected_track() {
             Some(track) => {
-                let title = track.title.clone();
-                (crate::domain::Target::Track(Box::new(track)), title)
+                let (title, artist) = (track.title.clone(), track.artist.clone());
+                (Target::Track(Box::new(track)), title, artist)
             }
             None => {
                 let card = self.selected_card()?;
-                (card.target?, card.title)
+                let first = card.artists.into_iter().next();
+                let artist = first.map_or(card.subtitle, |artist| artist.name);
+                (card.target?, card.title, artist)
             }
         };
         let station = |t: &crate::domain::Track| crate::catalogue::Session::is_station(&t.id);
-        if matches!(&target, crate::domain::Target::Track(t) if station(t)) {
+        if matches!(&target, Target::Track(t) if station(t)) {
             self.say("a radio station has no link to share");
             return None;
+        }
+        if anywhere {
+            // The history outlives a switch of service, and its songs' ids
+            // name nothing, or another song, on the one signed in to now.
+            if let (Showing::History, Target::Track(track)) = (self.showing(), &mut target) {
+                track.id.0.clear();
+            }
+            self.say(format!("asking sono.rs for a link to {title}"));
         }
         let request = self.next_request();
         self.share_asked = request;
         Some(Action::Share {
             target,
             title,
+            anywhere: anywhere.then_some(artist),
             request,
         })
     }
@@ -10243,7 +10259,8 @@ impl App {
                 }
                 None
             }
-            KeyCode::Char('y') => self.share_key(),
+            KeyCode::Char('y') => self.share_key(false),
+            KeyCode::Char('Y') => self.share_key(true),
             // On Radio, the playlist keys add, change and remove stations.
             KeyCode::Char('N' | 'm' | 'D')
                 if self.showing() == Showing::Section(sidebar::Section::Radio) =>
