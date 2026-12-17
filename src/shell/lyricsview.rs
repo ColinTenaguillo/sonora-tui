@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ratatui::layout::{Alignment, Rect};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
@@ -369,7 +370,7 @@ fn synced_lines<'a>(
                 active_row = Some(out.len());
                 palette.title()
             }
-            _ => palette.row_unfocused(),
+            _ => Style::default().fg(palette.text),
         };
         out.push(Line::styled(text, style));
         out.extend(romanized.map(|text| Line::styled(text, palette.subtitle())));
@@ -663,6 +664,8 @@ mod tests {
         let (lines, active) = synced_lines(lines, Duration::from_secs(12), &Palette::detect());
         assert_eq!(lines.len(), 3);
         assert_eq!(active, Some(1), "ten seconds in: the second line");
+        let backs = lines.iter().map(|line| line.spans[0].style.bg);
+        assert!(backs.eq([None; 3]), "no block of colour behind the words");
     }
 
     #[test]
