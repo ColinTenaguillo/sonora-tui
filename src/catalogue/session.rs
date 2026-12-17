@@ -731,7 +731,9 @@ fn asked(track: &Track) -> music::Track {
         id: Some(music::TrackId::from(track.id.0.as_str())),
         album_id: track.album_id.as_deref().map(music::ItemId::provider),
         release_date: track.year.map(music::ReleaseDate::Year),
-        artist_refs: artists.chain(channels).chain(names).collect(),
+        // The names first, in the order credited: who a song is by is read
+        // off the first, and the main artist may have no page.
+        artist_refs: names.chain(artists).chain(channels).collect(),
         ..Default::default()
     };
     asked.meta.edit(|meta| meta.ai = track.ai);
@@ -3377,6 +3379,19 @@ mod tests {
         let folder = session.share_link(&Target::Folder("f1".into())).await;
         let said = folder.map_err(|e| e.to_string()).err();
         assert_eq!(said.as_deref(), Some("a folder has no link to share"));
+    }
+
+    #[test]
+    fn a_song_is_handed_on_as_its_main_artist_s_even_where_the_guest_alone_has_a_page() {
+        use crate::domain::{Credit, Track};
+        let mut song = Track::sample("Song", "Main, Guest", std::time::Duration::ZERO);
+        song.artists = vec![Credit {
+            id: "g".into(),
+            name: "Guest".into(),
+        }];
+        song.credited = vec!["Main".into(), "Guest".into()];
+        let song = music::SongRef::of(&super::shared_track(&song)).unwrap();
+        assert_eq!(song.artist(), "Main");
     }
 
     #[test]
