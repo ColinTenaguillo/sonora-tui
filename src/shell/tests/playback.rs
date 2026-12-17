@@ -687,8 +687,7 @@ fn z_and_r_reach_shuffle_and_repeat() {
 fn changing_the_quality_moves_through_every_tier() {
     // Four tiers, wrapping: a list that stops at the ends needs two
     // keys to walk, which is more chrome than one setting is worth.
-    let mut app = signed_in(sidebar::Section::Settings);
-    app.settings.next(); // past Service, onto Quality
+    let mut app = on_setting(settings::Setting::Quality);
     app.config
         .audio
         .set_quality(crate::domain::Quality::HiResLossless);
@@ -720,10 +719,7 @@ fn changing_the_quality_moves_through_every_tier() {
 fn the_volume_steps_and_stops_at_both_ends() {
     // A step rather than a wrap: turning the volume up past full and
     // round to silence is not what anyone means by the key.
-    let mut app = signed_in(sidebar::Section::Settings);
-    app.settings.next(); // past Service
-    app.settings.next(); // onto Volume
-    assert_eq!(app.settings.current(), settings::Setting::Volume);
+    let mut app = on_setting(settings::Setting::Volume);
     app.config.audio.volume = 1.0;
 
     assert!(matches!(
@@ -752,9 +748,7 @@ fn changing_the_volume_reaches_the_player() {
     // A level you cannot hear yourself setting is one you set by
     // guessing, so the change is sent on rather than waiting for the
     // next track. So is the quality, for the track playing.
-    let mut app = signed_in(sidebar::Section::Settings);
-    app.settings.next(); // past Service
-    app.settings.next();
+    let mut app = on_setting(settings::Setting::Volume);
     let sent = app.update(Action::CarouselPrevious);
     assert!(
         matches!(sent, Some(Action::SetVolume(v)) if v == app.config.audio.volume),
@@ -3710,6 +3704,62 @@ fn on_a_server_that_reads_one_library_at_a_time_enter_reads_the_one_highlighted(
     enter(&mut app);
     assert!(key(&mut app, KeyCode::Esc).is_none());
     assert!(!drawn(&mut app).contains("Read which library?"));
+}
+
+#[test]
+fn the_channel_row_names_the_one_in_use_and_enter_lists_them_to_switch_to_another() {
+    let mut app = on_setting(settings::Setting::Channel);
+    let enter = |app: &mut App| key(app, KeyCode::Enter).and_then(|a| app.update(a));
+    app.update(Action::ChannelsListed(channels()));
+    assert!(drawn(&mut app).contains("Jo's Band"));
+    assert!(enter(&mut app).is_none(), "the list opens");
+    let screen = drawn(&mut app);
+    for row in [
+        "( ) Jo — jo@mail.test",
+        "(*) Jo's Band",
+        "( ) Jo — jo@work.test",
+    ] {
+        assert!(screen.contains(row), "{row}:\n{screen}");
+    }
+    // It starts on the one in use, which Enter does not open again: that
+    // would stop the music for nothing.
+    assert!(key(&mut app, KeyCode::Enter).is_none());
+    assert!(!drawn(&mut app).contains("(*) Jo's Band"), "closed");
+
+    enter(&mut app);
+    press(&mut app, KeyCode::Char('j'));
+    assert!(matches!(
+        key(&mut app, KeyCode::Enter),
+        Some(Action::UseChannel(id)) if id == "1"
+    ));
+    assert!(!drawn(&mut app).contains("(*) Jo's Band"), "closed");
+
+    enter(&mut app);
+    press(&mut app, KeyCode::Char('k'));
+    assert!(key(&mut app, KeyCode::Esc).is_none(), "Esc leaves it");
+
+    // Two accounts of one name are told apart on the row too.
+    let mut moved = channels();
+    moved[1].active = false;
+    moved[2].active = true;
+    app.update(Action::ChannelsListed(moved));
+    assert!(drawn(&mut app).contains("Jo — jo@work.test"));
+}
+
+#[test]
+fn a_sign_in_that_reaches_one_channel_or_none_says_so_rather_than_list_it() {
+    for (held, shown) in [(0, "none to pick from"), (1, "Jo's Band")] {
+        let mut app = on_setting(settings::Setting::Channel);
+        let only = channels().into_iter().filter(|c| c.active).take(held);
+        app.update(Action::ChannelsListed(only.collect()));
+        assert!(drawn(&mut app).contains(shown), "{held}");
+        assert!(key(&mut app, KeyCode::Enter)
+            .and_then(|a| app.update(a))
+            .is_none());
+        let said = app.status.clone().unwrap_or_default();
+        assert!(said.contains("no other channel"), "{held}: {said}");
+        assert!(app.channel_pick.is_none());
+    }
 }
 
 #[test]
