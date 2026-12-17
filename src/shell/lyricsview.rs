@@ -42,8 +42,9 @@ pub struct Pane {
     /// By track, for the session: a track played twice is not searched
     /// twice, and skipping back lands on lyrics already in hand.
     pub found: HashMap<TrackId, Found>,
-    /// Lines scrolled by hand. Synced lyrics follow the music until the
-    /// user scrolls; a new track starts following again.
+    /// Rows of the sheet above the pane, as last drawn. Synced lyrics
+    /// follow the music until the user scrolls; a new track starts
+    /// following again.
     pub scroll: usize,
     pub following: bool,
 }
@@ -428,7 +429,7 @@ pub fn render(
     frame: &mut Frame,
     area: Rect,
     palette: &Palette,
-    pane: &Pane,
+    pane: &mut Pane,
     track: Option<&Track>,
     at: Duration,
 ) {
@@ -453,9 +454,10 @@ pub fn render(
     let (lines, active_row) = body(found, track.is_some(), at, palette);
     // Following: the active line sits in the middle of the pane. Scrolled
     // by hand: wherever the user put it. Counted in the rows drawn, as a
-    // long line takes several.
+    // long line takes several, and kept, so that scrolling by hand starts
+    // from what is on screen.
     let height = inner.height as usize;
-    let scroll = match (pane.following, active_row) {
+    pane.scroll = match (pane.following, active_row) {
         (true, Some(row)) => {
             let over = centred_lines(lines[..row].to_vec()).line_count(inner.width);
             over.saturating_sub(height / 2)
@@ -465,7 +467,7 @@ pub fn render(
             pane.scroll.min(all.saturating_sub(1))
         }
     };
-    frame.render_widget(centred_lines(lines).scroll((scroll as u16, 0)), inner);
+    frame.render_widget(centred_lines(lines).scroll((pane.scroll as u16, 0)), inner);
 }
 
 /// The pane's width: 72 columns, or as wide as the longest word under a
@@ -608,11 +610,11 @@ mod tests {
         }
     }
 
-    fn drawn(pane: &Pane, track: Option<&Track>, at: Duration) -> String {
+    fn drawn(pane: &mut Pane, track: Option<&Track>, at: Duration) -> String {
         drawn_in(80, pane, track, at)
     }
 
-    fn drawn_in(width: u16, pane: &Pane, track: Option<&Track>, at: Duration) -> String {
+    fn drawn_in(width: u16, pane: &mut Pane, track: Option<&Track>, at: Duration) -> String {
         let buf = crate::shell::geometry::draw(width, 12, |f, area, p| {
             render(f, area, p, pane, track, at)
         });
@@ -635,7 +637,7 @@ mod tests {
                 credit,
             };
             pane.found.insert(track.id.clone(), found);
-            drawn_in(120, &pane, Some(&track), Duration::ZERO)
+            drawn_in(120, &mut pane, Some(&track), Duration::ZERO)
         };
         let left = |rows: &str| {
             rows.lines()
@@ -668,25 +670,25 @@ mod tests {
         let track = Track::sample("Song", "Someone", Duration::from_secs(100));
         let mut pane = Pane::default();
         assert!(pane.wants(&track.id), "nothing held: ask");
-        assert!(drawn(&pane, Some(&track), Duration::ZERO).contains("Looking"));
+        assert!(drawn(&mut pane, Some(&track), Duration::ZERO).contains("Looking"));
 
         pane.found.insert(track.id.clone(), Found::Instrumental);
         assert!(!pane.wants(&track.id));
-        assert!(drawn(&pane, Some(&track), Duration::ZERO).contains("Instrumental"));
+        assert!(drawn(&mut pane, Some(&track), Duration::ZERO).contains("Instrumental"));
 
         let found = Found::Sheet {
             lyrics: sheet(),
             credit: Vec::new(),
         };
         pane.found.insert(track.id.clone(), found);
-        let text = drawn(&pane, Some(&track), Duration::from_secs(12));
+        let text = drawn(&mut pane, Some(&track), Duration::from_secs(12));
         assert!(text.contains("Second"), "{text}");
         assert!(
             text.contains("Song — Someone"),
             "headed by the track:\n{text}"
         );
 
-        assert!(drawn(&pane, None, Duration::ZERO).contains("Nothing is playing"));
+        assert!(drawn(&mut pane, None, Duration::ZERO).contains("Nothing is playing"));
     }
 
     /// A source that answers `hit` for any track.
@@ -716,7 +718,7 @@ mod tests {
             ));
             let mut pane = Pane::default();
             pane.found.insert(track.id.clone(), found);
-            drawn(&pane, Some(&track), Duration::ZERO)
+            drawn(&mut pane, Some(&track), Duration::ZERO)
         };
         // Unison's license asks for the sheet's own page and its submitter.
         let unison = music::LyricsHit {
@@ -764,7 +766,7 @@ mod tests {
             let mut pane = Pane::default();
             let found = futures::executor::block_on(search_in(asked.clone(), sources, |_| ()));
             pane.found.insert(track.id.clone(), found);
-            drawn(&pane, Some(&track), Duration::ZERO)
+            drawn(&mut pane, Some(&track), Duration::ZERO)
         };
         let other = || timed(["One", "Two", "Three"], false);
         // By name lrc.red's comes first; Sonora asks for Unison's.
@@ -829,7 +831,7 @@ mod tests {
         let drawn_of = |found: Found| {
             let mut pane = Pane::default();
             pane.found.insert(track.id.clone(), found);
-            drawn(&pane, Some(track), Duration::ZERO)
+            drawn(&mut pane, Some(track), Duration::ZERO)
         };
         let mut shown = Vec::new();
         let search = search_in(query(track, "own", "own"), asked, |found| {
@@ -981,7 +983,7 @@ mod tests {
         scrolled(&mut pane);
         pane.arrived(track.id.clone(), sheet_of(["Uno", "Dos", "Tres"]), true);
         assert_eq!((pane.scroll, pane.following), (0, true));
-        let text = drawn(&pane, Some(&track), Duration::from_secs(12));
+        let text = drawn(&mut pane, Some(&track), Duration::from_secs(12));
         assert!(text.contains("Dos"), "{text}");
     }
 
@@ -1014,8 +1016,13 @@ mod tests {
     fn rows_at(pane: &Pane, at: f64) -> Vec<(String, ratatui::style::Style)> {
         let track = Track::sample("Song", "Someone", Duration::from_secs(60));
         let at = Duration::from_secs_f64(at);
+        let mut pane = Pane {
+            found: pane.found.clone(),
+            following: pane.following,
+            ..Pane::default()
+        };
         let buf = crate::shell::geometry::draw(80, 14, |f, area, p| {
-            render(f, area, p, pane, Some(&track), at)
+            render(f, area, p, &mut pane, Some(&track), at)
         });
         let inside = buf.area.inner(ratatui::layout::Margin::new(5, 2));
         inside
@@ -1150,21 +1157,22 @@ mod tests {
         assert_eq!(q.id_for("plex"), Some(track.id.as_str()));
     }
 
-    /// What a pane 40 columns wide draws of `lyrics` at `at` seconds, one
-    /// string for each row inside its border, scrolled down `by` rows by
-    /// hand or left to follow the music.
-    fn narrow(lyrics: music::Lyrics, at: u64, by: usize) -> Vec<String> {
+    /// An open pane on `lyrics`, and the track they are of.
+    fn on(lyrics: music::Lyrics) -> (Pane, Track) {
         let track = Track::sample("Song", "Someone", Duration::from_secs(400));
         let mut pane = Pane::default();
         pane.toggle();
         let credit = vec!["Lyrics from a test".to_owned()];
         pane.found
             .insert(track.id.clone(), Found::Sheet { lyrics, credit });
-        for _ in 0..by {
-            pane.scroll_by(true);
-        }
+        (pane, track)
+    }
+
+    /// What a pane 40 columns wide draws at `at` seconds, one string for
+    /// each row inside its border.
+    fn narrow((pane, track): &mut (Pane, Track), at: u64) -> Vec<String> {
         let buf = crate::shell::geometry::draw(40, 23, |f, area, p| {
-            render(f, area, p, &pane, Some(&track), Duration::from_secs(at))
+            render(f, area, p, pane, Some(track), Duration::from_secs(at))
         });
         let text = crate::shell::geometry::text(&buf);
         let rows = text.lines().map(|row| row.trim_matches([' ', '│']));
@@ -1180,22 +1188,47 @@ mod tests {
         )
     }
 
-    #[test]
-    fn the_line_being_sung_stays_in_the_middle_under_lines_that_wrap() {
+    /// Thirty lines of `words`, one every ten seconds.
+    fn thirty(words: fn(u64) -> String) -> music::Lyrics {
         let lines = (0..30).map(|i| music::LyricsLine {
             start: Duration::from_secs(i * 10),
-            text: long(i),
+            text: words(i),
             ..Default::default()
         });
-        let lines = lines.collect();
-        let rows = narrow(music::Lyrics::Synced { lines }, 205, 0);
+        music::Lyrics::Synced {
+            lines: lines.collect(),
+        }
+    }
+
+    #[test]
+    fn the_line_being_sung_stays_in_the_middle_under_lines_that_wrap() {
+        let rows = narrow(&mut on(thirty(long)), 205);
         assert!(rows[9].starts_with("Line 20 "), "{rows:#?}");
+    }
+
+    #[test]
+    fn scrolling_by_hand_starts_from_the_rows_on_screen() {
+        let mut open = on(thirty(|i| format!("Line {i}")));
+        assert_eq!(narrow(&mut open, 205)[9], "Line 20");
+        open.0.scroll_by(true);
+        assert_eq!(narrow(&mut open, 205)[9], "Line 21", "one row further");
+        // Held down past the end, then back up.
+        for _ in 0..100 {
+            open.0.scroll_by(true);
+        }
+        assert_eq!(narrow(&mut open, 205)[0], "Lyrics from a test");
+        open.0.scroll_by(false);
+        assert_eq!(narrow(&mut open, 205)[1], "Lyrics from a test");
     }
 
     #[test]
     fn a_sheet_whose_lines_wrap_scrolls_by_hand_to_its_last_row() {
         let text: Vec<String> = (0..30).map(long).collect();
-        let rows = narrow(lyrics::plain(text.join("\n")), 0, 500);
+        let mut open = on(lyrics::plain(text.join("\n")));
+        for _ in 0..500 {
+            open.0.scroll_by(true);
+        }
+        let rows = narrow(&mut open, 0);
         assert_eq!(rows[0], "Lyrics from a test", "{rows:#?}");
         assert!(rows[1..].iter().all(String::is_empty), "{rows:#?}");
     }
