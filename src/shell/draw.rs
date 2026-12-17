@@ -312,6 +312,7 @@ fn draw_section(
                     refusing: &refusing,
                     outputs: &app.outputs,
                     libraries: app.libraries.as_ref(),
+                    channels: &app.channels,
                     service: app.session.as_ref().and_then(|s| s.service()),
                 },
             );
@@ -808,6 +809,9 @@ fn draw_boxes(frame: &mut ratatui::Frame, app: &mut App) {
     }
     if let Some(pick) = &app.library_pick {
         super::librarypick::render(frame, frame.area(), &palette, pick);
+    }
+    if let Some(pick) = &app.channel_pick {
+        super::channelpick::render(frame, frame.area(), &palette, pick);
     }
     if let Some(edit) = &app.setting_edit {
         settings::render_edit(frame, frame.area(), &palette, edit);

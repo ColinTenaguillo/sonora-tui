@@ -16,6 +16,8 @@ use crate::domain::Quality;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Setting {
     Service,
+    /// Which channel a YouTube Music sign-in acts as.
+    Channel,
     Quality,
     Volume,
     Normalisation,
@@ -69,13 +71,15 @@ pub enum Kind {
     },
     /// Enter adds a folder, x takes the last one out.
     Folders,
-    /// Enter does the thing: links the account, or lists the libraries.
+    /// Enter does the thing: links the account, or lists the libraries or
+    /// the channels.
     Link,
 }
 
 impl Setting {
-    pub const ALL: [Setting; 35] = [
+    pub const ALL: [Setting; 36] = [
         Setting::Service,
+        Setting::Channel,
         Setting::Quality,
         Setting::Volume,
         Setting::Normalisation,
@@ -145,14 +149,14 @@ impl Setting {
             | Setting::MalojaKey
             | Setting::TealfmPassword => Kind::Text { secret: true },
             Setting::LocalFolders => Kind::Folders,
-            Setting::LastfmLink | Setting::Library => Kind::Link,
+            Setting::LastfmLink | Setting::Library | Setting::Channel => Kind::Link,
         }
     }
 
     /// The heading a row sits under.
     pub fn group(&self) -> &'static str {
         match self {
-            Setting::Service => "Streaming",
+            Setting::Service | Setting::Channel => "Streaming",
             Setting::Proxy | Setting::SessionServer => "Network",
             Setting::Quality
             | Setting::Volume
@@ -207,6 +211,7 @@ impl Setting {
     fn label(&self) -> &'static str {
         match self {
             Setting::Service => "Service",
+            Setting::Channel => "YouTube channel",
             Setting::Proxy => "Proxy",
             Setting::SessionServer => "Sessions server",
             Setting::Quality => "Audio quality",
@@ -246,6 +251,7 @@ impl Setting {
     fn explain(&self) -> &'static str {
         match self {
             Setting::Service => "h or l to pick one, Enter to switch to it and sign in.",
+            Setting::Channel => "Enter lists the channels and accounts of a YouTube Music sign-in, to switch.",
             Setting::Proxy => "As socks5h://host:port, or http://; empty is none. Used from the next start. Spotify's audio does not go through it. Enter to type it.",
             Setting::SessionServer => "A Sonora Sessions server of your own, as wss://sessions.example.com; empty is Sonora's. Used from the next Session started or joined (U). Enter to type it.",
             Setting::Quality => "What is asked for. The bar shows what arrived.",
@@ -557,8 +563,9 @@ pub fn cycle(config: &mut crate::config::Config, setting: Setting, forward: bool
         }
         // The output is stepped by the app, which holds the list of them,
         // and the scrobble row by the app, which knows the service signed
-        // in to; the libraries are picked from the list Enter opens.
-        Setting::Output | Setting::Library | Setting::ScrobbleService => {}
+        // in to; the libraries and the channel are picked from the list
+        // Enter opens.
+        Setting::Output | Setting::Library | Setting::Channel | Setting::ScrobbleService => {}
         Setting::MatchRate => config.audio.match_rate = !config.audio.match_rate,
         Setting::Autoplay => config.playback.autoplay = !config.playback.autoplay,
         Setting::Explicit => config.playback.explicit = !config.playback.explicit,
@@ -699,6 +706,7 @@ pub struct Live<'a> {
     pub refusing: &'a [(&'a str, &'a str)],
     pub outputs: &'a [Output],
     pub libraries: Option<&'a Libraries>,
+    pub channels: &'a [music::Identity],
     pub service: Option<crate::config::ProviderKind>,
 }
 
@@ -709,6 +717,7 @@ impl Live<'_> {
         match setting {
             Setting::Output => output_label(&config.audio.output, self.outputs),
             Setting::Library => library_label(self.libraries),
+            Setting::Channel => channel_label(self.channels),
             Setting::ScrobbleService => scrobbled_value(config, self.service),
             _ => value_of(config, setting, self.linked),
         }
@@ -767,6 +776,12 @@ pub fn library_label(libraries: Option<&Libraries>) -> String {
         [] => "All libraries".into(),
         read => read.iter().map(now).collect::<Vec<_>>().join(", "),
     }
+}
+
+/// How the YouTube channel row reads: the one in use, by name.
+fn channel_label(channels: &[music::Identity]) -> String {
+    let used = channels.iter().find(|c| c.active);
+    used.map_or_else(|| "none to pick from".into(), super::channelpick::named)
 }
 
 /// An output the Output row can pick: its id, as the config keeps it,
@@ -888,6 +903,7 @@ fn value_of(
         Setting::Equalizer => equalizer_value(config),
         Setting::Output => output_label(&config.audio.output, &[]),
         Setting::Library => library_label(None),
+        Setting::Channel => channel_label(&[]),
         Setting::MatchRate => on_off(config.audio.match_rate),
         Setting::Autoplay => on_off(config.playback.autoplay),
         Setting::Explicit => on_off(config.playback.explicit),
@@ -1629,7 +1645,7 @@ mod tests {
             "and reaches the bottom at the last row: {bottom:?}"
         );
         assert!(
-            thumb(&state, 120).is_empty(),
+            thumb(&state, 130).is_empty(),
             "a pane that holds it all has no bar"
         );
     }

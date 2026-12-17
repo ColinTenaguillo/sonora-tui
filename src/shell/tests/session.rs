@@ -159,7 +159,9 @@ fn a_changed_setting_is_written_to_the_file() {
     let _ = std::fs::remove_file(&path);
 
     let mut app = signed_in(sidebar::Section::Settings);
-    app.settings.next(); // past Service, onto Quality
+    while app.settings.current() != settings::Setting::Quality {
+        app.settings.next();
+    }
     app.config_path = Some(path.clone());
     app.config
         .audio
@@ -1790,6 +1792,9 @@ fn boxes() -> Vec<(&'static str, Open)> {
                 in_use: Vec::new(),
             };
             app.library_pick = Some(librarypick::Pick::new(&libraries));
+        }),
+        ("the channels", |app| {
+            app.channel_pick = Some(channelpick::new(channels()));
         }),
         ("a session", |app| {
             app.session_box = Some(sessionview::SessionBox::default());

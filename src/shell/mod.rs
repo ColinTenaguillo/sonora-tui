@@ -4,6 +4,7 @@ pub mod artistpick;
 pub mod artistview;
 pub mod artwork;
 pub mod carousel;
+pub mod channelpick;
 pub mod commentsview;
 pub mod cursor;
 mod draw;
@@ -207,8 +208,15 @@ pub enum Action {
     /// Keep the libraries the Library list picked, none for the whole
     /// server: the loop has the provider that stores them.
     UseLibrary(Vec<music::Library>),
-    /// The account now reads another library: the session is opened again
-    /// from the sign-in kept, so everything is read afresh.
+    /// The channels the sign-in of the service opened can act as, for the
+    /// YouTube channel row: none on any other service.
+    ChannelsListed(Vec<music::Identity>),
+    /// Act as the channel of this id from now on: the loop has the provider
+    /// that stores it.
+    UseChannel(String),
+    /// The account now reads another library, or acts as another channel:
+    /// the session is opened again from the sign-in kept, so everything is
+    /// read afresh.
     ReloadSession,
     /// Play on the output the Output row names: opened off the loop first,
     /// since a device can take seconds to answer.
@@ -2200,6 +2208,11 @@ pub struct App {
     /// Which libraries the account reads, while the list Enter opened on
     /// the Library row is up. It takes the keys.
     pub library_pick: Option<librarypick::Pick>,
+    /// The channels the sign-in can act as, the one in use marked.
+    pub channels: Vec<music::Identity>,
+    /// Which channel to go on as, while the list Enter opened on the
+    /// YouTube channel row is up. It takes the keys.
+    pub channel_pick: Option<channelpick::Pick>,
     /// The playlists being put in a new order, by uuid, a move at a time.
     pub reorders: std::collections::HashMap<String, Reorder>,
     /// The playlists tracks are being taken out of, by uuid. Their rows
@@ -2968,9 +2981,12 @@ impl App {
     fn change_setting(&mut self, forward: bool) -> Option<Action> {
         let which = self.settings.current();
         self.step_setting(which, forward);
-        // The libraries are the provider's to keep, picked from the list
-        // Enter opens: h and l change nothing the config holds.
-        if which != settings::Setting::Library {
+        // The libraries and the channel are the provider's to keep, picked
+        // from the list Enter opens: h and l change nothing the config holds.
+        if !matches!(
+            which,
+            settings::Setting::Library | settings::Setting::Channel
+        ) {
             self.save_config();
         }
         // The volume is heard now rather than on the next track: a level
@@ -3001,8 +3017,9 @@ impl App {
             // here and opened on Enter: stepping through the list must not
             // open, and take, every device on the way.
             settings::Setting::Output
-            // Its libraries are picked from the list Enter opens.
+            // Its libraries and channels are picked from the list Enter opens.
             | settings::Setting::Library
+            | settings::Setting::Channel
             | settings::Setting::Autoplay
             | settings::Setting::Explicit
             // Read at each position the engine reports.
@@ -4809,6 +4826,7 @@ impl App {
             | Action::ToggleComments) => self.on_settings_action(a),
             a @ (Action::OutputsListed(..)
             | Action::LibrariesListed { .. }
+            | Action::ChannelsListed(..)
             | Action::OutputOpened(..)) => self.on_choices_action(a),
             Action::Shared { request, link } => {
                 if request == self.share_asked {
@@ -4879,6 +4897,7 @@ impl App {
             // devices, and owns the channel to the audio thread. Nothing here
             // changes until it answers.
             Action::UseLibrary(_)
+            | Action::UseChannel(_)
             | Action::Share { .. }
             | Action::ExportPlaylist { .. }
             | Action::ReorderPlaylist { .. }
@@ -5702,6 +5721,10 @@ impl App {
                         in_use,
                     });
                 }
+                None
+            }
+            Action::ChannelsListed(channels) => {
+                self.channels = channels;
                 None
             }
             Action::OutputOpened(Ok(label)) => {
@@ -7618,12 +7641,22 @@ impl App {
         None
     }
 
+    /// Enter on the YouTube channel row lists the channels to pick from.
+    fn activate_channel(&mut self) -> Option<Action> {
+        match self.channels.len() {
+            0 | 1 => self.say("this sign-in has no other channel to pick"),
+            _ => self.channel_pick = Some(channelpick::new(self.channels.clone())),
+        }
+        None
+    }
+
     fn activate_setting(&mut self) -> Option<Action> {
         let which = self.settings.current();
         match (which, which.kind()) {
             (settings::Setting::Service, _) => Some(Action::SwitchProvider),
             (settings::Setting::Output, _) => Some(Action::UseOutput),
             (settings::Setting::Library, _) => self.activate_library(),
+            (settings::Setting::Channel, _) => self.activate_channel(),
             (_, settings::Kind::Text { .. } | settings::Kind::Folders) => {
                 self.setting_edit = Some(settings::Edit {
                     setting: which,
@@ -8274,6 +8307,9 @@ impl App {
         if self.library_pick.is_some() {
             return Some(self.on_library_pick_key(code));
         }
+        if self.channel_pick.is_some() {
+            return Some(self.on_channel_pick_key(code));
+        }
         if self.setting_edit.is_some() {
             return Some(self.on_setting_edit_key(code));
         }
@@ -8548,6 +8584,13 @@ impl App {
         None
     }
 
+    fn on_channel_pick_key(&mut self, pressed: KeyCode) -> Option<Action> {
+        let channel = self.list_key(|app| &mut app.channel_pick, pressed)?;
+        // Opening the session again stops the music and empties the queue:
+        // not for the channel already in use.
+        (!channel.active).then_some(Action::UseChannel(channel.account.id))
+    }
+
     /// The row `pressed` chose in `list`, which any answer closes.
     fn list_key<T: Clone>(
         &mut self,
@@ -8804,6 +8847,7 @@ impl App {
             self.prompt.is_some(),
             self.artist_pick.is_some(),
             self.library_pick.is_some(),
+            self.channel_pick.is_some(),
             self.setting_edit.is_some(),
             self.session_box.is_some(),
             self.showing_help && self.help_search.typing,

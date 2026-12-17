@@ -1222,6 +1222,7 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         }
         Action::ListOutputs => list_outputs(action_tx),
         Action::UseLibrary(library) => use_library(app, library.clone(), action_tx),
+        Action::UseChannel(id) => use_channel(app, id, action_tx),
         Action::ReorderPlaylist { uuid, seen, wanted } => {
             reorder_playlist(app, uuid, seen, wanted, action_tx);
         }
@@ -1455,6 +1456,7 @@ fn session_ready(app: &App, out: &Outlets) {
         }
     }
     list_libraries(app, &out.action_tx);
+    list_channels(app, &out.action_tx);
 }
 
 /// Soloist, where Sonora set it up and it is switched on, brought to the
@@ -1528,6 +1530,14 @@ fn listed(
     }
 }
 
+/// The channels the sign-in can act as, for the YouTube channel row. The
+/// provider has them in what it stored, brought up to date as the session
+/// opened, so this asks the service nothing.
+fn list_channels(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
+    let channels = app.provider.as_ref().map(|p| p.identities());
+    let _ = action_tx.send(Action::ChannelsListed(channels.unwrap_or_default()));
+}
+
 /// Keeps the libraries picked; the session then opens again around them.
 fn use_library(
     app: &mut App,
@@ -1537,11 +1547,32 @@ fn use_library(
     let Some(provider) = &app.provider else {
         return;
     };
-    match provider.choose_libraries(libraries) {
+    let kept = provider.choose_libraries(libraries);
+    open_again(app, "the libraries", kept, action_tx);
+}
+
+/// Keeps the channel picked; the session then opens again as it.
+fn use_channel(app: &mut App, id: &str, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
+    let Some(provider) = &app.provider else {
+        return;
+    };
+    let kept = provider.choose_identity(id);
+    open_again(app, "the channel", kept, action_tx);
+}
+
+/// The session opened again once the provider `kept` the choice of `what`,
+/// or why it did not.
+fn open_again(
+    app: &mut App,
+    what: &str,
+    kept: anyhow::Result<()>,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    match kept {
         Ok(()) => {
             let _ = action_tx.send(Action::ReloadSession);
         }
-        Err(e) => app.say(format!("the libraries could not be kept: {e:#}")),
+        Err(e) => app.say(format!("{what} could not be kept: {e:#}")),
     }
 }
 
@@ -3727,6 +3758,33 @@ mod tests {
         assert!(rx.try_recv().is_err(), "nothing is opened again");
         let said = app.status.clone().unwrap_or_default();
         assert!(said.contains("no such library"), "{said}");
+    }
+
+    #[test]
+    fn the_channels_kept_are_listed_and_one_picked_opens_the_session_again_or_says_why() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App {
+            provider: Some(std::sync::Arc::new(crate::shell::tests::HeldSignIn {
+                at: "x",
+            })),
+            ..App::default()
+        };
+        super::list_channels(&app, &tx);
+        let listed = rx.try_recv();
+        assert!(matches!(listed, Ok(Action::ChannelsListed(c)) if c.len() == 3));
+
+        super::use_channel(&mut app, "1", &tx);
+        assert!(matches!(rx.try_recv(), Ok(Action::ReloadSession)));
+        super::use_channel(&mut app, "9", &tx);
+        assert!(rx.try_recv().is_err(), "nothing is opened again");
+        let said = app.status.clone().unwrap_or_default();
+        assert!(said.contains("the channel could not be kept: no such channel"));
+
+        // A service left takes its channels along.
+        app.provider = None;
+        super::list_channels(&app, &tx);
+        let listed = rx.try_recv();
+        assert!(matches!(listed, Ok(Action::ChannelsListed(c)) if c.is_empty()));
     }
 
     #[test]

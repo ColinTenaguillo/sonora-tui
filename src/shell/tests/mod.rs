@@ -139,6 +139,32 @@ impl music::MusicProvider for HeldSignIn {
             false => Ok(()),
         }
     }
+    fn identities(&self) -> Vec<music::Identity> {
+        channels()
+    }
+    fn choose_identity(&self, id: &str) -> anyhow::Result<()> {
+        match channels().iter().any(|c| c.account.id == id) {
+            true => Ok(()),
+            false => anyhow::bail!("no such channel"),
+        }
+    }
+}
+
+/// The channels of a sign-in that reaches three, the second in use.
+pub(super) fn channels() -> Vec<music::Identity> {
+    let channel = |id: &str, name: &str, detail: Option<&str>, active| music::Identity {
+        account: music::AccountChoice {
+            id: id.into(),
+            name: name.into(),
+            detail: detail.map(str::to_owned),
+        },
+        active,
+    };
+    vec![
+        channel("0", "Jo", Some("jo@mail.test"), false),
+        channel("0:p1", "Jo's Band", None, true),
+        channel("1", "Jo", Some("jo@work.test"), false),
+    ]
 }
 
 /// The engine's positions from `from` to `to` seconds, one a second, as
