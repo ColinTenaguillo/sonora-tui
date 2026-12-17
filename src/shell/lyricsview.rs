@@ -415,6 +415,13 @@ fn sheet_lines<'a>(
     (lines, active)
 }
 
+/// `lines` as the pane draws them: centred, a long one on several rows.
+fn centred_lines(lines: Vec<Line<'_>>) -> Paragraph<'_> {
+    Paragraph::new(lines)
+        .alignment(Alignment::Center)
+        .wrap(Wrap { trim: true })
+}
+
 /// Draw the pane over `area`. `at` is the position in the track, which a
 /// synced sheet follows.
 pub fn render(
@@ -445,19 +452,20 @@ pub fn render(
 
     let (lines, active_row) = body(found, track.is_some(), at, palette);
     // Following: the active line sits in the middle of the pane. Scrolled
-    // by hand: wherever the user put it.
+    // by hand: wherever the user put it. Counted in the rows drawn, as a
+    // long line takes several.
     let height = inner.height as usize;
     let scroll = match (pane.following, active_row) {
-        (true, Some(row)) => row.saturating_sub(height / 2),
-        _ => pane.scroll.min(lines.len().saturating_sub(1)),
+        (true, Some(row)) => {
+            let over = centred_lines(lines[..row].to_vec()).line_count(inner.width);
+            over.saturating_sub(height / 2)
+        }
+        _ => {
+            let all = centred_lines(lines.clone()).line_count(inner.width);
+            pane.scroll.min(all.saturating_sub(1))
+        }
     };
-    frame.render_widget(
-        Paragraph::new(lines)
-            .alignment(Alignment::Center)
-            .wrap(Wrap { trim: true })
-            .scroll((scroll as u16, 0)),
-        inner,
-    );
+    frame.render_widget(centred_lines(lines).scroll((scroll as u16, 0)), inner);
 }
 
 /// The pane's width: 72 columns, or as wide as the longest word under a
@@ -1140,5 +1148,55 @@ mod tests {
         let q = query(&track, "plex-2", "plex");
         assert_eq!(q.track.as_ref().map(|k| k.provider), Some("plex-2"));
         assert_eq!(q.id_for("plex"), Some(track.id.as_str()));
+    }
+
+    /// What a pane 40 columns wide draws of `lyrics` at `at` seconds, one
+    /// string for each row inside its border, scrolled down `by` rows by
+    /// hand or left to follow the music.
+    fn narrow(lyrics: music::Lyrics, at: u64, by: usize) -> Vec<String> {
+        let track = Track::sample("Song", "Someone", Duration::from_secs(400));
+        let mut pane = Pane::default();
+        pane.toggle();
+        let credit = vec!["Lyrics from a test".to_owned()];
+        pane.found
+            .insert(track.id.clone(), Found::Sheet { lyrics, credit });
+        for _ in 0..by {
+            pane.scroll_by(true);
+        }
+        let buf = crate::shell::geometry::draw(40, 23, |f, area, p| {
+            render(f, area, p, &pane, Some(&track), Duration::from_secs(at))
+        });
+        let text = crate::shell::geometry::text(&buf);
+        let rows = text.lines().map(|row| row.trim_matches([' ', '│']));
+        // The margin and the border, over and under.
+        rows.skip(2).take(19).map(str::to_owned).collect()
+    }
+
+    /// Words that take two rows of that pane, the first naming `i`.
+    fn long(i: u64) -> String {
+        format!(
+            "Line {i} {}",
+            "goes on past the edge of the pane ".repeat(2)
+        )
+    }
+
+    #[test]
+    fn the_line_being_sung_stays_in_the_middle_under_lines_that_wrap() {
+        let lines = (0..30).map(|i| music::LyricsLine {
+            start: Duration::from_secs(i * 10),
+            text: long(i),
+            ..Default::default()
+        });
+        let lines = lines.collect();
+        let rows = narrow(music::Lyrics::Synced { lines }, 205, 0);
+        assert!(rows[9].starts_with("Line 20 "), "{rows:#?}");
+    }
+
+    #[test]
+    fn a_sheet_whose_lines_wrap_scrolls_by_hand_to_its_last_row() {
+        let text: Vec<String> = (0..30).map(long).collect();
+        let rows = narrow(lyrics::plain(text.join("\n")), 0, 500);
+        assert_eq!(rows[0], "Lyrics from a test", "{rows:#?}");
+        assert!(rows[1..].iter().all(String::is_empty), "{rows:#?}");
     }
 }
