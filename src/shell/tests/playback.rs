@@ -939,6 +939,27 @@ fn the_queue_is_a_list_the_keys_work_in() {
 }
 
 #[test]
+fn the_lyrics_and_the_help_open_over_the_queue_take_the_keys_that_move_them() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    (app.queue).start_context(some_tracks(&["A", "B", "C"]), 0, None, None);
+    key(&mut app, KeyCode::Char('Q'));
+    app.update(Action::ToggleLyrics);
+    key(&mut app, KeyCode::Char('j'));
+    assert_eq!((app.lyrics.scroll, app.queue_list.selected), (1, 0));
+    app.update(Action::ToggleLyrics);
+
+    key(&mut app, KeyCode::Char('?'));
+    key(&mut app, KeyCode::Char('j'));
+    assert_eq!((app.help_scroll, app.queue_list.selected), (1, 0));
+    assert!(key(&mut app, KeyCode::Enter).is_none(), "plays nothing");
+
+    // With nothing over it, the queue has them again.
+    app.showing_help = false;
+    key(&mut app, KeyCode::Char('j'));
+    assert_eq!(app.queue_list.selected, 1);
+}
+
+#[test]
 fn the_queue_is_a_view_that_back_returns_to() {
     // Asked for: the lists are views of their own, on the stack with
     // the rest. Going somewhere from the queue leaves it, and back
