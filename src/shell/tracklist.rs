@@ -57,6 +57,9 @@ const RING_WIDTH: u16 = 1;
 /// 16 columns it spans, plus a blank line under it.
 const BANNER_ROWS: u16 = 9;
 
+/// What its filter box says with nothing typed.
+const BANNER_HINT: &str = "Filter this list";
+
 pub use crate::domain::sorting::Column;
 
 #[derive(Debug, Default)]
@@ -64,6 +67,9 @@ pub struct TrackListState {
     pub selected: usize,
     /// First visible track.
     pub offset: usize,
+    /// Whether the page's header is the compact one, as
+    /// [`Self::settle_under`] last left it.
+    pub compact: bool,
     pub filter: String,
     /// Whether the rows are kept to the favourites among what the filter
     /// box keeps: Sonora's "Favorites only".
@@ -245,6 +251,35 @@ impl TrackListState {
     /// Pull `offset` just far enough that `selected` is on screen.
     pub fn scroll_into_view(&mut self, visible: usize) {
         super::cursor::scroll_into_view(&mut self.offset, self.selected, visible);
+    }
+
+    /// The window over the cursor as the list is about to be drawn, `len`
+    /// rows long: a key scrolled it against the rows there were then, and
+    /// the pane may have been resized since. Its header leaves room for
+    /// `whole` rows, and for `compact` once it is down to its compact one,
+    /// where the page can draw that. It gives its own up when the cursor
+    /// goes past those under it, and takes them back on the first: in
+    /// between it would come and go with every step. Nor does it change
+    /// while its own filter box is `typing`.
+    pub fn settle_under(
+        &mut self,
+        len: usize,
+        (whole, compact): (usize, Option<usize>),
+        typing: bool,
+    ) {
+        if !typing {
+            let past = self.compact || self.offset > 0 || self.selected >= whole;
+            self.compact = past && self.selected > 0 && len > whole;
+        }
+        self.compact &= compact.is_some();
+        // Nothing to show may be waiting to be read again: the window is
+        // kept for then.
+        if len == 0 {
+            return;
+        }
+        let rows = compact.filter(|_| self.compact).unwrap_or(whole);
+        self.scroll_into_view(rows);
+        self.offset = self.offset.min(len.saturating_sub(rows));
     }
 
     pub fn clamp(&mut self, len: usize) {
@@ -573,6 +608,12 @@ pub fn header_rows_of(banner: Option<bool>, chrome: Chrome) -> u16 {
     }
 }
 
+/// The rows the selection may land in under the compact header.
+pub fn rows_under_compact(height: u16) -> usize {
+    let height = height.saturating_sub(super::compacthead::ROWS);
+    visible_rows_of(height, None, Chrome::Bare)
+}
+
 pub fn render<F>(
     frame: &mut Frame,
     area: Rect,
@@ -618,7 +659,10 @@ pub fn render<F>(
     // reserving the cover's rows anyway left the list stopping short of the
     // player with a band of empty pane under it.
     let has_cover = |b: &Banner<'_>| b.cover.is_some() || b.round;
-    let body_y = area.y + header_rows_of(list.banner.as_ref().map(has_cover), list.chrome);
+    let body_y = match &list.banner {
+        Some(_) if list.state.compact => columns_y + BARE_HEADER_ROWS,
+        banner => area.y + header_rows_of(banner.as_ref().map(has_cover), list.chrome),
+    };
     let Some(height) = bottom.checked_sub(body_y) else {
         return;
     };
@@ -647,6 +691,19 @@ where
     let (filter, filtering) = (&list.state.filter, list.filtering);
     match (list.chrome, &list.banner) {
         (Chrome::Bare, _) => area.y,
+        (Chrome::Full, Some(b)) if list.state.compact => {
+            let head = super::compacthead::Head {
+                cover: b.cover,
+                round: b.round,
+                name: b.title,
+                style: palette.page_heading(),
+                liked: b.liked,
+                about: &|_| vec![b.subtitle.to_owned(), b.detail.to_owned()],
+                filter: Some((BANNER_HINT, filter, filtering)),
+            };
+            super::compacthead::render(frame, area, palette, &head, draw_cover);
+            area.y + super::compacthead::ROWS
+        }
         (Chrome::Full, Some(b)) => {
             render_banner(frame, area, palette, b, draw_cover);
             let y = area.y + banner_rows(b.cover.is_some() || b.round);
@@ -657,8 +714,7 @@ where
                 ..area
             }
             .intersection(area);
-            let hint = "Filter this list";
-            super::inputbox::render(frame, input, palette, hint, filter, filtering);
+            super::inputbox::render(frame, input, palette, BANNER_HINT, filter, filtering);
             y + 2 + super::inputbox::HEIGHT + 1
         }
         (Chrome::Full, None) => {

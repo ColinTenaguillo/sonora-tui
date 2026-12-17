@@ -15,7 +15,7 @@ use ratatui::Frame;
 
 use super::carousel::Card;
 use super::theme::Palette;
-use super::{carousel, tracklist};
+use super::{carousel, compacthead, tracklist};
 use crate::library::{ArtistPage, PageKind};
 
 /// An artist's page as the pane holds it: the page, once it has arrived,
@@ -40,6 +40,37 @@ pub struct Open {
     /// a field each meant a new one to remember every time a section was
     /// added, and two of the five went without.
     pub rows: [carousel::CarouselState; Section::ALL.len()],
+}
+
+/// How a page's header is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Head {
+    Whole,
+    /// The blurb open, down the pane.
+    Bio,
+    /// Down to [`compacthead`]'s rows, the list or the sections scrolled.
+    Compact,
+}
+
+impl Open {
+    /// How the header is drawn in a pane of this size: compact with the
+    /// track list scrolled, as the list says, or scrolled away, unless the
+    /// whole one is no taller, as that of an artist without a picture.
+    pub fn head(&self, width: u16, height: u16) -> Head {
+        let taller = |page| {
+            let width = super::scrollbar::content_width(width);
+            header_height(page, Head::Whole, width, height) > compacthead::ROWS
+        };
+        let compact = match self.scroll {
+            0 => self.tracks.compact,
+            _ => compacthead::fits(width) && self.page.as_ref().is_some_and(taller),
+        };
+        match (self.bio_open, compact) {
+            (true, _) => Head::Bio,
+            (false, true) => Head::Compact,
+            (false, false) => Head::Whole,
+        }
+    }
 }
 
 /// The heading and the blank line under it.
@@ -361,8 +392,44 @@ pub fn bio_overflow(page: &ArtistPage, width: u16, height: u16) -> u16 {
 }
 
 /// The rows the header takes at this size.
-pub fn header_height(page: &ArtistPage, bio_open: bool, width: u16, height: u16) -> u16 {
-    header_layout(page, bio_open, width, height).height
+pub fn header_height(page: &ArtistPage, head: Head, width: u16, height: u16) -> u16 {
+    match head {
+        Head::Compact => compacthead::ROWS,
+        _ => header_layout(page, head == Head::Bio, width, height).height,
+    }
+}
+
+/// The page's compact header: the tracks' filter box in it while they are
+/// on screen.
+fn render_compact<F>(
+    frame: &mut Frame,
+    area: Rect,
+    palette: &Palette,
+    view: &View<'_>,
+    draw_cover: &mut F,
+) where
+    F: FnMut(&mut Frame, Rect, &str, super::artwork::Shape) -> bool,
+{
+    let page = view.page;
+    let about = |width| match page.kind {
+        PageKind::Album => facts(page, width),
+        PageKind::Artist => {
+            let fans = page.fans.map(|n| format!("{} fans", compact(n)));
+            let following = view.following.then(|| "following".to_owned());
+            fans.into_iter().chain(following).collect()
+        }
+    };
+    let tracks = view.tracks;
+    let head = compacthead::Head {
+        cover: page.picture.as_deref(),
+        round: page.kind == PageKind::Artist && page.picture.is_some(),
+        name: &page.name,
+        style: palette.artist_name(),
+        liked: page.kind == PageKind::Album && view.following,
+        about: &about,
+        filter: (view.scroll == 0).then_some((FILTER_HINT, &tracks.filter, view.filtering)),
+    };
+    compacthead::render(frame, area, palette, &head, draw_cover);
 }
 
 fn render_header<F>(
@@ -375,7 +442,7 @@ fn render_header<F>(
 where
     F: FnMut(&mut Frame, Rect, &str, super::artwork::Shape) -> bool,
 {
-    let (page, bio_open, bio_scroll) = (view.page, view.bio_open, view.bio_scroll);
+    let (page, bio_open, bio_scroll) = (view.page, view.head == Head::Bio, view.bio_scroll);
     let header = header_layout(page, bio_open, area.width, area.height);
     if let Some((rows, cols)) = header.portrait {
         // A face is round, a record sleeve square -- and each stands in
@@ -498,10 +565,10 @@ pub struct View<'a> {
     /// them all into one screen — which left the tracks showing one row of
     /// five under a full set of covers.
     pub scroll: usize,
-    /// Whether the blurb is open. Beside the portrait it gets six lines,
-    /// which is a paragraph of the several TIDAL writes — 2Pac's runs to a
-    /// page — so `b` opens the rest rather than the page carrying it all.
-    pub bio_open: bool,
+    /// How the header is drawn. Beside the portrait the blurb gets six
+    /// lines, which is a paragraph of the several TIDAL writes — 2Pac's runs
+    /// to a page — so `b` opens the rest rather than the page carrying it all.
+    pub head: Head,
     /// How many lines of the open blurb are scrolled off the top: the
     /// longest run to a page and a half, which no pane holds at once.
     pub bio_scroll: u16,
@@ -533,7 +600,7 @@ pub fn render<F>(
         view.page,
         shown.len(),
         view.scroll,
-        view.bio_open,
+        view.head,
         area.width,
         area.height,
     );
@@ -545,48 +612,29 @@ pub fn render<F>(
     // banner over an opened radio does: the cover and the name are what
     // says which page this is, and they went with the first section.
     // Where the sections start under it is `layout`'s to say.
-    render_header(frame, area, palette, &view, &mut draw_cover);
+    let list_top = list_top(view.head);
+    if view.head == Head::Compact {
+        render_compact(frame, area, palette, &view, &mut draw_cover);
+    } else {
+        render_header(frame, area, palette, &view, &mut draw_cover);
+    }
     for (section, offset, wants) in laid {
         let y = area.y + offset;
         // The section at the bottom shows as much of itself as fits and is
         // cut by the pane's edge, the way a row of the home page is.
         let height = wants.min(bottom - y);
         if section == Section::Tracks {
-            carousel::render_heading(
-                frame,
-                Rect {
-                    y,
-                    height: 1,
-                    ..area
-                },
-                palette,
-                Section::Tracks.heading(view.page.kind),
-                view.section == Section::Tracks,
-                tracks_cut(view.page.kind),
-                false,
-            );
-            // The box the Tracks view filters with, a blank under the
-            // heading, so typing to filter reads the same on every page.
-            super::inputbox::render(
-                frame,
-                Rect {
-                    y: y + 2,
-                    height: super::inputbox::HEIGHT.min(height.saturating_sub(2)),
-                    ..area
-                },
-                palette,
-                "Filter tracks",
-                &view.tracks.filter,
-                view.filtering,
-            );
-            if height <= LIST_TOP {
+            if view.head != Head::Compact {
+                render_tracks_top(frame, Rect { y, height, ..area }, palette, &view);
+            }
+            if height <= list_top {
                 continue;
             }
             tracklist::render(
                 frame,
                 Rect {
-                    y: y + LIST_TOP,
-                    height: height - LIST_TOP,
+                    y: y + list_top,
+                    height: height - list_top,
                     ..area
                 },
                 palette,
@@ -634,25 +682,61 @@ pub fn render<F>(
             view.page,
             shown.len(),
             view.scroll,
-            view.bio_open,
+            view.head,
             full.width,
             full.height,
         ),
     );
 }
 
+/// What its filter box says with nothing typed.
+const FILTER_HINT: &str = "Filter tracks";
+
+/// The track list's heading and its filter box, over the list in `area`.
+fn render_tracks_top(frame: &mut Frame, area: Rect, palette: &Palette, view: &View<'_>) {
+    carousel::render_heading(
+        frame,
+        Rect { height: 1, ..area },
+        palette,
+        Section::Tracks.heading(view.page.kind),
+        view.section == Section::Tracks,
+        tracks_cut(view.page.kind),
+        false,
+    );
+    // The box the Tracks view filters with, a blank under the heading, so
+    // typing to filter reads the same on every page.
+    super::inputbox::render(
+        frame,
+        Rect {
+            y: area.y + 2,
+            height: super::inputbox::HEIGHT.min(area.height.saturating_sub(2)),
+            ..area
+        },
+        palette,
+        FILTER_HINT,
+        &view.tracks.filter,
+        view.filtering,
+    );
+}
+
 /// The rows over the track list: its heading, a blank, the filter box and
-/// a blank, as the Tracks view stacks them.
-const LIST_TOP: u16 = super::inputbox::headed_rows(false);
+/// a blank, as the Tracks view stacks them. None under the compact header,
+/// which has the box.
+fn list_top(head: Head) -> u16 {
+    match head {
+        Head::Compact => 0,
+        _ => super::inputbox::headed_rows(false),
+    }
+}
 
 /// Rows a section wants: a card section's heading, the blank under it and
 /// its cards; the track list's heading, column headers and every row.
 /// `shown` is the rows the list draws, which is fewer than the page's
 /// tracks while a filter is typed.
-fn section_rows(section: Section, shown: usize) -> u16 {
+fn section_rows(section: Section, shown: usize, head: Head) -> u16 {
     match section {
         Section::Tracks => {
-            LIST_TOP
+            list_top(head)
                 + tracklist::header_rows_of(None, tracklist::Chrome::Bare)
                 + shown as u16 * tracklist::ROW_HEIGHT
         }
@@ -677,14 +761,14 @@ pub fn layout(
     page: &ArtistPage,
     shown: usize,
     scroll: usize,
-    bio_open: bool,
+    head: Head,
     width: u16,
     height: u16,
 ) -> Vec<(Section, u16, u16)> {
     // Beside the scrollbar's column, which the renderer holds back.
     let width = super::scrollbar::content_width(width);
     // Under the header, which stays put while the sections scroll.
-    let mut y = header_height(page, bio_open, width, height);
+    let mut y = header_height(page, head, width, height);
     let mut out = Vec::new();
     for (k, section) in Section::present(page).into_iter().enumerate().skip(scroll) {
         if k > scroll {
@@ -693,7 +777,7 @@ pub fn layout(
         if y >= height {
             break;
         }
-        let wants = section_rows(section, shown);
+        let wants = section_rows(section, shown, head);
         out.push((section, y, wants));
         y += wants;
     }
@@ -706,15 +790,16 @@ pub fn tracks_height(
     page: &ArtistPage,
     shown: usize,
     scroll: usize,
-    bio_open: bool,
+    head: Head,
     width: u16,
     height: u16,
 ) -> u16 {
-    layout(page, shown, scroll, bio_open, width, height)
+    layout(page, shown, scroll, head, width, height)
         .into_iter()
         .find(|(s, _, _)| *s == Section::Tracks)
         .map_or(0, |(_, y, wants)| {
-            (wants - LIST_TOP).min(height.saturating_sub(y + LIST_TOP))
+            let top = list_top(head);
+            (wants - top).min(height.saturating_sub(y + top))
         })
 }
 
@@ -724,11 +809,11 @@ pub fn sections_in_view(
     page: &ArtistPage,
     shown: usize,
     scroll: usize,
-    bio_open: bool,
+    head: Head,
     width: u16,
     height: u16,
 ) -> usize {
-    layout(page, shown, scroll, bio_open, width, height)
+    layout(page, shown, scroll, head, width, height)
         .into_iter()
         .filter(|(_, y, wants)| y + wants <= height)
         .count()
@@ -961,7 +1046,7 @@ mod tests {
                     filtering: false,
                     rows: &g,
                     scroll: 0,
-                    bio_open: false,
+                    head: Head::Whole,
                     bio_scroll: 0,
                     liked: &carousel::nobody,
                     favourites: &favourites,
@@ -1014,7 +1099,7 @@ mod tests {
                     filtering: false,
                     rows: &g,
                     scroll: 0,
-                    bio_open: false,
+                    head: Head::Whole,
                     bio_scroll: 0,
                     liked: &carousel::nobody,
                     favourites: &favourites,
@@ -1067,7 +1152,7 @@ mod tests {
                     filtering: false,
                     rows: &g,
                     scroll: 0,
-                    bio_open: false,
+                    head: Head::Whole,
                     bio_scroll: 0,
                     liked: &carousel::nobody,
                     favourites: &favourites,
@@ -1161,7 +1246,7 @@ mod tests {
                     playing: None,
                     tier: super::super::nowplaying::Tier::Low,
                     scroll: 0,
-                    bio_open: false,
+                    head: Head::Whole,
                     bio_scroll: 0,
                     liked: &carousel::nobody,
                 },
@@ -1199,7 +1284,7 @@ mod tests {
                     playing: None,
                     tier: super::super::nowplaying::Tier::Low,
                     scroll: 0,
-                    bio_open: false,
+                    head: Head::Whole,
                     bio_scroll: 0,
                     liked: &carousel::nobody,
                 },
@@ -1241,7 +1326,7 @@ mod tests {
                         playing: None,
                         tier: super::super::nowplaying::Tier::Low,
                         scroll: 0,
-                        bio_open: false,
+                        head: Head::Whole,
                         bio_scroll: 0,
                         liked: &carousel::nobody,
                     },
@@ -1293,7 +1378,7 @@ mod tests {
                     playing: None,
                     tier: super::super::nowplaying::Tier::Low,
                     scroll: 0,
-                    bio_open: false,
+                    head: Head::Whole,
                     bio_scroll: 0,
                     liked: &carousel::nobody,
                 },
@@ -1346,7 +1431,7 @@ mod tests {
                         playing: None,
                         tier: super::super::nowplaying::Tier::Low,
                         scroll: 0,
-                        bio_open: open,
+                        head: if open { Head::Bio } else { Head::Whole },
                         bio_scroll: 0,
                         liked: &carousel::nobody,
                     },
@@ -1390,7 +1475,7 @@ mod tests {
                     playing: None,
                     tier: super::super::nowplaying::Tier::Low,
                     scroll: 0,
-                    bio_open: false,
+                    head: Head::Whole,
                     bio_scroll: 0,
                     liked: &carousel::nobody,
                 },
@@ -1426,7 +1511,7 @@ mod tests {
                     filtering: false,
                     rows: &g,
                     scroll: 0,
-                    bio_open: false,
+                    head: Head::Whole,
                     bio_scroll: 0,
                     liked: &carousel::nobody,
                     favourites: &favourites,
@@ -1500,7 +1585,7 @@ mod tests {
                     filtering: false,
                     rows: &g,
                     scroll: 0,
-                    bio_open: false,
+                    head: Head::Whole,
                     bio_scroll: 0,
                     liked: &carousel::nobody,
                     favourites: &favourites,
@@ -1576,7 +1661,7 @@ mod tests {
                     filtering: false,
                     rows: &g,
                     scroll: 2,
-                    bio_open: false,
+                    head: Head::Whole,
                     bio_scroll: 0,
                     liked: &carousel::nobody,
                     favourites: &favourites,
@@ -1656,7 +1741,7 @@ mod tests {
                         playing: None,
                         tier: super::super::nowplaying::Tier::Low,
                         scroll,
-                        bio_open: false,
+                        head: Head::Whole,
                         bio_scroll: 0,
                         liked: &carousel::nobody,
                     },
@@ -1784,7 +1869,7 @@ mod tests {
                         tracks,
                         rows: &g,
                         scroll: 0,
-                        bio_open: false,
+                        head: Head::Whole,
                         bio_scroll: 0,
                         liked: &carousel::nobody,
                         favourites: &favourites,
