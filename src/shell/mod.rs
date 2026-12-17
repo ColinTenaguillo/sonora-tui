@@ -8539,24 +8539,34 @@ impl App {
     }
 
     fn on_artist_pick_key(&mut self, pressed: KeyCode) -> Option<Action> {
+        if let Some(artist) = self.list_key(|app| &mut app.artist_pick, pressed) {
+            self.open_artist(artist);
+        }
+        None
+    }
+
+    /// The row `pressed` chose in `list`, which any answer closes.
+    fn list_key<T: Clone>(
+        &mut self,
+        list: fn(&mut Self) -> &mut Option<listbox::Pick<T>>,
+        pressed: KeyCode,
+    ) -> Option<T> {
         // Esc and Enter answer the list whatever action they were bound
         // to, as they do a playlist prompt; the moves follow the keymap.
         let code = match pressed {
             KeyCode::Esc | KeyCode::Enter => pressed,
             other => self.keymap.resolve(other),
         };
-        let outcome = artistpick::on_key(self.artist_pick.as_mut()?, code);
-        if outcome == artistpick::Outcome::Kept {
-            return None;
-        }
-        self.artist_pick = None;
+        let chosen = match list(self).as_mut()?.on_key(code) {
+            listbox::Picked::Kept => return None,
+            listbox::Picked::Closed => None,
+            listbox::Picked::Chosen(row) => Some(row),
+        };
+        *list(self) = None;
         // A cover under the list is a cell the diff skips: the names
         // would stay drawn over it.
         self.repaint = self.repaint.max(Repaint::Redraw);
-        if let artistpick::Outcome::Open(artist) = outcome {
-            self.open_artist(artist);
-        }
-        None
+        chosen
     }
 
     fn on_setting_edit_key(&mut self, code: KeyCode) -> Option<Action> {
