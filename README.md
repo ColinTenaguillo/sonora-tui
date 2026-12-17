@@ -409,6 +409,7 @@ Press `?` in the app for the full list.
 | `F` | Favourite the artist, album, playlist or mix under the cursor, or the one whose view is open; again to take it out |
 | `!` | Spotify, Apple Music: pin the artist, album or playlist under the cursor, or the one whose view is open, to the top of its list; again to unpin it |
 | `y` | Copy a link to the selected track, album, playlist or artist; a Navidrome server makes a share for it. It is shown in the status bar, and sent to the clipboard through the terminal (OSC 52), which most pass on; in tmux, with `set -g set-clipboard on` |
+| `Y` | Copy a link to the selected track, album or artist that opens on any service, through [sono.rs](https://sono.rs), as Sonora's does. A song whose ISRC the service gives has its link at once; for anything else sono.rs is sent its link on a public service, or its title and artist where it is in files, on a server of yours or in the history, which may come from another service |
 | `P` | Add the selected track, the tracks picked with `v` (each once), or every track of the album or playlist card under the cursor, to one of your playlists or one shared with you (Spotify, Apple Music, Jellyfin say which those are) — a list with covers and sizes, `/` to search it — or to a new one named on the spot. A smart playlist, whose tracks the server chooses, is not offered |
 | `N` | New playlist, or, after a Tab where the service keeps folders, a new folder; either goes in the folder open; on Radio, a new station |
 | `m` / `D` | Rename, or delete after a `y`, the playlist open or under the cursor — yours only — or the folder; on Radio, change or remove the station |
@@ -456,7 +457,8 @@ The names are `down`, `up`, `left`, `right`, `sidebar_next`,
 `sidebar_previous`, `back`, `forward`, `filter`, `sort`, `sort_reverse`,
 `favourites_only`, `search`, `see_all`, `biography`, `open_album`,
 `open_artist`, `song`, `track_radio`, `sleep`, `lyrics`, `comments`, `zen`,
-`sidebar`, `next_tab`, `play_pause`, `favourite`, `share`, `queue_next`,
+`sidebar`, `next_tab`, `play_pause`, `favourite`, `share`,
+`share_anywhere`, `queue_next`,
 `queue_previous`, `seek_forward`, `seek_back`, `shuffle`, `repeat`, `queue`,
 `history`, `queue_track_next`, `queue_track_last`, `session`, `help` and
 `quit`. A key is one character, or `space`, `tab`, `enter` or `esc`. A rebound

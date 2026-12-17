@@ -225,6 +225,10 @@ const BINDINGS: &[Binding] = &[
         what: "copy a link to the selected track, album, playlist or artist",
     },
     Binding {
+        keys: "Y",
+        what: "copy a link to the track, album or artist that opens on any service",
+    },
+    Binding {
         keys: "d",
         what: "delete the track's file from the disk, after a y",
     },
