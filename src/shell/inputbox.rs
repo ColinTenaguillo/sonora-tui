@@ -48,8 +48,15 @@ pub fn render(
         (format!(" {text}{caret}"), palette.title())
     };
 
+    // Typed past the box's end, what shows is where the typing is.
+    let line = Line::styled(line, style);
+    let inside = usize::from(area.width.min(WIDTH).saturating_sub(2));
+    let over = match focused {
+        true => line.width().saturating_sub(inside),
+        false => 0,
+    };
     frame.render_widget(
-        Paragraph::new(Line::styled(line, style)).block(
+        Paragraph::new(line).scroll((0, over as u16)).block(
             Block::default()
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)

@@ -6,6 +6,7 @@ pub mod artwork;
 pub mod carousel;
 pub mod channelpick;
 pub mod commentsview;
+pub mod compacthead;
 pub mod cursor;
 mod draw;
 pub mod drmview;
@@ -3988,6 +3989,14 @@ impl App {
     /// no-banner count let the selection run three rows below the last
     /// drawn one — off the bottom, cursor gone.
     fn list_visible(&self) -> usize {
+        match self.tracklist.compact {
+            true => tracklist::rows_under_compact(self.last_main_height),
+            false => self.list_visible_whole(),
+        }
+    }
+
+    /// The same under the whole header.
+    fn list_visible_whole(&self) -> usize {
         tracklist::visible_rows_of(
             self.last_main_height,
             self.open
@@ -3995,6 +4004,14 @@ impl App {
                 .map(|o| o.cover.is_some() || o.round_cover),
             tracklist::Chrome::Full,
         )
+    }
+
+    /// The rows for its track list under its whole header and under its
+    /// compact one, for [`tracklist::TrackListState::settle_under`].
+    fn list_rooms(&self) -> (usize, Option<usize>) {
+        let fits = self.open.is_some() && compacthead::fits(self.last_main_width);
+        let compact = fits.then(|| tracklist::rows_under_compact(self.last_main_height));
+        (self.list_visible_whole(), compact)
     }
 
     /// The track list the sort keys act on: the list on screen, or none
@@ -6077,14 +6094,36 @@ impl App {
     /// The rows of its track list the page on screen draws at this size,
     /// which the keys scroll it against.
     fn page_list_rows(&self) -> usize {
+        let head = (self.artist).head(self.last_main_width, self.last_main_height);
+        self.page_list_rows_under(head)
+    }
+
+    /// The same with the page's header drawn as `head`.
+    fn page_list_rows_under(&self, head: artistview::Head) -> usize {
         let Some(page) = self.artist.page.as_ref() else {
             return 0;
         };
         let shown = self.page_list_len(page);
-        let (scroll, bio) = (self.artist.scroll, self.artist.bio_open);
-        let (width, height) = (self.last_main_width, self.last_main_height);
-        let height = artistview::tracks_height(page, shown, scroll, bio, width, height);
+        let (scroll, width, height) = (
+            self.artist.scroll,
+            self.last_main_width,
+            self.last_main_height,
+        );
+        let height = artistview::tracks_height(page, shown, scroll, head, width, height);
         tracklist::visible_rows_of(height, None, tracklist::Chrome::Bare)
+    }
+
+    /// The window of the page's track list about to be drawn over its
+    /// cursor.
+    fn settle_page_window(&mut self) {
+        let Some(page) = self.artist.page.as_ref() else {
+            return;
+        };
+        let len = self.page_list_len(page);
+        let whole = self.page_list_rows_under(artistview::Head::Whole);
+        let compact = compacthead::fits(self.last_main_width)
+            .then(|| self.page_list_rows_under(artistview::Head::Compact));
+        (self.artist.tracks).settle_under(len, (whole, compact), self.filtering);
     }
 
     /// How many of its tracks `page`'s list shows.
@@ -8112,7 +8151,7 @@ impl App {
             page,
             shown,
             self.artist.scroll,
-            self.artist.bio_open,
+            self.artist.head(width, height),
             width,
             height,
         );

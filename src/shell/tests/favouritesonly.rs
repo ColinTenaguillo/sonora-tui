@@ -355,6 +355,7 @@ fn a_list_kept_to_its_favourites_stays_drawn_as_they_go_from_its_end() {
     for _ in 0..19 {
         press(&mut app, KeyCode::Char('j'));
     }
+    drawn(&mut app);
     let window = app.tracklist.offset;
     assert!(window > 0, "scrolled to its end");
 

@@ -2,6 +2,7 @@ use super::*;
 
 mod artist;
 mod collections;
+mod compacthead;
 mod deletion;
 mod draw;
 mod favouritesonly;

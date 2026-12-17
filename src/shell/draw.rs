@@ -244,6 +244,7 @@ fn draw_search(frame: &mut ratatui::Frame, app: &mut App, area: ratatui::layout:
 }
 
 fn draw_artist(frame: &mut ratatui::Frame, app: &mut App, area: ratatui::layout::Rect) {
+    app.settle_page_window();
     let Some(page) = app.artist.page.as_ref() else {
         return;
     };
@@ -263,7 +264,7 @@ fn draw_artist(frame: &mut ratatui::Frame, app: &mut App, area: ratatui::layout:
             filtering: app.filtering,
             rows: &app.artist.rows,
             scroll: app.artist.scroll,
-            bio_open: app.artist.bio_open,
+            head: app.artist.head(area.width, area.height),
             bio_scroll: app.artist.bio_scroll,
             liked: &liked,
             favourites: &app.favourites.tracks,
@@ -572,6 +573,8 @@ fn draw_records(
 
 fn draw_tracks(frame: &mut ratatui::Frame, app: &mut App, area: ratatui::layout::Rect) {
     let visible = tracklist::visible(&app.tracks, &app.tracklist, &app.favourites.tracks);
+    let rooms = app.list_rooms();
+    (app.tracklist).settle_under(visible.len(), rooms, app.filtering);
     let mut art = app.artwork.take();
     tracklist::render(
         frame,
