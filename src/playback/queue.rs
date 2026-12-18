@@ -257,10 +257,10 @@ impl Queue {
     /// chosen to follow a track nobody is listening to any more. What the
     /// user asked for by name stays, ahead of the new context, because they
     /// asked for the track rather than for the album it came from.
-    /// `tracks` started as a new list, shuffle on, with every one of them
-    /// ahead: a context started and then shuffled keeps its first track
-    /// where the shuffle puts it, and the tracks before it behind. Shuffle
-    /// off gives them back in the order they came.
+    /// `tracks` started as a new list, shuffle on, the first to play as
+    /// random as the rest: a context started and then shuffled keeps the
+    /// track it was started from first. Shuffle off gives them back in the
+    /// order they came.
     pub fn start_shuffled(
         &mut self,
         tracks: Vec<Track>,
@@ -1072,6 +1072,7 @@ impl Queue {
     }
 
     /// Turn shuffle on or off, keeping the current track under the cursor.
+    /// Shuffled, it comes first, with every other track still to play.
     ///
     /// Reordering a view rather than the list itself: turning shuffle off
     /// has to restore the order it was queued in, which shuffling in place
@@ -1088,6 +1089,11 @@ impl Queue {
         }
         if let Some(track) = playing {
             self.at = self.position_of_track(track);
+            if on {
+                // One the shuffle left before it would never play.
+                self.order.swap(0, self.at);
+                self.at = 0;
+            }
         }
     }
 
@@ -1630,6 +1636,7 @@ mod tests {
     fn extending_a_shuffled_context_shuffles_the_rest_but_not_the_past() {
         let mut q = Queue::new(tracks(3), 2);
         q.set_shuffled(true, &mut |_| 0);
+        q.next();
         let playing = q.current().map(|t| t.id.clone()).unwrap();
         let before: Vec<TrackId> = q.entries().iter().map(|(t, _)| t.id.clone()).collect();
         let at = q.position();
@@ -2128,24 +2135,22 @@ mod tests {
 
     #[test]
     fn shuffle_still_reaches_every_track_exactly_once() {
-        // A shuffle that drops or repeats a track is worse than none.
-        let mut q = Queue::new(tracks(6), 0);
-        q.set_shuffled(true, &mut fixed(vec![4, 0, 2, 1, 0]));
-
-        // From the top of the shuffled order, not from wherever the current
-        // track landed in it — walking forward from there only ever sees the
-        // tail.
-        q.at = 0;
-        let mut seen: Vec<String> = vec![q.current().unwrap().id.0.clone()];
-        while let Some(t) = q.next() {
-            seen.push(t.id.0.clone());
+        // A shuffle that drops or repeats a track is worse than none, and
+        // one left before the track playing is as good as dropped.
+        for start in 0..6 {
+            let mut q = Queue::new(tracks(6), start);
+            q.set_shuffled(true, &mut fixed(vec![4, 0, 2, 1, 0]));
+            let mut seen: Vec<String> = vec![q.current().unwrap().id.0.clone()];
+            while let Some(t) = q.next() {
+                seen.push(t.id.0.clone());
+            }
+            seen.sort_unstable();
+            assert_eq!(
+                seen,
+                vec!["0", "1", "2", "3", "4", "5"],
+                "every track, once each, from track {start}"
+            );
         }
-        seen.sort_unstable();
-        assert_eq!(
-            seen,
-            vec!["0", "1", "2", "3", "4", "5"],
-            "every track, once each"
-        );
     }
 
     #[test]

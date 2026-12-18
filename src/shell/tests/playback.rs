@@ -657,6 +657,25 @@ fn the_modes_survive_a_track_that_fails_to_start() {
 }
 
 #[test]
+fn z_on_a_playlist_shuffles_it_and_leaves_every_other_song_to_come() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    let titles: Vec<String> = (100..300).map(|n| format!("T{n}")).collect();
+    let songs = some_tracks(&titles.iter().map(String::as_str).collect::<Vec<_>>());
+    app.queue.start_context(songs, 0, None, None);
+
+    let shuffle = key(&mut app, KeyCode::Char('z')).expect("z shuffles");
+    app.update(shuffle);
+    let mut heard = vec![app.queue.current().expect("playing").title.clone()];
+    assert_eq!(heard, ["T100"], "the song playing plays on");
+    while let Some(next) = app.queue.next() {
+        heard.push(next.title.clone());
+    }
+    assert_ne!(heard, titles, "shuffled");
+    heard.sort();
+    assert_eq!(heard, titles, "every one of them heard, once");
+}
+
+#[test]
 fn z_and_r_reach_shuffle_and_repeat() {
     use crate::playback::Repeat;
     let mut app = signed_in(sidebar::Section::Tracks);
