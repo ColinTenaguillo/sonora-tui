@@ -2999,10 +2999,8 @@ impl App {
         // you cannot hear yourself setting is one you set by guessing.
         match which {
             settings::Setting::Service => {
-                self.say(format!(
-                    "Enter to switch to {}",
-                    self.config.provider.kind.label()
-                ));
+                let switch = self.keymap.fill("{Enter} to switch to");
+                self.say(format!("{switch} {}", self.config.provider.kind.label()));
                 None
             }
             settings::Setting::Volume => Some(Action::SetVolume(self.config.audio.volume)),
@@ -3589,7 +3587,7 @@ impl App {
             [only] => format!("Removed {} from the queue", only.track().title),
             all => format!("Removed {} tracks from the queue", all.len()),
         };
-        let said = format!("{said} · {} to undo", self.keymap.named("u"));
+        let said = said + &self.keymap.fill(" · {u} to undo");
         self.say(said.clone());
         let left = self.queue.ids();
         self.taken_out = Some(TakenOut {
@@ -6579,10 +6577,8 @@ impl App {
         }
         let pinned = self.pins.kept.as_ref().map(|kept| !kept.contains(&what));
         let Some(pinned) = pinned else {
-            let pin = self.keymap.named("!");
-            self.say(format!(
-                "the pins are being read: {pin} again once they are"
-            ));
+            let reading = "the pins are being read: {!} again once they are";
+            self.say(self.keymap.fill(reading));
             return Some(Action::LoadPins);
         };
         if self.pins.pending.contains(&what) {
@@ -6874,7 +6870,7 @@ impl App {
             (1, Some(only)) => format!("Removed {} from {from}", only.title),
             (n, _) => format!("Removed {n} tracks from {from}"),
         };
-        let said = format!("{said} · {} to undo", self.keymap.named("u"));
+        let said = said + &self.keymap.fill(" · {u} to undo");
         self.say(said.clone());
         let stage = Stage::Held(said);
         let held = Removal {

@@ -89,6 +89,7 @@ pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
         // wherever the user is, and nothing else drives it, so a highlight
         // that says otherwise points at a mode that does not exist.
         false,
+        &app.keymap,
     );
 
     // No cover is drawn behind a question: one that arrived late was
@@ -354,7 +355,7 @@ fn rows_notice(
         return Some(vec![
             "Could not load the editors' picks:".into(),
             why,
-            format!("{} tries again.", app.keymap.named("u")),
+            app.keymap.fill("{u} tries again."),
         ]);
     }
     Some(vec![match loaded {

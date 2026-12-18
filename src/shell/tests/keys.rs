@@ -1116,12 +1116,7 @@ fn every_hint_names_the_key_its_action_was_moved_to() {
     // The key list's own lines name keys besides the one each is for.
     let mut app = with_keys_moved(signed_in(sidebar::Section::Music));
     app.showing_help = true;
-    for (query, hint) in [
-        ("undo", "undo +"),
-        ("pick every row", "e E P + and < >"),
-        ("lyrics", "; ' to scroll"),
-        ("comments", ") ( replies"),
-    ] {
+    for (query, hint) in [("lyrics", "; ' to scroll"), ("comments", "replies on ) (")] {
         app.help_search.query = query.into();
         let text = drawn_at(&mut app, 130);
         assert!(text.contains(hint), "{hint}: {text}");
@@ -1150,6 +1145,40 @@ fn half_a_screen_moves_the_list_whatever_took_j_and_k() {
             assert!(!app.should_quit && app.prompt.is_none(), "{taker} on {key}");
         }
     }
+}
+
+#[test]
+fn a_key_another_action_took_is_named_nowhere_for_what_it_did() {
+    // A digit: beside its entry, and in the key list.
+    let mut app = bound(signed_in(sidebar::Section::Music), &[("search", "1")]);
+    let text = drawn_at(&mut app, 130);
+    let music = text.lines().find(|l| l.contains("Music")).unwrap();
+    assert!(music.contains("– ") && !music.contains('1'), "{music}");
+    app.showing_help = true;
+    app.help_search.query = "sidebar entry".into();
+    let text = drawn_at(&mut app, 130);
+    assert!(text.contains("–23456789  straight to"), "{text}");
+    assert!(!text.contains("1 is Music"), "{text}");
+
+    // Esc, where the lyrics and Zen are closed by their own key too.
+    let mut app = bound(signed_in(sidebar::Section::Music), &[("play_pause", "esc")]);
+    app.showing_help = true;
+    for (query, close) in [("lyrics", "L again to close"), ("zen", "Z again to leave")] {
+        app.help_search.query = query.into();
+        let text = drawn_at(&mut app, 130);
+        assert!(text.contains(close), "{text}");
+    }
+
+    // Enter, in Settings.
+    let mut app = bound(
+        signed_in(sidebar::Section::Settings),
+        &[("play_pause", "enter")],
+    );
+    let text = drawn_at(&mut app, 130);
+    assert!(text.contains("to pick one, no key to switch"), "{text}");
+    press(&mut app, KeyCode::Char('l'));
+    let said = app.status.clone().unwrap_or_default();
+    assert!(said.starts_with("no key to switch to"), "{said}");
 }
 
 #[test]

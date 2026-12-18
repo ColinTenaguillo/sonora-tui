@@ -2067,3 +2067,21 @@ fn a_digit_is_a_key_like_another_in_the_session_box_until_a_code_is_typed() {
     key(&mut app, KeyCode::Char('0'));
     assert!(app.session_box.is_none(), "0 closes it, as q did");
 }
+
+#[test]
+fn the_session_box_names_the_key_that_removes_someone_only_where_one_does() {
+    for (remove, hint) in [
+        ("0", "Enter on a row, 0 to remove someone, Esc to close."),
+        // Enter acts on the row highlighted there, and Esc closes.
+        ("enter", "Enter on a row, Esc to close."),
+        ("esc", "Enter on a row, Esc to close."),
+    ] {
+        let mut app = bound(in_session(), &[("remove", remove)]);
+        let heard = joined(true, "sample", None);
+        let link = app.session_link;
+        app.update(Action::SessionHeard { link, heard });
+        app.session_box = Some(sessionview::SessionBox::default());
+        let text = drawn_at(&mut app, 130);
+        assert!(text.contains(hint), "{remove}: {text}");
+    }
+}
