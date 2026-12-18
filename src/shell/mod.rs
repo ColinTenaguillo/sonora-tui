@@ -9694,7 +9694,7 @@ impl App {
     /// The tracks of the folder `z` asked for, played in an order of their
     /// own as a new list, unless the listener started something since.
     /// Shuffled here rather than by the queue's shuffle, which keeps the
-    /// track playing where it lands and leaves those before it behind.
+    /// track playing first: nothing of the folder plays yet.
     fn on_folder_gathered(
         &mut self,
         request: RequestId,
