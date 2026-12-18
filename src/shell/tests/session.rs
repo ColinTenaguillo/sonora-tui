@@ -2052,3 +2052,18 @@ fn a_newer_release_is_said_with_the_command_that_installs_it() {
         "{screen}"
     );
 }
+
+#[test]
+fn a_digit_is_a_key_like_another_in_the_session_box_until_a_code_is_typed() {
+    let mut app = bound(in_session(), &[("down", "2"), ("quit", "0")]);
+    app.session_box = Some(sessionview::SessionBox::default());
+    key(&mut app, KeyCode::Char('2'));
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Char('2'));
+    key(&mut app, KeyCode::Char('0'));
+    let code = app.session_box.as_ref().and_then(|b| b.code.clone());
+    assert_eq!(code.as_deref(), Some("20"), "on Join, then typed");
+    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::Char('0'));
+    assert!(app.session_box.is_none(), "0 closes it, as q did");
+}
