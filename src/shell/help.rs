@@ -41,8 +41,12 @@ const BINDINGS: &[Binding] = &[
         what: "move through the sidebar",
     },
     Binding {
+        keys: "B",
+        what: "hide the sidebar, the pane taking its width; again to bring it back",
+    },
+    Binding {
         keys: "1 - 9",
-        what: "straight to the nav entry of that number, 1 is Music",
+        what: "straight to the sidebar entry of that number: 1 is Music, the last one Settings",
     },
     Binding {
         keys: "enter",
@@ -95,7 +99,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "c",
-        what: "open its album",
+        what: "open the selected track's album, or the album selected",
     },
     Binding {
         keys: "w",
@@ -106,7 +110,7 @@ const BINDINGS: &[Binding] = &[
         what: "radio from the selected track, album, playlist or artist",
     },
     Binding {
-        keys: "t",
+        keys: "t tab",
         what: "next tab, in search",
     },
     Binding {
@@ -119,27 +123,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "u",
-        what: "on the home page, Explore or Editors' picks: read it again; in the queue or a playlist: undo x",
-    },
-    Binding {
-        keys: "Q",
-        what: "what is playing next",
-    },
-    Binding {
-        keys: "H",
-        what: "what has been played",
-    },
-    Binding {
-        keys: "i",
-        what: "in the queue: autoplay on or off",
-    },
-    Binding {
-        keys: "e",
-        what: "queue the selected track, those picked, the album or the playlist next",
-    },
-    Binding {
-        keys: "E",
-        what: "queue it after the rest",
+        what: "refresh the home page, Explore or Editors' picks; in the queue or a playlist: undo x",
     },
     Binding { keys: "", what: "" },
     Binding {
@@ -157,11 +141,11 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "< >",
-        what: "move the track, or those picked, up / down an editable playlist in its own order, or the queue",
+        what: "reorder the queue, or an editable playlist in its own order: move the track, or those picked, up / down",
     },
     Binding {
         keys: "N",
-        what: "new playlist, or with Tab a folder, in the folder open; on Radio, a new station",
+        what: "create a new playlist, or with Tab a folder, in the folder open; on Radio, a new station",
     },
     Binding {
         keys: "m",
@@ -169,7 +153,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "D",
-        what: "delete it after a y (a folder's playlists stay); on Radio, remove the station",
+        what: "delete the playlist or folder, after a y (a folder's playlists stay); on Radio, remove the station",
     },
     Binding {
         keys: "f",
@@ -177,15 +161,15 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "V",
-        what: "make it private, or public again",
+        what: "make the playlist private, or public again",
     },
     Binding {
         keys: "M",
-        what: "a new playlist from an M3U file or a folder of music",
+        what: "import an M3U file or a folder of music as a new playlist",
     },
     Binding {
         keys: "X",
-        what: "write the playlist to an M3U8 file",
+        what: "export the playlist to an M3U8 file",
     },
     Binding {
         keys: "C",
@@ -197,7 +181,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "g",
-        what: "the rules of the one open or selected, or rules for one of yours",
+        what: "edit the rules of the smart playlist open or selected, or give rules to one of yours",
     },
     Binding { keys: "", what: "" },
     Binding {
@@ -206,7 +190,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "space",
-        what: "pause or resume",
+        what: "pause or resume playing",
     },
     Binding {
         keys: "A",
@@ -218,15 +202,15 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "!",
-        what: "on Spotify and Apple Music: pin it to the top of its list, or unpin it",
+        what: "on Spotify and Apple Music: pin the artist, album or playlist to the top of its list, or unpin it",
     },
     Binding {
         keys: "y",
-        what: "copy a link to the selected track, album, playlist or artist",
+        what: "copy a link to share the selected track, album, playlist or artist",
     },
     Binding {
         keys: "Y",
-        what: "copy a link to the track, album or artist that opens on any service",
+        what: "copy a link that opens on any service, to share the track, album or artist",
     },
     Binding {
         keys: "d",
@@ -238,11 +222,31 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "n p",
-        what: "next or previous in the queue",
+        what: "skip to the next or previous track in the queue",
     },
     Binding {
         keys: ". ,",
-        what: "ten seconds forward or back",
+        what: "seek ten seconds forward or back in the track",
+    },
+    Binding {
+        keys: "Q",
+        what: "the queue: what is playing next",
+    },
+    Binding {
+        keys: "H",
+        what: "the history: what has been played",
+    },
+    Binding {
+        keys: "i",
+        what: "in the queue: autoplay on or off",
+    },
+    Binding {
+        keys: "e",
+        what: "play next: add the selected track, those picked, the album or the playlist to the queue",
+    },
+    Binding {
+        keys: "E",
+        what: "play last: add the selected track, those picked, the album or the playlist to the end of the queue",
     },
     Binding {
         keys: "z",
@@ -269,17 +273,13 @@ const BINDINGS: &[Binding] = &[
         what: "zen: the playing track's cover alone; Z or esc to leave",
     },
     Binding {
-        keys: "B",
-        what: "put the sidebar away, the pane taking its width; again to bring it back",
-    },
-    Binding {
         keys: "U",
         what: "Sonora Sessions: listen together; start one, join one by its code, see who is in it, leave it",
     },
     Binding { keys: "", what: "" },
     Binding {
         keys: "?",
-        what: "this list",
+        what: "help: this list of keys",
     },
     Binding {
         keys: "q",
@@ -300,6 +300,8 @@ fn visible(query: &str) -> Vec<&'static Binding> {
     if query.trim().is_empty() {
         return BINDINGS.iter().collect();
     }
+    // Spelt as the lines spell it, however the reader does.
+    let query = super::fuzzy::fold(query).replace("favor", "favour");
     let mut out: Vec<&Binding> = Vec::new();
     let mut heading = None;
     for b in BINDINGS {
@@ -310,7 +312,7 @@ fn visible(query: &str) -> Vec<&'static Binding> {
         // Every word found as written, accents and case aside: the
         // filter's looser subsequence match ("favo" in "forward ... views
         // ... sections") lets most of a list this short through.
-        if super::fuzzy::rank(query, &[b.keys, b.what]) != Some(0) {
+        if super::fuzzy::rank(&query, &[b.keys, b.what]) != Some(0) {
             continue;
         }
         if let Some(h) = heading.take() {
@@ -519,6 +521,48 @@ mod tests {
     }
 
     #[test]
+    fn a_key_is_found_by_the_words_for_what_it_does() {
+        for (query, key) in [
+            ("settings", "1 - 9"),
+            ("hide sidebar", "B"),
+            ("track album", "c"),
+            ("refresh", "u"),
+            ("queue", "Q"),
+            ("history", "H"),
+            ("add to queue", "e"),
+            ("add to queue", "E"),
+            ("end of queue", "E"),
+            ("play next", "e"),
+            ("play last", "E"),
+            ("reorder playlist", "< >"),
+            ("create playlist", "N"),
+            ("delete playlist", "D"),
+            ("delete folder", "D"),
+            ("private playlist", "V"),
+            ("import", "M"),
+            ("export playlist", "X"),
+            ("edit rules", "g"),
+            ("smart playlist", "g"),
+            ("play pause", "space"),
+            ("favor", "A"),
+            ("favorite track", "A"),
+            ("Favorite album", "F"),
+            ("pin playlist", "!"),
+            ("share", "y"),
+            ("share", "Y"),
+            ("skip", "n p"),
+            ("next track", "n p"),
+            ("seek", ". ,"),
+            ("next tab", "t tab"),
+            ("help", "?"),
+        ] {
+            let text = found(query);
+            let row = format!("{key:>KEY_WIDTH$}  ");
+            assert!(text.contains(&row), "{query} does not find {key}: {text}");
+        }
+    }
+
+    #[test]
     fn every_line_is_drawn_whole_beside_its_key_on_120_columns() {
         // Each on its own row: two lines may end alike, and the short one
         // answered for a long one that was cut.
@@ -530,6 +574,20 @@ mod tests {
         for b in BINDINGS.iter().filter(|b| !b.keys.is_empty()) {
             let line = format!("{:>KEY_WIDTH$}  {} ", b.keys, b.what);
             assert!(text.contains(&line), "{line:?} is cut short:\n{text}");
+        }
+    }
+
+    #[test]
+    fn no_two_lines_read_the_same_where_80_columns_cut_them() {
+        let buf = crate::shell::geometry::draw(80, BINDINGS.len() as u16 + 2, |f, a, p| {
+            render(f, a, p, 0, &Search::default())
+        });
+        let text = crate::shell::geometry::text(&buf);
+        let mut seen = std::collections::HashSet::new();
+        for row in text.lines().filter(|row| row.len() > 60) {
+            let what: String = row.chars().skip(11).collect();
+            let blank = what.trim_matches([' ', '│']).is_empty();
+            assert!(blank || seen.insert(what), "{row:?} twice:\n{text}");
         }
     }
 
