@@ -17,6 +17,7 @@ use ratatui::Frame;
 
 use super::carousel::{self, truncate, wide};
 use super::icons;
+use super::layout::wrapped;
 use super::nowplaying::format_time;
 use super::songwave;
 use super::songwords::{self, Pressed, Run};
@@ -1146,24 +1147,6 @@ fn fine_print(page: &SongPage, label: Option<&String>, width: u16, palette: &Pal
         lines.extend(small);
     }
     Column { lines, lit: None }
-}
-
-/// `units` laid out on lines no wider than `width`, `gap` blanks between
-/// two on a line: each stays whole, and starts a line where it does not
-/// fit the one before.
-fn wrapped(units: Vec<Vec<Span<'static>>>, gap: usize, width: u16) -> Vec<Line<'static>> {
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    for unit in units {
-        let wide: usize = unit.iter().map(Span::width).sum();
-        match lines.last_mut() {
-            Some(line) if line.width() + gap + wide <= usize::from(width) => {
-                line.spans.push(Span::raw(" ".repeat(gap)));
-                line.spans.extend(unit);
-            }
-            _ => lines.push(Line::from(unit)),
-        }
-    }
-    lines
 }
 
 /// The small print's facts, in Sonora's order, those the service gave.

@@ -11,7 +11,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
 use super::keymap::Keymap;
-use super::layout::centred;
+use super::layout::{centred, wrapped};
 use super::theme::Palette;
 
 /// One binding, or a heading when `keys` is empty. The keys `what` names
@@ -352,12 +352,36 @@ fn footer(search: &Search, overhang: u16) -> (String, &'static str) {
 /// Width of the key column, so the descriptions line up.
 const KEY_WIDTH: usize = 7;
 
-/// How many lines the list overhangs a terminal `height` rows tall: what
-/// `j` can scroll it by.
-pub fn overflow(height: u16, query: &str, keymap: &Keymap) -> u16 {
-    (visible(query, keymap).len().max(1) as u16 + 2).saturating_sub(height)
+/// `shown` drawn `width` columns wide, the words after a column of keys
+/// `column` wide: what does not fit beside its keys goes on under itself,
+/// as a narrow terminal would cut what tells two keys apart.
+fn laid_out(
+    shown: Vec<(String, String)>,
+    palette: &Palette,
+    column: usize,
+    width: u16,
+) -> Vec<Line<'static>> {
+    let room = width.saturating_sub(column as u16 + 2);
+    let mut lines = Vec::new();
+    for (mut keys, what) in shown {
+        if keys.is_empty() {
+            // A heading, or a blank spacer.
+            lines.push(Line::styled(what, palette.section_heading()));
+            continue;
+        }
+        let word = |word: &str| vec![Span::styled(word.to_owned(), palette.title())];
+        for row in wrapped(what.split(' ').map(word).collect(), 1, room) {
+            let keys = format!("{:>column$}  ", std::mem::take(&mut keys));
+            let mut spans = vec![Span::styled(keys, palette.accent_text())];
+            spans.extend(row.spans);
+            lines.push(Line::from(spans));
+        }
+    }
+    lines
 }
 
+/// Draws the list scrolled `scroll` lines down, or as far as it goes, and
+/// says how far that was: the key handler only counts.
 pub fn render(
     frame: &mut Frame,
     area: Rect,
@@ -365,46 +389,34 @@ pub fn render(
     keymap: &Keymap,
     scroll: u16,
     search: &Search,
-) {
-    let shown = visible(&search.query, keymap);
+) -> u16 {
+    // As wide as the longest line wants, plus the border and a column of
+    // air each side. Measured on the whole list, so the box does not narrow
+    // as you type.
+    let all = visible("", keymap);
+    let wide = all.iter().map(|(keys, _)| keys.chars().count());
+    let column = wide.fold(KEY_WIDTH, usize::max);
+    let lay_out = |shown, width| laid_out(shown, palette, column, width);
+    let whole = lay_out(all.clone(), u16::MAX);
+    let longest = whole.iter().map(Line::width).max().unwrap_or(0) as u16;
+    let width = (longest + 4).min(area.width);
+    let inner = width.saturating_sub(4);
     // Two for the border; the closing hint sits in it. The whole list's
     // height whatever a search found: a box that shrank as you typed left
     // the rest of itself on the covers behind, which the image protocols
     // never draw over again.
-    let height = BINDINGS.len() as u16 + 2;
-    let overhang = overflow(area.height, &search.query, keymap);
-    // As wide as the longest line wants, plus the border and a column of
-    // air each side: a fixed width cut the end off the longer descriptions.
-    // Measured on the whole list, so the box does not narrow as you type.
-    let longest = visible("", keymap)
-        .iter()
-        .map(|(keys, what)| match keys.is_empty() {
-            true => what.chars().count(),
-            false => KEY_WIDTH + 2 + what.chars().count(),
-        })
-        .max()
-        .unwrap_or(0) as u16;
-    let modal = centred(area, longest + 4, height);
+    let height = lay_out(all, inner).len() as u16 + 2;
+    let modal = centred(area, width, height);
     if modal.width == 0 || modal.height == 0 {
-        return;
+        return 0;
     }
 
-    let mut lines: Vec<Line> = shown
-        .into_iter()
-        .map(|(keys, what)| {
-            if keys.is_empty() {
-                // A heading, or a blank spacer.
-                return Line::styled(what, palette.section_heading());
-            }
-            Line::from(vec![
-                Span::styled(format!("{keys:>KEY_WIDTH$}  "), palette.accent_text()),
-                Span::styled(what, palette.title()),
-            ])
-        })
-        .collect();
+    let mut lines = lay_out(visible(&search.query, keymap), inner);
     if lines.is_empty() {
         lines.push(Line::styled("no key matches", palette.subtitle()));
     }
+    let overhang = (lines.len() as u16 + 2).saturating_sub(modal.height);
+    let scroll = scroll.min(overhang);
 
     let (query, hint) = footer(search, overhang);
 
@@ -412,7 +424,7 @@ pub fn render(
     frame.render_widget(
         Paragraph::new(lines)
             .alignment(Alignment::Left)
-            .scroll((scroll.min(overhang), 0))
+            .scroll((scroll, 0))
             .block(
                 Block::default()
                     .borders(Borders::ALL)
@@ -428,6 +440,7 @@ pub fn render(
             ),
         modal,
     );
+    scroll
 }
 
 #[cfg(test)]
@@ -449,30 +462,28 @@ mod tests {
         // and "quit" is not; scrolled by the overhang, the reverse.
         let draw = |scroll| {
             let buf = crate::shell::geometry::draw(120, 20, |f, a, p| {
-                render(f, a, p, &Keymap::default(), scroll, &Search::default())
+                render(f, a, p, &Keymap::default(), scroll, &Search::default());
             });
             crate::shell::geometry::text(&buf)
         };
-        let over = overflow(20, "", &Keymap::default());
-        assert!(over > 0);
         let top = draw(0);
         assert!(
             top.contains("Moving around") && !top.contains("quit"),
             "{top}"
         );
         assert!(top.contains("j k to scroll"), "{top}");
-        let bottom = draw(over);
+        let bottom = draw(u16::MAX);
         assert!(
             bottom.contains("quit") && !bottom.contains("Moving around"),
             "{bottom}"
         );
         // As tall as the whole list and its border.
         let tall = BINDINGS.len() as u16 + 2;
-        assert_eq!(
-            overflow(tall, "", &Keymap::default()),
-            0,
-            "a tall terminal has nothing to scroll"
-        );
+        crate::shell::geometry::draw(200, tall, |f, a, p| {
+            let keymap = Keymap::default();
+            let scrolled = render(f, a, p, &keymap, u16::MAX, &Search::default());
+            assert_eq!(scrolled, 0, "a tall terminal has nothing to scroll");
+        });
     }
 
     #[test]
@@ -485,7 +496,7 @@ mod tests {
                 typing: true,
             };
             let buf = crate::shell::geometry::draw(140, 60, |f, a, p| {
-                render(f, a, p, &Keymap::default(), 0, &search)
+                render(f, a, p, &Keymap::default(), 0, &search);
             });
             let text = crate::shell::geometry::text(&buf);
             let rows: Vec<usize> = text
@@ -506,7 +517,7 @@ mod tests {
             typing: false,
         };
         let buf = crate::shell::geometry::draw(140, 60, |f, a, p| {
-            render(f, a, p, &Keymap::default(), 0, &search)
+            render(f, a, p, &Keymap::default(), 0, &search);
         });
         crate::shell::geometry::text(&buf)
     }
@@ -580,32 +591,38 @@ mod tests {
     }
 
     #[test]
-    fn every_line_is_drawn_whole_beside_its_key_on_120_columns() {
-        // Each on its own row: two lines may end alike, and the short one
-        // answered for a long one that was cut.
-        let tall = BINDINGS.len() as u16 + 2;
-        let buf = crate::shell::geometry::draw(120, tall, |f, a, p| {
-            render(f, a, p, &Keymap::default(), 0, &Search::default())
-        });
-        let text = crate::shell::geometry::text(&buf);
-        for b in BINDINGS.iter().filter(|b| !b.keys.is_empty()) {
-            let what = Keymap::default().fill(b.what);
-            let line = format!("{:>KEY_WIDTH$}  {what} ", b.keys);
-            assert!(text.contains(&line), "{line:?} is cut short:\n{text}");
-        }
-    }
-
-    #[test]
-    fn no_two_lines_read_the_same_where_80_columns_cut_them() {
-        let buf = crate::shell::geometry::draw(80, BINDINGS.len() as u16 + 2, |f, a, p| {
-            render(f, a, p, &Keymap::default(), 0, &Search::default())
-        });
-        let text = crate::shell::geometry::text(&buf);
-        let mut seen = std::collections::HashSet::new();
-        for row in text.lines().filter(|row| row.len() > 60) {
-            let what: String = row.chars().skip(11).collect();
-            let blank = what.trim_matches([' ', '│']).is_empty();
-            assert!(blank || seen.insert(what), "{row:?} twice:\n{text}");
+    fn every_line_is_drawn_whole_beside_its_key_however_narrow_the_terminal() {
+        // `space` in a key's place is wider than the column was made for.
+        let binds = [("queue_previous", "space"), ("play_pause", "p")];
+        let binds = binds.map(|(action, key)| (action.to_string(), key.to_string()));
+        for keymap in [Keymap::default(), Keymap::from_config(&binds.into()).0] {
+            for width in [60, 80, 120, 200] {
+                let buf = crate::shell::geometry::draw(width, 200, |f, a, p| {
+                    render(f, a, p, &keymap, 0, &Search::default());
+                });
+                let text = crate::shell::geometry::text(&buf);
+                let mut read: Vec<(&str, String, usize)> = Vec::new();
+                for row in text.lines().filter_map(|row| row.split('│').nth(1)) {
+                    let at = row.chars().take_while(|c| *c == ' ').count();
+                    match (row.trim().split_once("  "), read.last_mut()) {
+                        (Some((keys, what)), _) => {
+                            read.push((keys, what.into(), at + keys.chars().count() + 2));
+                        }
+                        // No key, and no heading's place: the rest of the
+                        // row above, under where its words start.
+                        (None, Some((_, what, start))) if at > 1 && !row.trim().is_empty() => {
+                            assert_eq!(at, *start, "{row:?} on {width} columns:\n{text}");
+                            *what += &format!(" {}", row.trim());
+                        }
+                        _ => {}
+                    }
+                }
+                for (keys, what) in visible("", &keymap).iter().filter(|(k, _)| !k.is_empty()) {
+                    let drawn = read.iter().find(|(k, ..)| k == keys);
+                    let drawn = drawn.map(|(_, what, _)| what);
+                    assert_eq!(drawn, Some(what), "{keys} on {width} columns:\n{text}");
+                }
+            }
         }
     }
 
@@ -637,7 +654,7 @@ mod tests {
                     &Keymap::default(),
                     3,
                     &Search::default(),
-                )
+                );
             })
             .unwrap();
         }

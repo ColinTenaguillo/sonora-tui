@@ -804,14 +804,7 @@ fn draw_panes(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layout::
     }
 
     if app.showing_help {
-        // Clamped here, where the height is known: the key handler only
-        // counts.
-        app.help_scroll = app.help_scroll.min(help::overflow(
-            frame.area().height,
-            &app.help_search.query,
-            &app.keymap,
-        ));
-        help::render(
+        app.help_scroll = help::render(
             frame,
             frame.area(),
             &palette,
