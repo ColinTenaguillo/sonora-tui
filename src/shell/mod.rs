@@ -8367,13 +8367,13 @@ impl App {
     }
 
     fn on_session_box_key(&mut self, pressed: KeyCode) -> Option<Action> {
+        let open = self.session_box.as_mut()?;
         // A code is typed in digits, whatever they are bound to.
         let code = match pressed {
             KeyCode::Esc | KeyCode::Enter | KeyCode::Backspace => pressed,
-            KeyCode::Char(digit) if digit.is_ascii_digit() => pressed,
+            _ if open.code.is_some() => pressed,
             other => self.keymap.resolve(other),
         };
-        let open = self.session_box.as_mut()?;
         let outcome = sessionview::on_key(open, &self.listening, code);
         // A cover under the box is a cell the diff skips.
         self.repaint = self.repaint.max(Repaint::Redraw);
