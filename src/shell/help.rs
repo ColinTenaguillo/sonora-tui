@@ -262,7 +262,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "W",
-        what: "YouTube Music, SoundCloud: the comments on the song playing; j k to move, l h for the replies, m to read a long one in full, enter to play from a comment's moment, esc to close",
+        what: "YouTube Music, SoundCloud: the song's comments; l h replies, m a long one in full, enter plays its moment",
     },
     Binding {
         keys: "Z",
@@ -519,23 +519,17 @@ mod tests {
     }
 
     #[test]
-    fn the_longest_line_is_drawn_to_its_end() {
+    fn every_line_is_drawn_whole_beside_its_key_on_120_columns() {
+        // Each on its own row: two lines may end alike, and the short one
+        // answered for a long one that was cut.
         let tall = BINDINGS.len() as u16 + 2;
         let buf = crate::shell::geometry::draw(120, tall, |f, a, p| {
             render(f, a, p, 0, &Search::default())
         });
         let text = crate::shell::geometry::text(&buf);
-        for b in BINDINGS.iter().filter(|b| !b.what.is_empty()) {
-            let tail: String = b
-                .what
-                .chars()
-                .rev()
-                .take(12)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect();
-            assert!(text.contains(&tail), "{:?} is cut short:\n{text}", b.what);
+        for b in BINDINGS.iter().filter(|b| !b.keys.is_empty()) {
+            let line = format!("{:>KEY_WIDTH$}  {} ", b.keys, b.what);
+            assert!(text.contains(&line), "{line:?} is cut short:\n{text}");
         }
     }
 
