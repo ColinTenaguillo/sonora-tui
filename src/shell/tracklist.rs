@@ -57,6 +57,11 @@ const RING_WIDTH: u16 = 1;
 /// 16 columns it spans, plus a blank line under it.
 const BANNER_ROWS: u16 = 9;
 
+/// The fewest steps between the track its header goes compact on and the one
+/// it is whole again on: with room for a track or two under the whole one,
+/// they would be neighbours, and it would come and go from one to the other.
+const TURN_STEPS: usize = 3;
+
 /// What its filter box says with nothing typed.
 const BANNER_HINT: &str = "Filter this list";
 
@@ -257,33 +262,70 @@ impl TrackListState {
     /// rows long: a key scrolled it against the rows there were then, and
     /// the pane may have been resized since. Its header leaves room for
     /// `whole` rows, and for `compact` once it is down to its compact one,
-    /// where the page can draw that. It gives its own up when the cursor
-    /// goes past those under it, and takes them back on the first: in
-    /// between it would come and go with every step. Nor does it change
-    /// while its own filter box is `typing`.
+    /// where the page can draw that. It does not change while its own
+    /// filter box is `typing`.
     pub fn settle_under(
         &mut self,
         len: usize,
         (whole, compact): (usize, Option<usize>),
         typing: bool,
     ) {
+        let gained = tracks_gained(whole, compact);
+        let was = self.compact;
         if !typing {
-            let past = self.compact || self.offset > 0 || self.selected >= whole;
-            self.compact = past && self.selected > 0 && len > whole;
+            self.compact = self.wants_compact(len, whole, gained);
         }
         self.compact &= compact.is_some();
+        match (was, self.compact) {
+            (false, true) => self.offset = self.offset.saturating_sub(gained),
+            (true, false) => self.offset += gained,
+            _ => {}
+        }
         // Nothing to show may be waiting to be read again: the window is
         // kept for then.
         if len == 0 {
             return;
         }
-        let rows = compact.filter(|_| self.compact).unwrap_or(whole);
+        let rows = match compact {
+            Some(rows) if self.compact => {
+                self.offset = self.offset.min(self.selected.saturating_sub(gained));
+                rows
+            }
+            _ => whole,
+        };
         self.scroll_into_view(rows);
         self.offset = self.offset.min(len.saturating_sub(rows));
     }
 
+    /// Whether the header is to be the compact one, which `gained` more
+    /// tracks show under than the `whole` there is room for otherwise.
+    ///
+    /// It changes where the tracks stay in place on screen: the rows it
+    /// gives up go to as many tracks scrolled past, back above the others.
+    /// So it waits for that many to be, and a list with room for all of it
+    /// under the compact one never has enough. On the way up that many are
+    /// kept over the cursor, for the whole one to take their rows back.
+    fn wants_compact(&self, len: usize, whole: usize, gained: usize) -> bool {
+        let turn = gained + whole.saturating_sub(1).max(TURN_STEPS);
+        let past = self.compact || whole == 0 || self.selected >= turn;
+        // Nothing to show may be waiting to be read again.
+        let long = len == 0 || len > whole + gained;
+        past && self.selected > gained && long
+    }
+
     pub fn clamp(&mut self, len: usize) {
         super::cursor::clamp(&mut self.selected, &mut self.offset, len);
+    }
+}
+
+/// How many more tracks show under the compact header, with room for
+/// `compact` of them, than under the whole one, with room for `whole`.
+/// None counts where the whole one leaves room for no track: there is none
+/// to keep in place, and it is given up as soon as the first is left.
+fn tracks_gained(whole: usize, compact: Option<usize>) -> usize {
+    match whole {
+        0 => 0,
+        _ => compact.unwrap_or(whole).saturating_sub(whole),
     }
 }
 

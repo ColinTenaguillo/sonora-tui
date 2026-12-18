@@ -94,27 +94,105 @@ fn walk(app: &mut App, code: KeyCode, presses: usize) {
     }
 }
 
+/// The row the cursor's track is drawn on, by its middle one.
+fn cursor_row(rows: &[String]) -> Option<usize> {
+    (rows.iter()).position(|r| r.starts_with('▐') && number(r).is_some())
+}
+
 #[test]
-fn a_list_walked_past_its_last_row_takes_the_rows_of_its_header_until_it_is_back_on_the_first() {
-    for mut app in [an_album(30), a_playlist(30)] {
+fn a_list_walked_down_takes_the_rows_of_its_header_and_gives_them_back_on_the_way_up() {
+    // The first track under the whole header once it is back: it takes the
+    // rows of those before, four for an album and three for a playlist,
+    // whose own is a row shorter.
+    for (mut app, first) in [(an_album(30), 5), (a_playlist(30), 4)] {
         let whole = pane(&mut app, 100, 40);
         assert!(!is_compact(&whole), "{whole:#?}");
         let rows = listed(&whole).len();
-        walk(&mut app, KeyCode::Char('j'), rows - 2);
-        assert!(!is_compact(&pane(&mut app, 100, 40)), "nothing to scroll");
+        walk(&mut app, KeyCode::Char('j'), rows);
+        assert!(!is_compact(&pane(&mut app, 100, 40)), "scrolled too little");
 
-        walk(&mut app, KeyCode::Char('j'), 2);
+        // As soon as its rows hold all the tracks scrolled past.
+        while !is_compact(&pane(&mut app, 100, 40)) {
+            walk(&mut app, KeyCode::Char('j'), 1);
+        }
         let compact = pane(&mut app, 100, 40);
-        assert!(is_compact(&compact), "{compact:#?}");
         assert!(listed(&compact).len() >= rows + 3, "{compact:#?}");
+        assert_eq!(listed(&compact)[0], 1, "{compact:#?}");
         // The name and the box share its three rows.
         assert!(compact[0].starts_with("        Discovery "), "{compact:#?}");
         assert_eq!(row_of(&compact, "│ Filter t"), Some(1), "{compact:#?}");
 
-        walk(&mut app, KeyCode::Char('k'), rows - 1);
-        assert!(is_compact(&pane(&mut app, 100, 40)), "not back yet");
-        walk(&mut app, KeyCode::Char('k'), 1);
+        walk(&mut app, KeyCode::Char('j'), 10);
+        while is_compact(&pane(&mut app, 100, 40)) {
+            walk(&mut app, KeyCode::Char('k'), 1);
+        }
+        let back = pane(&mut app, 100, 40);
+        assert_eq!(listed(&back)[0], first, "{back:#?}");
+        walk(&mut app, KeyCode::Char('k'), 30);
         assert_eq!(pane(&mut app, 100, 40), whole);
+    }
+}
+
+#[test]
+fn the_cursor_stays_in_place_while_the_header_changes_whatever_the_height() {
+    // Each of the rows a track may be cut at by the pane's edge.
+    for height in [30, 34, 38, 42, 59] {
+        for mut app in [an_album(40), a_playlist(40)] {
+            let mut before = pane(&mut app, 100, height);
+            let mut changes = 0;
+            for (code, presses) in [('j', 39), ('k', 39), ('j', 25), ('k', 25)] {
+                for _ in 0..presses {
+                    press(&mut app, KeyCode::Char(code));
+                    let after = pane(&mut app, 100, height);
+                    let at = format!("{code} at {height}: {before:#?} {after:#?}");
+                    let was = cursor_row(&before).expect(&at);
+                    let is = cursor_row(&after).expect(&at);
+                    // A track is three rows: the two headers are not always
+                    // a whole number of them apart.
+                    match code {
+                        'j' => assert!(is + 2 >= was, "{at}"),
+                        _ => assert!(is <= was + 2, "{at}"),
+                    }
+                    changes += usize::from(is_compact(&before) != is_compact(&after));
+                    before = after;
+                }
+            }
+            assert_eq!(changes, 4, "once each way at {height}");
+        }
+    }
+}
+
+#[test]
+fn a_step_back_where_the_header_changed_does_not_change_it_again() {
+    // The shortest leaves room for a single track under the whole header.
+    for height in 26..=40 {
+        for mut app in [an_album(30), a_playlist(30)] {
+            for code in ['j', 'k'] {
+                let was = is_compact(&pane(&mut app, 100, height));
+                while is_compact(&pane(&mut app, 100, height)) == was {
+                    press(&mut app, KeyCode::Char(code));
+                }
+                for back in ['k', 'j', 'k', 'j'] {
+                    press(&mut app, KeyCode::Char(back));
+                    let is = is_compact(&pane(&mut app, 100, height));
+                    assert_ne!(is, was, "{code} then {back} at {height}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_terminal_the_whole_header_fills_has_the_compact_one_from_the_second_track() {
+    for mut app in [an_album(30), a_playlist(30)] {
+        pane(&mut app, 100, 24);
+        for _ in 0..6 {
+            press(&mut app, KeyCode::Char('j'));
+            let rows = pane(&mut app, 100, 24);
+            assert!(is_compact(&rows), "{rows:#?}");
+            let ring = rows.iter().filter(|r| r.starts_with('▐'));
+            assert_eq!(ring.count(), 3, "whole: {rows:#?}");
+        }
     }
 }
 
@@ -142,19 +220,20 @@ fn the_name_keeps_its_look_and_its_heart_from_one_header_to_the_other() {
 }
 
 #[test]
-fn a_list_the_compact_header_leaves_room_for_shows_whole() {
-    for mut app in [an_album(9), a_playlist(9)] {
-        let rows = listed(&pane(&mut app, 100, 40)).len();
-        assert!(rows < 9, "{rows} under the whole header");
-        walk(&mut app, KeyCode::Char('j'), 8);
-        let compact = pane(&mut app, 100, 40);
-        assert_eq!(listed(&compact), Vec::from_iter(1..=9), "{compact:#?}");
-        assert!(!is_compact(&pane(&mut app, 100, 80)), "room for both");
-        assert!(is_compact(&pane(&mut app, 100, 40)), "past its rows");
-        walk(&mut app, KeyCode::Char('k'), 7);
-        assert!(is_compact(&pane(&mut app, 100, 40)), "not back yet");
-        walk(&mut app, KeyCode::Char('k'), 1);
-        assert!(!is_compact(&pane(&mut app, 100, 40)));
+fn a_list_the_compact_header_leaves_room_for_scrolls_under_the_whole_one() {
+    for page in [an_album, a_playlist] {
+        let rows = listed(&pane(&mut page(30), 100, 40)).len();
+        let mut long = page(30);
+        walk(&mut long, KeyCode::Char('j'), 20);
+        // The last one it draws is cut off by the pane's edge.
+        let room = listed(&pane(&mut long, 100, 40)).len();
+        for n in rows as u64..30 {
+            let mut app = page(n);
+            walk(&mut app, KeyCode::Char('j'), n as usize - 1);
+            let end = pane(&mut app, 100, 40);
+            assert_eq!(listed(&end).last(), Some(&(n as usize)), "{end:#?}");
+            assert_eq!(is_compact(&end), n as usize > room, "{n}: {end:#?}");
+        }
     }
 }
 
@@ -338,19 +417,31 @@ fn a_radio_without_a_picture_yet_keeps_its_disc_in_the_compact_header() {
 }
 
 #[test]
-fn a_playlist_emptied_under_its_compact_header_has_its_whole_one_back() {
+fn a_playlist_emptied_under_its_compact_header_keeps_it_until_its_tracks_are_read_again() {
     let mut app = a_playlist(30);
-    let rows = listed(&pane(&mut app, 100, 40)).len();
-    walk(&mut app, KeyCode::Char('j'), rows);
-    walk(&mut app, KeyCode::Char('k'), rows - 2);
-    assert_eq!((app.tracklist.offset, app.tracklist.selected), (1, 2));
+    walk(&mut app, KeyCode::Char('j'), 20);
+    while is_compact(&pane(&mut app, 100, 40)) {
+        press(&mut app, KeyCode::Char('k'));
+    }
+    // As near the top as it goes under the compact one.
+    let nearest = app.tracklist.selected + 1;
+    walk(&mut app, KeyCode::Char('j'), 10);
+    while app.tracklist.selected > nearest {
+        walk(&mut app, KeyCode::Char('k'), 1);
+    }
+    let left = pane(&mut app, 100, 40);
+    assert!(is_compact(&left), "{left:#?}");
+
     let tracks = std::mem::take(&mut app.tracks);
-    assert!(row_of(&pane(&mut app, 100, 40), "Filter") > Some(4));
-    // Read again, the list is where it was left.
+    let empty = pane(&mut app, 100, 40);
+    assert_eq!(row_of(&empty, "Filter"), Some(1), "{empty:#?}");
     app.tracks = tracks;
-    let rows = pane(&mut app, 100, 40);
-    assert!(is_compact(&rows), "{rows:#?}");
-    assert!(rows.iter().any(|r| r.starts_with("▐3 ")), "{rows:#?}");
+    assert_eq!(pane(&mut app, 100, 40), left);
+
+    // With the cursor back on the first row there is nothing to keep.
+    app.tracks.clear();
+    app.tracklist.selected = 0;
+    assert!(row_of(&pane(&mut app, 100, 40), "Filter") > Some(4));
 }
 
 #[test]

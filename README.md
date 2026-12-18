@@ -61,7 +61,8 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
   copyright or label, then its songs and the albums and artists like it
 - A long album, artist or playlist keeps the screen for its songs: scrolled
   past the first ones, its header is down to three rows, a small cover, the
-  name and the filter box, and is back whole on the first song
+  name and the filter box, and is back whole near the top, the songs staying
+  in place on screen as it changes
 - Playback up to **24-bit hi-res** where the service delivers it, gapless,
   normalised from the service's own loudness measure, an equaliser with
   presets, a sleep timer
