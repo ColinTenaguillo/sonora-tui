@@ -205,6 +205,17 @@ fn press(app: &mut App, code: KeyCode) {
     }
 }
 
+/// `app` with the keys `binds` gives its actions, all of them read: what is
+/// said of them is at most that another action has none now.
+fn bound(mut app: App, binds: &[(&str, &str)]) -> App {
+    let binds = binds.iter().map(|(a, k)| (a.to_string(), k.to_string()));
+    let (keymap, problems) = crate::shell::keymap::Keymap::from_config(&binds.collect());
+    let read = problems.iter().all(|p| p.ends_with("has none now"));
+    assert!(read, "{problems:?}");
+    app.keymap = keymap;
+    app
+}
+
 fn drawn(app: &mut App) -> String {
     drawn_at(app, 100)
 }

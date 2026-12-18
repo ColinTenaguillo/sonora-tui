@@ -1026,7 +1026,7 @@ fn rebound_keys_are_letters_in_the_search_filter_and_sign_in_boxes() {
 }
 
 /// `app` with its keys moved to ones no action has.
-fn with_keys_moved(mut app: App) -> App {
+fn with_keys_moved(app: App) -> App {
     let binds = [
         ("quit", "$"),
         ("search", "0"),
@@ -1040,11 +1040,7 @@ fn with_keys_moved(mut app: App) -> App {
         ("session", "~"),
         ("remove", "+"),
     ];
-    let binds = binds.map(|(action, key)| (action.to_string(), key.to_string()));
-    let (keymap, problems) = crate::shell::keymap::Keymap::from_config(&binds.into());
-    assert!(problems.is_empty(), "{problems:?}");
-    app.keymap = keymap;
-    app
+    bound(app, &binds)
 }
 
 #[test]
@@ -1133,4 +1129,25 @@ fn every_hint_names_the_key_its_action_was_moved_to() {
     app.help_search.query.clear();
     let text = drawn_at(&mut app, 130);
     assert!(text.contains(" ; ' to scroll, / to search"), "{text}");
+}
+
+#[test]
+fn half_a_screen_moves_the_list_whatever_took_j_and_k() {
+    // ^d pressed `j` once a row: given to another action, it was that one
+    // done twenty times over, and quitting when it was `quit`.
+    for taker in ["quit", "queue_next", "new_playlist"] {
+        for (key, c) in [("j", 'd'), ("k", 'u')] {
+            let mut app = bound(signed_in(sidebar::Section::Tracks), &[(taker, key)]);
+            let names: Vec<String> = (0..80).map(|i| format!("T{i}")).collect();
+            app.tracks = some_tracks(&names.iter().map(String::as_str).collect::<Vec<_>>());
+            app.tracklist.selected = 40;
+            let pressed = KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+            let action = app.on_key(pressed).expect("half a screen");
+            app.update(action);
+            let half = app.half_page();
+            let to = if c == 'd' { 40 + half } else { 40 - half };
+            assert_eq!(app.tracklist.selected, to, "{taker} on {key}");
+            assert!(!app.should_quit && app.prompt.is_none(), "{taker} on {key}");
+        }
+    }
 }
