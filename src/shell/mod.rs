@@ -2904,8 +2904,7 @@ impl App {
     }
 
     /// The same, for a key that changes them while they are drawn: saying
-    /// why not of one the user owns, which would otherwise look as if the
-    /// key did nothing.
+    /// why not of any other, where the key would look as if it did nothing.
     fn open_playlist_to_change(&mut self) -> Option<String> {
         // What is drawn: a search over the playlist leaves it open
         // underneath, out of sight, and its highlighted track is a result.
@@ -2913,8 +2912,14 @@ impl App {
             return None;
         }
         let uuid = self.open_playlist_taking_tracks();
-        if uuid.is_none() && self.playlist_in_hand().is_some_and(|p| p.owned) {
-            self.say("the service chooses this playlist's tracks");
+        let open = self.open.as_ref().and_then(|open| open.target.as_ref());
+        let playlist = matches!(open, Some(Collection::Playlist(_)));
+        // Whose it is is not known until the library's are read.
+        if uuid.is_none() && playlist && !self.playlists.is_empty() {
+            self.say(match self.playlist_in_hand().is_some_and(|p| p.owned) {
+                true => "the service chooses this playlist's tracks",
+                false => "not one of your playlists",
+            });
         }
         uuid
     }
