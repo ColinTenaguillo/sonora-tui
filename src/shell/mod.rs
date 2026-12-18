@@ -6434,14 +6434,11 @@ impl App {
     }
 
     fn on_half_page(&mut self, down: bool) -> Option<Action> {
-        // The key `j` or `k` stands for in this config, pressed as
-        // many times as half the screen holds: every view's own
-        // idea of down applies, and so does the scrolling.
-        let default = KeyCode::Char(if down { 'j' } else { 'k' });
-        let key = KeyEvent::new(
-            self.keymap.pressed_for(default),
-            crossterm::event::KeyModifiers::NONE,
-        );
+        // An arrow pressed as many times as half the screen holds: every
+        // view's own idea of down applies, and so does the scrolling. Not
+        // `j` or `k`, which the config may have given another action.
+        let arrow = if down { KeyCode::Down } else { KeyCode::Up };
+        let key = KeyEvent::new(arrow, crossterm::event::KeyModifiers::NONE);
         for _ in 0..self.half_page() {
             let mut next = self.on_key(key);
             while let Some(action) = next {
