@@ -4867,7 +4867,7 @@ dependencies = [
 
 [[package]]
 name = "sonora-tui"
-version = "0.37.0"
+version = "0.37.1"
 dependencies = [
  "anyhow",
  "apple",
