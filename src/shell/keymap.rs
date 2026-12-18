@@ -44,8 +44,14 @@ impl Keymap {
         let mut to_default = HashMap::new();
         let mut rebound_away = std::collections::HashSet::new();
         let mut problems = Vec::new();
+        // In one order at every start: what is said first, and which of two
+        // actions on one key has it, would change with the map's own.
+        let binds: std::collections::BTreeMap<&str, &str> = binds
+            .iter()
+            .map(|(a, k)| (a.as_str(), k.as_str()))
+            .collect();
 
-        for (action, key) in binds {
+        for (action, key) in &binds {
             let Some(default) = default_key(action) else {
                 problems.push(format!("unknown action {action:?}"));
                 continue;
