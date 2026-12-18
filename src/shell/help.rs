@@ -130,15 +130,6 @@ const BINDINGS: &[Binding] = &[
         what: "what has been played",
     },
     Binding {
-        keys: "x",
-        what:
-            "in the queue or an editable playlist, take the track or those picked out; in Settings, the last folder",
-    },
-    Binding {
-        keys: "< >",
-        what: "move the track, or those picked, up / down an editable playlist in its own order, or the queue",
-    },
-    Binding {
         keys: "i",
         what: "in the queue: autoplay on or off",
     },
@@ -158,6 +149,15 @@ const BINDINGS: &[Binding] = &[
     Binding {
         keys: "P",
         what: "add the selected track, those picked, the album or the playlist to one, or to a new one",
+    },
+    Binding {
+        keys: "x",
+        what:
+            "remove the track, or tracks picked, from the queue or an editable playlist; in Settings, the last folder",
+    },
+    Binding {
+        keys: "< >",
+        what: "move the track, or those picked, up / down an editable playlist in its own order, or the queue",
     },
     Binding {
         keys: "N",
@@ -482,19 +482,21 @@ mod tests {
         assert_eq!(frame_rows("next"), frame_rows(""));
     }
 
+    /// The key list as drawn once `query` is searched for.
+    fn found(query: &str) -> String {
+        let search = Search {
+            query: query.into(),
+            typing: false,
+        };
+        let buf = crate::shell::geometry::draw(140, 60, |f, a, p| render(f, a, p, 0, &search));
+        crate::shell::geometry::text(&buf)
+    }
+
     #[test]
     fn a_search_for_sorting_finds_both_sort_keys() {
         // A search shows a key without the line above it and matches words
         // as written, so each line names what it does in the words someone
         // looking for it would type.
-        let found = |query: &str| {
-            let search = Search {
-                query: query.into(),
-                typing: false,
-            };
-            let buf = crate::shell::geometry::draw(140, 60, |f, a, p| render(f, a, p, 0, &search));
-            crate::shell::geometry::text(&buf)
-        };
         for query in ["sort", "sort added", "date", "newest"] {
             let text = found(query);
             assert!(text.contains("by the next column"), "{query}: {text}");
@@ -502,6 +504,17 @@ mod tests {
         for query in ["sort", "reverse", "oldest"] {
             let text = found(query);
             assert!(text.contains("reverse the sort"), "{query}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_search_for_removing_a_track_from_a_playlist_finds_x() {
+        for query in ["remove tracks", "remove track playlist", "remove queue"] {
+            let text = found(query);
+            assert!(text.contains("x  remove the track"), "{query}: {text}");
+            // And read through rather than searched, it is where the other
+            // keys that change a playlist are.
+            assert!(text.contains("Your playlists"), "{query}: {text}");
         }
     }
 

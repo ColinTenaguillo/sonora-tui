@@ -418,7 +418,7 @@ Press `?` in the app for the full list.
 | `m` / `D` | Rename, or delete after a `y`, the playlist open or under the cursor — yours only — or the folder; on Radio, change or remove the station |
 | `f` | Spotify, Apple Music, TIDAL: move the playlist or folder open or under the cursor to another folder, out of its folder, or into a new one, picked from every folder by its path (`/` searches them) |
 | `V` | Make the playlist open or under the cursor private, or public again — yours only, where the service allows it (Deezer does not); a private one says so beside its maker |
-| `x` | In the queue, or a playlist of yours or one shared with you: take the highlighted track out, or those picked with `v`. The service hears of a track taken out of a playlist once the status line has stopped saying so: until then `u` puts it back where it was |
+| `x` | Remove the highlighted track, or those picked with `v`, from the queue, or from a playlist of yours or one shared with you. The service hears of a track taken out of a playlist once the status line has stopped saying so: until then `u` puts it back where it was |
 | `M` | Local files: make a new playlist of an M3U file, or of a folder of music and every folder inside it, from a path that starts in the music folder; files the library does not hold are left out and counted |
 | `X` | Local files: write the playlist open or under the cursor to an M3U8 file, by default one of its name in the music folder |
 | `C` | Give the playlist open or under the cursor a cover from a JPEG, PNG or WebP file — yours only, on local files and the services that take one; Enter with no path takes the cover off when it is a picture of yours, not the service's own, and not on SoundCloud, which only replaces one |
