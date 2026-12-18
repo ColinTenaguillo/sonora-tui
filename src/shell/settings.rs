@@ -251,10 +251,10 @@ impl Setting {
     /// Its keys are marked, for the keymap to fill in.
     fn explain(&self) -> &'static str {
         match self {
-            Setting::Service => "{h} or {l} to pick one, Enter to switch to it and sign in.",
-            Setting::Channel => "Enter lists the channels and accounts of a YouTube Music sign-in, to switch.",
-            Setting::Proxy => "As socks5h://host:port, or http://; empty is none. Used from the next start. Spotify's audio does not go through it. Enter to type it.",
-            Setting::SessionServer => "A Sonora Sessions server of your own, as wss://sessions.example.com; empty is Sonora's. Used from the next Session started or joined ({U}). Enter to type it.",
+            Setting::Service => "{h} or {l} to pick one, {Enter} to switch to it and sign in.",
+            Setting::Channel => "{Enter} lists the channels and accounts of a YouTube Music sign-in, to switch.",
+            Setting::Proxy => "As socks5h://host:port, or http://; empty is none. Used from the next start. Spotify's audio does not go through it. {Enter} to type it.",
+            Setting::SessionServer => "A Sonora Sessions server of your own, as wss://sessions.example.com; empty is Sonora's. Used from the next Session started or joined ({U}). {Enter} to type it.",
             Setting::Quality => "What is asked for. The bar shows what arrived.",
             Setting::Volume => "Applied to the output, so full is untouched audio.",
             Setting::Normalisation => {
@@ -262,7 +262,7 @@ impl Setting {
             }
             Setting::Gapless => "Line the next track up behind this one, so the join has no gap.",
             Setting::Equalizer => "A preset, or off to leave the signal alone.",
-            Setting::Output => "{h} or {l} to pick one, Enter to play on it. A direct one is bit-perfect, with the volume full and the equaliser and loudness off.",
+            Setting::Output => "{h} or {l} to pick one, {Enter} to play on it. A direct one is bit-perfect, with the volume full and the equaliser and loudness off.",
             Setting::MatchRate => "On a direct output, the device follows each track's sample rate, so nothing resamples it.",
             Setting::Autoplay => "Keep playing something similar when the queue runs out.",
             Setting::Explicit => "Off, tracks marked E will not play.",
@@ -271,24 +271,24 @@ impl Setting {
             Setting::Notifications => "A desktop notification, with the cover, when a track starts.",
             Setting::NerdFont => "Needs a nerd font. Empty boxes mean you have none: turn it off.",
             Setting::Theme => "{h} or {l} to pick one; the colours change at once.",
-            Setting::LastfmKey => "From last.fm/api/account/create. Enter to type it.",
-            Setting::LastfmSecret => "Its secret. Enter to type it; shown as dots.",
-            Setting::LastfmLink => "Enter to approve the account in the browser, once the key and secret are set. Linked, Enter switches it off and on.",
+            Setting::LastfmKey => "From last.fm/api/account/create. {Enter} to type it.",
+            Setting::LastfmSecret => "Its secret. {Enter} to type it; shown as dots.",
+            Setting::LastfmLink => "{Enter} to approve the account in the browser, once the key and secret are set. Linked, {Enter} switches it off and on.",
             Setting::Librefm => "On, the account is approved in the browser at the next link.",
-            Setting::ListenbrainzToken => "The user token from listenbrainz.org/settings, or your own server's. Enter to type it.",
-            Setting::ListenbrainzServer => "Your own server or multi-scrobbler; empty is listenbrainz.org. Enter to type it.",
-            Setting::MalojaUrl => "Your Maloja server, with its scheme. Enter to type it.",
-            Setting::MalojaKey => "Its API key. Enter to type it; shown as dots.",
-            Setting::TealfmHandle => "Your Bluesky or other atproto handle, or its DID. Enter to type it.",
-            Setting::TealfmPassword => "An app password from bsky.app/settings/app-passwords, not your own. Enter to type it; shown as dots.",
+            Setting::ListenbrainzToken => "The user token from listenbrainz.org/settings, or your own server's. {Enter} to type it.",
+            Setting::ListenbrainzServer => "Your own server or multi-scrobbler; empty is listenbrainz.org. {Enter} to type it.",
+            Setting::MalojaUrl => "Your Maloja server, with its scheme. {Enter} to type it.",
+            Setting::MalojaKey => "Its API key. {Enter} to type it; shown as dots.",
+            Setting::TealfmHandle => "Your Bluesky or other atproto handle, or its DID. {Enter} to type it.",
+            Setting::TealfmPassword => "An app password from bsky.app/settings/app-passwords, not your own. {Enter} to type it; shown as dots.",
             Setting::ScrobbleService => {
                 "Off if the service scrobbles to Last.fm itself, so no listen counts twice."
             }
-            Setting::Discord => "From discord.com/developers; empty turns the presence off. Enter to type it.",
-            Setting::ServerAddress(_) => "Used at the next sign-in. Enter to type it.",
-            Setting::ServerUser(_) => "The password is asked on the sign-in screen. Enter to type it.",
-            Setting::Library => "Enter lists them: tick several where the server reads them together, or pick one.",
-            Setting::LocalFolders => "Enter adds a folder, {x} takes the last one out; the library is read again.",
+            Setting::Discord => "From discord.com/developers; empty turns the presence off. {Enter} to type it.",
+            Setting::ServerAddress(_) => "Used at the next sign-in. {Enter} to type it.",
+            Setting::ServerUser(_) => "The password is asked on the sign-in screen. {Enter} to type it.",
+            Setting::Library => "{Enter} lists them: tick several where the server reads them together, or pick one.",
+            Setting::LocalFolders => "{Enter} adds a folder, {x} takes the last one out; the library is read again.",
         }
     }
 }
@@ -1139,7 +1139,7 @@ pub fn render(
 
     let footer = [
         keymap.fill(
-            "  {h} {l}  change   Enter  type or do   {x}  drop a folder      saved to config.toml",
+            "  {h} {l}  change   {Enter}  type or do   {x}  drop a folder      saved to config.toml",
         ),
         format!("  {}", crate::release::NAME_AND_VERSION),
     ];

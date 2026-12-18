@@ -111,32 +111,41 @@ impl Keymap {
         pressed
     }
 
-    /// The key that stands for `default` in this config: the one bound to
-    /// its action, or the default itself when nothing was.
-    pub fn pressed_for(&self, default: KeyCode) -> KeyCode {
-        self.to_default
-            .iter()
-            .find(|(_, d)| **d == default)
-            .map_or(default, |(pressed, _)| *pressed)
+    /// The key that does in this config what `default` does in the app: the
+    /// one bound to its action, or itself, or the arrow that does the same.
+    /// None where another action took it and left it none.
+    fn pressed_for(&self, default: KeyCode) -> Option<KeyCode> {
+        let bound = self.to_default.iter().find(|(_, d)| **d == default);
+        let own = (self.resolve(default) == default).then_some(default);
+        let arrow = || ARROWS.iter().find(|(key, ..)| *key == default);
+        bound
+            .map(|(pressed, _)| *pressed)
+            .or(own)
+            .or_else(|| arrow().map(|(_, arrow, _)| *arrow))
     }
 
-    /// `keys`, defaults a space apart, as this config has them: each the
-    /// key its action was moved to, or a dash where another action took it
-    /// and left it none. What is no action's, `enter` or `^d`, is itself.
-    pub fn named(&self, keys: &str) -> String {
-        let name = |key: &str| {
-            let action = parse_key(key).filter(|default| action_of(*default).is_some());
-            let Some(default) = action else {
-                return key.to_owned();
-            };
-            let pressed = self.pressed_for(default);
-            match pressed {
-                _ if self.resolve(pressed) != default => "–".to_owned(),
-                KeyCode::Char(' ') => "space".to_owned(),
-                KeyCode::Char(c) => c.to_string(),
-                other => other.to_string().to_lowercase(),
-            }
+    /// `key`, a default as the app's texts write it, as this config has it.
+    /// What is no key alone, `^d`, is itself.
+    fn name(&self, key: &str) -> Option<String> {
+        let default = parse_key(key).or_else(|| parse_key(&key.to_lowercase()));
+        let Some(default) = default else {
+            return Some(key.to_owned());
         };
+        let pressed = self.pressed_for(default)?;
+        let arrows = ARROWS.iter().map(|(_, arrow, name)| (*name, *arrow));
+        let mut named = NAMED.into_iter().chain(arrows);
+        Some(match pressed {
+            _ if pressed == default => key.to_owned(),
+            _ => named
+                .find(|(_, key)| *key == pressed)
+                .map_or_else(|| pressed.to_string(), |(name, _)| name.to_owned()),
+        })
+    }
+
+    /// `keys`, defaults a space apart, as this config has them: a dash for
+    /// each that another action took and left none.
+    pub fn named(&self, keys: &str) -> String {
+        let name = |key| self.name(key).unwrap_or_else(|| "–".to_owned());
         let names: Vec<String> = keys.split(' ').map(name).collect();
         names.join(" ")
     }
@@ -149,7 +158,7 @@ impl Keymap {
             (rest.split_once('{')).and_then(|(before, rest)| Some((before, rest.split_once('}')?)))
         {
             out += before;
-            out += &self.named(key);
+            out += self.name(key).as_deref().unwrap_or("no key");
             rest = after;
         }
         out + rest
@@ -246,17 +255,28 @@ fn action_of(key: KeyCode) -> Option<&'static str> {
         .map(|(name, _)| *name)
 }
 
-/// Read a key from the config.
-///
-/// A single character is itself; the few names are for the keys that have
-/// no character to write.
+/// The keys that have no character to write, as the config names them.
+const NAMED: [(&str, KeyCode); 4] = [
+    ("space", KeyCode::Char(' ')),
+    ("tab", KeyCode::Tab),
+    ("enter", KeyCode::Enter),
+    ("esc", KeyCode::Esc),
+];
+
+/// The arrow that does what each of these does. No config can name one, so
+/// no action takes it.
+const ARROWS: [(KeyCode, KeyCode, &str); 4] = [
+    (KeyCode::Char('j'), KeyCode::Down, "↓"),
+    (KeyCode::Char('k'), KeyCode::Up, "↑"),
+    (KeyCode::Char('h'), KeyCode::Left, "←"),
+    (KeyCode::Char('l'), KeyCode::Right, "→"),
+];
+
+/// Read a key from the config: one of those names, or a single character,
+/// which is itself.
 fn parse_key(s: &str) -> Option<KeyCode> {
-    match s {
-        "space" => return Some(KeyCode::Char(' ')),
-        "tab" => return Some(KeyCode::Tab),
-        "enter" => return Some(KeyCode::Enter),
-        "esc" => return Some(KeyCode::Esc),
-        _ => {}
+    if let Some((_, key)) = NAMED.iter().find(|(name, _)| *name == s) {
+        return Some(*key);
     }
     let mut chars = s.chars();
     match (chars.next(), chars.next()) {
@@ -396,6 +416,30 @@ mod tests {
         let (_, problems) = map(&[("quit", "$"), ("search", "$")]);
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains("bound twice"), "{problems:?}");
+    }
+
+    #[test]
+    fn a_key_is_named_for_what_it_does_now() {
+        // Tab went to pausing: it changes no tab, and t still does.
+        let (keymap, _) = map(&[("play_pause", "tab")]);
+        assert_eq!(keymap.named("t tab"), "t –");
+        assert_eq!(keymap.named("space"), "tab");
+        // As the config spells it, on every system.
+        let (keymap, _) = map(&[("quit", "enter"), ("search", "esc")]);
+        assert_eq!(keymap.named("q s"), "enter esc");
+        assert_eq!(keymap.fill("{Enter} to type it."), "no key to type it.");
+        // The arrows do what j, k, h and l do, and no action takes them.
+        let (keymap, _) = map(&[("queue_next", "j"), ("quit", "h")]);
+        assert_eq!(keymap.named("j k"), "↓ k");
+        assert_eq!(keymap.fill("{h} or {l} to pick one"), "← or l to pick one");
+        // In a sentence, a key another action took is said to be none.
+        let (keymap, _) = map(&[("queue_next", "u")]);
+        assert_eq!(keymap.fill(" · {u} to undo"), " · no key to undo");
+        assert_eq!(keymap.named("u"), "–");
+        // And what nobody moved is as it was written.
+        let keymap = Keymap::default();
+        assert_eq!(keymap.named("esc ["), "esc [");
+        assert_eq!(keymap.fill("{Enter} or {/}"), "Enter or /");
     }
 
     #[test]

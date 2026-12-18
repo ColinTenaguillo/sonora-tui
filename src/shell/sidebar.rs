@@ -7,6 +7,7 @@ use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
+use super::keymap::Keymap;
 use super::theme::Palette;
 
 // The nav entries are the domain's: a provider's deep link names one. The
@@ -127,6 +128,7 @@ pub fn render(
     palette: &Palette,
     state: &SidebarState,
     focused: bool,
+    keymap: &Keymap,
 ) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -158,7 +160,7 @@ pub fn render(
         //
         // The number that reaches this entry is written at the end of it:
         // the key is no use to anyone who cannot see which is which.
-        let number = at + 1;
+        let number = keymap.named(&(at + 1).to_string());
         lines.push(Line::styled(
             format!(
                 "  {} {:width$}{number} ",
@@ -183,7 +185,7 @@ mod tests {
         // highlight stopped where the label did.
         let state = SidebarState::default();
         let buf = crate::shell::geometry::draw(26, 14, move |f, area, p| {
-            render(f, area, p, &state, true);
+            render(f, area, p, &state, true, &Keymap::default());
         });
 
         let row = crate::shell::geometry::find(&buf, "Music").expect("the entry");
@@ -202,7 +204,7 @@ mod tests {
     fn an_unselected_entry_is_not_shaded() {
         let state = SidebarState::default();
         let buf = crate::shell::geometry::draw(26, 14, move |f, area, p| {
-            render(f, area, p, &state, true);
+            render(f, area, p, &state, true, &Keymap::default());
         });
         let row = crate::shell::geometry::find(&buf, "Explore").expect("the entry");
         let shaded = (0..26)
@@ -244,7 +246,7 @@ mod tests {
             [Section::Profiles, Section::Radio, Section::Settings]
         );
         let buf = crate::shell::geometry::draw(26, 16, |f, area, p| {
-            render(f, area, p, &s, true);
+            render(f, area, p, &s, true, &Keymap::default());
         });
         let text = crate::shell::geometry::text(&buf);
         let line = |name: &str| text.lines().find(|l| l.contains(name)).map(str::trim_end);
@@ -301,7 +303,7 @@ mod tests {
         // Fewer rows than there are entries.
         let mut terminal = Terminal::new(TestBackend::new(26, 4)).unwrap();
         terminal
-            .draw(|f| render(f, f.area(), &palette, &state, true))
+            .draw(|f| render(f, f.area(), &palette, &state, true, &Keymap::default()))
             .unwrap();
     }
 
@@ -314,7 +316,7 @@ mod tests {
         let state = SidebarState::default();
         let mut terminal = Terminal::new(TestBackend::new(1, 1)).unwrap();
         terminal
-            .draw(|f| render(f, f.area(), &palette, &state, false))
+            .draw(|f| render(f, f.area(), &palette, &state, false, &Keymap::default()))
             .unwrap();
     }
 }

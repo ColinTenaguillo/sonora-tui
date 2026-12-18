@@ -21,6 +21,9 @@ struct Binding {
     what: &'static str,
 }
 
+/// The keys of the sidebar's entries.
+const NUMBERS: &str = "1 - 9";
+
 const BINDINGS: &[Binding] = &[
     Binding {
         keys: "",
@@ -47,8 +50,8 @@ const BINDINGS: &[Binding] = &[
         what: "hide the sidebar, the pane taking its width; again to bring it back",
     },
     Binding {
-        keys: "1 - 9",
-        what: "straight to the sidebar entry of that number: 1 is Music, the last one Settings",
+        keys: NUMBERS,
+        what: "straight to the sidebar entry of that number, from Music, the first, to Settings, the last",
     },
     Binding {
         keys: "enter",
@@ -56,7 +59,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "esc [",
-        what: "back one view, or out of the filter or the bio; esc lets picked tracks go first",
+        what: "back one view, or out of the filter or the bio; {esc} lets picked tracks go first",
     },
     Binding {
         keys: "]",
@@ -121,11 +124,11 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "^a",
-        what: "pick every row of a track list, for {e} {E} {P} {x} and {<} {>} to act on them all",
+        what: "pick every row of a track list, to queue, remove, move or add to a playlist all at once",
     },
     Binding {
         keys: "u",
-        what: "refresh the home page, Explore or Editors' picks; in the queue or a playlist: undo {x}",
+        what: "refresh the home page, Explore or Editors' picks; in the queue or a playlist: undo a removal",
     },
     Binding { keys: "", what: "" },
     Binding {
@@ -264,15 +267,15 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "L",
-        what: "the lyrics, synced where they are; {j} {k} to scroll, esc to close",
+        what: "the lyrics, synced where they are; {j} {k} to scroll, {L} again to close",
     },
     Binding {
         keys: "W",
-        what: "YouTube Music, SoundCloud: the song's comments; {l} {h} replies, {m} a long one in full, enter plays its moment",
+        what: "YouTube Music, SoundCloud: the song's comments; replies on {l} {h}, a long one in full on {m}, its moment on {enter}",
     },
     Binding {
         keys: "Z",
-        what: "zen: the playing track's cover alone; {Z} or esc to leave",
+        what: "zen: the playing track's cover alone; {Z} again to leave",
     },
     Binding {
         keys: "U",
@@ -296,13 +299,26 @@ pub struct Search {
     pub typing: bool,
 }
 
+/// What a binding's keys are in `keymap`. The sidebar's numbers are listed
+/// one by one once an action has taken one of them.
+fn column(keys: &str, keymap: &Keymap) -> String {
+    if keys != NUMBERS {
+        return keymap.named(keys);
+    }
+    let each: String = (1..=9).map(|n: u8| keymap.named(&n.to_string())).collect();
+    match each.contains('–') {
+        true => each,
+        false => keys.to_owned(),
+    }
+}
+
 /// The lines a search keeps, each its keys and what they do, as `keymap`
 /// has them: each binding it finds, under its heading, and a blank between
 /// groups. Everything when there is nothing typed.
 fn visible(query: &str, keymap: &Keymap) -> Vec<(String, String)> {
     let all = BINDINGS
         .iter()
-        .map(|b| (keymap.named(b.keys), keymap.fill(b.what)));
+        .map(|b| (column(b.keys, keymap), keymap.fill(b.what)));
     if query.trim().is_empty() {
         return all.collect();
     }
@@ -707,7 +723,7 @@ mod tests {
             assert!(readme.contains(&format!("`{name}`")), "{name}");
         }
         // The sidebar's numbers are its entries', and ctrl is not rebound.
-        let groups = BINDINGS.iter().filter(|b| b.keys != "1 - 9");
+        let groups = BINDINGS.iter().filter(|b| b.keys != NUMBERS);
         for key in groups.flat_map(|b| b.keys.split_whitespace()) {
             let mut chars = key.chars();
             if let (Some(c), None) = (chars.next(), chars.next()) {

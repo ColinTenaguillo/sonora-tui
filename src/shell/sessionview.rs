@@ -153,6 +153,8 @@ pub fn render(
         None => ("Listen together with others on Sonora".to_owned(), None),
     };
     let hosting = listening.room().is_some_and(Room::hosting);
+    // Enter and Esc do their own here, and an action may have no key.
+    let removes = !["enter", "esc", "–"].contains(&remove);
     let hosting_hint = format!("Enter on a row, {remove} to remove someone, Esc to close.");
     let list = ListBox {
         title: " Session ",
@@ -163,7 +165,7 @@ pub fn render(
             .map(|row| said(row, listening))
             .collect(),
         selected: open.selected,
-        hint: match hosting {
+        hint: match hosting && removes {
             true => &hosting_hint,
             false => "Enter on a row, Esc to close.",
         },
