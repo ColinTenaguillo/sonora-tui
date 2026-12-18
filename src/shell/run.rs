@@ -448,8 +448,8 @@ fn count_play(app: &mut App) {
 }
 
 /// The app a config opens on, before anything is spawned: the keys, the
-/// colours, and the first thing either of them could not read, held for
-/// the status line until a session is up.
+/// colours, and each thing either of them could not read, held for the
+/// status line until a session is up.
 fn app_for(config: &crate::config::Config) -> App {
     // What the user rebound, and what could not be read. A typo names an
     // action that does nothing, which is worth saying rather than leaving
@@ -475,7 +475,7 @@ fn app_for(config: &crate::config::Config) -> App {
         ..App::default()
     };
     // Said once a session is in, as the sign-in screen covers the line.
-    if let Some(problem) = problems.first() {
+    for problem in problems {
         app.tell(format!("config: {problem}"));
     }
     app
@@ -10538,6 +10538,22 @@ mod tests {
         app.status_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(30));
         app.update(Action::Tick);
         assert_eq!(app.status.as_deref(), Some("teal.fm refused"));
+
+        // Each thing that could not be read in turn, in the same order at
+        // every start, and the colours after the keys.
+        let mut several = good.clone();
+        several.keys.insert("quit".into(), "x".into());
+        several.keys.insert("queue_previous".into(), "P".into());
+        several.ui.colors.insert("accent".into(), "blue-ish".into());
+        let mut app = super::app_for(&several);
+        let mut status = signed_in(&mut app).unwrap_or_default();
+        for named in ["add_to_playlist", "remove", "blue-ish"] {
+            assert!(status.contains(named), "{named}: {status}");
+            app.status_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(30));
+            app.update(Action::Tick);
+            status = app.status.clone().unwrap_or_default();
+        }
+        assert_eq!(status, "");
 
         let mut colours = good.clone();
         colours.ui.colors.insert("accent".into(), "blue-ish".into());
