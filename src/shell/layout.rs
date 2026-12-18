@@ -1,4 +1,5 @@
 use ratatui::layout::Rect;
+use ratatui::text::{Line, Span};
 
 pub const SIDEBAR_WIDTH: u16 = 26;
 /// Border, then five rows of content.
@@ -95,6 +96,24 @@ pub fn without_sidebar(area: Rect, gutter: u16) -> Regions {
         },
         now_playing: full.now_playing,
     }
+}
+
+/// `units` laid out on lines no wider than `width`, `gap` blanks between
+/// two on a line: each stays whole, and starts a line where it does not
+/// fit the one before.
+pub fn wrapped(units: Vec<Vec<Span<'static>>>, gap: usize, width: u16) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for unit in units {
+        let wide: usize = unit.iter().map(Span::width).sum();
+        match lines.last_mut() {
+            Some(line) if line.width() + gap + wide <= usize::from(width) => {
+                line.spans.push(Span::raw(" ".repeat(gap)));
+                line.spans.extend(unit);
+            }
+            _ => lines.push(Line::from(unit)),
+        }
+    }
+    lines
 }
 
 #[cfg(test)]
