@@ -1346,6 +1346,23 @@ fn with_own_playlist_open() -> App {
     app
 }
 
+#[test]
+fn x_and_the_angle_brackets_say_why_a_playlist_of_someone_else_stays_as_it_is() {
+    // One kept in the library, and one only opened, from a search.
+    for (code, uuid) in "x<>".chars().flat_map(|c| [(c, "theirs"), (c, "found")]) {
+        let mut app = with_own_playlist_open();
+        with_open_playlist(&mut app, uuid);
+        assert!(key(&mut app, KeyCode::Char(code)).is_none());
+        assert_eq!(order(&app), "ABC", "{code} {uuid}");
+        assert_eq!(said(&app), "not one of your playlists", "{code} {uuid}");
+        // The library not read yet, whose it is is not known.
+        app.status = None;
+        app.playlists.clear();
+        assert!(key(&mut app, KeyCode::Char(code)).is_none());
+        assert_eq!(said(&app), "", "{code} {uuid}");
+    }
+}
+
 /// Tracks each with its title for an id, so that one can be told from
 /// another as a playlist is read again.
 pub(super) fn titled(titles: &[&str]) -> Vec<crate::domain::Track> {
