@@ -9101,24 +9101,28 @@ impl App {
     }
 
     /// The login screen's own prompts take every key: what is typed
-    /// into them is a password or a cookie, `q` included.
-    /// What is typed into a field is the key pressed, `typed`; the rest
-    /// takes the key the keymap made of it, `code`.
-    fn on_login_key(&mut self, typed_key: KeyCode, code: KeyCode) -> Option<Option<Action>> {
+    /// into them is a password or a cookie, `q` included. Enter, Tab and
+    /// Esc are the screen's own everywhere, as it names them, whatever the
+    /// keymap moved: one that took Enter would leave no way to sign in.
+    fn on_login_key(&mut self, pressed: KeyCode, code: KeyCode) -> Option<Option<Action>> {
         let taken = match &mut self.login {
-            login::LoginState::Password { typed, .. } => Self::password_key(typed, typed_key),
-            login::LoginState::Text { field, typed } => Self::text_key(*field, typed, typed_key),
-            login::LoginState::Secret { typed } => Self::secret_key(typed, typed_key),
+            login::LoginState::Password { typed, .. } => Self::password_key(typed, pressed),
+            login::LoginState::Text { field, typed } => Self::text_key(*field, typed, pressed),
+            login::LoginState::Secret { typed } => Self::secret_key(typed, pressed),
             login::LoginState::Accounts { choices, selected } => {
+                let code = match pressed {
+                    KeyCode::Enter | KeyCode::Esc => pressed,
+                    _ => code,
+                };
                 Self::accounts_key(&choices.accounts, selected, code)
             }
             // Nothing to answer while the service works, or waits on
             // the browser: Enter must not start a second sign-in.
             login::LoginState::Busy(_)
             | login::LoginState::Url { .. }
-            | login::LoginState::Waiting { .. } => Self::waiting_key(code),
+            | login::LoginState::Waiting { .. } => Self::waiting_key(pressed),
             login::LoginState::Idle | login::LoginState::Failed(_) => {
-                return self.idle_login_key(typed_key, code)
+                return self.idle_login_key(pressed)
             }
         };
         Some(taken)
@@ -9209,17 +9213,18 @@ impl App {
         None
     }
 
-    /// Nothing to type into: the guest key and Tab are the screen's own,
-    /// and every other key goes on to the commands. The guest key is the
-    /// one the screen names, whatever the keymap moved.
-    fn idle_login_key(&self, pressed: KeyCode, code: KeyCode) -> Option<Option<Action>> {
-        if pressed == KeyCode::Char(Self::GUEST_KEY) && self.guest_allowed() {
-            return Some(Some(Action::BeginGuest));
+    /// Nothing to type into: the keys the screen names are its own, and
+    /// every other goes on to the commands.
+    fn idle_login_key(&self, pressed: KeyCode) -> Option<Option<Action>> {
+        match pressed {
+            KeyCode::Char(Self::GUEST_KEY) if self.guest_allowed() => {
+                Some(Some(Action::BeginGuest))
+            }
+            KeyCode::Enter => Some(Some(Action::BeginLogin)),
+            KeyCode::Tab => Some(Some(Action::NextService)),
+            KeyCode::Char('q') => Some(Some(Action::Quit)),
+            _ => None,
         }
-        if code == KeyCode::Tab {
-            return Some(Some(Action::NextService));
-        }
-        None
     }
 
     /// The commands, once nothing on screen has taken the key. Grouped by
@@ -9234,7 +9239,6 @@ impl App {
             | KeyCode::Tab => self.on_view_key(code),
             KeyCode::Char('<') | KeyCode::Char('>') => self.move_track(code == KeyCode::Char('>')),
             KeyCode::Char('q') => Some(Action::Quit),
-            KeyCode::Enter if self.session.is_none() => Some(Action::BeginLogin),
             _ if self.session.is_some() => self.on_signed_in_key(code),
             _ => None,
         }

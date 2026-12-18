@@ -1061,14 +1061,14 @@ fn every_hint_names_the_key_its_action_was_moved_to() {
         ..App::default()
     };
     let failed = login::LoginState::Failed("refused".into());
-    shows(signing_in(failed), "$ to quit");
+    shows(signing_in(failed), "q to quit");
     let choices = music::AccountChoices {
         kind: music::AccountKind::Session,
         accounts: Vec::new(),
     };
     let selected = 0;
     let accounts = login::LoginState::Accounts { choices, selected };
-    shows(signing_in(accounts), ";/' to choose");
+    shows(signing_in(accounts), "↑/↓ to choose, Enter to pick");
 
     let mut app = signed_in(sidebar::Section::Explore);
     app.explore_empty = true;
@@ -1150,4 +1150,67 @@ fn half_a_screen_moves_the_list_whatever_took_j_and_k() {
             assert!(!app.should_quit && app.prompt.is_none(), "{taker} on {key}");
         }
     }
+}
+
+#[test]
+fn the_sign_in_reads_the_keys_it_names_whatever_they_were_bound_to() {
+    // No other action has a use there, and one that took Enter left no way
+    // to sign in: nor out, when it was quitting that moved.
+    let taken = [
+        [("play_pause", "enter"), ("down", "tab"), ("search", "esc")],
+        [("search", "enter"), ("quit", "tab"), ("down", "esc")],
+        [("quit", "enter"), ("search", "tab"), ("up", "esc")],
+        [("search", "q"), ("down", "enter"), ("quit", "esc")],
+    ];
+    for binds in taken {
+        let mut app = bound(App::default(), &binds);
+        let mut asked = |login, code| {
+            app.login = login;
+            key(&mut app, code)
+        };
+        let choices = || music::AccountChoices {
+            kind: music::AccountKind::Session,
+            accounts: ["one", "two"]
+                .map(|id| music::AccountChoice {
+                    id: id.into(),
+                    name: id.into(),
+                    detail: None,
+                })
+                .into(),
+        };
+        let accounts = || login::LoginState::Accounts {
+            choices: choices(),
+            selected: 0,
+        };
+        let idle = || login::LoginState::Idle;
+        let failed = || login::LoginState::Failed("refused".into());
+        let busy = || login::LoginState::Busy("Signing in".into());
+
+        for start in [idle(), failed()] {
+            let enter = asked(start, KeyCode::Enter);
+            assert!(matches!(enter, Some(Action::BeginLogin)), "{binds:?}");
+        }
+        for waiting in [idle(), failed(), busy()] {
+            let tab = asked(waiting, KeyCode::Tab);
+            assert!(matches!(tab, Some(Action::NextService)), "{binds:?}");
+        }
+        for start in [idle(), failed()] {
+            let q = asked(start, KeyCode::Char('q'));
+            assert!(matches!(q, Some(Action::Quit)), "{binds:?}");
+        }
+        for asking in [busy(), accounts()] {
+            let esc = asked(asking, KeyCode::Esc);
+            assert!(matches!(esc, Some(Action::CancelLogin)), "{binds:?}");
+        }
+        let enter = asked(accounts(), KeyCode::Enter);
+        assert!(
+            matches!(&enter, Some(Action::Answer(id)) if id == "one"),
+            "{binds:?}"
+        );
+    }
+
+    // A key it does not name still goes by the config.
+    let mut app = bound(App::default(), &[("quit", "$"), ("down", "tab")]);
+    let moved = key(&mut app, KeyCode::Char('$'));
+    assert!(matches!(moved, Some(Action::Quit)), "{moved:?}");
 }
