@@ -16,6 +16,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
+use super::keymap::Keymap;
 use super::layout::centred;
 use super::theme::Palette;
 use crate::domain::{Track, TrackId};
@@ -387,18 +388,19 @@ fn synced_lines<'a>(
 
 /// What the pane says of `found`, and the row of the line being sung.
 fn body<'a>(
+    keymap: &Keymap,
     found: Option<&'a Found>,
     playing: bool,
     at: Duration,
     palette: &Palette,
 ) -> (Vec<Line<'a>>, Option<usize>) {
-    let say = |text: &'static str| (vec![Line::from(text)], None);
+    let say = |text: &str| (vec![Line::from(keymap.fill(text))], None);
     match found {
         None if !playing => say("Nothing is playing."),
         None | Some(Found::Searching) => say("Looking for the words…"),
         Some(Found::Nothing) => say("No lyrics found for this track."),
         Some(Found::Unanswered) => {
-            say("No lyrics found, but a source did not answer. L twice asks again.")
+            say("No lyrics found, but a source did not answer. {L} twice asks again.")
         }
         Some(Found::Instrumental) => say("♪ Instrumental ♪"),
         Some(Found::Sheet { lyrics, credit }) => sheet_lines(lyrics, credit, at, palette),
@@ -435,6 +437,7 @@ pub fn render(
     frame: &mut Frame,
     area: Rect,
     palette: &Palette,
+    keymap: &Keymap,
     pane: &mut Pane,
     track: Option<&Track>,
     at: Duration,
@@ -457,22 +460,24 @@ pub fn render(
     let inner = block.inner(modal);
     frame.render_widget(block, modal);
 
-    let words = body(found, track.is_some(), at, palette);
+    let words = body(keymap, found, track.is_some(), at, palette);
     pane.scroll = draw_words(frame, inner, Alignment::Center, pane.by_hand(), words);
 }
 
 /// Draw the words of `track` with no pane around them, as Zen shows them.
 /// What takes fewer rows than `area` has sits in the middle of it.
+#[allow(clippy::too_many_arguments)]
 pub fn render_bare(
     frame: &mut Frame,
     area: Rect,
     alignment: Alignment,
     palette: &Palette,
+    keymap: &Keymap,
     pane: &mut Pane,
     track: &Track,
     at: Duration,
 ) {
-    let words = body(pane.found.get(&track.id), true, at, palette);
+    let words = body(keymap, pane.found.get(&track.id), true, at, palette);
     let rows = wrapped(words.0.clone()).line_count(area.width);
     let spare = (area.height as usize).saturating_sub(rows) as u16;
     let area = Rect {
@@ -652,7 +657,7 @@ mod tests {
 
     fn drawn_in(width: u16, pane: &mut Pane, track: Option<&Track>, at: Duration) -> String {
         let buf = crate::shell::geometry::draw(width, 12, |f, area, p| {
-            render(f, area, p, pane, track, at)
+            render(f, area, p, &Keymap::default(), pane, track, at)
         });
         crate::shell::geometry::text(&buf)
     }
@@ -1060,7 +1065,7 @@ mod tests {
             ..Pane::default()
         };
         let buf = crate::shell::geometry::draw(80, 14, |f, area, p| {
-            render(f, area, p, &mut pane, Some(&track), at)
+            render(f, area, p, &Keymap::default(), &mut pane, Some(&track), at)
         });
         let inside = buf.area.inner(ratatui::layout::Margin::new(5, 2));
         inside
@@ -1210,7 +1215,15 @@ mod tests {
     /// each row inside its border.
     fn narrow((pane, track): &mut (Pane, Track), at: u64) -> Vec<String> {
         let buf = crate::shell::geometry::draw(40, 23, |f, area, p| {
-            render(f, area, p, pane, Some(track), Duration::from_secs(at))
+            render(
+                f,
+                area,
+                p,
+                &Keymap::default(),
+                pane,
+                Some(track),
+                Duration::from_secs(at),
+            )
         });
         let text = crate::shell::geometry::text(&buf);
         let rows = text.lines().map(|row| row.trim_matches([' ', '│']));

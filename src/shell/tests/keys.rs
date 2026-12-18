@@ -1024,3 +1024,113 @@ fn rebound_keys_are_letters_in_the_search_filter_and_sign_in_boxes() {
     typed(&mut app);
     assert!(matches!(&app.login, login::LoginState::Secret { typed } if typed.0 == "xq"));
 }
+
+/// `app` with its keys moved to ones no action has.
+fn with_keys_moved(mut app: App) -> App {
+    let binds = [
+        ("quit", "$"),
+        ("search", "0"),
+        ("lyrics", "="),
+        ("biography", "&"),
+        ("favourites_only", "%"),
+        ("down", ";"),
+        ("up", "'"),
+        ("left", "("),
+        ("right", ")"),
+        ("session", "~"),
+        ("remove", "+"),
+    ];
+    let binds = binds.map(|(action, key)| (action.to_string(), key.to_string()));
+    let (keymap, problems) = crate::shell::keymap::Keymap::from_config(&binds.into());
+    assert!(problems.is_empty(), "{problems:?}");
+    app.keymap = keymap;
+    app
+}
+
+#[test]
+fn every_hint_names_the_key_its_action_was_moved_to() {
+    let shows = |app: App, hint: &str| {
+        // Tall enough for an artist's page to show what is written there.
+        let backend = ratatui::backend::TestBackend::new(130, 60);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| draw(f, &mut with_keys_moved(app)))
+            .unwrap();
+        let text = geometry::text(terminal.backend().buffer());
+        assert!(text.contains(hint), "{hint}: {text}");
+    };
+
+    let signing_in = |login| App {
+        login,
+        ..App::default()
+    };
+    let failed = login::LoginState::Failed("refused".into());
+    shows(signing_in(failed), "$ to quit");
+    let choices = music::AccountChoices {
+        kind: music::AccountKind::Session,
+        accounts: Vec::new(),
+    };
+    let selected = 0;
+    let accounts = login::LoginState::Accounts { choices, selected };
+    shows(signing_in(accounts), ";/' to choose");
+
+    let mut app = signed_in(sidebar::Section::Explore);
+    app.explore_empty = true;
+    shows(app, "Search (0)");
+
+    // In its pane, and beside the cover in Zen.
+    for zen in [false, true] {
+        let mut app = signed_in(sidebar::Section::Music);
+        let track = some_tracks(&["One"]).remove(0);
+        let unanswered = lyricsview::Found::Unanswered;
+        app.lyrics.found.insert(track.id.clone(), unanswered);
+        app.lyrics.open = true;
+        app.now_playing.track = Some(track);
+        app.list = zen.then_some(List::Zen);
+        shows(app, "= twice");
+    }
+
+    // One too long for its lines, shut and then open.
+    for (open, hint) in [(false, "& for more"), (true, ";/' to scroll, & to close")] {
+        let mut app = with_a_bio_to_open();
+        if let Some(page) = app.artist.page.as_mut() {
+            page.picture = Some("portrait".into());
+            page.bio = Some("Two words. ".repeat(800));
+        }
+        app.artist.bio_open = open;
+        shows(app, hint);
+    }
+
+    let app = signed_in(sidebar::Section::Settings);
+    shows(app, "( or ) to pick one");
+    // Its footer is under the last row.
+    let mut app = signed_in(sidebar::Section::Settings);
+    app.settings.selected = settings::Setting::ALL.len() - 1;
+    shows(app, "( )  change   Enter  type or do   +  drop a folder");
+
+    let mut app = with_keys_moved(signed_in(sidebar::Section::Tracks));
+    app.tracks = some_tracks(&["One", "Two"]);
+    app.playlists = vec![owned_playlist("mine", "Mine", true)];
+    with_open_playlist(&mut app, "mine");
+    app.tracklist.favourites_only = true;
+    press(&mut app, KeyCode::Char('>'));
+    let said = app.status.clone().unwrap_or_default();
+    assert!(said.contains("% shows them all again"), "{said}");
+
+    // The key list's own lines name keys besides the one each is for.
+    let mut app = with_keys_moved(signed_in(sidebar::Section::Music));
+    app.showing_help = true;
+    for (query, hint) in [
+        ("undo", "undo +"),
+        ("pick every row", "e E P + and < >"),
+        ("lyrics", "; ' to scroll"),
+        ("comments", ") ( replies"),
+    ] {
+        app.help_search.query = query.into();
+        let text = drawn_at(&mut app, 130);
+        assert!(text.contains(hint), "{hint}: {text}");
+    }
+    app.help_search.query.clear();
+    let text = drawn_at(&mut app, 130);
+    assert!(text.contains(" ; ' to scroll, / to search"), "{text}");
+}

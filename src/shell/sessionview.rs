@@ -133,6 +133,7 @@ pub fn render(
     palette: &Palette,
     open: &SessionBox,
     listening: &Listening,
+    remove: &str,
 ) {
     if let Some(typed) = &open.code {
         let shown = Line::from(format!("Code: {}", grouped(typed, '_')));
@@ -152,6 +153,7 @@ pub fn render(
         None => ("Listen together with others on Sonora".to_owned(), None),
     };
     let hosting = listening.room().is_some_and(Room::hosting);
+    let hosting_hint = format!("Enter on a row, {remove} to remove someone, Esc to close.");
     let list = ListBox {
         title: " Session ",
         heading: &heading,
@@ -162,7 +164,7 @@ pub fn render(
             .collect(),
         selected: open.selected,
         hint: match hosting {
-            true => "Enter on a row, x to remove someone, Esc to close.",
+            true => &hosting_hint,
             false => "Enter on a row, Esc to close.",
         },
     };

@@ -120,6 +120,41 @@ impl Keymap {
             .map_or(default, |(pressed, _)| *pressed)
     }
 
+    /// `keys`, defaults a space apart, as this config has them: each the
+    /// key its action was moved to, or a dash where another action took it
+    /// and left it none. What is no action's, `enter` or `^d`, is itself.
+    pub fn named(&self, keys: &str) -> String {
+        let name = |key: &str| {
+            let action = parse_key(key).filter(|default| action_of(*default).is_some());
+            let Some(default) = action else {
+                return key.to_owned();
+            };
+            let pressed = self.pressed_for(default);
+            match pressed {
+                _ if self.resolve(pressed) != default => "–".to_owned(),
+                KeyCode::Char(' ') => "space".to_owned(),
+                KeyCode::Char(c) => c.to_string(),
+                other => other.to_string().to_lowercase(),
+            }
+        };
+        let names: Vec<String> = keys.split(' ').map(name).collect();
+        names.join(" ")
+    }
+
+    /// `text` with each key it marks, as `{u}`, the one this config has.
+    pub fn fill(&self, text: &str) -> String {
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some((before, (key, after))) =
+            (rest.split_once('{')).and_then(|(before, rest)| Some((before, rest.split_once('}')?)))
+        {
+            out += before;
+            out += &self.named(key);
+            rest = after;
+        }
+        out + rest
+    }
+
     /// Whether anything was rebound, for the help view to say so.
     pub fn is_empty(&self) -> bool {
         self.to_default.is_empty()

@@ -255,6 +255,7 @@ fn draw_artist(frame: &mut ratatui::Frame, app: &mut App, area: ratatui::layout:
         area,
         &app.palette,
         artistview::View {
+            keymap: &app.keymap,
             page,
             following: app
                 .selected_favourable()
@@ -305,6 +306,7 @@ fn draw_section(
                 frame,
                 area,
                 &app.palette,
+                &app.keymap,
                 &app.config,
                 &app.settings,
                 MAIN_FOCUSED,
@@ -339,7 +341,10 @@ fn rows_notice(
     let opened = app.opened_page.is_some();
     if section == sidebar::Section::Explore && !opened && app.explore_empty {
         let none = format!("{} has no Explore page.", app.service_name());
-        return Some(vec![none, "Search (s) still covers its catalogue.".into()]);
+        return Some(vec![
+            none,
+            app.keymap.fill("Search ({s}) still covers its catalogue."),
+        ]);
     }
     if !state.rows.is_empty() {
         return None;
@@ -349,7 +354,7 @@ fn rows_notice(
         return Some(vec![
             "Could not load the editors' picks:".into(),
             why,
-            "u tries again.".into(),
+            format!("{} tries again.", app.keymap.named("u")),
         ]);
     }
     Some(vec![match loaded {
@@ -664,6 +669,7 @@ fn draw_zen(frame: &mut ratatui::Frame, app: &mut App, mut area: ratatui::layout
             words,
             alignment,
             &app.palette,
+            &app.keymap,
             &mut app.lyrics,
             track,
             at,
@@ -758,6 +764,7 @@ fn draw_panes(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layout::
         login::render(
             frame,
             frame.area(),
+            &app.keymap,
             &app.login,
             app.service_name(),
             app.guest_allowed(),
@@ -779,6 +786,7 @@ fn draw_panes(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layout::
             frame,
             across,
             &palette,
+            &app.keymap,
             &mut app.lyrics,
             app.now_playing.track.as_ref(),
             app.now_playing.position,
@@ -798,13 +806,16 @@ fn draw_panes(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layout::
     if app.showing_help {
         // Clamped here, where the height is known: the key handler only
         // counts.
-        app.help_scroll = app
-            .help_scroll
-            .min(help::overflow(frame.area().height, &app.help_search.query));
+        app.help_scroll = app.help_scroll.min(help::overflow(
+            frame.area().height,
+            &app.help_search.query,
+            &app.keymap,
+        ));
         help::render(
             frame,
             frame.area(),
             &palette,
+            &app.keymap,
             app.help_scroll,
             &app.help_search,
         );
@@ -833,7 +844,14 @@ fn draw_boxes(frame: &mut ratatui::Frame, app: &mut App) {
         settings::render_edit(frame, frame.area(), &palette, edit);
     }
     if let Some(open) = &app.session_box {
-        super::sessionview::render(frame, frame.area(), &palette, open, &app.listening);
+        super::sessionview::render(
+            frame,
+            frame.area(),
+            &palette,
+            open,
+            &app.listening,
+            &app.keymap.named("x"),
+        );
     }
     // Over the boxes, as it takes the keys first.
     if let Some(form) = &app.tag_form {
