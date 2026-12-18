@@ -3586,9 +3586,10 @@ impl App {
         let mut taken_out = earlier.map(|out| out.taken).unwrap_or_default();
         taken_out.extend(taken);
         let said = match taken_out.as_slice() {
-            [only] => format!("Removed {} from the queue · u to undo", only.track().title),
-            all => format!("Removed {} tracks from the queue · u to undo", all.len()),
+            [only] => format!("Removed {} from the queue", only.track().title),
+            all => format!("Removed {} tracks from the queue", all.len()),
         };
+        let said = format!("{said} · {} to undo", self.keymap.named("u"));
         self.say(said.clone());
         let left = self.queue.ids();
         self.taken_out = Some(TakenOut {
@@ -6581,7 +6582,10 @@ impl App {
         }
         let pinned = self.pins.kept.as_ref().map(|kept| !kept.contains(&what));
         let Some(pinned) = pinned else {
-            self.say("the pins are being read: ! again once they are");
+            let pin = self.keymap.named("!");
+            self.say(format!(
+                "the pins are being read: {pin} again once they are"
+            ));
             return Some(Action::LoadPins);
         };
         if self.pins.pending.contains(&what) {
@@ -6870,9 +6874,10 @@ impl App {
         let from = self.open.as_ref().map(|open| open.title.as_str());
         let from = from.unwrap_or("the playlist");
         let said = match (rows.len(), out.first()) {
-            (1, Some(only)) => format!("Removed {} from {from} · u to undo", only.title),
-            (n, _) => format!("Removed {n} tracks from {from} · u to undo"),
+            (1, Some(only)) => format!("Removed {} from {from}", only.title),
+            (n, _) => format!("Removed {n} tracks from {from}"),
         };
+        let said = format!("{said} · {} to undo", self.keymap.named("u"));
         self.say(said.clone());
         let stage = Stage::Held(said);
         let held = Removal {
@@ -8225,7 +8230,7 @@ impl App {
     /// told of where the home page's row read them.
     fn releases_opened(&mut self) -> Option<Action> {
         if std::mem::take(&mut self.releases_untold) {
-            self.say(releases_said(&self.releases));
+            self.say(releases_said(&self.releases, &self.keymap));
         }
         match self.releases_unread() {
             true => self.read_releases(SIX_MONTHS, None),
@@ -10179,16 +10184,18 @@ impl App {
     }
 
     /// Why the open playlist cannot be put in a new order now.
-    fn cannot_reorder(&self) -> Option<&'static str> {
+    fn cannot_reorder(&self) -> Option<String> {
         if !self.session.as_ref().is_some_and(|s| s.can_reorder()) {
-            return Some("this service keeps playlists in its own order");
+            return Some("this service keeps playlists in its own order".into());
         }
         let list = &self.tracklist;
         if list.favourites_only {
-            return Some("a track moves with every track showing: * shows them all again");
+            let every = "a track moves with every track showing: {*} shows them all again";
+            return Some(self.keymap.fill(every));
         }
         let sorted = list.sort.is_some() || !list.filter.is_empty();
-        sorted.then_some("a track moves in the playlist's own order: clear the sort and the filter")
+        let own = "a track moves in the playlist's own order: clear the sort and the filter";
+        sorted.then(|| own.into())
     }
 
     /// The order last made on `uuid`, when the service has not got it and
@@ -10549,7 +10556,7 @@ impl App {
         }
         let today = self.releases.window?.1;
         self.releases.reach(months, today);
-        self.say(releases_said(&self.releases));
+        self.say(releases_said(&self.releases, &self.keymap));
         None
     }
 
@@ -10585,7 +10592,7 @@ impl App {
         self.releases.take(heard, months, today);
         // Read for the home page's row, they are told of on their entry.
         match self.on_releases_entry() {
-            true => self.say(releases_said(&self.releases)),
+            true => self.say(releases_said(&self.releases, &self.keymap)),
             false => self.releases_untold = true,
         }
         self.release_grid.clamp(self.releases.listed.len());
@@ -11135,7 +11142,7 @@ fn pinned_cards<T>(listed: Vec<(&T, bool)>, card: fn(&T) -> carousel::Card) -> V
 }
 
 /// What the status line says of the new releases read.
-fn releases_said(read: &crate::library::Releases) -> String {
+fn releases_said(read: &crate::library::Releases, keymap: &keymap::Keymap) -> String {
     let (failed, trouble) = read.failed();
     let trouble = trouble.unwrap_or("no answer");
     let artists = read.heard.len();
@@ -11155,7 +11162,7 @@ fn releases_said(read: &crate::library::Releases) -> String {
         n => format!("{n} releases since {day}"),
     };
     if read.older() {
-        said.push_str(": j past the last reads further back");
+        said += &keymap.fill(": {j} past the last reads further back");
     }
     if failed > 0 {
         said.push_str(&format!(

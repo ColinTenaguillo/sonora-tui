@@ -492,12 +492,12 @@ where
         );
         if hint {
             let hint = if bio_open {
-                "  j/k to scroll, b to close"
+                "  {j}/{k} to scroll, {b} to close"
             } else {
-                "  b for more"
+                "  {b} for more"
             };
             frame.render_widget(
-                Paragraph::new(Line::styled(hint, palette.accent_text())),
+                Paragraph::new(Line::styled(view.keymap.fill(hint), palette.accent_text())),
                 Rect {
                     x: text_x,
                     y: area.y + 2 + lines,
@@ -542,6 +542,8 @@ fn card_lines(section: Section) -> u16 {
 }
 
 pub struct View<'a> {
+    /// What the keys its hints name were moved to.
+    pub keymap: &'a super::keymap::Keymap,
     /// The heart on a favourited record among the sections.
     pub liked: carousel::Liked<'a>,
     pub page: &'a ArtistPage,
@@ -1039,6 +1041,7 @@ mod tests {
                 area,
                 palette,
                 View {
+                    keymap: &Default::default(),
                     page: &p,
                     following: false,
                     section: Section::Tracks,
@@ -1092,6 +1095,7 @@ mod tests {
                 area,
                 palette,
                 View {
+                    keymap: &Default::default(),
                     page: &p,
                     following: false,
                     section: Section::Tracks,
@@ -1145,6 +1149,7 @@ mod tests {
                 area,
                 palette,
                 View {
+                    keymap: &Default::default(),
                     page: &p,
                     following: false,
                     section: Section::Tracks,
@@ -1236,6 +1241,7 @@ mod tests {
                 area,
                 palette,
                 View {
+                    keymap: &Default::default(),
                     page: &p,
                     following: false,
                     section: Section::Albums,
@@ -1274,6 +1280,7 @@ mod tests {
                 area,
                 palette,
                 View {
+                    keymap: &Default::default(),
                     page: &p,
                     following: false,
                     section: Section::Tracks,
@@ -1316,6 +1323,7 @@ mod tests {
                     area,
                     palette,
                     View {
+                        keymap: &Default::default(),
                         page: &p,
                         following: false,
                         section: Section::Tracks,
@@ -1368,6 +1376,7 @@ mod tests {
                 area,
                 palette,
                 View {
+                    keymap: &Default::default(),
                     page: &p,
                     following: false,
                     section: Section::Tracks,
@@ -1421,6 +1430,7 @@ mod tests {
                     area,
                     palette,
                     View {
+                        keymap: &Default::default(),
                         page: p,
                         following: false,
                         section: Section::Tracks,
@@ -1465,6 +1475,7 @@ mod tests {
                 area,
                 palette,
                 View {
+                    keymap: &Default::default(),
                     page: &p,
                     following: false,
                     section: Section::Tracks,
@@ -1504,6 +1515,7 @@ mod tests {
                 area,
                 palette,
                 View {
+                    keymap: &Default::default(),
                     page: &p,
                     following: false,
                     section: Section::Tracks,
@@ -1578,6 +1590,7 @@ mod tests {
                 area,
                 palette,
                 View {
+                    keymap: &Default::default(),
                     page: p,
                     following: false,
                     section: Section::Tracks,
@@ -1654,6 +1667,7 @@ mod tests {
                 area,
                 palette,
                 View {
+                    keymap: &Default::default(),
                     page: &p,
                     following: false,
                     section: Section::Albums,
@@ -1731,6 +1745,7 @@ mod tests {
                     area,
                     palette,
                     View {
+                        keymap: &Default::default(),
                         page: p,
                         following: false,
                         section: Section::Tracks,
@@ -1863,6 +1878,7 @@ mod tests {
                     area,
                     palette,
                     View {
+                        keymap: &Default::default(),
                         page: &p,
                         following: false,
                         section: Section::Tracks,

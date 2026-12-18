@@ -10,10 +10,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
+use super::keymap::Keymap;
 use super::layout::centred;
 use super::theme::Palette;
 
-/// One binding, or a heading when `keys` is empty.
+/// One binding, or a heading when `keys` is empty. The keys `what` names
+/// are marked, as `{x}`, for the keymap to fill in.
 struct Binding {
     keys: &'static str,
     what: &'static str,
@@ -119,11 +121,11 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "^a",
-        what: "pick every row of a track list, for e E P x and < > to act on them all",
+        what: "pick every row of a track list, for {e} {E} {P} {x} and {<} {>} to act on them all",
     },
     Binding {
         keys: "u",
-        what: "refresh the home page, Explore or Editors' picks; in the queue or a playlist: undo x",
+        what: "refresh the home page, Explore or Editors' picks; in the queue or a playlist: undo {x}",
     },
     Binding { keys: "", what: "" },
     Binding {
@@ -262,15 +264,15 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "L",
-        what: "the lyrics, synced where they are; j k to scroll, esc to close",
+        what: "the lyrics, synced where they are; {j} {k} to scroll, esc to close",
     },
     Binding {
         keys: "W",
-        what: "YouTube Music, SoundCloud: the song's comments; l h replies, m a long one in full, enter plays its moment",
+        what: "YouTube Music, SoundCloud: the song's comments; {l} {h} replies, {m} a long one in full, enter plays its moment",
     },
     Binding {
         keys: "Z",
-        what: "zen: the playing track's cover alone; Z or esc to leave",
+        what: "zen: the playing track's cover alone; {Z} or esc to leave",
     },
     Binding {
         keys: "U",
@@ -294,39 +296,41 @@ pub struct Search {
     pub typing: bool,
 }
 
-/// The lines a search keeps: each binding it finds, under its heading, and
-/// a blank between groups. Everything when there is nothing typed.
-fn visible(query: &str) -> Vec<&'static Binding> {
+/// The lines a search keeps, each its keys and what they do, as `keymap`
+/// has them: each binding it finds, under its heading, and a blank between
+/// groups. Everything when there is nothing typed.
+fn visible(query: &str, keymap: &Keymap) -> Vec<(String, String)> {
+    let all = BINDINGS
+        .iter()
+        .map(|b| (keymap.named(b.keys), keymap.fill(b.what)));
     if query.trim().is_empty() {
-        return BINDINGS.iter().collect();
+        return all.collect();
     }
     // Spelt as the lines spell it, however the reader does.
     let query = super::fuzzy::fold(query).replace("favor", "favour");
-    let mut out: Vec<&Binding> = Vec::new();
+    let mut out: Vec<(String, String)> = Vec::new();
     let mut heading = None;
-    for b in BINDINGS {
-        if b.keys.is_empty() {
-            heading = (!b.what.is_empty()).then_some(b);
+    for (keys, what) in all {
+        if keys.is_empty() {
+            heading = (!what.is_empty()).then_some((keys, what));
             continue;
         }
         // Every word found as written, accents and case aside: the
         // filter's looser subsequence match ("favo" in "forward ... views
         // ... sections") lets most of a list this short through.
-        if super::fuzzy::rank(&query, &[b.keys, b.what]) != Some(0) {
+        if super::fuzzy::rank(&query, &[&keys, &what]) != Some(0) {
             continue;
         }
         if let Some(h) = heading.take() {
             if !out.is_empty() {
-                out.push(&BLANK);
+                out.push(Default::default());
             }
             out.push(h);
         }
-        out.push(b);
+        out.push((keys, what));
     }
     out
 }
-
-const BLANK: Binding = Binding { keys: "", what: "" };
 
 /// What the bottom of the frame says: the search, when there is one, and
 /// the keys. In the frame rather than at the end of the list, where a list
@@ -334,8 +338,8 @@ const BLANK: Binding = Binding { keys: "", what: "" };
 fn footer(search: &Search, overhang: u16) -> (String, &'static str) {
     let hint = match (search.typing, overhang) {
         (true, _) => " enter to keep, esc to clear ",
-        (false, 0) => " / to search, any key to close ",
-        (false, _) => " j k to scroll, / to search, any key to close ",
+        (false, 0) => " {/} to search, any key to close ",
+        (false, _) => " {j} {k} to scroll, {/} to search, any key to close ",
     };
     let caret = if search.typing { "█" } else { "" };
     let query = match search.typing || !search.query.is_empty() {
@@ -350,26 +354,33 @@ const KEY_WIDTH: usize = 7;
 
 /// How many lines the list overhangs a terminal `height` rows tall: what
 /// `j` can scroll it by.
-pub fn overflow(height: u16, query: &str) -> u16 {
-    (visible(query).len().max(1) as u16 + 2).saturating_sub(height)
+pub fn overflow(height: u16, query: &str, keymap: &Keymap) -> u16 {
+    (visible(query, keymap).len().max(1) as u16 + 2).saturating_sub(height)
 }
 
-pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, scroll: u16, search: &Search) {
-    let shown = visible(&search.query);
+pub fn render(
+    frame: &mut Frame,
+    area: Rect,
+    palette: &Palette,
+    keymap: &Keymap,
+    scroll: u16,
+    search: &Search,
+) {
+    let shown = visible(&search.query, keymap);
     // Two for the border; the closing hint sits in it. The whole list's
     // height whatever a search found: a box that shrank as you typed left
     // the rest of itself on the covers behind, which the image protocols
     // never draw over again.
     let height = BINDINGS.len() as u16 + 2;
-    let overhang = overflow(area.height, &search.query);
+    let overhang = overflow(area.height, &search.query, keymap);
     // As wide as the longest line wants, plus the border and a column of
     // air each side: a fixed width cut the end off the longer descriptions.
     // Measured on the whole list, so the box does not narrow as you type.
-    let longest = BINDINGS
+    let longest = visible("", keymap)
         .iter()
-        .map(|b| match b.keys.is_empty() {
-            true => b.what.chars().count(),
-            false => KEY_WIDTH + 2 + b.what.chars().count(),
+        .map(|(keys, what)| match keys.is_empty() {
+            true => what.chars().count(),
+            false => KEY_WIDTH + 2 + what.chars().count(),
         })
         .max()
         .unwrap_or(0) as u16;
@@ -379,15 +390,15 @@ pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, scroll: u16, sea
     }
 
     let mut lines: Vec<Line> = shown
-        .iter()
-        .map(|b| {
-            if b.keys.is_empty() {
+        .into_iter()
+        .map(|(keys, what)| {
+            if keys.is_empty() {
                 // A heading, or a blank spacer.
-                return Line::styled(b.what, palette.section_heading());
+                return Line::styled(what, palette.section_heading());
             }
             Line::from(vec![
-                Span::styled(format!("{:>KEY_WIDTH$}  ", b.keys), palette.accent_text()),
-                Span::styled(b.what, palette.title()),
+                Span::styled(format!("{keys:>KEY_WIDTH$}  "), palette.accent_text()),
+                Span::styled(what, palette.title()),
             ])
         })
         .collect();
@@ -411,7 +422,9 @@ pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, scroll: u16, sea
                     .title(" Keys ")
                     .title_style(palette.page_heading())
                     .title_bottom(Line::styled(query, palette.title()).left_aligned())
-                    .title_bottom(Line::styled(hint, palette.subtitle()).right_aligned()),
+                    .title_bottom(
+                        Line::styled(keymap.fill(hint), palette.subtitle()).right_aligned(),
+                    ),
             ),
         modal,
     );
@@ -436,11 +449,11 @@ mod tests {
         // and "quit" is not; scrolled by the overhang, the reverse.
         let draw = |scroll| {
             let buf = crate::shell::geometry::draw(120, 20, |f, a, p| {
-                render(f, a, p, scroll, &Search::default())
+                render(f, a, p, &Keymap::default(), scroll, &Search::default())
             });
             crate::shell::geometry::text(&buf)
         };
-        let over = overflow(20, "");
+        let over = overflow(20, "", &Keymap::default());
         assert!(over > 0);
         let top = draw(0);
         assert!(
@@ -456,7 +469,7 @@ mod tests {
         // As tall as the whole list and its border.
         let tall = BINDINGS.len() as u16 + 2;
         assert_eq!(
-            overflow(tall, ""),
+            overflow(tall, "", &Keymap::default()),
             0,
             "a tall terminal has nothing to scroll"
         );
@@ -471,7 +484,9 @@ mod tests {
                 query: query.into(),
                 typing: true,
             };
-            let buf = crate::shell::geometry::draw(140, 60, |f, a, p| render(f, a, p, 0, &search));
+            let buf = crate::shell::geometry::draw(140, 60, |f, a, p| {
+                render(f, a, p, &Keymap::default(), 0, &search)
+            });
             let text = crate::shell::geometry::text(&buf);
             let rows: Vec<usize> = text
                 .lines()
@@ -490,7 +505,9 @@ mod tests {
             query: query.into(),
             typing: false,
         };
-        let buf = crate::shell::geometry::draw(140, 60, |f, a, p| render(f, a, p, 0, &search));
+        let buf = crate::shell::geometry::draw(140, 60, |f, a, p| {
+            render(f, a, p, &Keymap::default(), 0, &search)
+        });
         crate::shell::geometry::text(&buf)
     }
 
@@ -568,11 +585,12 @@ mod tests {
         // answered for a long one that was cut.
         let tall = BINDINGS.len() as u16 + 2;
         let buf = crate::shell::geometry::draw(120, tall, |f, a, p| {
-            render(f, a, p, 0, &Search::default())
+            render(f, a, p, &Keymap::default(), 0, &Search::default())
         });
         let text = crate::shell::geometry::text(&buf);
         for b in BINDINGS.iter().filter(|b| !b.keys.is_empty()) {
-            let line = format!("{:>KEY_WIDTH$}  {} ", b.keys, b.what);
+            let what = Keymap::default().fill(b.what);
+            let line = format!("{:>KEY_WIDTH$}  {what} ", b.keys);
             assert!(text.contains(&line), "{line:?} is cut short:\n{text}");
         }
     }
@@ -580,7 +598,7 @@ mod tests {
     #[test]
     fn no_two_lines_read_the_same_where_80_columns_cut_them() {
         let buf = crate::shell::geometry::draw(80, BINDINGS.len() as u16 + 2, |f, a, p| {
-            render(f, a, p, 0, &Search::default())
+            render(f, a, p, &Keymap::default(), 0, &Search::default())
         });
         let text = crate::shell::geometry::text(&buf);
         let mut seen = std::collections::HashSet::new();
@@ -611,8 +629,17 @@ mod tests {
         let palette = Palette::detect();
         for (w, h) in [(1, 1), (10, 4), (56, 24), (200, 60)] {
             let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-            term.draw(|f| render(f, f.area(), &palette, 3, &Search::default()))
-                .unwrap();
+            term.draw(|f| {
+                render(
+                    f,
+                    f.area(),
+                    &palette,
+                    &Keymap::default(),
+                    3,
+                    &Search::default(),
+                )
+            })
+            .unwrap();
         }
     }
 

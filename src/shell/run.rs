@@ -5482,7 +5482,8 @@ mod tests {
         };
         // The first artist brought out `listed` and has older ones or not;
         // the last `failed` could not be read.
-        let said = |listed: usize, artists: usize, failed: usize, older: bool| {
+        let mut keymap = crate::shell::keymap::Keymap::default();
+        let said = |keymap: &_, listed: usize, artists: usize, failed: usize, older: bool| {
             let heard = (0..artists).map(|n| crate::library::Heard {
                 artist: crate::library::Artist {
                     id: format!("a{n}"),
@@ -5495,26 +5496,29 @@ mod tests {
             });
             let mut read = crate::library::Releases::default();
             read.take(heard.collect(), 6, today);
-            crate::shell::releases_said(&read)
+            crate::shell::releases_said(&read, keymap)
         };
         assert_eq!(
-            said(0, 2, 0, false),
+            said(&keymap, 0, 2, 0, false),
             "nothing from the artists you follow since 8 Jun 2026"
         );
-        assert_eq!(said(1, 2, 0, false), "1 release since 8 Jun 2026");
+        assert_eq!(said(&keymap, 1, 2, 0, false), "1 release since 8 Jun 2026");
         assert_eq!(
-            said(2, 3, 1, true),
+            said(&keymap, 2, 3, 1, true),
             "2 releases since 8 Jun 2026: j past the last reads further back; \
              1 of 3 artists could not be read: rate limited"
         );
         assert_eq!(
-            said(0, 2, 2, false),
+            said(&keymap, 0, 2, 2, false),
             "the new releases could not be read: rate limited"
         );
         assert_eq!(
-            said(0, 0, 0, false),
+            said(&keymap, 0, 0, 0, false),
             "follow artists to see their new releases here"
         );
+        let binds = [("down".to_string(), ";".to_string())].into();
+        keymap = crate::shell::keymap::Keymap::from_config(&binds).0;
+        assert!(said(&keymap, 2, 2, 0, true).ends_with(": ; past the last reads further back"));
     }
 
     #[tokio::test(start_paused = true)]

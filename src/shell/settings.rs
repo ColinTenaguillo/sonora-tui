@@ -248,12 +248,13 @@ impl Setting {
     }
 
     /// What the setting does, in the words a person would use.
+    /// Its keys are marked, for the keymap to fill in.
     fn explain(&self) -> &'static str {
         match self {
-            Setting::Service => "h or l to pick one, Enter to switch to it and sign in.",
+            Setting::Service => "{h} or {l} to pick one, Enter to switch to it and sign in.",
             Setting::Channel => "Enter lists the channels and accounts of a YouTube Music sign-in, to switch.",
             Setting::Proxy => "As socks5h://host:port, or http://; empty is none. Used from the next start. Spotify's audio does not go through it. Enter to type it.",
-            Setting::SessionServer => "A Sonora Sessions server of your own, as wss://sessions.example.com; empty is Sonora's. Used from the next Session started or joined (U). Enter to type it.",
+            Setting::SessionServer => "A Sonora Sessions server of your own, as wss://sessions.example.com; empty is Sonora's. Used from the next Session started or joined ({U}). Enter to type it.",
             Setting::Quality => "What is asked for. The bar shows what arrived.",
             Setting::Volume => "Applied to the output, so full is untouched audio.",
             Setting::Normalisation => {
@@ -261,7 +262,7 @@ impl Setting {
             }
             Setting::Gapless => "Line the next track up behind this one, so the join has no gap.",
             Setting::Equalizer => "A preset, or off to leave the signal alone.",
-            Setting::Output => "h or l to pick one, Enter to play on it. A direct one is bit-perfect, with the volume full and the equaliser and loudness off.",
+            Setting::Output => "{h} or {l} to pick one, Enter to play on it. A direct one is bit-perfect, with the volume full and the equaliser and loudness off.",
             Setting::MatchRate => "On a direct output, the device follows each track's sample rate, so nothing resamples it.",
             Setting::Autoplay => "Keep playing something similar when the queue runs out.",
             Setting::Explicit => "Off, tracks marked E will not play.",
@@ -269,7 +270,7 @@ impl Setting {
             Setting::SponsorBlock => "On YouTube Music, jump over the sponsors, self-promotion and talk listeners marked. Each video is looked up on sponsor.ajay.app.",
             Setting::Notifications => "A desktop notification, with the cover, when a track starts.",
             Setting::NerdFont => "Needs a nerd font. Empty boxes mean you have none: turn it off.",
-            Setting::Theme => "h or l to pick one; the colours change at once.",
+            Setting::Theme => "{h} or {l} to pick one; the colours change at once.",
             Setting::LastfmKey => "From last.fm/api/account/create. Enter to type it.",
             Setting::LastfmSecret => "Its secret. Enter to type it; shown as dots.",
             Setting::LastfmLink => "Enter to approve the account in the browser, once the key and secret are set. Linked, Enter switches it off and on.",
@@ -287,7 +288,7 @@ impl Setting {
             Setting::ServerAddress(_) => "Used at the next sign-in. Enter to type it.",
             Setting::ServerUser(_) => "The password is asked on the sign-in screen. Enter to type it.",
             Setting::Library => "Enter lists them: tick several where the server reads them together, or pick one.",
-            Setting::LocalFolders => "Enter adds a folder, x takes the last one out; the library is read again.",
+            Setting::LocalFolders => "Enter adds a folder, {x} takes the last one out; the library is read again.",
         }
     }
 }
@@ -995,10 +996,12 @@ fn first_shown(selected: usize, first: usize, fits: usize) -> usize {
     first
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     frame: &mut Frame,
     area: Rect,
     palette: &Palette,
+    keymap: &super::keymap::Keymap,
     config: &crate::config::Config,
     state: &SettingsState,
     focused: bool,
@@ -1105,7 +1108,7 @@ pub fn render(
                     format!(
                         "  {:width$}{}",
                         "",
-                        setting.explain(),
+                        keymap.fill(setting.explain()),
                         width = label_width()
                     ),
                     palette.subtitle(),
@@ -1135,7 +1138,9 @@ pub fn render(
     );
 
     let footer = [
-        "  h l  change   Enter  type or do   x  drop a folder      saved to config.toml".to_owned(),
+        keymap.fill(
+            "  {h} {l}  change   Enter  type or do   {x}  drop a folder      saved to config.toml",
+        ),
         format!("  {}", crate::release::NAME_AND_VERSION),
     ];
     let room = Rect {
@@ -1396,6 +1401,7 @@ mod tests {
                 f,
                 area,
                 palette,
+                &Default::default(),
                 &config,
                 &SettingsState::default(),
                 true,
@@ -1432,6 +1438,7 @@ mod tests {
                 f,
                 area,
                 palette,
+                &Default::default(),
                 &crate::config::Config::default(),
                 &SettingsState::default(),
                 true,
@@ -1532,7 +1539,16 @@ mod tests {
         let last = state.current();
         assert_eq!(Some(last), Setting::ALL.last().copied());
         let buf = crate::shell::geometry::draw(120, 24, |f, area, palette| {
-            render(f, area, palette, &config, &state, true, Live::default());
+            render(
+                f,
+                area,
+                palette,
+                &Default::default(),
+                &config,
+                &state,
+                true,
+                Live::default(),
+            );
         });
         let text = crate::shell::geometry::text(&buf);
         assert!(
@@ -1557,7 +1573,16 @@ mod tests {
                 ..SettingsState::default()
             };
             let buf = crate::shell::geometry::draw(120, height, |f, area, palette| {
-                render(f, area, palette, &config, &state, true, Live::default());
+                render(
+                    f,
+                    area,
+                    palette,
+                    &Default::default(),
+                    &config,
+                    &state,
+                    true,
+                    Live::default(),
+                );
             });
             if height < 8 {
                 continue;
@@ -1586,7 +1611,16 @@ mod tests {
         let mut state = SettingsState::default();
         let draw = |state: &SettingsState| {
             crate::shell::geometry::draw(120, 24, |f, area, palette| {
-                render(f, area, palette, &config, state, true, Live::default());
+                render(
+                    f,
+                    area,
+                    palette,
+                    &Default::default(),
+                    &config,
+                    state,
+                    true,
+                    Live::default(),
+                );
             });
             state.first.get()
         };
@@ -1622,7 +1656,16 @@ mod tests {
         let config = crate::config::Config::default();
         let thumb = |state: &SettingsState, height: u16| -> Vec<u16> {
             let buf = crate::shell::geometry::draw(120, height, |f, area, palette| {
-                render(f, area, palette, &config, state, true, Live::default());
+                render(
+                    f,
+                    area,
+                    palette,
+                    &Default::default(),
+                    &config,
+                    state,
+                    true,
+                    Live::default(),
+                );
             });
             (0..height)
                 .filter(|y| buf[(119, *y)].symbol() == "\u{2588}")
@@ -1661,7 +1704,16 @@ mod tests {
         let config = crate::config::Config::default();
         let state = SettingsState::default();
         let buf = crate::shell::geometry::draw(120, 120, |f, area, palette| {
-            render(f, area, palette, &config, &state, false, Live::default());
+            render(
+                f,
+                area,
+                palette,
+                &Default::default(),
+                &config,
+                &state,
+                false,
+                Live::default(),
+            );
         });
         let text = crate::shell::geometry::text(&buf);
 

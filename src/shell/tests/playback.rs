@@ -1606,6 +1606,42 @@ fn a_smart_playlist_keeps_its_tracks_and_a_shared_one_takes_them() {
     assert_eq!(app.status, None);
 }
 
+#[test]
+fn a_moved_key_is_the_one_the_key_list_and_the_hints_name() {
+    let mut app = with_mine_holding(&["One", "Two"]);
+    let binds = [("remove", "$"), ("undo", "0"), ("quit", "x"), ("help", "q")];
+    let binds = binds.map(|(action, key)| (action.to_string(), key.to_string()));
+    app.keymap = crate::shell::keymap::Keymap::from_config(&binds.into()).0;
+
+    press(&mut app, KeyCode::Char('$'));
+    assert_eq!(said(&app), "Removed One from Road · 0 to undo");
+    press(&mut app, KeyCode::Char('0'));
+    assert_eq!(app.status, None, "put back");
+
+    press(&mut app, KeyCode::Char('q'));
+    let list = |app: &mut App| {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(130, 80)).unwrap();
+        terminal.draw(|f| draw(f, app)).unwrap();
+        crate::shell::geometry::text(terminal.backend().buffer())
+    };
+    let text = list(&mut app);
+    for line in [
+        "  $  remove the track",
+        "  x  quit",
+        "  q  help",
+        "n p  skip",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+    // Taken by quit, with nowhere else to go: the list gives it none.
+    app.keymap = crate::shell::keymap::Keymap::from_config(&[("quit".into(), "x".into())].into()).0;
+    let text = list(&mut app);
+    for line in ["  –  remove the track", "  x  quit"] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+}
+
 /// "Mine" open, holding `titles`.
 pub(super) fn with_mine_holding(titles: &[&str]) -> App {
     let mut app = signed_in(sidebar::Section::Playlists);
