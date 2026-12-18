@@ -961,6 +961,12 @@ fn a_link_prompt_waits_on_the_browser_and_a_guest_key_needs_a_guest_service() {
     app.provider = Some(std::sync::Arc::new(youtube::YouTubeProvider::new()));
     assert!(app.guest_allowed());
     assert!(matches!(key(&mut app, g), Some(Action::BeginGuest)));
+    // The screen names `g`, so it stays `g` where the action it has once
+    // signed in was moved.
+    let binds = [("playlist_rules".to_string(), "$".to_string())].into();
+    app.keymap = crate::shell::keymap::Keymap::from_config(&binds).0;
+    assert!(matches!(key(&mut app, g), Some(Action::BeginGuest)));
+    assert!(key(&mut app, KeyCode::Char('$')).is_none());
     app.update(Action::BeginGuest);
     assert!(matches!(app.login, login::LoginState::Busy(_)));
 }

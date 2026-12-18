@@ -451,9 +451,9 @@ Any of the command keys can be moved, by action name, in the config:
 
 ```toml
 [keys]
-quit = "x"
+quit = "$"
 play_pause = "p"
-queue_previous = "P"
+queue_previous = "space"
 ```
 
 The names are `down`, `up`, `left`, `right`, `sidebar_next`,
@@ -463,9 +463,15 @@ The names are `down`, `up`, `left`, `right`, `sidebar_next`,
 `sidebar`, `next_tab`, `play_pause`, `favourite`, `share`,
 `share_anywhere`, `queue_next`,
 `queue_previous`, `seek_forward`, `seek_back`, `shuffle`, `repeat`, `queue`,
-`history`, `queue_track_next`, `queue_track_last`, `session`, `help` and
-`quit`. A key is one character, or `space`, `tab`, `enter` or `esc`. A rebound
-action leaves its default key: binding `quit` to `x` frees `q`. An unknown
+`history`, `queue_track_next`, `queue_track_last`, `autoplay`, `pick`,
+`undo`, `favourite_collection`, `pin`, `add_to_playlist`, `remove`,
+`move_up`, `move_down`, `new_playlist`, `rename`, `delete`,
+`move_to_folder`, `visibility`, `import_playlist`, `export_playlist`,
+`playlist_cover`, `new_smart_playlist`, `playlist_rules`, `delete_file`,
+`edit_tags`, `session`, `help` and `quit`. A key is one character, or
+`space`, `tab`, `enter` or `esc`. A rebound action leaves its default key:
+binding `quit` to `$` frees `q`. Every letter is already some action's, so
+two actions trade keys above: `p` pauses and `space` goes back. An unknown
 action, an unreadable key or a key bound twice is reported in the status bar
 and skipped. A key that was another action's default is reported too when that
 action was left where it was: it has no key until it is given one. Text typed

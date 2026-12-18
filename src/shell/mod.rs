@@ -9116,7 +9116,7 @@ impl App {
             | login::LoginState::Url { .. }
             | login::LoginState::Waiting { .. } => Self::waiting_key(code),
             login::LoginState::Idle | login::LoginState::Failed(_) => {
-                return self.idle_login_key(code)
+                return self.idle_login_key(typed_key, code)
             }
         };
         Some(taken)
@@ -9208,9 +9208,10 @@ impl App {
     }
 
     /// Nothing to type into: the guest key and Tab are the screen's own,
-    /// and every other key goes on to the commands.
-    fn idle_login_key(&self, code: KeyCode) -> Option<Option<Action>> {
-        if code == KeyCode::Char(Self::GUEST_KEY) && self.guest_allowed() {
+    /// and every other key goes on to the commands. The guest key is the
+    /// one the screen names, whatever the keymap moved.
+    fn idle_login_key(&self, pressed: KeyCode, code: KeyCode) -> Option<Option<Action>> {
+        if pressed == KeyCode::Char(Self::GUEST_KEY) && self.guest_allowed() {
             return Some(Some(Action::BeginGuest));
         }
         if code == KeyCode::Tab {

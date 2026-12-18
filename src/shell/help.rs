@@ -654,6 +654,26 @@ mod tests {
     }
 
     #[test]
+    fn every_listed_key_has_an_action_to_rebind_it_by_and_the_readme_names_it() {
+        // A key with no name could not be moved, and one bound over it went
+        // without the word the others get.
+        let actions = crate::shell::keymap::ACTIONS;
+        let readme = include_str!("../../README.md");
+        for (name, _) in actions {
+            assert!(readme.contains(&format!("`{name}`")), "{name}");
+        }
+        // The sidebar's numbers are its entries', and ctrl is not rebound.
+        let groups = BINDINGS.iter().filter(|b| b.keys != "1 - 9");
+        for key in groups.flat_map(|b| b.keys.split_whitespace()) {
+            let mut chars = key.chars();
+            if let (Some(c), None) = (chars.next(), chars.next()) {
+                let named = actions.iter().any(|(_, default)| *default == c);
+                assert!(named, "{c} has no action");
+            }
+        }
+    }
+
+    #[test]
     fn the_listed_keys_are_the_ones_the_app_binds() {
         // A help screen that drifts from the bindings is worse than none:
         // this is the list people will trust. Every key here must appear in
