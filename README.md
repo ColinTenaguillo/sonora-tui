@@ -475,7 +475,7 @@ two actions trade keys above: `p` pauses and `space` goes back. An unknown
 action, an unreadable key or a key bound twice is reported in the status bar
 and skipped. A key that was another action's default is reported too when that
 action was left where it was: it has no key until it is given one. Text typed
-into a box is never remapped.
+into a box is never remapped, nor are the keys the sign-in screen names.
 
 ### The queue
 

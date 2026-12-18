@@ -4,7 +4,6 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
-use super::keymap::Keymap;
 use super::layout::centred;
 use crate::config::Server;
 
@@ -147,15 +146,8 @@ pub(super) fn app_box() -> Block<'static> {
         .title(" sonora-tui ")
 }
 
-pub fn render(
-    frame: &mut Frame,
-    area: Rect,
-    keymap: &Keymap,
-    state: &LoginState,
-    service: &str,
-    guest: bool,
-) {
-    let paragraph = Paragraph::new(lines(keymap, state, service, guest))
+pub fn render(frame: &mut Frame, area: Rect, state: &LoginState, service: &str, guest: bool) {
+    let paragraph = Paragraph::new(lines(state, service, guest))
         .alignment(Alignment::Center)
         .wrap(Wrap { trim: true })
         .block(app_box());
@@ -223,10 +215,10 @@ fn url_lines(opened: bool) -> Vec<Line<'static>> {
 
 /// What the box says. `service` names what is being signed in to, and
 /// `guest` whether it can be used without an account -- YouTube Music can.
-fn lines(keymap: &Keymap, state: &LoginState, service: &str, guest: bool) -> Vec<Line<'static>> {
+fn lines(state: &LoginState, service: &str, guest: bool) -> Vec<Line<'static>> {
     match state {
-        LoginState::Idle => start_lines(keymap, None, service, guest),
-        LoginState::Failed(reason) => start_lines(keymap, Some(reason), service, guest),
+        LoginState::Idle => start_lines(None, service, guest),
+        LoginState::Failed(reason) => start_lines(Some(reason), service, guest),
         LoginState::Text { field, typed } => text_lines(*field, typed, service),
         LoginState::Url { opened, .. } => url_lines(*opened),
         LoginState::Secret { typed } => vec![
@@ -246,7 +238,7 @@ fn lines(keymap: &Keymap, state: &LoginState, service: &str, guest: bool) -> Vec
             Line::from("Enter to send, Esc to cancel."),
             Line::from("Enter with nothing pasted opens the sign-in window."),
         ],
-        LoginState::Accounts { choices, selected } => accounts_lines(keymap, choices, *selected),
+        LoginState::Accounts { choices, selected } => accounts_lines(choices, *selected),
         LoginState::Busy(what) => vec![
             Line::from(what.clone()),
             Line::from(""),
@@ -292,19 +284,14 @@ fn lines(keymap: &Keymap, state: &LoginState, service: &str, guest: bool) -> Vec
 
 /// Where Enter starts a sign-in: the first one, or again once one failed
 /// for `failure`.
-fn start_lines(
-    keymap: &Keymap,
-    failure: Option<&str>,
-    service: &str,
-    guest: bool,
-) -> Vec<Line<'static>> {
+fn start_lines(failure: Option<&str>, service: &str, guest: bool) -> Vec<Line<'static>> {
     match failure {
         Some(reason) => vec![
             Line::from("Sign-in failed"),
             Line::from(""),
             Line::from(reason.to_owned()),
             Line::from(""),
-            Line::from(keymap.fill("Enter to retry, Tab to change service, {q} to quit.")),
+            Line::from("Enter to retry, Tab to change service, q to quit."),
         ],
         None => vec![
             Line::from(format!("Sign in to {service}")),
@@ -342,11 +329,7 @@ fn text_lines(field: Field, typed: &str, service: &str) -> Vec<Line<'static>> {
     lines
 }
 
-fn accounts_lines(
-    keymap: &Keymap,
-    choices: &music::AccountChoices,
-    selected: usize,
-) -> Vec<Line<'static>> {
+fn accounts_lines(choices: &music::AccountChoices, selected: usize) -> Vec<Line<'static>> {
     let question = match choices.kind {
         music::AccountKind::Session => "Which account?",
         music::AccountKind::Profile => "Which profile?",
@@ -372,9 +355,7 @@ fn accounts_lines(
         )));
     }
     lines.push(Line::from(""));
-    lines.push(Line::from(
-        keymap.fill("{j}/{k} to choose, Enter to pick, Esc to cancel."),
-    ));
+    lines.push(Line::from("↑/↓ to choose, Enter to pick, Esc to cancel."));
     lines
 }
 
@@ -399,16 +380,7 @@ mod tests {
     fn rendered_at(state: &LoginState, service: &str, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
-            .draw(|frame| {
-                render(
-                    frame,
-                    frame.area(),
-                    &Keymap::default(),
-                    state,
-                    service,
-                    false,
-                )
-            })
+            .draw(|frame| render(frame, frame.area(), state, service, false))
             .unwrap();
         let buffer = terminal.backend().buffer().clone();
         (0..buffer.area.height)
@@ -501,16 +473,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(12, 5)).unwrap();
         let state = LoginState::Failed("x".repeat(500));
         terminal
-            .draw(|frame| {
-                render(
-                    frame,
-                    frame.area(),
-                    &Keymap::default(),
-                    &state,
-                    "TIDAL",
-                    false,
-                )
-            })
+            .draw(|frame| render(frame, frame.area(), &state, "TIDAL", false))
             .unwrap();
     }
 

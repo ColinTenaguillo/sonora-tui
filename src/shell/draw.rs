@@ -764,7 +764,6 @@ fn draw_panes(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layout::
         login::render(
             frame,
             frame.area(),
-            &app.keymap,
             &app.login,
             app.service_name(),
             app.guest_allowed(),
