@@ -1510,7 +1510,7 @@ fn a_rebound_key_drives_the_app_the_way_the_default_would() {
     // The whole point: the keys are guarded by what is on screen, so
     // rebinding translates the keystroke rather than replacing the match.
     // Whatever the guards do for the default, they do for the new key.
-    let binds: std::collections::HashMap<String, String> = [("quit".to_string(), "x".to_string())]
+    let binds: std::collections::HashMap<String, String> = [("quit".to_string(), "$".to_string())]
         .into_iter()
         .collect();
     let (keymap, problems) = sonora_tui::shell::keymap::Keymap::from_config(&binds);
@@ -1522,7 +1522,7 @@ fn a_rebound_key_drives_the_app_the_way_the_default_would() {
     // The new key does what the old one did.
     assert!(
         matches!(
-            app.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE)),
+            app.on_key(KeyEvent::new(KeyCode::Char('$'), KeyModifiers::NONE)),
             Some(sonora_tui::shell::Action::Quit)
         ),
         "the rebound key quits"

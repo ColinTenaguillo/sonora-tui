@@ -91,7 +91,7 @@ impl Keymap {
     /// The key the app should act on.
     ///
     /// A default that has been rebound elsewhere stops working: binding
-    /// `quit` to `x` moves it there rather than adding a second key for it.
+    /// `quit` to `$` moves it there rather than adding a second key for it.
     /// Someone who rebinds `q` away is usually doing it to get `q` back for
     /// something else, and a default that kept firing would be in the way.
     pub fn resolve(&self, pressed: KeyCode) -> KeyCode {
@@ -164,6 +164,27 @@ pub const ACTIONS: &[(&str, char)] = &[
     ("history", 'H'),
     ("queue_track_next", 'e'),
     ("queue_track_last", 'E'),
+    ("autoplay", 'i'),
+    ("pick", 'v'),
+    ("undo", 'u'),
+    ("favourite_collection", 'F'),
+    ("pin", '!'),
+    ("add_to_playlist", 'P'),
+    ("remove", 'x'),
+    ("move_up", '<'),
+    ("move_down", '>'),
+    ("new_playlist", 'N'),
+    ("rename", 'm'),
+    ("delete", 'D'),
+    ("move_to_folder", 'f'),
+    ("visibility", 'V'),
+    ("import_playlist", 'M'),
+    ("export_playlist", 'X'),
+    ("playlist_cover", 'C'),
+    ("new_smart_playlist", 'G'),
+    ("playlist_rules", 'g'),
+    ("delete_file", 'd'),
+    ("edit_tags", 'T'),
     ("session", 'U'),
     ("help", '?'),
     ("quit", 'q'),
@@ -221,11 +242,17 @@ mod tests {
         // there took it from share without a word.
         let (_, problems) = map(&[("queue_next", "y")]);
         assert_eq!(problems, ["\"y\" was share's key: share has none now"]);
+        let (_, problems) = map(&[("quit", "x")]);
+        assert_eq!(problems, ["\"x\" was remove's key: remove has none now"]);
         // Moved along with it, or bound to a key no action had, nothing is
         // lost: the README's own example.
         let (_, problems) = map(&[("queue_next", "y"), ("share", "$")]);
         assert!(problems.is_empty(), "{problems:?}");
-        let (_, problems) = map(&[("quit", "x"), ("play_pause", "p"), ("queue_previous", "P")]);
+        let readme = include_str!("../../README.md");
+        let example = (readme.split("[keys]").nth(1)).and_then(|s| s.split("```").next());
+        let example: HashMap<String, String> = toml::from_str(example.unwrap()).unwrap();
+        assert!(!example.is_empty());
+        let (_, problems) = Keymap::from_config(&example);
         assert!(problems.is_empty(), "{problems:?}");
         // An entry skipped takes no key from anyone: p still goes back.
         let (_, problems) = map(&[("qit", "p")]);
@@ -268,19 +295,19 @@ mod tests {
     fn a_rebound_key_resolves_to_the_default_it_stands_for() {
         // The app's own match is untouched: what changes is which key
         // arrives at it.
-        let (keymap, problems) = map(&[("quit", "x")]);
+        let (keymap, problems) = map(&[("quit", "$")]);
         assert!(problems.is_empty(), "{problems:?}");
-        assert_eq!(keymap.resolve(KeyCode::Char('x')), KeyCode::Char('q'));
+        assert_eq!(keymap.resolve(KeyCode::Char('$')), KeyCode::Char('q'));
         // And a key nobody rebound is still itself.
         assert_eq!(keymap.resolve(KeyCode::Char('j')), KeyCode::Char('j'));
     }
 
     #[test]
     fn a_default_whose_action_moved_stops_working() {
-        // Binding `quit` to `x` moves it rather than adding a second key:
+        // Binding `quit` to `$` moves it rather than adding a second key:
         // someone who rebinds `q` away is usually doing it to get `q` back,
         // and a default that kept firing would be in the way.
-        let (keymap, _) = map(&[("quit", "x")]);
+        let (keymap, _) = map(&[("quit", "$")]);
         assert_eq!(
             keymap.resolve(KeyCode::Char('q')),
             KeyCode::Null,
@@ -325,7 +352,7 @@ mod tests {
     #[test]
     fn one_key_bound_to_two_actions_is_reported() {
         // Whichever won, the other would silently stop working.
-        let (_, problems) = map(&[("quit", "x"), ("search", "x")]);
+        let (_, problems) = map(&[("quit", "$"), ("search", "$")]);
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains("bound twice"), "{problems:?}");
     }
