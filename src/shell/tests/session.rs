@@ -601,6 +601,40 @@ fn a_kept_sign_in_that_cannot_be_resumed_asks_for_the_password() {
 }
 
 #[test]
+fn a_server_moved_in_settings_offers_to_keep_the_password_it_was_signed_in_with() {
+    const KEEP: &str = "Leave it empty to keep the password you signed in with.";
+    // Sonora fills an empty password with the one it keeps for the user.
+    let mut app = jellyfin_holding("https://old.example.org", "https://new.example.org");
+    app.update(Action::BeginLogin);
+    assert!(drawn(&mut app).contains(KEEP), "{}", drawn(&mut app));
+    match key(&mut app, KeyCode::Enter) {
+        Some(Action::Connect(secret)) => {
+            assert!(secret.0.is_empty());
+            app.update(Action::Connect(secret));
+        }
+        other => panic!("Enter signs in with no password, got {other:?}"),
+    }
+    // Refused there: what is kept is not what the new address takes.
+    app.update(Action::Error("Wrong username or password".into()));
+    app.update(Action::BeginLogin);
+    assert!(matches!(app.login, login::LoginState::Password { .. }));
+    assert!(!drawn(&mut app).contains(KEEP));
+
+    // Another user has a password of their own.
+    let mut app = jellyfin_holding("https://old.example.org", "https://new.example.org");
+    app.config.jellyfin.username = "sam".into();
+    app.update(Action::BeginLogin);
+    assert!(!drawn(&mut app).contains(KEEP));
+
+    // Asked again on the same server, the kept one is what was refused.
+    let mut app = jellyfin_holding("https://jf.example.org", "https://jf.example.org");
+    app.update(Action::BeginLogin);
+    app.update(Action::AskPassword);
+    assert!(matches!(app.login, login::LoginState::Password { .. }));
+    assert!(!drawn(&mut app).contains(KEEP));
+}
+
+#[test]
 fn an_empty_password_is_sent_for_a_server_that_takes_none() {
     let mut app = App::default();
     app.config.provider.kind = crate::config::ProviderKind::Jellyfin;
@@ -1784,6 +1818,7 @@ fn the_release_question_waits_for_what_is_being_typed() {
             server: "music.test".into(),
             username: "me".into(),
             typed: login::Secret::default(),
+            keeps: false,
         },
         ..App::default()
     };

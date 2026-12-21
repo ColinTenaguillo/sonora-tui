@@ -117,6 +117,13 @@ impl music::MusicProvider for HeldSignIn {
     fn location(&self) -> Option<String> {
         Some(self.at.into())
     }
+    fn connection(&self) -> Option<music::Connection> {
+        Some(music::Connection {
+            server: self.at.into(),
+            username: "colin".into(),
+            name: None,
+        })
+    }
     async fn restore(&self) -> anyhow::Result<Option<music::ProviderSession>> {
         Ok(None)
     }

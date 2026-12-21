@@ -8118,10 +8118,25 @@ impl App {
                 typed: String::new(),
             };
         }
+        // Sonora fills an empty password with the one it keeps, which is
+        // how a server moved in Settings is signed in to again. Offered to
+        // the same user only, and not once a sign-in failed: where the
+        // server has not moved, or after a try at the new address, the
+        // kept one is what was refused.
+        let keeps = !matches!(self.login, login::LoginState::Failed(_))
+            && self
+                .provider
+                .as_ref()
+                .and_then(|p| p.connection())
+                .is_some_and(|held| {
+                    held.username.eq_ignore_ascii_case(kept.username.trim())
+                        && !kept.is_at(&held.server)
+                });
         login::LoginState::Password {
             server: kept.server.trim().to_owned(),
             username: kept.username.trim().to_owned(),
             typed: login::Secret::default(),
+            keeps,
         }
     }
 
