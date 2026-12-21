@@ -272,6 +272,14 @@ impl Sample {
         session
     }
 
+    /// A provider whose covers anyone can fetch, as a streaming service's.
+    pub(super) fn streaming() -> Self {
+        Sample {
+            shelf: None,
+            links: true,
+        }
+    }
+
     /// The same as `sharing` with links, on a public streaming service
     /// that names its own `ids` beside a song's page.
     pub(super) fn public(ids: music::features::ServiceIds) -> ProviderSession {
@@ -495,6 +503,9 @@ impl MusicProvider for Sample {
         }
     }
     fn sign_out(&self) {}
+    fn public_art(&self) -> bool {
+        self.links
+    }
 }
 
 #[async_trait]
