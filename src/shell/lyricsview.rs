@@ -123,9 +123,9 @@ pub fn query(track: &Track, provider: &'static str, kind: &'static str) -> music
 
 /// The providers asked, less the ones that need a signed-in service of
 /// their own. Their order here is not the one their sheets are ranked by,
-/// which is `SONORA_ORDER`. Kugou and NetEase, which Sonora asks once they
-/// are switched on, are always asked, last in that order, as nothing here
-/// switches them. Built once and kept: YouTube Music's
+/// which is `SONORA_ORDER`. Kugou, NetEase and Genius, which Sonora asks
+/// once they are switched on, are always asked, last in that order, as
+/// nothing here switches them. Built once and kept: YouTube Music's
 /// guest client keeps the visitor id and tokens its first requests got,
 /// and a list made afresh for each track asked for them again.
 pub fn providers() -> &'static [Arc<dyn music::LyricsProvider>] {
@@ -143,7 +143,8 @@ pub fn providers() -> &'static [Arc<dyn music::LyricsProvider>] {
             Arc::new(lyric_sources::unison::Unison::new(http.clone())),
             Arc::new(lyric_sources::lrclib::LrcLib::new(http.clone())),
             Arc::new(lyric_sources::kugou::Kugou::new(http.clone())),
-            Arc::new(lyric_sources::netease::NetEase::new(http)),
+            Arc::new(lyric_sources::netease::NetEase::new(http.clone())),
+            Arc::new(lyric_sources::genius::Genius::new(http)),
         ]
     })
 }
@@ -168,7 +169,7 @@ pub async fn search(
 /// The lyrics sources in the order a fresh install of Sonora prefers them,
 /// by the names their providers give. Sonora keeps it in its settings,
 /// which this app does not build on; a source missing from it comes last.
-const SONORA_ORDER: [&str; 11] = [
+const SONORA_ORDER: [&str; 12] = [
     lyrics::LOCAL,
     "Subsonic",
     "Jellyfin",
@@ -180,6 +181,7 @@ const SONORA_ORDER: [&str; 11] = [
     "LrcLib",
     "Kugou",
     "NetEase",
+    "Genius",
 ];
 
 /// Whether a sheet timed word by word goes ahead of any other, as it does
@@ -535,11 +537,18 @@ mod tests {
         let (first, again) = (providers(), providers());
         let names: Vec<&str> = first.iter().map(|p| p.name()).collect();
         assert!(names.contains(&lyrics::UNISON), "{names:?}");
-        assert_eq!(first.len(), 7);
+        assert_eq!(first.len(), 8);
         assert!(
             first.iter().zip(again).all(|(a, b)| Arc::ptr_eq(a, b)),
             "a source made afresh asks again for what it was given"
         );
+    }
+
+    #[test]
+    fn genius_is_asked_and_its_sheet_ranks_after_every_other_source() {
+        let names: Vec<&str> = providers().iter().map(|p| p.name()).collect();
+        assert!(names.contains(&"Genius"), "{names:?}");
+        assert_eq!(SONORA_ORDER.last(), Some(&"Genius"));
     }
 
     /// A service's own lyrics source that knows one sheet.
