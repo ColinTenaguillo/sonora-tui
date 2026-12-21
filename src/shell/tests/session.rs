@@ -1142,6 +1142,33 @@ fn soundcloud_comes_after_deezer_on_the_service_row() {
 }
 
 #[test]
+fn discord_is_sent_a_cover_only_where_anyone_can_fetch_it() {
+    // A server's cover address signs in to it: shown on a profile, it
+    // would let anyone in.
+    let shown = |session| {
+        let mut app = App {
+            session: Some(session),
+            ..App::default()
+        };
+        let (told, presence) = std::sync::mpsc::channel();
+        app.presence = Some(told);
+        let mut track =
+            crate::domain::Track::sample("So What", "Miles Davis", Duration::from_secs(60));
+        track.cover = Some("https://nd.test/rest/getCoverArt?u=me&t=token&s=salt".into());
+        app.now_playing.track = Some(track);
+        app.now_playing.playing = true;
+        app.tell_presence();
+        match presence.try_recv() {
+            Ok(crate::presence::Presence::Playing { cover, .. }) => cover,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(shown(sample_session()), None);
+    let public = crate::catalogue::Session::sample_public(music::features::ServiceIds::Page);
+    assert!(shown(public).is_some(), "a streaming service's cover goes");
+}
+
+#[test]
 fn the_equaliser_setting_reaches_the_shared_equaliser_at_once() {
     let mut app = signed_in(sidebar::Section::Settings);
     app.config_path = None;

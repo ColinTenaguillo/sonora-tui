@@ -679,7 +679,8 @@ goes on.
 ## Discord
 
 What is playing, on your Discord profile, with the album art and a clock
-that counts down the track. The name shown beside it is a Discord
+that counts down the track. The art is left out on a server of your own
+and for local files: a server's cover address carries what signs in to it. The name shown beside it is a Discord
 application's, so register one at discord.com/developers — any name you
 like — and give the config its id:
 

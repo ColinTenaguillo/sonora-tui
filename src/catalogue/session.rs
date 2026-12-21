@@ -256,7 +256,10 @@ impl Session {
     #[doc(hidden)]
     pub fn sample_public(ids: music::features::ServiceIds) -> Arc<Self> {
         use super::sample::Sample;
-        Arc::new(Self::open(Arc::new(Sample::default()), Sample::public(ids)))
+        Arc::new(Self::open(
+            Arc::new(Sample::streaming()),
+            Sample::public(ids),
+        ))
     }
 
     /// The same, on a service with no radio at all.

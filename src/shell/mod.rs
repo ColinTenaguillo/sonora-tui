@@ -3259,13 +3259,17 @@ impl App {
             return;
         }
         self.presence_shown = key;
+        // A server's cover address carries what signs in to it, and a
+        // file's means nothing on another machine: Discord gets a cover
+        // only where anyone may fetch it, as Sonora sends it.
+        let public_art = self.session.as_ref().is_some_and(|s| s.public_art());
         let shown = match &self.now_playing.track {
             None => crate::presence::Presence::Off,
             Some(t) if self.now_playing.playing => crate::presence::Presence::Playing {
                 title: t.title.clone(),
                 artist: t.artist.clone(),
                 album: t.album.clone(),
-                cover: t.cover.clone(),
+                cover: t.cover.clone().filter(|_| public_art),
                 position: self.now_playing.position,
                 duration: t.duration,
             },
