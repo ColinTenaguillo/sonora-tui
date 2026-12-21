@@ -1347,6 +1347,57 @@ fn with_own_playlist_open() -> App {
 }
 
 #[test]
+fn o_sorts_a_playlist_by_when_its_songs_joined_it_where_its_service_dates_none() {
+    // Navidrome's dates are when each song reached the library, not the
+    // playlist: Alpha reached it last, and joined the playlist first.
+    let mut app = with_own_playlist_open();
+    let shelf = crate::catalogue::Shelf {
+        arrival: Some(music::Arrival::OldestFirst),
+        ..Default::default()
+    };
+    app.session = Some(crate::catalogue::Session::sample_with(shelf.into()));
+    for (t, day) in app
+        .tracks
+        .iter_mut()
+        .zip(["2024-01-01", "2020-01-01", "2021-01-01"])
+    {
+        t.added = Some(format!("{day}T00:00:00.000+0000"));
+    }
+    let rows = |app: &mut App| {
+        // Wide enough for a column of dates.
+        let screen = drawn_at(app, 160);
+        let mut at: Vec<_> = ["Alpha", "Bravo", "Charlie"]
+            .into_iter()
+            .map(|t| (screen.find(t).expect(t), &t[..1]))
+            .collect();
+        at.sort();
+        let order: String = at.into_iter().map(|(_, t)| t).collect();
+        (screen, order)
+    };
+    let (screen, _) = rows(&mut app);
+    assert!(!screen.contains("ADDED"), "no dates:\n{screen}");
+    for _ in 0..crate::shell::tracklist::Column::ALL.len() {
+        if rows(&mut app).0.contains("TITLE · ADDED") {
+            break;
+        }
+        press(&mut app, KeyCode::Char('O'));
+    }
+    let (screen, order) = rows(&mut app);
+    assert!(
+        screen.contains("TITLE · ADDED ▼"),
+        "O reached it:\n{screen}"
+    );
+    assert_eq!(order, "CBA", "the last to join on top:\n{screen}");
+    press(&mut app, KeyCode::Char('I'));
+    assert_eq!(rows(&mut app).1, "ABC", "the first to join on top");
+
+    // Someone else's playlist is in its curator's order, its dates shown.
+    with_open_playlist(&mut app, "theirs");
+    let (screen, _) = rows(&mut app);
+    assert!(screen.contains("2024-01-01"), "{screen}");
+}
+
+#[test]
 fn x_and_the_angle_brackets_say_why_a_playlist_of_someone_else_stays_as_it_is() {
     // One kept in the library, and one only opened, from a search.
     for (code, uuid) in "x<>".chars().flat_map(|c| [(c, "theirs"), (c, "found")]) {

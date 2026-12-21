@@ -578,6 +578,7 @@ fn draw_records(
 }
 
 fn draw_tracks(frame: &mut ratatui::Frame, app: &mut App, area: ratatui::layout::Rect) {
+    app.tracklist.arrival = app.arrival();
     let visible = tracklist::visible(&app.tracks, &app.tracklist, &app.favourites.tracks);
     let rooms = app.list_rooms();
     (app.tracklist).settle_under(visible.len(), rooms, app.filtering);

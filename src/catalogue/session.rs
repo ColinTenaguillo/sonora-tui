@@ -270,6 +270,17 @@ impl Session {
         Arc::new(Self::open(Arc::new(Sample::default()), session))
     }
 
+    /// Where the service lists its songs page, or a playlist the listener
+    /// fills by hand, in the order the songs were added and dates none of
+    /// them, which end is the newest.
+    pub fn arrival(&self, playlist: bool) -> Option<music::Arrival> {
+        use music::features::{PlaylistArrival, SongArrival};
+        match playlist {
+            true => self.features.get::<PlaylistArrival>().map(|a| a.0),
+            false => self.features.get::<SongArrival>().map(|a| a.0),
+        }
+    }
+
     /// The level the service serves for the quality setting, as Sonora
     /// picks it out of the ones it streams at, through its player or as it
     /// signed in: two settings it serves alike ask for the same, so going
