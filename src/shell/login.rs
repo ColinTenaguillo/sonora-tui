@@ -24,6 +24,9 @@ pub enum LoginState {
         server: String,
         username: String,
         typed: Secret,
+        /// Whether an empty password keeps the one the provider holds for
+        /// this user, kept from before the server moved.
+        keeps: bool,
     },
     /// A setting the config has not got yet, typed here and written to
     /// it: the local folder, or a server and its user.
@@ -264,21 +267,29 @@ fn lines(state: &LoginState, service: &str, guest: bool) -> Vec<Line<'static>> {
             server,
             username,
             typed,
-        } => vec![
-            Line::from(format!("Connect to {server}")),
-            Line::from(""),
-            Line::from(format!("as {username}")),
-            Line::from(""),
-            Line::from(vec![
-                Span::raw("password: "),
-                Span::styled(
-                    "\u{2022}".repeat(typed.0.chars().count()),
-                    Style::default().add_modifier(Modifier::BOLD),
-                ),
-            ]),
-            Line::from(""),
-            Line::from("Enter to connect, Tab to change service, Esc to cancel."),
-        ],
+            keeps,
+        } => [
+            vec![
+                Line::from(format!("Connect to {server}")),
+                Line::from(""),
+                Line::from(format!("as {username}")),
+                Line::from(""),
+                Line::from(vec![
+                    Span::raw("password: "),
+                    Span::styled(
+                        "\u{2022}".repeat(typed.0.chars().count()),
+                        Style::default().add_modifier(Modifier::BOLD),
+                    ),
+                ]),
+                Line::from(""),
+                Line::from("Enter to connect, Tab to change service, Esc to cancel."),
+            ],
+            keeps
+                .then(|| Line::from("Leave it empty to keep the password you signed in with."))
+                .into_iter()
+                .collect(),
+        ]
+        .concat(),
     }
 }
 
@@ -483,6 +494,7 @@ mod tests {
             server: "https://music.example.org".into(),
             username: "colin".into(),
             typed: Secret("hunter2".into()),
+            keeps: false,
         };
         let text = rendered(&state);
         assert!(text.contains("music.example.org"), "{text}");

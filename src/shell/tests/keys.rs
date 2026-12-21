@@ -1017,6 +1017,7 @@ fn rebound_keys_are_letters_in_the_search_filter_and_sign_in_boxes() {
         server: "https://music.test".into(),
         username: "me".into(),
         typed: blank(),
+        keeps: false,
     };
     typed(&mut app);
     assert!(matches!(&app.login, login::LoginState::Password { typed, .. } if typed.0 == "xq"));
