@@ -1169,6 +1169,20 @@ fn discord_is_sent_a_cover_only_where_anyone_can_fetch_it() {
 }
 
 #[test]
+fn the_sound_server_calls_the_stream_after_the_song_playing() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    let song = crate::domain::Track::sample("So What", "Miles Davis", Duration::from_secs(60));
+    app.now_playing.track = Some(song);
+    app.name_stream();
+    let named = "sonora-tui · So What - Miles Davis";
+    assert_eq!(app.stream_named.as_deref(), Some(named));
+    let station = crate::domain::Track::sample("FIP", "", Duration::ZERO);
+    app.now_playing.track = Some(station);
+    app.name_stream();
+    assert_eq!(app.stream_named.as_deref(), Some("sonora-tui · FIP"));
+}
+
+#[test]
 fn the_equaliser_setting_reaches_the_shared_equaliser_at_once() {
     let mut app = signed_in(sidebar::Section::Settings);
     app.config_path = None;

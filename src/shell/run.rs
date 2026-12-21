@@ -891,6 +891,7 @@ async fn run_loop(
         write_clipboard(terminal.backend_mut(), app);
         send_scrobbles(app, &out.action_tx);
         app.tell_presence();
+        app.name_stream();
         if let Some(notice) = app.track_to_announce() {
             let _ = notices.send(notice);
         }

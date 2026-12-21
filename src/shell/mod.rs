@@ -2371,6 +2371,9 @@ pub struct App {
     /// and what it was last told: the track and whether it plays.
     pub presence: Option<std::sync::mpsc::Sender<crate::presence::Presence>>,
     pub presence_shown: Option<(crate::domain::TrackId, bool)>,
+    /// What the sound server was last asked to call the stream, which
+    /// volume mixers list.
+    pub stream_named: Option<String>,
     /// The track the desktop was last told has started, so that a pause
     /// and a resume do not say it again.
     pub announced: Option<crate::domain::TrackId>,
@@ -3240,6 +3243,25 @@ impl App {
         let offering = (of.as_ref().zip(session)).is_some_and(|(id, s)| s.offers_comments(id));
         let ask = self.comments.wanted(of.as_ref(), offering)?;
         Some(Action::ReadComments(ask))
+    }
+
+    /// Ask the sound server to call the stream after the song playing, so
+    /// a volume mixer shows it, as Sonora names its own. Only PulseAudio
+    /// and PipeWire, on Linux, have a name to change; elsewhere sonora
+    /// does nothing with it. The last name stays while nothing plays.
+    pub fn name_stream(&mut self) {
+        let Some(track) = &self.now_playing.track else {
+            return;
+        };
+        let name = match track.artist.is_empty() {
+            true => format!("sonora-tui · {}", track.title),
+            false => format!("sonora-tui · {} - {}", track.title, track.artist),
+        };
+        if self.stream_named.as_ref() == Some(&name) {
+            return;
+        }
+        music::output::name_stream(name.clone());
+        self.stream_named = Some(name);
     }
 
     /// Tell Discord what changed, if anything did: the track, or whether

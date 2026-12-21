@@ -573,6 +573,9 @@ With Match sample rate on, a direct output switches to each track's own rate,
 so nothing resamples it on the way to the DAC. For the samples to reach it
 untouched, keep the volume full and the equaliser and normalisation off.
 
+On Linux, a volume mixer lists the stream under the song playing, as
+`sonora-tui · Title - Artist`.
+
 ## Lyrics
 
 `L` opens them over the main pane, or in Zen beside the cover — in its place
