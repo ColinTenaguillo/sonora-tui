@@ -1349,6 +1349,7 @@ fn connect(
         server: kept.server.trim().to_owned(),
         username: kept.username.trim().to_owned(),
         password: secret.0.clone(),
+        name: None,
     };
     start_sign_in(app, method, action_tx);
 }
@@ -5205,6 +5206,7 @@ mod tests {
                 address: address.into(),
                 homepage: homepage.map(Into::into),
                 cover: None,
+                server_cover: None,
             };
         crate::catalogue::Shelf {
             stations: kept.then(|| {

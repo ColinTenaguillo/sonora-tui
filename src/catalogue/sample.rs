@@ -460,6 +460,7 @@ fn station(id: String, draft: &StationDraft) -> RadioStation {
         address: draft.address.clone(),
         homepage: draft.homepage.clone(),
         cover: draft.cover.clone(),
+        server_cover: None,
     }
 }
 
@@ -598,8 +599,13 @@ impl MusicApi for Sample {
     async fn played(&self, id: &str, _: SystemTime) -> Result<()> {
         self.hear(format!("{id} played"))
     }
-    async fn report_play(&self, id: &str, playlist: Option<&str>) -> Result<()> {
-        let from = playlist.map(|p| format!(" from {p}")).unwrap_or_default();
+    async fn report_play(&self, id: &str, from: Option<music::PlayedFrom<'_>>) -> Result<()> {
+        let from = match from {
+            Some(music::PlayedFrom::Playlist(p) | music::PlayedFrom::Station(p)) => {
+                format!(" from {p}")
+            }
+            None => String::new(),
+        };
         self.hear(format!("{id} began{from}"))
     }
     async fn streamed(&self, s: music::Stream) -> Result<()> {

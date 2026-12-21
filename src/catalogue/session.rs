@@ -1204,6 +1204,13 @@ fn card(item: GenreItem) -> Card {
             target: Some(Target::Page(g.id.to_string())),
             ..Card::default()
         },
+        // shortcut: a label that plays nothing, until Apple Music's
+        // stations are played here.
+        GenreItem::Station(s) => Card {
+            title: s.name,
+            cover_url: s.cover,
+            ..Card::default()
+        },
     }
 }
 
@@ -2168,7 +2175,8 @@ impl Session {
     /// and the playlist it was queued from: Apple Music files the play
     /// under it.
     pub async fn report_play(&self, id: &TrackId, playlist: Option<&str>) -> Result<()> {
-        self.api.report_play(&id.0, playlist).await.map_err(error)
+        let from = playlist.map(music::PlayedFrom::Playlist);
+        self.api.report_play(&id.0, from).await.map_err(error)
     }
 
     pub async fn set_track_favourite(&self, id: &TrackId, on: bool) -> Result<()> {
