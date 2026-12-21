@@ -3884,6 +3884,22 @@ fn matching_the_sample_rate_is_a_toggle_heard_at_once() {
 }
 
 #[test]
+fn the_limiter_is_a_toggle_the_shared_equaliser_hears_at_once() {
+    let mut app = on_setting(settings::Setting::Limiter);
+    app.config_path = None;
+    let row = |app: &mut App| {
+        let screen = drawn(app);
+        let row = screen.lines().find(|l| l.contains("Limiter"));
+        row.unwrap_or_default().to_owned()
+    };
+    assert!(row(&mut app).contains("Off"), "{}", row(&mut app));
+    assert!(app.update(Action::ActivateSelection).is_none());
+    assert!(app.config.audio.limiter);
+    assert!(app.equalizer.0.limiter(), "heard at once");
+    assert!(row(&mut app).contains("On"), "{}", row(&mut app));
+}
+
+#[test]
 fn the_output_row_names_the_device_and_the_default() {
     assert_eq!(settings::output_label("", &outputs()), "System default");
     assert_eq!(

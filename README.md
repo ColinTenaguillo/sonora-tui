@@ -558,11 +558,14 @@ normalisation = false   # bring every track to one level, from the service's own
 gapless = true          # line the next track up behind this one
 equalizer = "off"       # or flat, rock, pop, jazz, classical, electronic, acoustic,
                         # vocal, bass-boost, bass-reducer, treble-boost, loudness
+limiter = false         # with the equaliser on, turn peaks down instead of clipping them
 output = ""             # empty for the system's default, or an id the Output row picks
 match_rate = false      # on a direct output, follow each track's sample rate
 ```
 
-The equaliser changes as you step through the presets. Normalisation and
+The equaliser changes as you step through the presets. A preset that
+boosts can push the loudest peaks past full scale, where they clip; with
+the Limiter row on, they are turned down instead, at once. Normalisation and
 gapless restart the engine, which picks the track back up where it was.
 
 **Bit-perfect.** The Output row lists every output the system offers, `h`
