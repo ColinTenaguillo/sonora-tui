@@ -144,6 +144,7 @@ async fn opened(
             .collection_radio(*seed, id, skip_ai)
             .await
             .map(tracks),
+        Collection::Station(id) => client.station(id, skip_ai).await.map(tracks),
         // An album is a page of its own, the artist's shape: its tracks
         // and, under them, the rows the web draws -- more by the
         // artist, other versions, related records.
@@ -2433,7 +2434,10 @@ fn taken_over(
     }
     let origin = started.origin.clone();
     let named = origin.as_ref().and_then(|from| app.name_of(from, track));
-    let origin = origin.map(|from| crate::playback::Origin { from, whole: true });
+    let origin = origin.map(|from| crate::playback::Origin {
+        from: crate::catalogue::Context::Collection(from),
+        whole: true,
+    });
     queue_list(app, started.tracks.clone(), started.at, named, origin);
     let at = (state.live_position(), state.playing);
     load_track(app, Some(track.clone()), at, cmd_tx);
@@ -4367,6 +4371,70 @@ mod tests {
             .filter(|h| h.contains("began"))
             .collect();
         assert_eq!(began, ["1 began", "2 began from pl-9", "3 began from pl-9"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_station_of_the_services_own_opens_its_songs_and_their_plays_are_filed_under_it() {
+        use crate::playback::PlaybackEvent;
+        let song = |id: &str| music::Track {
+            id: Some(id.into()),
+            name: format!("Song {id}"),
+            playable: true,
+            ..Default::default()
+        };
+        let station = music::GenreItem::Station(music::Station {
+            id: music::ItemId::provider("st-1"),
+            name: "Chill Station".into(),
+            cover: None,
+        });
+        // Too short for a list on its own: the next stretch tops it up.
+        let shelf = crate::catalogue::Shelf {
+            feed: vec![music::GenreSection {
+                title: "Stations".into(),
+                items: vec![station],
+                more: None,
+            }],
+            own_stations: true,
+            tracks: [
+                ("station st-1".to_string(), vec![song("1")]),
+                ("station st-1 2".to_string(), vec![song("2")]),
+            ]
+            .into(),
+            saved_tracks: Some(Vec::new()),
+            saved_albums: Some(Vec::new().into()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Music).await;
+        looped.carry_out(Action::LoadHome).await;
+        looped.press_code(KeyCode::Enter).await;
+        let text = screen(&mut looped);
+        assert!(
+            ["Chill Station", "Song 1", "Song 2"]
+                .iter()
+                .all(|t| text.contains(t)),
+            "{text}"
+        );
+        looped.press_code(KeyCode::Enter).await;
+        looped
+            .carry_out(Action::Playback(PlaybackEvent::Started {
+                bit_depth: None,
+                sample_rate: 44_100,
+                delivered: crate::domain::Quality::Lossless,
+            }))
+            .await;
+
+        let app = &mut looped.app;
+        for sending in crate::scrobble::drain(&app.scrobblers, &mut app.scrobble_outbox) {
+            tokio::spawn(sending);
+        }
+        tokio::task::yield_now().await;
+        let heard = looped.shelf.heard.lock().expect("heard").clone();
+        let began: Vec<&str> = heard
+            .iter()
+            .map(String::as_str)
+            .filter(|h| h.contains("began"))
+            .collect();
+        assert_eq!(began, ["1 began from station st-1"]);
     }
 
     #[tokio::test(start_paused = true)]

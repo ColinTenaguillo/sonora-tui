@@ -75,6 +75,9 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
   SoundCloud and where Spotify gives them
 - Internet radio stations kept on a Subsonic server, played whatever the
   service
+- Apple Music's own stations, on its genre pages and home rows: Enter
+  lists what the station plays, as `R` does for a radio, and Apple Music
+  files those plays under the station
 - New releases: what the artists you follow on Spotify or Apple Music
   brought out lately, newest first
 - Editors' picks: the page of what Spotify's or Apple Music's editors

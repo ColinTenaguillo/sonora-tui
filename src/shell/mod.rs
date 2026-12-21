@@ -1122,9 +1122,12 @@ impl App {
             }
             _ => return None,
         };
+        use crate::catalogue::Context;
+        use music::connect::Collection as Listed;
         let from = match self.open.as_ref()?.target.clone()? {
-            Collection::Playlist(id) => music::connect::Collection::Playlist(id),
-            Collection::Album(id) => music::connect::Collection::Album(id),
+            Collection::Playlist(id) => Context::Collection(Listed::Playlist(id)),
+            Collection::Album(id) => Context::Collection(Listed::Album(id)),
+            Collection::Station(id) => Context::Station(id),
             _ => return None,
         };
         // Neither filtered nor sorted another way.
@@ -1512,7 +1515,8 @@ impl Favourable {
             | Collection::TrackAlbum(_)
             | Collection::TrackArtist(_)
             | Collection::Song(_)
-            | Collection::Folder(_) => None,
+            | Collection::Folder(_)
+            | Collection::Station(_) => None,
         }
     }
 }
@@ -1635,6 +1639,9 @@ pub enum Collection {
     /// A folder of the account's playlists, by its id: drawn from the
     /// folders in hand, so it waits on no request.
     Folder(String),
+    /// A station of the service's own, by its id: its songs, read as a
+    /// radio is.
+    Station(String),
 }
 
 /// Which request an opened view is waiting on.
@@ -2680,6 +2687,7 @@ impl App {
             // of the app's own views has nothing to fetch.
             carousel::Target::Track(_) | carousel::Target::Section(_) => None,
             carousel::Target::Folder(id) => Some(Collection::Folder(id)),
+            carousel::Target::Station(id) => Some(Collection::Station(id)),
         }
     }
 
@@ -3441,8 +3449,8 @@ impl App {
             &listen,
             Heard::Report(id.clone(), music::Report::Playing, at),
         );
-        let playlist = self.queue.playlist_of(&id).map(str::to_owned);
-        outbox.tell(&listen, Heard::Began(id, playlist));
+        let from = self.queue.context_of(&id).cloned();
+        outbox.tell(&listen, Heard::Began(id, from));
         self.listen = Some(listen);
         self.show_now_playing();
     }

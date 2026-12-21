@@ -12,7 +12,7 @@ use music::features::{
     AiMarks, Comments, EditorsPicks, FileDeletion, FixedCovers, FolderEdits, NewReleases, Pins,
     PlaylistCovers, PlaylistFiles, PlaylistFolders, PlaylistOrder, PlaylistVisibility, Qualities,
     Radio, RadioStations, ServerShares, ShelfPages, SkipSegments, SmartPlaylists, SongPages,
-    TagEditing, Waveforms,
+    Stations, TagEditing, Waveforms,
 };
 use music::{
     Album, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, Catalog, Features, InputSource,
@@ -212,6 +212,10 @@ pub struct Shelf {
     pub shelves: Option<HashMap<String, music::GenreDetail>>,
     /// The rows of the home page, after the tracks played lately.
     pub feed: Vec<music::GenreSection>,
+    /// The service plays stations of its own, as Apple Music does: each is
+    /// the shelf's tracks under "station {id}", then "station {id} {n}",
+    /// as a radio's stretches are.
+    pub own_stations: bool,
     /// The comments on every track, page by page: a shelf with some, even
     /// none, makes the service one that keeps comments, as YouTube Music
     /// does. Each listing is written down in `listed` as "comments on
@@ -318,6 +322,7 @@ impl Sample {
         let pages = shelf.as_ref().is_some_and(|s| !s.song_pages.is_empty());
         let waves = shelf.as_ref().is_some_and(|s| !s.waveforms.is_empty());
         let arrival = shelf.as_ref().and_then(|s| s.arrival);
+        let own_stations = shelf.as_ref().is_some_and(|s| s.own_stations);
         let api = Arc::new(Sample {
             shelf,
             links: false,
@@ -344,6 +349,7 @@ impl Sample {
             .with_if::<dyn Comments>(comments, || api.clone())
             .with_if::<dyn Waveforms>(waves, || api.clone())
             .with_if::<dyn SongPages>(pages, || api.clone())
+            .with_if::<dyn Stations>(own_stations, || api.clone())
             .with_if::<Qualities>(levels, || Arc::new(Qualities(LEVELS)))
             .with::<dyn PlaylistVisibility>(api.clone());
         let features = match arrival {
@@ -622,9 +628,8 @@ impl MusicApi for Sample {
     }
     async fn report_play(&self, id: &str, from: Option<music::PlayedFrom<'_>>) -> Result<()> {
         let from = match from {
-            Some(music::PlayedFrom::Playlist(p) | music::PlayedFrom::Station(p)) => {
-                format!(" from {p}")
-            }
+            Some(music::PlayedFrom::Playlist(p)) => format!(" from {p}"),
+            Some(music::PlayedFrom::Station(s)) => format!(" from station {s}"),
             None => String::new(),
         };
         self.hear(format!("{id} began{from}"))
@@ -827,18 +832,40 @@ impl ShelfPages for Sample {
 
 #[async_trait]
 impl Radio for Sample {
-    /// The shelf's tracks under "radio of {track}", then "radio of {track}
-    /// {n}" from the second stretch on, each answering with the next where
-    /// the shelf has one. Each is written down in `listed` under that
-    /// name; a station with no stretch on the shelf is refused.
+    /// The stretches under "radio of {track}".
     async fn track_radio(
         &self,
         id: &str,
         from: Option<&str>,
     ) -> Result<(Vec<Track>, Option<String>)> {
+        self.stretch_of(&format!("radio of {id}"), from)
+    }
+}
+
+#[async_trait]
+impl Stations for Sample {
+    async fn station(&self, id: &str) -> Result<music::Station> {
+        anyhow::bail!("no station {id} kept apart from its songs")
+    }
+    /// None for the station "mine", made for the listener alone.
+    fn share_url(&self, id: &str) -> Option<String> {
+        (id != "mine").then(|| format!("https://sample.test/station/{id}"))
+    }
+    async fn stretch(&self, id: &str, from: Option<&str>) -> Result<(Vec<Track>, Option<String>)> {
+        self.stretch_of(&format!("station {id}"), from)
+    }
+}
+
+impl Sample {
+    /// The stretch of the station `name` that `from` points at: the
+    /// shelf's tracks under `name`, then "{name} {n}" from the second
+    /// stretch on, each answering with the next where the shelf has one.
+    /// Each is written down in `listed` under its name; a stretch not on
+    /// the shelf is refused.
+    fn stretch_of(&self, name: &str, from: Option<&str>) -> Result<(Vec<Track>, Option<String>)> {
         let stretch = |n: usize| match n {
-            1 => format!("radio of {id}"),
-            n => format!("radio of {id} {n}"),
+            1 => name.to_owned(),
+            n => format!("{name} {n}"),
         };
         let n = from.and_then(|from| from.parse().ok()).unwrap_or(1);
         self.write_down(|shelf| &shelf.listed, stretch(n))?;
