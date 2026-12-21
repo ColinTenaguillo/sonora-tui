@@ -2005,6 +2005,7 @@ impl Default for Equaliser {
     fn default() -> Self {
         Self(music::equalizer::EqualizerWriter::new(
             false,
+            false,
             music::equalizer::Preset::Flat.curve(),
         ))
     }

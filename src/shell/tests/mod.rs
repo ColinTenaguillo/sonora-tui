@@ -108,6 +108,7 @@ impl music::MusicProvider for HeldSignIn {
             server: String::new(),
             username: String::new(),
             password: String::new(),
+            name: None,
         }]
     }
     fn stored(&self) -> bool {

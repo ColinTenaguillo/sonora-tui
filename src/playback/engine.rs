@@ -55,6 +55,7 @@ impl Default for Options {
             quality: music::Quality::default(),
             equalizer: music::equalizer::EqualizerWriter::new(
                 false,
+                false,
                 music::equalizer::Preset::Flat.curve(),
             )
             .reader(),
