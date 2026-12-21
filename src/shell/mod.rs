@@ -3006,7 +3006,7 @@ impl App {
             }
             settings::Setting::Volume => Some(Action::SetVolume(self.config.audio.volume)),
             // Heard now: the engine keeps reading the shared equaliser.
-            settings::Setting::Equalizer => {
+            settings::Setting::Equalizer | settings::Setting::Limiter => {
                 self.apply_equalizer();
                 None
             }
@@ -3140,12 +3140,13 @@ impl App {
         }
     }
 
-    /// Put the config's preset into the equaliser the engine reads. `off`
-    /// turns it off and leaves the gains flat, so turning it back on is
-    /// not a surprise.
+    /// Put the config's preset and limiter into the equaliser the engine
+    /// reads. `off` turns it off and leaves the gains flat, so turning it
+    /// back on is not a surprise.
     pub fn apply_equalizer(&mut self) {
         use music::equalizer::{Edit, Preset};
         let eq = &mut self.equalizer.0;
+        eq.set_limiter(self.config.audio.limiter);
         match settings::equalizer_preset(&self.config) {
             Some(preset) => {
                 eq.set_curve(preset.curve(), Edit::Replace);

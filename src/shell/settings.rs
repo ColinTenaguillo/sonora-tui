@@ -23,6 +23,9 @@ pub enum Setting {
     Normalisation,
     Gapless,
     Equalizer,
+    /// Whether the peaks the equaliser takes over full scale are turned
+    /// down rather than clipped.
+    Limiter,
     Output,
     MatchRate,
     Autoplay,
@@ -77,7 +80,7 @@ pub enum Kind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 36] = [
+    pub const ALL: [Setting; 37] = [
         Setting::Service,
         Setting::Channel,
         Setting::Quality,
@@ -85,6 +88,7 @@ impl Setting {
         Setting::Normalisation,
         Setting::Gapless,
         Setting::Equalizer,
+        Setting::Limiter,
         Setting::Output,
         Setting::MatchRate,
         Setting::Autoplay,
@@ -126,6 +130,7 @@ impl Setting {
             | Setting::Theme => Kind::Cycle,
             Setting::Normalisation
             | Setting::Gapless
+            | Setting::Limiter
             | Setting::MatchRate
             | Setting::Autoplay
             | Setting::Explicit
@@ -163,6 +168,7 @@ impl Setting {
             | Setting::Normalisation
             | Setting::Gapless
             | Setting::Equalizer
+            | Setting::Limiter
             | Setting::Output
             | Setting::MatchRate
             | Setting::Autoplay
@@ -219,6 +225,7 @@ impl Setting {
             Setting::Normalisation => "Normalise loudness",
             Setting::Gapless => "Gapless playback",
             Setting::Equalizer => "Equaliser",
+            Setting::Limiter => "Limiter",
             Setting::Output => "Output",
             Setting::MatchRate => "Match sample rate",
             Setting::Autoplay => "Autoplay",
@@ -262,6 +269,7 @@ impl Setting {
             }
             Setting::Gapless => "Line the next track up behind this one, so the join has no gap.",
             Setting::Equalizer => "A preset, or off to leave the signal alone.",
+            Setting::Limiter => "Turn peaks over full scale down instead of clipping them, while the equaliser is on.",
             Setting::Output => "{h} or {l} to pick one, {Enter} to play on it. A direct one is bit-perfect, with the volume full and the equaliser and loudness off.",
             Setting::MatchRate => "On a direct output, the device follows each track's sample rate, so nothing resamples it.",
             Setting::Autoplay => "Keep playing something similar when the queue runs out.",
@@ -568,6 +576,7 @@ pub fn cycle(config: &mut crate::config::Config, setting: Setting, forward: bool
         // Enter opens.
         Setting::Output | Setting::Library | Setting::Channel | Setting::ScrobbleService => {}
         Setting::MatchRate => config.audio.match_rate = !config.audio.match_rate,
+        Setting::Limiter => config.audio.limiter = !config.audio.limiter,
         Setting::Autoplay => config.playback.autoplay = !config.playback.autoplay,
         Setting::Explicit => config.playback.explicit = !config.playback.explicit,
         Setting::Ai => config.playback.ai = !config.playback.ai,
@@ -902,6 +911,7 @@ fn value_of(
         Setting::Normalisation => on_off(config.audio.normalisation),
         Setting::Gapless => on_off(config.audio.gapless),
         Setting::Equalizer => equalizer_value(config),
+        Setting::Limiter => on_off(config.audio.limiter),
         Setting::Output => output_label(&config.audio.output, &[]),
         Setting::Library => library_label(None),
         Setting::Channel => channel_label(&[]),
