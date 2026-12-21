@@ -150,13 +150,14 @@ pub fn artist_card(a: &crate::library::Artist) -> Card {
 }
 
 /// The card for an internet radio station, which plays it: the host of
-/// its website, or of its stream, under its name.
+/// its website, or of its stream, under its name, and the logo picked for
+/// it or else the one its server keeps.
 pub fn station_card(s: &music::RadioStation) -> Card {
     let track = crate::catalogue::Session::station_track(s);
     Card {
         title: s.name.clone(),
         subtitle: s.caption().unwrap_or_default().to_owned(),
-        cover_url: s.cover.clone(),
+        cover_url: s.artwork().map(str::to_owned),
         target: Some(Target::Track(Box::new(track))),
         ..Default::default()
     }
@@ -2285,5 +2286,26 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    #[test]
+    fn a_station_shows_the_logo_its_server_keeps_unless_one_was_picked() {
+        let kept = music::RadioStation {
+            name: "FIP".into(),
+            server_cover: Some("https://nd/fip.png".into()),
+            ..Default::default()
+        };
+        let picked = music::RadioStation {
+            cover: Some("file:///fip.png".into()),
+            ..kept.clone()
+        };
+        assert_eq!(
+            station_card(&kept).cover_url.as_deref(),
+            Some("https://nd/fip.png")
+        );
+        assert_eq!(
+            station_card(&picked).cover_url.as_deref(),
+            Some("file:///fip.png")
+        );
     }
 }
