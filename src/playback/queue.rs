@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use music::connect::{self, Collection, QueuedTrack};
 
+use crate::catalogue::Context;
 use crate::domain::{Track, TrackId};
 
 /// What happens at the end of the queue.
@@ -87,10 +88,10 @@ impl std::fmt::Debug for Shared {
     }
 }
 
-/// The album or playlist a list played from comes from.
+/// The album, playlist or station a list played from comes from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Origin {
-    pub from: Collection,
+    pub from: Context,
     /// Whether the list is all of it, in its own order.
     pub whole: bool,
 }
@@ -204,7 +205,7 @@ pub struct Queue {
     /// The album or playlist the context was started from, told to the
     /// service as its tracks play: Apple Music files a play under its
     /// playlist, and Spotify's other apps show what it plays from.
-    origin: Option<Collection>,
+    origin: Option<Context>,
     /// The entries that are all of `origin` in its order, by their uids,
     /// where it was started so.
     whole: Vec<u64>,
@@ -565,17 +566,15 @@ impl Queue {
         self.context.as_deref()
     }
 
-    /// The playlist `id` was queued from, while it is the track playing and
-    /// came with the context: not one queued by hand or by autoplay.
-    pub fn playlist_of(&self, id: &TrackId) -> Option<&str> {
-        match self.origin_of(self.playing()?)? {
-            Collection::Playlist(uuid) => (self.current()?.id == *id).then_some(uuid),
-            _ => None,
-        }
+    /// What `id` was queued from, while it is the track playing and came
+    /// with the context: not one queued by hand or by autoplay.
+    pub fn context_of(&self, id: &TrackId) -> Option<&Context> {
+        let context = self.origin_of(self.playing()?)?;
+        (self.current()?.id == *id).then_some(context)
     }
 
     /// What `entry` was queued from, where it came with the context.
-    fn origin_of(&self, entry: &Entry) -> Option<&Collection> {
+    fn origin_of(&self, entry: &Entry) -> Option<&Context> {
         let origin = self.origin.as_ref();
         origin.filter(|_| entry.source == Source::Context)
     }
@@ -606,7 +605,9 @@ impl Queue {
                     .take(connect::UPCOMING_QUEUE_LIMIT)
                     .collect(),
             },
-            within: in_order.and_then(|e| self.origin_of(e)).cloned(),
+            within: (in_order.and_then(|e| self.origin_of(e)))
+                .and_then(Context::collection)
+                .cloned(),
             repeat: self.repeat.into(),
         }
     }
@@ -1293,26 +1294,28 @@ mod tests {
     #[test]
     fn a_track_playing_from_a_playlist_names_it_and_one_queued_by_hand_does_not() {
         let mut q = Queue::new(tracks(3), 0);
-        assert_eq!(q.playlist_of(&TrackId::from(0)), None, "no playlist");
+        let of = |q: &Queue, id: u64| q.context_of(&TrackId::from(id)).cloned();
+        assert_eq!(of(&q, 0), None, "no playlist");
 
-        let road = Some(Origin {
-            from: Collection::Playlist("pl-9".into()),
+        let road = Context::Collection(Collection::Playlist("pl-9".into()));
+        let from = Some(Origin {
+            from: road.clone(),
             whole: false,
         });
-        q.start_context(tracks(2), 0, Some("Road".into()), road);
-        assert_eq!(q.playlist_of(&TrackId::from(0)), Some("pl-9"));
-        assert_eq!(q.playlist_of(&TrackId::from(1)), None, "not playing");
+        q.start_context(tracks(2), 0, Some("Road".into()), from);
+        assert_eq!(of(&q, 0), Some(road.clone()));
+        assert_eq!(of(&q, 1), None, "not playing");
         q.play_next(named("By hand", 99));
         q.next();
-        assert_eq!(q.playlist_of(&TrackId::from(99)), None, "queued by hand");
+        assert_eq!(of(&q, 99), None, "queued by hand");
         q.next();
-        assert_eq!(q.playlist_of(&TrackId::from(1)), Some("pl-9"), "the next");
+        assert_eq!(of(&q, 1), Some(road), "the next");
         q.append_autoplay(vec![named("Radio", 50)]);
         q.next();
-        assert_eq!(q.playlist_of(&TrackId::from(50)), None, "autoplay");
+        assert_eq!(of(&q, 50), None, "autoplay");
 
         q.start_context(tracks(1), 0, Some("An album".into()), None);
-        assert_eq!(q.playlist_of(&TrackId::from(0)), None, "another context");
+        assert_eq!(of(&q, 0), None, "another context");
     }
 
     /// The queue as a service's player is told of it: the tracks played,
@@ -1380,7 +1383,10 @@ mod tests {
     #[test]
     fn a_track_plays_within_its_album_while_in_the_album_s_order() {
         let album = || Some(Collection::Album("al-1".into()));
-        let of = |whole| album().map(|from| Origin { from, whole });
+        let of = |whole| {
+            let from = Context::Collection(album()?);
+            Some(Origin { from, whole })
+        };
         let within = |q: &Queue| q.shared(|_| true).within;
         let mut q = Queue::default();
         // A filter left some of it out: the player would go on to those.
@@ -1390,7 +1396,6 @@ mod tests {
         assert_eq!(within(&q), album());
         q.start_context(tracks(3), 0, None, of(true));
         assert_eq!(within(&q), album());
-        assert_eq!(q.playlist_of(&TrackId::from(0)), None, "no playlist");
         q.play_next(named("By hand", 99));
         q.next();
         assert_eq!(within(&q), None, "queued by hand");

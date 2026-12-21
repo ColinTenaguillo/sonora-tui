@@ -10,11 +10,12 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use logic::station::Next;
 use music::features::{
     AiMarks, CollectionRadio, Comments, EditorsPicks, FileDeletion, FolderEdits, NewReleases, Pins,
     PlaylistCovers, PlaylistFiles, PlaylistFolders, PlaylistOrder, PlaylistVisibility, Radio,
-    RadioStations, ServerShares, ShelfPages, SkipSegments, SmartPlaylists, SongPages, TagEditing,
-    Waveforms,
+    RadioStations, ServerShares, ShelfPages, SkipSegments, SmartPlaylists, SongPages, Stations,
+    TagEditing, Waveforms,
 };
 use music::{GenreItem, GenreSection, MusicApi, ProviderSession, ReleaseType};
 
@@ -498,9 +499,34 @@ impl Session {
         let radio = self.feature::<dyn Radio>(NO_RADIO)?;
         let native = self.features.get::<dyn CollectionRadio>();
         let (api, radio, native) = (self.api.as_ref(), radio.as_ref(), native.as_deref());
-        let stretch = |from: Option<logic::station::Next>| async move {
+        let stretch = |from: Option<Next>| async move {
             logic::station::collection_radio(api, radio, native, seed, id, from.as_ref()).await
         };
+        self.listed_station(skip_ai, stretch).await
+    }
+
+    /// The songs a station of the service's own plays, as Apple Music
+    /// keeps them, read as `R` reads a collection's radio: what follows
+    /// once they are played is autoplay's.
+    pub async fn station(&self, id: &str, skip_ai: bool) -> Result<Vec<Track>> {
+        let stations = self.feature::<dyn Stations>(NO_OWN_STATIONS)?;
+        let stations = stations.as_ref();
+        let stretch = |from: Option<Next>| async move {
+            let from = from.as_ref().and_then(Next::provider);
+            let (tracks, next) = stations.stretch(id, from).await?;
+            Ok((tracks, next.map(Next::Provider)))
+        };
+        self.listed_station(skip_ai, stretch).await
+    }
+
+    /// A station from its start, without the songs made by AI where
+    /// `skip_ai` asks for it, and topped up with its next stretch while
+    /// too short for a list.
+    async fn listed_station<F, Fut>(&self, skip_ai: bool, stretch: F) -> Result<Vec<Track>>
+    where
+        F: Fn(Option<Next>) -> Fut,
+        Fut: std::future::Future<Output = anyhow::Result<(Vec<music::Track>, Option<Next>)>>,
+    {
         let marks = self.marks(skip_ai);
         let marks = marks.as_deref();
         let (tracks, next) = sifted(marks, None, &stretch).await.map_err(error)?;
@@ -509,8 +535,42 @@ impl Session {
     }
 }
 
+/// What a list played from is, as the queue keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Context {
+    /// An album or a playlist, which a service's player is told the queue
+    /// plays within.
+    Collection(music::connect::Collection),
+    /// A station of the service's own, which no player plays within.
+    Station(String),
+}
+
+impl Context {
+    /// The album or playlist, for a service's player.
+    pub fn collection(&self) -> Option<&music::connect::Collection> {
+        match self {
+            Context::Collection(collection) => Some(collection),
+            Context::Station(_) => None,
+        }
+    }
+
+    /// What a service files a play under: a playlist or a station.
+    fn played_from(&self) -> Option<music::PlayedFrom<'_>> {
+        match self {
+            Context::Collection(music::connect::Collection::Playlist(id)) => {
+                Some(music::PlayedFrom::Playlist(id))
+            }
+            Context::Station(id) => Some(music::PlayedFrom::Station(id)),
+            Context::Collection(_) => None,
+        }
+    }
+}
+
 /// What a radio asked of a service without one fails with.
 pub const NO_RADIO: &str = "the service has no radio";
+
+/// What a station asked of a service without its own fails with.
+const NO_OWN_STATIONS: &str = "the service plays no stations of its own";
 
 /// What asking a service that marks no songs made by AI fails with.
 const NO_AI_MARKS: &str = "the service marks no songs made by AI";
@@ -583,14 +643,12 @@ async fn ask(marks: &dyn AiMarks, tracks: &[music::Track]) -> anyhow::Result<Vec
 /// not stream, and a station is what plays.
 async fn topped_up<F, Fut>(
     mut tracks: Vec<music::Track>,
-    next: Option<logic::station::Next>,
+    next: Option<Next>,
     more: F,
 ) -> Vec<music::Track>
 where
-    F: FnOnce(logic::station::Next) -> Fut,
-    Fut: std::future::Future<
-        Output = anyhow::Result<(Vec<music::Track>, Option<logic::station::Next>)>,
-    >,
+    F: FnOnce(Next) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<(Vec<music::Track>, Option<Next>)>>,
 {
     tracks.retain(|track| track.playable);
     let Some(from) = next.filter(|_| tracks.len() < logic::station::LOOKAHEAD) else {
@@ -1218,11 +1276,10 @@ fn card(item: GenreItem) -> Card {
             target: Some(Target::Page(g.id.to_string())),
             ..Card::default()
         },
-        // shortcut: a label that plays nothing, until Apple Music's
-        // stations are played here.
         GenreItem::Station(s) => Card {
             title: s.name,
             cover_url: s.cover,
+            target: Some(Target::Station(s.id.to_string())),
             ..Card::default()
         },
     }
@@ -1374,6 +1431,11 @@ impl Session {
             }
             Target::Folder(_) => {
                 return Err(Error::Other("a folder has no link to share".to_owned()));
+            }
+            Target::Station(id) => {
+                let stations = self.feature::<dyn Stations>(NO_OWN_STATIONS)?;
+                let no_link = || Error::Other("no link to share for that".to_owned());
+                return stations.share_url(id).ok_or_else(no_link);
             }
         };
         if let Some(url) = self.api.share_url(kind, id) {
@@ -2186,10 +2248,10 @@ impl Session {
     }
 
     /// A track that began, one more play where a service counts them so,
-    /// and the playlist it was queued from: Apple Music files the play
-    /// under it.
-    pub async fn report_play(&self, id: &TrackId, playlist: Option<&str>) -> Result<()> {
-        let from = playlist.map(music::PlayedFrom::Playlist);
+    /// and the playlist or station it was queued from: Apple Music files
+    /// the play under it.
+    pub async fn report_play(&self, id: &TrackId, from: Option<&Context>) -> Result<()> {
+        let from = from.and_then(Context::played_from);
         self.api.report_play(&id.0, from).await.map_err(error)
     }
 
@@ -3459,6 +3521,32 @@ mod tests {
         let folder = session.share_link(&Target::Folder("f1".into())).await;
         let said = folder.map_err(|e| e.to_string()).err();
         assert_eq!(said.as_deref(), Some("a folder has no link to share"));
+    }
+
+    #[tokio::test]
+    async fn a_station_of_the_services_own_is_shared_by_the_link_it_builds() {
+        use crate::domain::Target;
+        let station = |id: &str| Target::Station(id.into());
+        let shelf = super::super::Shelf {
+            own_stations: true,
+            ..Default::default()
+        };
+        let session = super::Session::sample_with(shelf.into());
+        let link = session.share_link(&station("st-1")).await;
+        assert_eq!(
+            link.ok().as_deref(),
+            Some("https://sample.test/station/st-1")
+        );
+        // One made for the listener alone, which nobody else could open.
+        let said = |link: super::Result<String>| link.map_err(|e| e.to_string()).err();
+        let mine = session.share_link(&station("mine")).await;
+        assert_eq!(said(mine).as_deref(), Some("no link to share for that"));
+        // A service with no stations of its own.
+        let none = super::Session::sample().share_link(&station("st-1")).await;
+        assert_eq!(
+            said(none).as_deref(),
+            Some("the service plays no stations of its own")
+        );
     }
 
     #[tokio::test]

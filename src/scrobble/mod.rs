@@ -400,8 +400,9 @@ pub enum Heard {
     /// A finished listen that began then, sent as a scrobble is: once it
     /// ends, and only if it earned one.
     Played(TrackId, SystemTime),
-    /// The track began, from the playlist it was queued from if any.
-    Began(TrackId, Option<String>),
+    /// The track began, from the playlist or station it was queued from
+    /// if any.
+    Began(TrackId, Option<crate::catalogue::Context>),
     /// The track was left, however soon: how long it played, and why it
     /// began and ended.
     Streamed(crate::catalogue::Streamed),
@@ -962,7 +963,7 @@ async fn tell(session: &Session, heard: Heard) {
     let told = match &heard {
         Heard::Report(id, report, at) => session.report(id, *report, *at).await,
         Heard::Played(id, at) => session.played(id, *at).await,
-        Heard::Began(id, playlist) => session.report_play(id, playlist.as_deref()).await,
+        Heard::Began(id, from) => session.report_play(id, from.as_ref()).await,
         Heard::Streamed(stream) => session.streamed(stream).await,
     };
     match told {

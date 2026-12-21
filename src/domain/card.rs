@@ -20,6 +20,9 @@ pub enum Target {
     Page(String),
     /// A folder of the account's playlists, by its id.
     Folder(String),
+    /// A station of the service's own, by its id, as Apple Music keeps
+    /// them: its songs, read as a radio is.
+    Station(String),
     /// One of this app's own views: what a `DEEP_LINK` shortcut such as
     /// "My Tracks" points at. The feed gives it a `tidal://` url for an
     /// id, and read as a mix it asked the API for a mix called that.
