@@ -173,6 +173,9 @@ pub struct Shelf {
     /// Each call is written down in `listed` as "releases of {ids} since
     /// {day}", and " with appearances" after where those are asked for.
     pub releases: Option<HashMap<String, super::session::Answer>>,
+    /// Where its songs page and its playlists come in the order their
+    /// songs were added and date none, which end is the newest.
+    pub arrival: Option<music::Arrival>,
     /// What the service can pin, each saying whether it is: a shelf with
     /// some, even none, makes the service one that pins, as Spotify does,
     /// and as Spotify a pin made goes first. Each listing is written down
@@ -314,6 +317,7 @@ impl Sample {
         let fixed = shelf.as_ref().is_some_and(|s| s.covers_fixed);
         let pages = shelf.as_ref().is_some_and(|s| !s.song_pages.is_empty());
         let waves = shelf.as_ref().is_some_and(|s| !s.waveforms.is_empty());
+        let arrival = shelf.as_ref().and_then(|s| s.arrival);
         let api = Arc::new(Sample {
             shelf,
             links: false,
@@ -342,6 +346,12 @@ impl Sample {
             .with_if::<dyn SongPages>(pages, || api.clone())
             .with_if::<Qualities>(levels, || Arc::new(Qualities(LEVELS)))
             .with::<dyn PlaylistVisibility>(api.clone());
+        let features = match arrival {
+            Some(arrival) => features
+                .fact(music::features::SongArrival(arrival))
+                .fact(music::features::PlaylistArrival(arrival)),
+            None => features,
+        };
         ProviderSession {
             profile: UserProfile {
                 display_name: "Sam".into(),

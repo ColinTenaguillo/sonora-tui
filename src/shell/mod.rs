@@ -2889,6 +2889,25 @@ impl App {
         self.playlists.iter().find(|p| p.uuid == uuid)
     }
 
+    /// The order the main list came in, where its service dates none of
+    /// its rows: the songs page, and a playlist filled by hand. Anyone
+    /// else's playlist is in its curator's order, an album never by when
+    /// its songs were added.
+    // shortcut: whose a playlist is comes from the library's list, as for
+    // the keys that edit it, so one opened before that list is read shows
+    // its dates until it is; reading ownership off the playlist itself
+    // would end that.
+    pub(super) fn arrival(&self) -> Option<music::Arrival> {
+        let session = self.session.as_ref()?;
+        match self.showing() {
+            Showing::Section(sidebar::Section::Tracks) => session.arrival(false),
+            Showing::Tracks => self
+                .open_playlist_taking_tracks()
+                .and_then(|_| session.arrival(true)),
+            _ => None,
+        }
+    }
+
     /// The open playlist's id, when its tracks can be changed by hand.
     fn open_playlist_taking_tracks(&self) -> Option<String> {
         match self.open.as_ref()?.target.as_ref()? {

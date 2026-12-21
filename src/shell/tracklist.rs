@@ -97,6 +97,11 @@ pub struct TrackListState {
     /// then on the sort is O and I's alone: a pane narrowed or widened,
     /// or a way back to it, leaves the rows under the cursor as they are.
     pub recalled: bool,
+    /// Where the list comes in the order its songs were added and its
+    /// service dates none of them, which end is the newest: a sort by
+    /// Added then goes by that order, and no date is shown. Set from what
+    /// is on screen as it is drawn.
+    pub arrival: Option<music::Arrival>,
     /// What `v` picked: each a track, and which of its copies in the
     /// list. Not a row, which a filter, a sort or a queue playing on gives
     /// to another track: what was picked stays picked wherever it is
@@ -128,15 +133,27 @@ impl TrackListState {
             true => self.filled.get(),
             false => Filled::by(tracks),
         };
+        let filled = Filled {
+            dated: filled.dated && self.arrival.is_none(),
+            ..filled
+        };
         self.filled.set(filled);
         filled
     }
 
     /// The columns the sort key walks: those on screen, as a sort by one
-    /// that is not would look like a key that scrambles the list.
+    /// that is not would look like a key that scrambles the list. Added
+    /// too on a list drawn in the order its songs were added, which that
+    /// sort keeps or turns round.
     pub fn sortable(&self) -> Vec<Column> {
-        let drawn = Column::ALL.into_iter().zip(self.drawn.get());
-        drawn
+        let mut drawn = self.drawn.get();
+        let at = Column::ALL.iter().position(|c| *c == Column::Added);
+        if let (Some(at), Some(_), true) = (at, self.arrival, drawn.contains(&true)) {
+            drawn[at] = true;
+        }
+        Column::ALL
+            .into_iter()
+            .zip(drawn)
             .filter_map(|(column, on)| on.then_some(column))
             .collect()
     }
@@ -340,16 +357,13 @@ pub fn visible_rows_of(height: u16, banner: Option<bool>, chrome: Chrome) -> usi
     super::cursor::landable(super::cursor::fit(body, ROW_HEIGHT, 0))
 }
 
-/// The tracks the filter box keeps: title, artist or album, matched as
-/// [`super::fuzzy::matches`] matches -- without case or accents, a word at
-/// a time.
-pub fn filter<'a>(tracks: &'a [Track], needle: &str) -> Vec<&'a Track> {
+/// The tracks the filter box keeps, each with where it stands in the
+/// list: title, artist or album, matched as [`super::fuzzy::matches`]
+/// matches -- without case or accents, a word at a time.
+pub fn filter<'a>(tracks: &'a [Track], needle: &str) -> Vec<(usize, &'a Track)> {
     super::fuzzy::ranked(tracks.iter().enumerate(), needle, |t| {
         vec![&t.title, &t.artist, &t.album]
     })
-    .into_iter()
-    .map(|(_, t)| t)
-    .collect()
 }
 
 /// The rows the list shows: what the filter keeps, the `favourites` alone
@@ -363,11 +377,19 @@ pub fn visible<'a>(
 ) -> Vec<&'a Track> {
     let mut kept = filter(tracks, &state.filter);
     if state.favourites_only {
-        kept.retain(|t| favourites.contains(&t.id));
+        kept.retain(|(_, t)| favourites.contains(&t.id));
     }
-    if let Some(column) = state.sort {
+    if let (Some(Column::Added), Some(arrival)) = (state.sort, state.arrival) {
+        // The rows came in the order they were added, newest at one end;
+        // the filter ranked them by how well they match.
+        kept.sort_by_key(|(at, _)| *at);
+        let newest_first = arrival == music::Arrival::NewestFirst;
+        if newest_first != state.descends(Column::Added) {
+            kept.reverse();
+        }
+    } else if let Some(column) = state.sort {
         let text = |s: &str| super::fuzzy::fold(s);
-        kept.sort_by(|a, b| {
+        kept.sort_by(|(_, a), (_, b)| {
             let order = match column {
                 Column::Title => text(&a.title).cmp(&text(&b.title)),
                 Column::Artist => text(&a.artist).cmp(&text(&b.artist)),
@@ -383,7 +405,7 @@ pub fn visible<'a>(
             }
         });
     }
-    kept
+    kept.into_iter().map(|(_, t)| t).collect()
 }
 
 /// Column widths for a given pane width.
@@ -932,10 +954,16 @@ fn render_header(
     let (left, centre, right) = (Alignment::Left, Alignment::Center, Alignment::Right);
     put(frame, "#", cols.number, left);
     put(frame, "", cols.thumb, left);
+    // A sort by a column not drawn is said beside the title, or the rows
+    // would look shuffled.
+    let title = match (state.sort, cols.added) {
+        (Some(Column::Added), 0) => format!("TITLE · {}", label("ADDED", Column::Added)),
+        _ => label("TITLE", Column::Title),
+    };
     // Said over the rows it shortens, on every page that lists tracks.
     let title = match state.favourites_only {
-        true => format!("{} · favourites only", label("TITLE", Column::Title)),
-        false => label("TITLE", Column::Title),
+        true => format!("{title} · favourites only"),
+        false => title,
     };
     put(frame, &title, cols.title, left);
     put(
@@ -1861,6 +1889,120 @@ mod tests {
             header.find("ADDED") < header.find("TIME"),
             "before the time, which stays at the edge:\n{header}"
         );
+    }
+
+    #[test]
+    fn a_list_in_the_order_its_songs_were_added_sorts_by_that_order_and_shows_no_dates() {
+        // A Navidrome playlist dates each song by when it reached the
+        // library; when it reached the playlist is where it stands. The
+        // first one here reached the library last, which a sort by its
+        // date would put on top.
+        let mut all = tracks(3);
+        for (t, day) in all
+            .iter_mut()
+            .zip(["2024-01-01", "2020-01-01", "2021-01-01"])
+        {
+            t.added = Some(format!("{day}T00:00:00.000+0000"));
+        }
+        let favourites = std::collections::HashSet::new();
+        let drawn = |state: &TrackListState| {
+            let refs = visible(&all, state, &favourites);
+            let buf = crate::shell::geometry::draw(100, 16, |f, area, palette| {
+                render(
+                    f,
+                    area,
+                    palette,
+                    TrackList {
+                        labels: Labels::TRACKS,
+                        filtering: false,
+                        favourites: &favourites,
+                        tracks: &refs,
+                        state,
+                        focused: true,
+                        playing: None,
+                        tier: super::super::nowplaying::Tier::Low,
+                        banner: None,
+                        chrome: Chrome::Bare,
+                    },
+                    |_, _, _, _| false,
+                )
+            });
+            let text = crate::shell::geometry::text(&buf);
+            let order: Vec<usize> = ["Track 0", "Track 1", "Track 2"]
+                .iter()
+                .map(|t| text.find(t).expect(t))
+                .collect();
+            let mut ranked = [0, 1, 2];
+            ranked.sort_by_key(|i| order[*i]);
+            (text, ranked)
+        };
+        let mut state = TrackListState {
+            arrival: Some(music::Arrival::OldestFirst),
+            ..TrackListState::default()
+        };
+        let (text, _) = drawn(&state);
+        assert!(!text.contains("ADDED"), "no dates column:\n{text}");
+        assert!(!text.contains("2024"), "no dates:\n{text}");
+        assert!(
+            state.sortable().contains(&Column::Added),
+            "O still offers it"
+        );
+
+        state.sort = Some(Column::Added);
+        let (text, ranked) = drawn(&state);
+        assert_eq!(ranked, [2, 1, 0], "the last added on top:\n{text}");
+        assert!(text.contains("TITLE · ADDED ▼"), "the sort said:\n{text}");
+        state.reversed = true;
+        assert_eq!(drawn(&state).1, [0, 1, 2], "the first added on top");
+
+        // A service that lists its newest first.
+        state.arrival = Some(music::Arrival::NewestFirst);
+        assert_eq!(drawn(&state).1, [2, 1, 0], "the first added is last");
+        state.reversed = false;
+        assert_eq!(drawn(&state).1, [0, 1, 2], "as it came");
+    }
+
+    #[test]
+    fn a_filter_leaves_a_sort_by_arrival_in_the_order_the_songs_were_added() {
+        // The filter puts "lve" in Valve above the letters spread through
+        // the others; the sort goes by the list.
+        let all: Vec<Track> = ["Love Song", "Valve", "Love"]
+            .into_iter()
+            .map(|t| Track::sample(t, "An Artist", Duration::from_secs(200)))
+            .collect();
+        let state = TrackListState {
+            arrival: Some(music::Arrival::OldestFirst),
+            sort: Some(Column::Added),
+            filter: "lve".into(),
+            ..TrackListState::default()
+        };
+        let favourites = std::collections::HashSet::new();
+        let shown: Vec<&str> = visible(&all, &state, &favourites)
+            .iter()
+            .map(|t| t.title.as_str())
+            .collect();
+        assert_eq!(
+            shown,
+            ["Love", "Valve", "Love Song"],
+            "the last added on top"
+        );
+    }
+
+    #[test]
+    fn a_list_in_the_order_its_songs_were_added_takes_up_its_kept_sort_once_it_has_rows() {
+        let mut state = TrackListState {
+            arrival: Some(music::Arrival::OldestFirst),
+            ..TrackListState::default()
+        };
+        let kept = Sorting::new(Column::Title, false);
+        state.recall(Some(&kept));
+        assert!(
+            !state.recalled,
+            "nothing drawn yet: kept for the rows to come"
+        );
+        state.drawn.set(Column::ALL.map(|c| c != Column::Added));
+        state.recall(Some(&kept));
+        assert_eq!(state.sort, Some(Column::Title));
     }
 
     #[test]
