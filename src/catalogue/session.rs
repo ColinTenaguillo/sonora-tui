@@ -2494,6 +2494,16 @@ impl Session {
             .cover_large
     }
 
+    /// The picture of the artist `id`, for the Discord status: none where
+    /// the service has none, and why where it could not say.
+    pub async fn portrait(&self, id: String) -> std::result::Result<Option<String>, String> {
+        let mut found = self.api.artist_images(vec![id.clone()]).await;
+        found
+            .as_mut()
+            .map(|found| found.remove(&id))
+            .map_err(|error| format!("{error:#}"))
+    }
+
     /// Portraits for the artists shown without a picture: no request at all
     /// when none lacks one, and none at all when the lookup fails.
     async fn portraits(&self, wanted: Vec<String>) -> std::collections::HashMap<String, String> {
@@ -3787,6 +3797,27 @@ mod tests {
             assert!(matches!(read, Ok(Err(_))), "{id}: {read:?}");
             assert!(!session.holds_ahead(&peek), "{id}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_artists_picture_is_the_services_none_where_it_has_none_and_why_where_it_failed() {
+        let shelf = super::super::Shelf {
+            portraits: [(
+                "ar-1".to_owned(),
+                "https://i.scdn.co/image/miles".to_owned(),
+            )]
+            .into(),
+            ..Default::default()
+        };
+        let session = super::Session::sample_with(Arc::new(shelf));
+        let miles = session.portrait("ar-1".into()).await;
+        assert_eq!(miles, Ok(Some("https://i.scdn.co/image/miles".to_owned())));
+        assert_eq!(session.portrait("ar-2".into()).await, Ok(None));
+        let bare = super::Session::sample();
+        assert!(
+            bare.portrait("ar-1".into()).await.is_err(),
+            "no pictures at all"
+        );
     }
 
     #[tokio::test(start_paused = true)]

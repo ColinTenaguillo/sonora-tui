@@ -62,6 +62,8 @@ pub enum Setting {
     HideDetails,
     /// Whether the Discord status names the album.
     ShowAlbum,
+    /// The small picture on the Discord status's cover.
+    DiscordBadge,
     /// Whether a file's tags may go to public catalogues, to find the
     /// Discord status a cover.
     LocalArtwork,
@@ -91,7 +93,7 @@ pub enum Kind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 42] = [
+    pub const ALL: [Setting; 43] = [
         Setting::Service,
         Setting::Channel,
         Setting::Quality,
@@ -127,6 +129,7 @@ impl Setting {
         Setting::ShowPaused,
         Setting::HideDetails,
         Setting::ShowAlbum,
+        Setting::DiscordBadge,
         Setting::LocalArtwork,
         Setting::ServerAddress(crate::config::Server::Subsonic),
         Setting::ServerUser(crate::config::Server::Subsonic),
@@ -144,7 +147,8 @@ impl Setting {
             | Setting::Equalizer
             | Setting::Output
             | Setting::Theme
-            | Setting::DiscordName => Kind::Cycle,
+            | Setting::DiscordName
+            | Setting::DiscordBadge => Kind::Cycle,
             Setting::Normalisation
             | Setting::Gapless
             | Setting::Limiter
@@ -214,6 +218,7 @@ impl Setting {
             | Setting::ShowPaused
             | Setting::HideDetails
             | Setting::ShowAlbum
+            | Setting::DiscordBadge
             | Setting::LocalArtwork => "Discord",
             Setting::ServerAddress(server) | Setting::ServerUser(server) => server.name(),
             Setting::Library => crate::config::Server::Subsonic.name(),
@@ -277,6 +282,7 @@ impl Setting {
             Setting::ShowPaused => "Show when paused",
             Setting::HideDetails => "Hide details",
             Setting::ShowAlbum => "Show album",
+            Setting::DiscordBadge => "Badge",
             Setting::LocalArtwork => "Covers of local files",
             Setting::ServerAddress(server) => server.address_label(),
             Setting::ServerUser(server) => server.user_label(),
@@ -328,6 +334,7 @@ impl Setting {
             Setting::ShowPaused => "Keep the status on your Discord profile while the track is paused, its clock stopped.",
             Setting::HideDetails => "Say only that music is playing, without the title, artists, album or cover.",
             Setting::ShowAlbum => "Name the album on the line under the artists.",
+            Setting::DiscordBadge => "The service's icon, the artist's picture or sonora-tui's. {h} or {l} to pick one.",
             Setting::LocalArtwork => "Look a file's artist and album up on Deezer, iTunes and MusicBrainz, for its cover.",
             Setting::ServerAddress(_) => "Used at the next sign-in. {Enter} to type it.",
             Setting::ServerUser(_) => "The password is asked on the sign-in screen. {Enter} to type it.",
@@ -640,15 +647,13 @@ pub fn cycle(config: &mut crate::config::Config, setting: Setting, forward: bool
         Setting::ShowPaused => config.discord.show_paused = !config.discord.show_paused,
         Setting::HideDetails => config.discord.hide_details = !config.discord.hide_details,
         Setting::ShowAlbum => config.discord.show_album = !config.discord.show_album,
+        Setting::DiscordBadge => {
+            let all = &crate::config::DiscordBadge::ALL;
+            config.discord.badge = step(all, config.discord.badge, forward);
+        }
         Setting::DiscordName => {
-            let all = crate::config::DiscordName::ALL;
-            let at = all
-                .iter()
-                .position(|n| *n == config.discord.name)
-                .unwrap_or(0);
-            let n = all.len();
-            let next = if forward { at + 1 } else { at + n - 1 };
-            config.discord.name = all[next % n];
+            let all = &crate::config::DiscordName::ALL;
+            config.discord.name = step(all, config.discord.name, forward);
         }
         // Typed into, grown, or acted on: h and l do nothing here.
         Setting::LastfmKey
@@ -867,6 +872,15 @@ pub fn listed(devices: Vec<music::output::DeviceOption>) -> Vec<Output> {
         .collect()
 }
 
+/// The choice after (or before) `current` in `all`, round at either end;
+/// one no longer offered steps from the first.
+fn step<T: Copy + PartialEq>(all: &[T], current: T, forward: bool) -> T {
+    let at = all.iter().position(|c| *c == current).unwrap_or(0);
+    let n = all.len();
+    let next = if forward { at + 1 } else { at + n - 1 };
+    all[next % n]
+}
+
 /// The output after (or before) `current`, with the system's default,
 /// empty, ahead of the listed ones. One no longer listed steps from the
 /// default.
@@ -976,6 +990,7 @@ fn value_of(
         Setting::HideDetails => on_off(config.discord.hide_details),
         Setting::ShowAlbum => on_off(config.discord.show_album),
         Setting::DiscordName => config.discord.name.label().to_string(),
+        Setting::DiscordBadge => config.discord.badge.label().to_string(),
         Setting::ScrobbleService => scrobbled_value(config, None),
         // Drawn with the icons themselves: a terminal cannot be asked what
         // font it has, so the row shows the glyphs and lets the user see.
@@ -1629,6 +1644,29 @@ mod tests {
         assert_eq!(value_of(&config, Setting::ShowAlbum, &[]), "Off");
         cycle(&mut config, Setting::ShowAlbum, false);
         assert!(config.discord.show_album);
+    }
+
+    #[test]
+    fn the_badge_steps_through_sonoras_four_and_round_either_way() {
+        use crate::config::DiscordBadge;
+        let mut config = crate::config::Config::default();
+        assert_eq!(Setting::DiscordBadge.kind(), Kind::Cycle);
+        assert_eq!(Setting::DiscordBadge.group(), "Discord");
+        assert_eq!(value_of(&config, Setting::DiscordBadge, &[]), "Off");
+        cycle(&mut config, Setting::DiscordBadge, true);
+        assert_eq!(config.discord.badge, DiscordBadge::Service);
+        for _ in 0..2 {
+            cycle(&mut config, Setting::DiscordBadge, true);
+        }
+        assert_eq!(value_of(&config, Setting::DiscordBadge, &[]), "sonora-tui");
+        cycle(&mut config, Setting::DiscordBadge, false);
+        assert_eq!(
+            value_of(&config, Setting::DiscordBadge, &[]),
+            "Artist's picture"
+        );
+        cycle(&mut config, Setting::DiscordBadge, true);
+        cycle(&mut config, Setting::DiscordBadge, true);
+        assert_eq!(config.discord.badge, DiscordBadge::Off, "round");
     }
 
     #[test]

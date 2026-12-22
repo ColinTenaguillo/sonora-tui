@@ -55,13 +55,13 @@ fn answered(app: &mut App, search: Search, with: Result<Option<&str>, &str>) {
 #[test]
 fn a_cover_no_one_else_may_fetch_is_looked_up_by_name_and_shown_once_found() {
     let (mut app, presence) = playing(sample_session(), "t-1", SIGNED);
-    let search = app.tell_presence().expect("looked up");
+    let search = app.tell_presence().cover.expect("looked up");
     assert_eq!(cover(&presence), None, "never the signed address");
     // Told again while the search runs, it is not started twice.
     app.presence_shown = None;
-    assert!(app.tell_presence().is_none());
+    assert!(app.tell_presence().cover.is_none());
     answered(&mut app, search, Ok(Some(FOUND)));
-    assert!(app.tell_presence().is_none(), "found once for good");
+    assert!(app.tell_presence().cover.is_none(), "found once for good");
     assert_eq!(cover(&presence).as_deref(), Some(FOUND));
 }
 
@@ -69,17 +69,17 @@ fn a_cover_no_one_else_may_fetch_is_looked_up_by_name_and_shown_once_found() {
 fn a_cover_anyone_may_fetch_is_the_services_own_where_discord_takes_it() {
     let open = "https://i.scdn.co/image/ab67616d0000b273";
     let (mut app, presence) = playing(public(), "t-1", open);
-    assert!(app.tell_presence().is_none(), "nothing to look up");
+    assert!(app.tell_presence().cover.is_none(), "nothing to look up");
     assert_eq!(cover(&presence).as_deref(), Some(open));
     // Discord fetches https alone, and refuses an address past 300 units:
     // the cover is looked up instead.
     let longest = format!("https://i.example/{}", "a".repeat(282));
     let (mut app, presence) = playing(public(), "t-1", &longest);
-    assert!(app.tell_presence().is_none());
+    assert!(app.tell_presence().cover.is_none());
     assert_eq!(cover(&presence), Some(longest.clone()));
     for unshown in ["http://i.example/c.jpg".to_owned(), format!("{longest}a")] {
         let (mut app, presence) = playing(public(), "t-1", &unshown);
-        assert!(app.tell_presence().is_some(), "{unshown}");
+        assert!(app.tell_presence().cover.is_some(), "{unshown}");
         assert_eq!(cover(&presence), None);
     }
 }
@@ -88,11 +88,11 @@ fn a_cover_anyone_may_fetch_is_the_services_own_where_discord_takes_it() {
 fn a_files_cover_is_looked_up_by_its_tags_unless_the_config_keeps_them_home() {
     let file = "local:/music/Kind of Blue/01 So What.flac";
     let (mut app, presence) = playing(public(), file, "file:///music/Kind of Blue/cover.jpg");
-    assert!(app.tell_presence().is_some());
+    assert!(app.tell_presence().cover.is_some());
     assert_eq!(cover(&presence), None);
     let (mut app, presence) = playing(public(), file, "file:///music/Kind of Blue/cover.jpg");
     app.config.discord.local_artwork = false;
-    assert!(app.tell_presence().is_none(), "its tags stay home");
+    assert!(app.tell_presence().cover.is_none(), "its tags stay home");
     assert_eq!(cover(&presence), None);
 }
 
@@ -100,14 +100,17 @@ fn a_files_cover_is_looked_up_by_its_tags_unless_the_config_keeps_them_home() {
 fn a_search_that_failed_or_found_nothing_is_not_made_again_for_that_cover() {
     for answer in [Err("Deezer cannot be reached"), Ok(None)] {
         let (mut app, presence) = playing(sample_session(), "t-1", SIGNED);
-        let search = app.tell_presence().expect("looked up");
+        let search = app.tell_presence().cover.expect("looked up");
         assert_eq!(cover(&presence), None);
         answered(&mut app, search, answer);
-        assert!(app.tell_presence().is_none(), "{answer:?}");
+        assert!(app.tell_presence().cover.is_none(), "{answer:?}");
         // Discord takes a few updates a minute: nothing new, none sent.
         assert!(presence.try_recv().is_err(), "{answer:?} told again");
         app.presence_shown = None;
-        assert!(app.tell_presence().is_none(), "{answer:?} asked again");
+        assert!(
+            app.tell_presence().cover.is_none(),
+            "{answer:?} asked again"
+        );
         assert_eq!(cover(&presence), None);
     }
 }
@@ -115,7 +118,7 @@ fn a_search_that_failed_or_found_nothing_is_not_made_again_for_that_cover() {
 #[test]
 fn an_answer_for_another_track_leaves_the_one_playing_without_its_cover() {
     let (mut app, presence) = playing(sample_session(), "t-1", SIGNED);
-    let earlier = app.tell_presence().expect("looked up");
+    let earlier = app.tell_presence().cover.expect("looked up");
     let mut next = crate::domain::Track::sample(
         "Freddie Freeloader",
         "Miles Davis",
@@ -123,10 +126,13 @@ fn an_answer_for_another_track_leaves_the_one_playing_without_its_cover() {
     );
     next.album = "Someday My Prince Will Come".into();
     app.now_playing.track = Some(next);
-    let search = app.tell_presence().expect("the next one looked up");
+    let search = app.tell_presence().cover.expect("the next one looked up");
     assert_eq!(cover(&presence), None);
     answered(&mut app, earlier, Ok(Some(FOUND)));
-    assert!(app.tell_presence().is_none(), "its own search still runs");
+    assert!(
+        app.tell_presence().cover.is_none(),
+        "its own search still runs"
+    );
     assert!(presence.try_recv().is_err(), "not told of another's cover");
     answered(&mut app, search, Ok(Some(FOUND)));
     app.tell_presence();
@@ -145,7 +151,7 @@ fn l_on_the_covers_of_local_files_row_keeps_a_files_tags_home_from_the_next_word
         .iter()
         .position(|s| *s == settings::Setting::LocalArtwork);
     app.settings.selected = row.expect("listed");
-    assert!(app.tell_presence().is_some(), "looked up while on");
+    assert!(app.tell_presence().cover.is_some(), "looked up while on");
     assert_eq!(cover(&presence), None);
     let row = |app: &mut App| {
         let screen = drawn(app);
@@ -157,7 +163,7 @@ fn l_on_the_covers_of_local_files_row_keeps_a_files_tags_home_from_the_next_word
     assert_eq!(row(&mut app).as_deref(), Some("On"));
     press(&mut app, KeyCode::Char('l'));
     assert_eq!(row(&mut app).as_deref(), Some("Off"));
-    assert!(app.tell_presence().is_none(), "its tags stay home");
+    assert!(app.tell_presence().cover.is_none(), "its tags stay home");
     assert_eq!(cover(&presence), None, "told again at once");
 }
 
@@ -251,7 +257,7 @@ fn hide_details_leaves_the_song_out_counts_from_when_listening_began_and_looks_n
         .position(|s| *s == settings::Setting::HideDetails);
     app.settings.selected = row.expect("listed");
     press(&mut app, KeyCode::Char('l'));
-    assert!(app.tell_presence().is_none(), "no cover to look up");
+    assert!(app.tell_presence().cover.is_none(), "no cover to look up");
     let shown = |presence: &std::sync::mpsc::Receiver<Presence>| match presence.try_iter().last() {
         Some(Presence::On(status)) => *status,
         other => panic!("{other:?}"),
@@ -307,4 +313,76 @@ fn l_on_the_show_album_row_takes_the_album_off_the_status_at_once() {
     press(&mut app, KeyCode::Char('l'));
     app.tell_presence();
     assert_eq!(album(&presence), None);
+}
+
+/// Playing So What, credited to Miles Davis, with the artist's picture
+/// asked for as the badge.
+fn credited(
+    session: std::sync::Arc<crate::catalogue::Session>,
+) -> (App, std::sync::mpsc::Receiver<Presence>) {
+    let (mut app, presence) = playing(session, "t-1", "https://i.scdn.co/image/kind");
+    if let Some(track) = app.now_playing.track.as_mut() {
+        track.artists = vec![crate::domain::Credit {
+            id: "a-1".into(),
+            name: "Miles Davis".into(),
+        }];
+    }
+    app.config.discord.badge = crate::config::DiscordBadge::Artist;
+    (app, presence)
+}
+
+fn badge(presence: &std::sync::mpsc::Receiver<Presence>) -> Option<crate::presence::Badge> {
+    match presence.try_iter().last() {
+        Some(Presence::On(status)) => status.badge,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_artist_badge_asks_the_service_for_the_picture_once_and_shows_it_when_it_comes() {
+    let (mut app, presence) = credited(public());
+    let key = app.tell_presence().portrait.expect("asked");
+    assert_eq!(key.1, "a-1", "the first credited artist's");
+    let standing_in = badge(&presence).expect("a badge");
+    assert_eq!(standing_in.text, "Sample", "the service's icon meanwhile");
+    app.presence_shown = None;
+    assert_eq!(app.tell_presence().portrait, None, "not asked twice");
+    let picture = "https://i.scdn.co/image/miles";
+    app.update(Action::PortraitFound(key, Ok(Some(picture.into()))));
+    assert_eq!(app.tell_presence().portrait, None, "kept");
+    let shown = badge(&presence).expect("a badge");
+    assert_eq!(
+        (shown.image.as_str(), shown.text.as_str()),
+        (picture, "Miles Davis")
+    );
+}
+
+#[test]
+fn a_servers_artist_picture_is_not_asked_for_and_its_icon_stands_in() {
+    let (mut app, presence) = credited(sample_session());
+    assert_eq!(app.tell_presence().portrait, None, "its address signs in");
+    let icon = badge(&presence).expect("a badge");
+    assert_eq!(
+        icon.image,
+        app.session.as_ref().map(|s| s.kind()).unwrap_or_default()
+    );
+}
+
+#[test]
+fn a_file_is_named_and_badged_as_the_listeners_own_whatever_the_service() {
+    let (mut app, presence) = playing(public(), "local:/music/So What.flac", "");
+    app.config.discord.badge = crate::config::DiscordBadge::Service;
+    app.config.discord.name = crate::config::DiscordName::Service;
+    app.tell_presence();
+    match presence.try_iter().last() {
+        Some(Presence::On(status)) => {
+            assert_eq!(status.name.as_deref(), Some("Local Music"));
+            let badge = status.badge.expect("a badge");
+            assert_eq!(
+                (badge.image.as_str(), badge.text.as_str()),
+                ("local", "Local Files")
+            );
+        }
+        other => panic!("{other:?}"),
+    }
 }
