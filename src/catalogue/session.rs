@@ -1423,10 +1423,32 @@ impl Session {
     /// to anyone else and give its address away, and a file or a station
     /// is no song of the service's.
     pub fn track_page(&self, track: &Track) -> Option<String> {
-        self.features.get::<music::features::PublicService>()?;
         let id = music::TrackId::from(track.id.0.as_str());
-        let id = id.provider().filter(|id| !id.is_empty())?;
-        self.api.share_url(music::MediaKind::Track, id)
+        self.public_page(music::MediaKind::Track, id.provider()?)
+    }
+
+    /// The same for the first credited artist of `track` and its album,
+    /// which a file or a station has none of on this service either.
+    pub fn artist_and_album_pages(&self, track: &Track) -> (Option<String>, Option<String>) {
+        use music::MediaKind;
+        let song = music::TrackId::from(track.id.0.as_str());
+        if song.provider().is_none() {
+            return (None, None);
+        }
+        let artist = track.artists.first();
+        let artist = artist.and_then(|a| self.public_page(MediaKind::Artist, &a.id));
+        let album = track.album_id.as_deref();
+        let album = album.and_then(|id| self.public_page(MediaKind::Album, id));
+        (artist, album)
+    }
+
+    /// The page of the item `id` of `kind` on this service, where anyone
+    /// may open it.
+    fn public_page(&self, kind: music::MediaKind, id: &str) -> Option<String> {
+        self.features.get::<music::features::PublicService>()?;
+        (!id.is_empty())
+            .then(|| self.api.share_url(kind, id))
+            .flatten()
     }
 
     /// A public link to what `target` names: the one the service builds
