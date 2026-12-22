@@ -3123,7 +3123,8 @@ impl App {
             settings::Setting::LocalArtwork
             | settings::Setting::DiscordName
             | settings::Setting::ShowPaused
-            | settings::Setting::HideDetails => {
+            | settings::Setting::HideDetails
+            | settings::Setting::ShowAlbum => {
                 self.presence_shown = None;
                 None
             }

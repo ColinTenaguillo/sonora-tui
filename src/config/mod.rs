@@ -278,6 +278,9 @@ pub struct DiscordConfig {
     /// Whether the status leaves the song out and says only that music
     /// plays.
     pub hide_details: bool,
+    /// Whether the album is named on the line under the artists. On by
+    /// default, as in Sonora.
+    pub show_album: bool,
     /// Whether a file's artist and album may go to public catalogues, to
     /// find the status a cover. On by default, as in Sonora.
     pub local_artwork: bool,
@@ -290,6 +293,7 @@ impl Default for DiscordConfig {
             name: DiscordName::default(),
             show_paused: false,
             hide_details: false,
+            show_album: true,
             local_artwork: true,
         }
     }

@@ -286,3 +286,25 @@ fn hide_details_leaves_the_song_out_counts_from_when_listening_began_and_looks_n
     app.tell_presence();
     assert_eq!(app.listening_since, None, "off ends it");
 }
+
+#[test]
+fn l_on_the_show_album_row_takes_the_album_off_the_status_at_once() {
+    let (mut app, presence) = playing(public(), "t-1", "https://i.scdn.co/image/kind");
+    app.sidebar.set_offered(&[sidebar::Section::Settings]);
+    app.sidebar.select(sidebar::Section::Settings);
+    app.last_main_width = 120;
+    app.last_main_height = 40;
+    let row = settings::Setting::ALL
+        .iter()
+        .position(|s| *s == settings::Setting::ShowAlbum);
+    app.settings.selected = row.expect("listed");
+    let album = |presence: &std::sync::mpsc::Receiver<Presence>| match presence.try_iter().last() {
+        Some(Presence::On(status)) => status.image_text,
+        other => panic!("{other:?}"),
+    };
+    app.tell_presence();
+    assert_eq!(album(&presence).as_deref(), Some("Kind of Blue"));
+    press(&mut app, KeyCode::Char('l'));
+    app.tell_presence();
+    assert_eq!(album(&presence), None);
+}
