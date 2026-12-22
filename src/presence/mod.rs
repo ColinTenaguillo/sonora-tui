@@ -11,11 +11,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use discord_rich_presence::{activity, DiscordIpc, DiscordIpcClient};
 
-use crate::config::{DiscordConfig, DiscordName};
+use crate::config::{DiscordBadge, DiscordConfig, DiscordName};
 use crate::domain::Track;
 
 mod cover;
-pub use cover::{shareable, Covers, Found, Search};
+pub use cover::{shareable, Covers, Found, Portraits, Search};
 
 /// What to show, or that there is nothing to show.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,18 +41,47 @@ pub struct Status {
     /// epoch: none while nothing plays.
     pub started: Option<i64>,
     pub ends: Option<i64>,
+    pub badge: Option<Badge>,
+}
+
+/// The small picture on the cover, with its tooltip: an image uploaded to
+/// the Discord application under a key, or the address of an artist's
+/// picture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Badge {
+    pub image: String,
+    pub text: String,
+}
+
+/// The service a track came from, as the status names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Source {
+    /// The key of its icon: its slug, the same for each of its accounts.
+    pub kind: &'static str,
+    pub name: &'static str,
+    /// What it calls listening to it.
+    pub listening_to: &'static str,
+}
+
+/// What a status told to Discord still waits for: a cover to search for
+/// by name, and the artist's picture to ask the service for.
+#[derive(Debug, Default)]
+pub struct Wanted {
+    pub cover: Option<Search>,
+    pub portrait: Option<(&'static str, String)>,
 }
 
 /// What a status is built from: the track, whether and how far it plays,
-/// the cover Discord may show, and what the service it came from calls
-/// listening to it, none for a station, which no service plays.
+/// the cover and the artist's picture Discord may show, and the service
+/// it came from, none for a station, which no service plays.
 #[derive(Debug, Clone, Copy)]
 pub struct Seen<'a> {
     pub track: &'a Track,
     pub playing: bool,
     pub position: Duration,
     pub cover: Option<&'a str>,
-    pub service: Option<&'a str>,
+    pub portrait: Option<&'a str>,
+    pub source: Option<Source>,
     /// When the listener began, which a status without details counts
     /// from rather than from the track.
     pub since: SystemTime,
@@ -66,12 +95,15 @@ pub fn status(seen: Seen<'_>, options: &DiscordConfig, now: SystemTime) -> Prese
     if !seen.playing && !options.show_paused {
         return Presence::Off;
     }
-    let name = listening(options.name, track, seen.service);
+    let service = seen.source.map(|s| s.listening_to);
+    let name = listening(options.name, track, service);
+    let badge = badge(options.badge, &seen, options.hide_details);
     if options.hide_details {
         return Presence::On(Box::new(Status {
             name,
             details: ANONYMOUS.to_owned(),
             started: seen.playing.then(|| epoch(seen.since)),
+            badge,
             ..Status::default()
         }));
     }
@@ -86,7 +118,40 @@ pub fn status(seen: Seen<'_>, options: &DiscordConfig, now: SystemTime) -> Prese
         started: seen.playing.then_some(started),
         // A station has no length: its clock counts up, with no end.
         ends: (seen.playing && length > 0).then(|| started.saturating_add(length)),
+        badge,
     }))
+}
+
+/// The small picture `choice` asks for, as Sonora's status picks it. The
+/// artist's is the first credited artist's, where Discord can fetch it;
+/// without it, as while it is looked up or where hidden details would
+/// give the artist away, the service's icon stands in.
+fn badge(choice: DiscordBadge, seen: &Seen<'_>, hidden: bool) -> Option<Badge> {
+    let service = || {
+        seen.source.map(|s| Badge {
+            image: s.kind.to_owned(),
+            text: s.name.to_owned(),
+        })
+    };
+    match choice {
+        DiscordBadge::Off => None,
+        DiscordBadge::Service => service(),
+        DiscordBadge::App => Some(Badge {
+            image: APP.to_owned(),
+            text: APP.to_owned(),
+        }),
+        DiscordBadge::Artist => {
+            let picture = seen.portrait.filter(|url| !hidden && shareable(url));
+            let artist = seen.track.artists.first().and_then(|a| fit_text(&a.name));
+            match picture.zip(artist) {
+                Some((image, text)) => Some(Badge {
+                    image: image.to_owned(),
+                    text,
+                }),
+                None => service(),
+            }
+        }
+    }
 }
 
 /// What the status calls itself for `name`, or none to leave the
@@ -141,6 +206,8 @@ const MAX_TEXT_UNITS: usize = 128;
 const MUSIC: &str = "Music";
 /// What a status without details says, as Sonora's does.
 const ANONYMOUS: &str = "Listening to music";
+/// The key of the application's own badge, and its tooltip.
+const APP: &str = "sonora-tui";
 
 /// How long to leave Discord alone after it could not be reached.
 const RETRY: Duration = Duration::from_secs(15);
@@ -250,13 +317,18 @@ fn activity_of(status: &Status) -> activity::Activity<'_> {
     if let Some(state) = &status.state {
         activity = activity.state(state.as_str());
     }
-    if status.image.is_some() || status.image_text.is_some() {
+    if status.image.is_some() || status.image_text.is_some() || status.badge.is_some() {
         let mut assets = activity::Assets::new();
         if let Some(image) = &status.image {
             assets = assets.large_image(image.as_str());
         }
         if let Some(text) = &status.image_text {
             assets = assets.large_text(text.as_str());
+        }
+        if let Some(badge) = &status.badge {
+            assets = assets
+                .small_image(badge.image.as_str())
+                .small_text(badge.text.as_str());
         }
         activity = activity.assets(assets);
     }
@@ -278,9 +350,14 @@ mod tests {
     const NOON: u64 = 1_798_027_200;
 
     fn so_what() -> Track {
+        let credit = |id: &str, name: &str| crate::domain::Credit {
+            id: id.into(),
+            name: name.into(),
+        };
         Track {
             album: "Kind of Blue".into(),
             album_artist: "Miles Davis".into(),
+            artists: vec![credit("a-1", "Miles Davis"), credit("a-2", "John Coltrane")],
             ..Track::sample(
                 "So What",
                 "Miles Davis, John Coltrane",
@@ -295,7 +372,12 @@ mod tests {
             playing: true,
             position: Duration::from_secs(30),
             cover: Some("https://i.scdn.co/image/kind-of-blue"),
-            service: Some("Spotify"),
+            portrait: Some("https://i.scdn.co/image/miles"),
+            source: Some(Source {
+                kind: "spotify",
+                name: "Spotify",
+                listening_to: "Spotify",
+            }),
             since: UNIX_EPOCH + Duration::from_secs(NOON - 600),
         }
     }
@@ -413,6 +495,51 @@ mod tests {
     }
 
     #[test]
+    fn the_badge_is_the_services_icon_the_artists_picture_or_the_apps_as_the_config_asks() {
+        let track = so_what();
+        let small = |choice: DiscordBadge, seen: Seen<'_>, hidden: bool| {
+            let options = DiscordConfig {
+                badge: choice,
+                hide_details: hidden,
+                ..DiscordConfig::default()
+            };
+            let assets = &sent(&status(seen, &options, at_noon()))["assets"];
+            let field = |key: &str| assets.get(key).and_then(|v| v.as_str()).map(str::to_owned);
+            field("small_image").zip(field("small_text"))
+        };
+        let owned = |a: &str, b: &str| Some((a.to_owned(), b.to_owned()));
+        let icon = owned("spotify", "Spotify");
+        assert_eq!(small(DiscordBadge::Off, seen(&track), false), None);
+        assert_eq!(small(DiscordBadge::Service, seen(&track), false), icon);
+        let app = owned("sonora-tui", "sonora-tui");
+        assert_eq!(small(DiscordBadge::App, seen(&track), false), app);
+        let artist = owned("https://i.scdn.co/image/miles", "Miles Davis");
+        assert_eq!(small(DiscordBadge::Artist, seen(&track), false), artist);
+        // The service's icon stands in for a picture there is not yet, one
+        // Discord cannot fetch, one hidden details would give away, and an
+        // artist the service does not credit.
+        let without = |portrait| Seen {
+            portrait,
+            ..seen(&track)
+        };
+        assert_eq!(small(DiscordBadge::Artist, without(None), false), icon);
+        let unfetchable = without(Some("http://nd.test/portrait"));
+        assert_eq!(small(DiscordBadge::Artist, unfetchable, false), icon);
+        assert_eq!(small(DiscordBadge::Artist, seen(&track), true), icon);
+        let uncredited = Track {
+            artists: Vec::new(),
+            ..so_what()
+        };
+        assert_eq!(small(DiscordBadge::Artist, seen(&uncredited), false), icon);
+        // And a station, which no service plays, has none.
+        let station = Seen {
+            source: None,
+            ..seen(&track)
+        };
+        assert_eq!(small(DiscordBadge::Service, station, false), None);
+    }
+
+    #[test]
     fn a_station_counts_up_with_no_end() {
         let station = Track {
             duration: Duration::ZERO,
@@ -455,7 +582,7 @@ mod tests {
         let track = so_what();
         let named = |name, track: &Track, service| {
             let seen = Seen {
-                service,
+                source: service,
                 ..seen(track)
             };
             let options = DiscordConfig {
@@ -467,7 +594,7 @@ mod tests {
                 .get("name")
                 .map(|n| n.as_str().unwrap_or_default().to_owned())
         };
-        let spotify = Some("Spotify");
+        let spotify = seen(&track).source;
         let all = [
             (DiscordName::App, None),
             (DiscordName::Service, Some("Spotify")),

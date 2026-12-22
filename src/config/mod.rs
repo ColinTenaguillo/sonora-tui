@@ -278,6 +278,8 @@ pub struct DiscordConfig {
     /// Whether the status leaves the song out and says only that music
     /// plays.
     pub hide_details: bool,
+    /// The small picture on the cover.
+    pub badge: DiscordBadge,
     /// Whether the album is named on the line under the artists. On by
     /// default, as in Sonora.
     pub show_album: bool,
@@ -293,6 +295,7 @@ impl Default for DiscordConfig {
             name: DiscordName::default(),
             show_paused: false,
             hide_details: false,
+            badge: DiscordBadge::default(),
             show_album: true,
             local_artwork: true,
         }
@@ -314,6 +317,33 @@ pub enum DiscordName {
     Artist,
     AlbumArtist,
     ArtistTitle,
+}
+
+/// The small picture on the Discord status's cover, as Sonora's badge
+/// offers it. The service's icon and the application's are images the
+/// listener uploads to their Discord application under the service's slug
+/// or `sonora-tui`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DiscordBadge {
+    #[default]
+    Off,
+    Service,
+    Artist,
+    App,
+}
+
+impl DiscordBadge {
+    pub const ALL: [Self; 4] = [Self::Service, Self::Artist, Self::App, Self::Off];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Service => "Service",
+            Self::Artist => "Artist's picture",
+            Self::App => "sonora-tui",
+        }
+    }
 }
 
 impl DiscordName {
@@ -847,6 +877,23 @@ fn write_owner_only(path: &std::path::Path, text: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_discord_badge_reads_as_written_and_is_off_unset() {
+        let read = |toml: &str| -> Option<DiscordBadge> {
+            Some(toml::from_str::<Config>(toml).ok()?.discord.badge)
+        };
+        assert_eq!(read(""), Some(DiscordBadge::Off));
+        assert_eq!(
+            read("[discord]\nbadge = \"service\""),
+            Some(DiscordBadge::Service)
+        );
+        assert_eq!(
+            read("[discord]\nbadge = \"artist\""),
+            Some(DiscordBadge::Artist)
+        );
+        assert_eq!(read("[discord]\nbadge = \"app\""), Some(DiscordBadge::App));
+    }
 
     #[test]
     fn the_discord_status_name_reads_as_written_and_is_the_applications_own_unset() {

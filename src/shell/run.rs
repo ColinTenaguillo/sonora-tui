@@ -875,6 +875,7 @@ async fn run_loop(
     let notices = crate::notify::spawn();
     // The search for the cover of the Discord status under way, if any.
     let mut cover_search: Option<tokio::task::JoinHandle<()>> = None;
+    let mut portrait_lookup: Option<tokio::task::JoinHandle<()>> = None;
     while !app.should_quit {
         // A modal that covered the artwork leaves its text there: the image
         // cells are marked `Skip`, so the next frame writes nothing over
@@ -893,7 +894,8 @@ async fn run_loop(
         settle(app, action, out, &mut fetched);
         write_clipboard(terminal.backend_mut(), app);
         send_scrobbles(app, &out.action_tx);
-        if let Some(search) = app.tell_presence() {
+        let wanted = app.tell_presence();
+        if let Some(search) = wanted.cover {
             let tx = out.action_tx.clone();
             let started = tokio::spawn(async move {
                 let _ = tx.send(Action::CoverFound(search.run().await));
@@ -901,6 +903,16 @@ async fn run_loop(
             // The track it was for has gone: so has its search, rather than
             // a catalogue being asked about every album skipped through.
             if let Some(earlier) = cover_search.replace(started) {
+                earlier.abort();
+            }
+        }
+        if let (Some(key), Some(session)) = (wanted.portrait, app.session.clone()) {
+            let tx = out.action_tx.clone();
+            let started = tokio::spawn(async move {
+                let picture = session.portrait(key.1.clone()).await;
+                let _ = tx.send(Action::PortraitFound(key, picture));
+            });
+            if let Some(earlier) = portrait_lookup.replace(started) {
                 earlier.abort();
             }
         }

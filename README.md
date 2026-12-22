@@ -700,6 +700,7 @@ name = "app"           # what follows "Listening to": app, service, music,
 show_paused = false    # keep the status up, its clock stopped, while paused
 hide_details = false   # say only "Listening to music", since you began
 show_album = true      # name the album under the artists
+badge = "off"          # the small picture: off, service, artist or app
 local_artwork = true   # look a file's artist and album up for its cover
 ```
 
@@ -716,6 +717,16 @@ MusicBrainz, as Sonora does, and the status shows the cover found, or none
 when no catalogue names that artist and album. A file's artist and album
 are looked up too, unless `local_artwork` is off (Settings › Covers of
 local files).
+
+`badge`, Settings › Badge, is the small picture on the cover: the
+service's icon, the first credited artist's picture, or sonora-tui's.
+Icons are what you upload to your application on the Developer Portal,
+under Rich Presence › Art Assets, keyed by the service's name: `tidal`,
+`spotify`, `deezer`, `apple`, `youtube`, `soundcloud`, `subsonic`,
+`jellyfin`, `plex`, `local` for files, and `sonora-tui`. The artist's
+picture is the service's own, only where anyone may fetch it as with the
+covers above; elsewhere, while it is asked for, and with `hide_details`,
+the service's icon stands in.
 
 Discord not running is not an error: it is tried again a little later.
 
