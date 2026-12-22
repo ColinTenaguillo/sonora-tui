@@ -686,7 +686,10 @@ fn draw_zen(frame: &mut ratatui::Frame, app: &mut App, mut area: ratatui::layout
         &app.palette,
         app.now_playing.track.as_ref(),
         liked,
-        cover_drawer(&mut art),
+        |frame, area, url, shape| {
+            art.as_mut()
+                .is_some_and(|a| a.render_largest(frame, area, url, shape))
+        },
     );
     app.artwork = art;
 }

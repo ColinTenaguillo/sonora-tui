@@ -2465,6 +2465,35 @@ impl Session {
         Some(album)
     }
 
+    /// Larger pictures of the cover `track` is listed with, best first, as
+    /// Sonora's full-screen player picks them: the one the service names
+    /// from that cover's address, or else the album's own, then the
+    /// original where the service names that too. None for a file, whose
+    /// cover is the whole picture already.
+    pub async fn larger_covers(&self, track: &Track) -> Vec<String> {
+        let listed = track.cover.as_deref();
+        let Some(cover) = listed.filter(|url| !url.starts_with("file://")) else {
+            return Vec::new();
+        };
+        let large = match self.api.cover_at(cover, music::CoverSize::Large) {
+            Some(large) => Some(large),
+            None => self.album_cover(track).await,
+        };
+        let original =
+            (large.as_deref()).and_then(|large| self.api.cover_at(large, music::CoverSize::Full));
+        let found = [original, large].into_iter().flatten();
+        found.filter(|url| url != cover).collect()
+    }
+
+    async fn album_cover(&self, track: &Track) -> Option<String> {
+        let album = self.api.album(track.album_id.as_deref()?).await;
+        album
+            .inspect_err(|error| tracing::warn!("no larger cover: {error:#}"))
+            .ok()?
+            .album
+            .cover_large
+    }
+
     /// Portraits for the artists shown without a picture: no request at all
     /// when none lacks one, and none at all when the lookup fails.
     async fn portraits(&self, wanted: Vec<String>) -> std::collections::HashMap<String, String> {
@@ -3957,6 +3986,51 @@ mod tests {
             let day = client.liked_on(&TrackId::from("a")).expect("its day");
             assert_eq!(day.to_string(), "Mar 20, 2021");
         }
+    }
+
+    #[test]
+    fn a_larger_cover_is_named_by_the_service_or_read_off_the_album_and_a_file_has_none() {
+        let larger = |sizes_covers, cover: &str, albums_own: &str| {
+            let album = music::Album {
+                cover_large: Some(albums_own.to_owned()),
+                ..Default::default()
+            };
+            let shelf = Arc::new(crate::catalogue::Shelf {
+                sizes_covers,
+                albums: [("7".to_owned(), album)].into(),
+                tracks: [("7".to_owned(), Vec::new())].into(),
+                ..Default::default()
+            });
+            let client = Session::sample_with(Arc::clone(&shelf));
+            let track = Track {
+                cover: Some(cover.to_owned()),
+                album_id: Some("7".to_owned()),
+                ..Track::sample("Song", "Someone", std::time::Duration::ZERO)
+            };
+            let found = wait(client.larger_covers(&track));
+            let read = shelf.read.lock().unwrap().clone();
+            (found, read)
+        };
+        let urls = |urls: &[&str]| urls.iter().map(|u| u.to_string()).collect::<Vec<_>>();
+
+        // The original first: it is the one drawn once both are here.
+        let (found, read) = larger(true, "https://x/s", "https://x/album");
+        assert_eq!(
+            found,
+            urls(&["https://x/s?Large?Full", "https://x/s?Large"])
+        );
+        assert!(read.is_empty(), "no album asked for: {read:?}");
+
+        let (found, read) = larger(false, "https://x/s", "https://x/album");
+        assert_eq!(found, urls(&["https://x/album"]));
+        assert_eq!(read, ["album 7"]);
+
+        let (found, _) = larger(false, "https://x/s", "https://x/s");
+        assert!(found.is_empty(), "the same picture is no larger one");
+
+        // A file's cover is the whole picture already.
+        let (found, read) = larger(true, "file:///music/cover.jpg", "https://x/album");
+        assert!(found.is_empty() && read.is_empty(), "{found:?} {read:?}");
     }
 
     fn session_with(extras: Radio) -> super::Session {

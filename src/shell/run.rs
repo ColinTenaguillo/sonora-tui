@@ -964,6 +964,7 @@ fn settle(app: &mut App, action: Option<Action>, out: &Outlets, fetched: &mut Re
         side_effects(app, &action, out);
         next = app.update(action);
         fetch_opened(app, &out.action_tx, fetched);
+        fetch_larger_covers(app, &out.action_tx);
         share_queue(app, &out.cmd_tx);
         // Followed once what the action led to is done: a track that
         // played out is followed with the next one loading, as the engine
@@ -1157,6 +1158,29 @@ fn fetch_opened(
             open_collection(app, target, open.title.clone(), open.request, action_tx);
         }
     }
+}
+
+/// What Zen draws of the song playing is looked up as it comes on screen,
+/// whether Zen was opened on the song or the song began under it: the
+/// cover its row carries is too small to fill half the screen.
+fn fetch_larger_covers(app: &mut App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
+    if app.showing() != super::Showing::Zen {
+        return;
+    }
+    let (Some(session), Some(track)) = (&app.session, &app.now_playing.track) else {
+        return;
+    };
+    let (Some(art), Some(of)) = (&mut app.artwork, track.cover.clone()) else {
+        return;
+    };
+    if !art.start_larger(&of) {
+        return;
+    }
+    let (session, track, tx) = (session.clone(), track.clone(), action_tx.clone());
+    tokio::spawn(async move {
+        let urls = session.larger_covers(&track).await;
+        let _ = tx.send(Action::LargerCovers { of, urls });
+    });
 }
 
 /// Side effects that must not block the render loop are spawned here and
@@ -5272,6 +5296,74 @@ mod tests {
                 .map(|name| (name.to_string(), text.contains(&format!("{name} {heart}"))))
                 .collect()
         }
+    }
+
+    /// Whether the cover on screen is the white picture, not the black one:
+    /// all the bytes kitty is sent of it are ones, which base64 writes as
+    /// slashes.
+    fn draws_white(looped: &mut Looped) -> bool {
+        // As after a terminal attached: a picture is sent once otherwise.
+        looped.app.artwork.as_mut().expect("artwork").resend();
+        let app = &mut looped.app;
+        let buf = crate::shell::geometry::draw(100, 30, |f, _, _| crate::shell::draw(f, app));
+        let sent = |cell: &ratatui::buffer::Cell| cell.symbol().contains("\x1b_G");
+        let cover = buf.content().iter().find(|c| sent(c)).expect("a cover");
+        cover.symbol().contains("////////")
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn zen_draws_the_albums_large_cover_which_no_other_view_asks_for() {
+        // TIDAL's rows carry a 320 pixel cover, which Zen stretched over
+        // half the screen.
+        let songs = ["1", "2"].map(|id| music::Track {
+            id: Some(id.into()),
+            name: format!("Song {id}"),
+            album_id: Some(music::ItemId::provider("7")),
+            cover: Some("https://x/small".into()),
+            playable: true,
+            ..Default::default()
+        });
+        let album = music::Album {
+            cover_large: Some("https://x/large".to_owned()),
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(songs.to_vec()),
+            albums: [("7".to_owned(), album)].into(),
+            tracks: [("7".to_owned(), Vec::new())].into(),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        let mut picker = ratatui_image::picker::Picker::halfblocks();
+        picker.set_protocol_type(ratatui_image::picker::ProtocolType::Kitty);
+        let filled = |shade| {
+            let pixels = image::RgbImage::from_pixel(8, 8, image::Rgb([shade; 3]));
+            image::DynamicImage::ImageRgb8(pixels)
+        };
+        let mut art = crate::shell::artwork::Artwork::holding(picker, "https://x/small", filled(0));
+        art.hold("https://x/large", filled(255));
+        looped.app.artwork = Some(art);
+        let albums_read = |looped: &Looped| looped.shelf.read.lock().expect("read").len();
+
+        looped.press_code(KeyCode::Enter).await;
+        assert!(
+            !draws_white(&mut looped),
+            "the bar is served by the small one"
+        );
+        assert_eq!(albums_read(&looped), 0, "and nothing is asked for it");
+
+        assert!(looped.app.on_key(KeyCode::Char('Z').into()).is_none());
+        assert!(!draws_white(&mut looped), "the small one until the answer");
+        looped.carry_out(Action::Tick).await;
+        assert!(draws_white(&mut looped), "the album's own");
+
+        // The next song of the album is under the same cover.
+        looped.carry_out(Action::QueueNext).await;
+        let playing = looped.app.now_playing.track.as_ref().map(|t| &*t.title);
+        assert_eq!(playing, Some("Song 2"));
+        assert!(draws_white(&mut looped));
+        assert_eq!(albums_read(&looped), 1, "asked for once");
     }
 
     fn hearted(name: &str, heart: bool) -> (String, bool) {

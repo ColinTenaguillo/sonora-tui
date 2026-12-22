@@ -123,6 +123,10 @@ pub struct Shelf {
     pub notes: HashMap<String, music::TrackNotes>,
     pub likers: HashMap<String, Vec<music::Contributor>>,
     pub fans: HashMap<String, music::Fans>,
+    /// The service names a cover at another size from its address alone, as
+    /// "{address}?{size}", the way Spotify does; without, only an album's
+    /// page has a larger one, as on TIDAL.
+    pub sizes_covers: bool,
     /// Each track as its own page reads it, by its id, where that tells
     /// more than the lists do: a shelf with any makes the service one
     /// whose song pages are read apart, as YouTube Music's are.
@@ -528,6 +532,10 @@ impl MusicProvider for Sample {
 impl MusicApi for Sample {
     fn reads_ahead(&self, kind: MediaKind) -> bool {
         (self.shelf.as_ref()).is_none_or(|shelf| !shelf.dear.contains(&kind))
+    }
+    fn cover_at(&self, cover: &str, size: music::CoverSize) -> Option<String> {
+        let sizes = self.shelf.as_ref().is_some_and(|s| s.sizes_covers);
+        sizes.then(|| format!("{cover}?{size:?}"))
     }
     fn share_url(&self, kind: MediaKind, id: &str) -> Option<String> {
         let kind = format!("{kind:?}").to_lowercase();
