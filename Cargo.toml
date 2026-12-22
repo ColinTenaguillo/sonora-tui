@@ -116,6 +116,7 @@ local = { git = "https://github.com/sonorahq/sonora", rev = "ca7e91202bb61707f27
 # the service's own or blended from its songs' radios. The same workspace,
 # so the same commit.
 logic = { git = "https://github.com/sonorahq/sonora", rev = "ca7e91202bb61707f27b23836594ee662232eeb5" }
+artwork = { git = "https://github.com/sonorahq/sonora", rev = "ca7e91202bb61707f27b23836594ee662232eeb5" }
 lyric-sources = { git = "https://github.com/sonorahq/sonora", rev = "ca7e91202bb61707f27b23836594ee662232eeb5" }
 lyrics = { git = "https://github.com/sonorahq/sonora", rev = "ca7e91202bb61707f27b23836594ee662232eeb5" }
 plex = { git = "https://github.com/sonorahq/sonora", rev = "ca7e91202bb61707f27b23836594ee662232eeb5" }

@@ -873,6 +873,8 @@ async fn run_loop(
     // Always there, and idle unless `[ui] notifications` is on: the row in
     // Settings then takes effect at the next track, with nothing to start.
     let notices = crate::notify::spawn();
+    // The search for the cover of the Discord status under way, if any.
+    let mut cover_search: Option<tokio::task::JoinHandle<()>> = None;
     while !app.should_quit {
         // A modal that covered the artwork leaves its text there: the image
         // cells are marked `Skip`, so the next frame writes nothing over
@@ -891,7 +893,17 @@ async fn run_loop(
         settle(app, action, out, &mut fetched);
         write_clipboard(terminal.backend_mut(), app);
         send_scrobbles(app, &out.action_tx);
-        app.tell_presence();
+        if let Some(search) = app.tell_presence() {
+            let tx = out.action_tx.clone();
+            let started = tokio::spawn(async move {
+                let _ = tx.send(Action::CoverFound(search.run().await));
+            });
+            // The track it was for has gone: so has its search, rather than
+            // a catalogue being asked about every album skipped through.
+            if let Some(earlier) = cover_search.replace(started) {
+                earlier.abort();
+            }
+        }
         app.name_stream();
         if let Some(notice) = app.track_to_announce() {
             let _ = notices.send(notice);

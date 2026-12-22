@@ -11,6 +11,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use discord_rich_presence::{activity, DiscordIpc, DiscordIpcClient};
 
+mod cover;
+pub use cover::{shareable, Covers, Found, Search};
+
 /// What to show, or that there is nothing to show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Presence {

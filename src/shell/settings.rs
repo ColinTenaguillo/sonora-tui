@@ -54,6 +54,9 @@ pub enum Setting {
     /// Whether the plays of the service picked go to the scrobblers.
     ScrobbleService,
     Discord,
+    /// Whether a file's tags may go to public catalogues, to find the
+    /// Discord status a cover.
+    LocalArtwork,
     /// Where a server of the listener's own is, and who signs in to it.
     ServerAddress(crate::config::Server),
     ServerUser(crate::config::Server),
@@ -80,7 +83,7 @@ pub enum Kind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 37] = [
+    pub const ALL: [Setting; 38] = [
         Setting::Service,
         Setting::Channel,
         Setting::Quality,
@@ -112,6 +115,7 @@ impl Setting {
         Setting::TealfmPassword,
         Setting::ScrobbleService,
         Setting::Discord,
+        Setting::LocalArtwork,
         Setting::ServerAddress(crate::config::Server::Subsonic),
         Setting::ServerUser(crate::config::Server::Subsonic),
         Setting::Library,
@@ -139,7 +143,8 @@ impl Setting {
             | Setting::Notifications
             | Setting::NerdFont
             | Setting::Librefm
-            | Setting::ScrobbleService => Kind::Toggle,
+            | Setting::ScrobbleService
+            | Setting::LocalArtwork => Kind::Toggle,
             Setting::LastfmKey
             | Setting::ListenbrainzServer
             | Setting::MalojaUrl
@@ -188,7 +193,7 @@ impl Setting {
             | Setting::TealfmHandle
             | Setting::TealfmPassword
             | Setting::ScrobbleService => "Scrobbling",
-            Setting::Discord => "Discord",
+            Setting::Discord | Setting::LocalArtwork => "Discord",
             Setting::ServerAddress(server) | Setting::ServerUser(server) => server.name(),
             Setting::Library => crate::config::Server::Subsonic.name(),
             Setting::LocalFolders => "Local files",
@@ -247,6 +252,7 @@ impl Setting {
             Setting::TealfmPassword => "teal.fm app password",
             Setting::ScrobbleService => "Scrobble service plays",
             Setting::Discord => "Discord application id",
+            Setting::LocalArtwork => "Covers of local files",
             Setting::ServerAddress(server) => server.address_label(),
             Setting::ServerUser(server) => server.user_label(),
             Setting::Library => "Subsonic library",
@@ -293,6 +299,7 @@ impl Setting {
                 "Off if the service scrobbles to Last.fm itself, so no listen counts twice."
             }
             Setting::Discord => "From discord.com/developers; empty turns the presence off. {Enter} to type it.",
+            Setting::LocalArtwork => "Look a file's artist and album up on Deezer, iTunes and MusicBrainz, for its cover.",
             Setting::ServerAddress(_) => "Used at the next sign-in. {Enter} to type it.",
             Setting::ServerUser(_) => "The password is asked on the sign-in screen. {Enter} to type it.",
             Setting::Library => "{Enter} lists them: tick several where the server reads them together, or pick one.",
@@ -600,6 +607,7 @@ pub fn cycle(config: &mut crate::config::Config, setting: Setting, forward: bool
             config.ui.theme = themes[next % n].to_string();
         }
         Setting::Librefm => config.scrobble.librefm = !config.scrobble.librefm,
+        Setting::LocalArtwork => config.discord.local_artwork = !config.discord.local_artwork,
         // Typed into, grown, or acted on: h and l do nothing here.
         Setting::LastfmKey
         | Setting::LastfmSecret
@@ -921,6 +929,7 @@ fn value_of(
         Setting::Ai => on_off(config.playback.ai),
         Setting::SponsorBlock => on_off(config.playback.sponsorblock),
         Setting::Notifications => on_off(config.ui.notifications),
+        Setting::LocalArtwork => on_off(config.discord.local_artwork),
         Setting::ScrobbleService => scrobbled_value(config, None),
         // Drawn with the icons themselves: a terminal cannot be asked what
         // font it has, so the row shows the glyphs and lets the user see.
@@ -1406,7 +1415,7 @@ mod tests {
         assert_eq!(Setting::TealfmPassword.scrobbler(), Some("tealfm"));
         assert!(Setting::TealfmHandle.is_scrobbling());
 
-        let buf = crate::shell::geometry::draw(120, 120, |f, area, palette| {
+        let buf = crate::shell::geometry::draw(120, 160, |f, area, palette| {
             render(
                 f,
                 area,
@@ -1443,7 +1452,7 @@ mod tests {
                 }
             }
         }
-        let buf = crate::shell::geometry::draw(120, 120, |f, area, palette| {
+        let buf = crate::shell::geometry::draw(120, 160, |f, area, palette| {
             render(
                 f,
                 area,
@@ -1504,6 +1513,19 @@ mod tests {
         assert_eq!(value_of(&config, Setting::SponsorBlock, &[]), "On");
         cycle(&mut config, Setting::SponsorBlock, false);
         assert!(!config.playback.sponsorblock);
+    }
+
+    #[test]
+    fn the_covers_of_local_files_are_a_discord_toggle_on_until_turned_off() {
+        let mut config = crate::config::Config::default();
+        assert!(config.discord.local_artwork, "on, as in Sonora");
+        assert_eq!(Setting::LocalArtwork.kind(), Kind::Toggle);
+        assert_eq!(Setting::LocalArtwork.group(), "Discord");
+        cycle(&mut config, Setting::LocalArtwork, true);
+        assert!(!config.discord.local_artwork);
+        assert_eq!(value_of(&config, Setting::LocalArtwork, &[]), "Off");
+        cycle(&mut config, Setting::LocalArtwork, false);
+        assert_eq!(value_of(&config, Setting::LocalArtwork, &[]), "On");
     }
 
     #[test]
@@ -1713,7 +1735,7 @@ mod tests {
         let _ = &fixed;
         let config = crate::config::Config::default();
         let state = SettingsState::default();
-        let buf = crate::shell::geometry::draw(120, 120, |f, area, palette| {
+        let buf = crate::shell::geometry::draw(120, 160, |f, area, palette| {
             render(
                 f,
                 area,

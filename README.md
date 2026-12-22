@@ -688,15 +688,24 @@ goes on.
 ## Discord
 
 What is playing, on your Discord profile, with the album art and a clock
-that counts down the track. The art is left out on a server of your own
-and for local files: a server's cover address carries what signs in to it. The name shown beside it is a Discord
+that counts down the track. The name shown beside it is a Discord
 application's, so register one at discord.com/developers — any name you
 like — and give the config its id:
 
 ```toml
 [discord]
 application_id = "1234567890123456789"
+local_artwork = true   # look a file's artist and album up for its cover
 ```
+
+The art is the service's own only where anyone may fetch it, as on
+Spotify, Deezer, Apple Music and SoundCloud: a server's cover address
+carries what signs in to it, and a file's means nothing to Discord.
+Otherwise the album is looked up by name on Deezer, then iTunes, then
+MusicBrainz, as Sonora does, and the status shows the cover found, or none
+when no catalogue names that artist and album. A file's artist and album
+are looked up too, unless `local_artwork` is off (Settings › Covers of
+local files).
 
 Discord not running is not an error: it is tried again a little later.
 
