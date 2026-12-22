@@ -2426,6 +2426,9 @@ pub struct App {
     /// The covers found by name for the Discord status, where the
     /// service's own may not go.
     pub discord_covers: crate::presence::Covers,
+    /// When something began to play, which a Discord status without
+    /// details counts from; none while nothing does.
+    pub listening_since: Option<std::time::SystemTime>,
     /// What the sound server was last asked to call the stream, which
     /// volume mixers list.
     pub stream_named: Option<String>,
@@ -3114,7 +3117,8 @@ impl App {
             // What Discord shows follows now.
             settings::Setting::LocalArtwork
             | settings::Setting::DiscordName
-            | settings::Setting::ShowPaused => {
+            | settings::Setting::ShowPaused
+            | settings::Setting::HideDetails => {
                 self.presence_shown = None;
                 None
             }
@@ -3353,7 +3357,11 @@ impl App {
     /// landed, which `presence_shown` is cleared for. Gives the search to
     /// make for a cover the status went without.
     pub fn tell_presence(&mut self) -> Option<crate::presence::Search> {
-        self.presence.as_ref()?;
+        if self.presence.is_none() {
+            // A status turned off ends the listening, as Sonora's does.
+            self.listening_since = None;
+            return None;
+        }
         let key = self
             .now_playing
             .track
@@ -3365,11 +3373,16 @@ impl App {
         self.presence_shown = key;
         let public_art = self.session.as_ref().is_some_and(|s| s.public_art());
         let mut search = None;
+        let now = std::time::SystemTime::now();
         let shown = match &self.now_playing.track {
-            None => crate::presence::Presence::Off,
+            None => {
+                self.listening_since = None;
+                crate::presence::Presence::Off
+            }
             Some(t) => {
                 let (playing, options) = (self.now_playing.playing, &self.config.discord);
-                let (cover, wanted) = match playing || options.show_paused {
+                let shown = (playing || options.show_paused) && !options.hide_details;
+                let (cover, wanted) = match shown {
                     true => status_cover(&mut self.discord_covers, t, public_art, options),
                     false => (None, None),
                 };
@@ -3380,8 +3393,9 @@ impl App {
                     position: self.now_playing.position,
                     cover: cover.as_deref(),
                     service: listening_to(self.session.as_deref(), t),
+                    since: *self.listening_since.get_or_insert(now),
                 };
-                crate::presence::status(seen, options, std::time::SystemTime::now())
+                crate::presence::status(seen, options, now)
             }
         };
         if let Some(sender) = &self.presence {

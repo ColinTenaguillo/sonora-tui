@@ -53,6 +53,9 @@ pub struct Seen<'a> {
     pub position: Duration,
     pub cover: Option<&'a str>,
     pub service: Option<&'a str>,
+    /// When the listener began, which a status without details counts
+    /// from rather than from the track.
+    pub since: SystemTime,
 }
 
 /// The status for what is `seen`, as `[discord]` asks for it, at `now`:
@@ -63,10 +66,19 @@ pub fn status(seen: Seen<'_>, options: &DiscordConfig, now: SystemTime) -> Prese
     if !seen.playing && !options.show_paused {
         return Presence::Off;
     }
+    let name = listening(options.name, track, seen.service);
+    if options.hide_details {
+        return Presence::On(Box::new(Status {
+            name,
+            details: ANONYMOUS.to_owned(),
+            started: seen.playing.then(|| epoch(seen.since)),
+            ..Status::default()
+        }));
+    }
     let started = epoch(now.checked_sub(seen.position).unwrap_or(now));
     let length = i64::try_from(track.duration.as_secs()).unwrap_or(0);
     Presence::On(Box::new(Status {
-        name: listening(options.name, track, seen.service),
+        name,
         details: fit_text(&track.title).unwrap_or_else(|| MUSIC.to_owned()),
         state: fit_text(&track.artist),
         image: seen.cover.map(str::to_owned),
@@ -127,6 +139,8 @@ fn fit_text(value: &str) -> Option<String> {
 const MAX_TEXT_UNITS: usize = 128;
 /// What the status says where the track names nothing.
 const MUSIC: &str = "Music";
+/// What a status without details says, as Sonora's does.
+const ANONYMOUS: &str = "Listening to music";
 
 /// How long to leave Discord alone after it could not be reached.
 const RETRY: Duration = Duration::from_secs(15);
@@ -282,6 +296,7 @@ mod tests {
             position: Duration::from_secs(30),
             cover: Some("https://i.scdn.co/image/kind-of-blue"),
             service: Some("Spotify"),
+            since: UNIX_EPOCH + Duration::from_secs(NOON - 600),
         }
     }
 
@@ -351,6 +366,36 @@ mod tests {
         );
         let playing = status(seen(&track), &stays, at_noon());
         assert!(sent(&playing).get("timestamps").is_some(), "counts again");
+    }
+
+    #[test]
+    fn without_details_the_status_says_only_that_music_plays_since_listening_began() {
+        let track = so_what();
+        let hidden = DiscordConfig {
+            hide_details: true,
+            name: DiscordName::Service,
+            ..DiscordConfig::default()
+        };
+        let noon = NOON as i64;
+        assert_eq!(
+            sent(&status(seen(&track), &hidden, at_noon())),
+            serde_json::json!({
+                "type": 2,
+                "name": "Spotify",
+                "details": "Listening to music",
+                "timestamps": { "start": noon - 600 },
+            })
+        );
+        let paused = Seen {
+            playing: false,
+            ..seen(&track)
+        };
+        let kept = DiscordConfig {
+            show_paused: true,
+            ..hidden.clone()
+        };
+        assert_eq!(on(status(paused, &kept, at_noon())).started, None);
+        assert_eq!(status(paused, &hidden, at_noon()), Presence::Off);
     }
 
     #[test]

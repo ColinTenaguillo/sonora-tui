@@ -58,6 +58,8 @@ pub enum Setting {
     DiscordName,
     /// Whether the Discord status stays up while the track is paused.
     ShowPaused,
+    /// Whether the Discord status says only that music plays.
+    HideDetails,
     /// Whether a file's tags may go to public catalogues, to find the
     /// Discord status a cover.
     LocalArtwork,
@@ -87,7 +89,7 @@ pub enum Kind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 40] = [
+    pub const ALL: [Setting; 41] = [
         Setting::Service,
         Setting::Channel,
         Setting::Quality,
@@ -121,6 +123,7 @@ impl Setting {
         Setting::Discord,
         Setting::DiscordName,
         Setting::ShowPaused,
+        Setting::HideDetails,
         Setting::LocalArtwork,
         Setting::ServerAddress(crate::config::Server::Subsonic),
         Setting::ServerUser(crate::config::Server::Subsonic),
@@ -152,6 +155,7 @@ impl Setting {
             | Setting::Librefm
             | Setting::ScrobbleService
             | Setting::ShowPaused
+            | Setting::HideDetails
             | Setting::LocalArtwork => Kind::Toggle,
             Setting::LastfmKey
             | Setting::ListenbrainzServer
@@ -204,6 +208,7 @@ impl Setting {
             Setting::Discord
             | Setting::DiscordName
             | Setting::ShowPaused
+            | Setting::HideDetails
             | Setting::LocalArtwork => "Discord",
             Setting::ServerAddress(server) | Setting::ServerUser(server) => server.name(),
             Setting::Library => crate::config::Server::Subsonic.name(),
@@ -265,6 +270,7 @@ impl Setting {
             Setting::Discord => "Discord application id",
             Setting::DiscordName => "Status name",
             Setting::ShowPaused => "Show when paused",
+            Setting::HideDetails => "Hide details",
             Setting::LocalArtwork => "Covers of local files",
             Setting::ServerAddress(server) => server.address_label(),
             Setting::ServerUser(server) => server.user_label(),
@@ -314,6 +320,7 @@ impl Setting {
             Setting::Discord => "From discord.com/developers; empty turns the presence off. {Enter} to type it.",
             Setting::DiscordName => "After \"Listening to\": the application, the service, or what plays. {h} or {l} to pick one.",
             Setting::ShowPaused => "Keep the status on your Discord profile while the track is paused, its clock stopped.",
+            Setting::HideDetails => "Say only that music is playing, without the title, artists, album or cover.",
             Setting::LocalArtwork => "Look a file's artist and album up on Deezer, iTunes and MusicBrainz, for its cover.",
             Setting::ServerAddress(_) => "Used at the next sign-in. {Enter} to type it.",
             Setting::ServerUser(_) => "The password is asked on the sign-in screen. {Enter} to type it.",
@@ -624,6 +631,7 @@ pub fn cycle(config: &mut crate::config::Config, setting: Setting, forward: bool
         Setting::Librefm => config.scrobble.librefm = !config.scrobble.librefm,
         Setting::LocalArtwork => config.discord.local_artwork = !config.discord.local_artwork,
         Setting::ShowPaused => config.discord.show_paused = !config.discord.show_paused,
+        Setting::HideDetails => config.discord.hide_details = !config.discord.hide_details,
         Setting::DiscordName => {
             let all = crate::config::DiscordName::ALL;
             let at = all
@@ -957,6 +965,7 @@ fn value_of(
         Setting::Notifications => on_off(config.ui.notifications),
         Setting::LocalArtwork => on_off(config.discord.local_artwork),
         Setting::ShowPaused => on_off(config.discord.show_paused),
+        Setting::HideDetails => on_off(config.discord.hide_details),
         Setting::DiscordName => config.discord.name.label().to_string(),
         Setting::ScrobbleService => scrobbled_value(config, None),
         // Drawn with the icons themselves: a terminal cannot be asked what
@@ -1587,6 +1596,18 @@ mod tests {
         assert_eq!(value_of(&config, Setting::ShowPaused, &[]), "On");
         cycle(&mut config, Setting::ShowPaused, false);
         assert!(!config.discord.show_paused);
+    }
+
+    #[test]
+    fn hiding_the_details_is_a_discord_toggle_off_until_turned_on() {
+        let mut config = crate::config::Config::default();
+        assert!(!config.discord.hide_details);
+        assert_eq!(Setting::HideDetails.kind(), Kind::Toggle);
+        assert_eq!(Setting::HideDetails.group(), "Discord");
+        cycle(&mut config, Setting::HideDetails, true);
+        assert_eq!(value_of(&config, Setting::HideDetails, &[]), "On");
+        cycle(&mut config, Setting::HideDetails, false);
+        assert!(!config.discord.hide_details);
     }
 
     #[test]

@@ -238,3 +238,51 @@ fn a_pause_takes_the_status_off_unless_the_show_when_paused_row_keeps_it_up() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn hide_details_leaves_the_song_out_counts_from_when_listening_began_and_looks_nothing_up() {
+    let (mut app, presence) = playing(sample_session(), "t-1", SIGNED);
+    app.sidebar.set_offered(&[sidebar::Section::Settings]);
+    app.sidebar.select(sidebar::Section::Settings);
+    app.last_main_width = 120;
+    app.last_main_height = 40;
+    let row = settings::Setting::ALL
+        .iter()
+        .position(|s| *s == settings::Setting::HideDetails);
+    app.settings.selected = row.expect("listed");
+    press(&mut app, KeyCode::Char('l'));
+    assert!(app.tell_presence().is_none(), "no cover to look up");
+    let shown = |presence: &std::sync::mpsc::Receiver<Presence>| match presence.try_iter().last() {
+        Some(Presence::On(status)) => *status,
+        other => panic!("{other:?}"),
+    };
+    let first = shown(&presence);
+    assert_eq!(first.details, "Listening to music");
+    assert_eq!(
+        (first.state, first.image, first.image_text),
+        (None, None, None)
+    );
+    // The next song is no news: the clock goes on from where it began.
+    app.now_playing.track = Some(crate::domain::Track::sample(
+        "Freddie Freeloader",
+        "Miles Davis",
+        Duration::from_secs(586),
+    ));
+    app.tell_presence();
+    assert_eq!(shown(&presence).started, first.started);
+    // Once nothing plays, the next listening begins afresh.
+    app.now_playing.track = None;
+    app.tell_presence();
+    assert_eq!(app.listening_since, None);
+    // And once the status is turned off, whatever went on meanwhile.
+    app.now_playing.track = Some(crate::domain::Track::sample(
+        "So What",
+        "Miles Davis",
+        Duration::from_secs(562),
+    ));
+    app.tell_presence();
+    assert!(app.listening_since.is_some());
+    app.presence = None;
+    app.tell_presence();
+    assert_eq!(app.listening_since, None, "off ends it");
+}
