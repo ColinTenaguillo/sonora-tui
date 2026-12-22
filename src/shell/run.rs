@@ -5499,25 +5499,36 @@ mod tests {
         /// `action`, and everything sent back until nothing more comes. A
         /// test's runtime has one thread and the sample answers at once, so
         /// by then every task spawned has run.
+        async fn carry_out(&mut self, action: Action) {
+            self.carry_out_until(action, |_| true).await;
+        }
+
+        /// `action` and what follows it, waiting as long as a loaded machine
+        /// may take for one that is `awaited`, and from there until nothing
+        /// more comes.
         ///
         /// The tests start with tokio's clock paused, so the quiet wait ends as
         /// soon as nothing is left to run instead of after 100 ms of real time
         /// per action, which made the suite five times longer. A test that
         /// talks to a session server over a real socket keeps the real clock:
         /// a paused one moves past the wait while the reply is in flight.
-        async fn carry_out(&mut self, action: Action) {
+        async fn carry_out_until(&mut self, action: Action, awaited: impl Fn(&Action) -> bool) {
             let quiet = std::time::Duration::from_millis(100);
-            let mut next = Some(action);
+            let patient = std::time::Duration::from_secs(10);
+            let (mut next, mut seen) = (Some(action), false);
             while let Some(action) = next {
                 if let Action::Error(said) | Action::OpenFailed { message: said, .. } = &action {
                     panic!("{said}");
                 }
+                seen |= awaited(&action);
                 super::settle(&mut self.app, Some(action), &self.out, &mut self.fetched);
-                next = tokio::time::timeout(quiet, self.rx.recv())
+                let wait = if seen { quiet } else { patient };
+                next = tokio::time::timeout(wait, self.rx.recv())
                     .await
                     .ok()
                     .flatten();
             }
+            assert!(seen, "what was awaited never came");
         }
 
         async fn press(&mut self, key: char) {
@@ -9187,9 +9198,19 @@ mod tests {
         }
 
         /// What the app asked since last looked, each as its type and what
-        /// matters of it.
-        fn asked(&mut self) -> Vec<String> {
-            let each = std::iter::from_fn(|| self.asked.try_recv().ok());
+        /// matters of it, once `count` things have come: on a loaded machine
+        /// they come well after the key that sent them.
+        async fn asked(&mut self, count: usize) -> Vec<String> {
+            let patient = std::time::Duration::from_secs(10);
+            let mut came = Vec::new();
+            while came.len() < count {
+                match tokio::time::timeout(patient, self.asked.recv()).await {
+                    Ok(Some(asked)) => came.push(asked),
+                    _ => break,
+                }
+            }
+            came.extend(std::iter::from_fn(|| self.asked.try_recv().ok()));
+            let each = came.into_iter();
             each.map(|asked| match asked["type"].as_str() {
                 Some("state") => {
                     let state = &asked["state"];
@@ -9238,6 +9259,19 @@ mod tests {
             self.carry_out(Action::Key(pressed)).await;
         }
 
+        /// `said` by the server, and carried out once the app has it.
+        async fn hears(&mut self, server: &SessionServer, said: serde_json::Value) {
+            use crate::listening::{wire::Reply, Heard};
+            let reply = serde_json::from_value::<Reply>(said.clone()).expect("a reply");
+            let awaited = format!("{reply:?}");
+            server.say(said);
+            let came = |action: &Action| {
+                matches!(action, Action::SessionHeard { heard: Heard::Reply(reply), .. }
+                    if format!("{reply:?}") == awaited)
+            };
+            self.carry_out_until(Action::Tick, came).await;
+        }
+
         /// The whole screen, as drawn.
         fn screen(&mut self) -> String {
             let app = &mut self.app;
@@ -9284,11 +9318,10 @@ mod tests {
         looped.key(KeyCode::Enter).await;
         assert!(looped.screen().contains("Connecting…"));
         // The sample service's picture is its own to fetch: it is not sent.
-        assert_eq!(server.asked(), [r#"create as "Sam" on "sample""#]);
-        server.say(session_joined(true, None));
-        looped.carry_out(Action::Tick).await;
+        assert_eq!(server.asked(1).await, [r#"create as "Sam" on "sample""#]);
+        looped.hears(&server, session_joined(true, None)).await;
         // Nothing plays here, and the session is told so.
-        assert_eq!(server.asked(), ["nothing false then "]);
+        assert_eq!(server.asked(1).await, ["nothing false then "]);
         let shown = looped.screen();
         assert!(shown.contains("Session 123-456"), "{shown}");
         assert!(shown.contains("Sam  Host · You · sample"), "{shown}");
@@ -9303,7 +9336,7 @@ mod tests {
         ] {
             looped.key(key).await;
         }
-        assert_eq!(server.asked(), [r#"Some("kick")"#]);
+        assert_eq!(server.asked(1).await, [r#"Some("kick")"#]);
         assert_eq!(looped.app.clipboard.as_deref(), Some("123456"));
         assert_eq!(looped.app.status.as_deref(), Some("Session code copied"));
         looped.key(KeyCode::Esc).await;
@@ -9312,28 +9345,37 @@ mod tests {
         looped.press_code(KeyCode::Enter).await;
         looped.carry_out(Action::Tick).await;
         assert_eq!(looped.played(), ["play a"]);
-        assert_eq!(server.asked(), ["Song a false then Song b, Song c, Song d"]);
+        assert_eq!(
+            server.asked(1).await,
+            ["Song a false then Song b, Song c, Song d"]
+        );
         looped.started().await;
-        assert_eq!(server.asked(), ["Song a true then Song b, Song c, Song d"]);
+        assert_eq!(
+            server.asked(1).await,
+            ["Song a true then Song b, Song c, Song d"]
+        );
         // A seek here goes to them too.
         looped.press('.').await;
-        assert_eq!(server.asked(), ["Song a true then Song b, Song c, Song d"]);
+        assert_eq!(
+            server.asked(1).await,
+            ["Song a true then Song b, Song c, Song d"]
+        );
         // Played out here, the host moves everyone on, playing.
         let finished = crate::playback::PlaybackEvent::Finished;
         looped.carry_out(Action::Playback(finished)).await;
-        let asked = server.asked();
+        let asked = server.asked(1).await;
         let first = asked.first().map(String::as_str);
         assert_eq!(first, Some("Song b true then Song c, Song d"), "{asked:?}");
         assert_eq!(looped.played(), ["play b"], "loaded once");
         looped.started().await;
-        server.asked();
+        server.asked(0).await;
         // A song that will not load here is this app's trouble alone.
         let failed = crate::playback::PlaybackEvent::Failed {
             id: "b".into(),
             message: "gone".into(),
         };
         looped.carry_out(Action::Playback(failed)).await;
-        assert!(server.asked().is_empty());
+        assert!(server.asked(0).await.is_empty());
         looped.played();
 
         // Another member's song plays here from where they are, and is not
@@ -9344,34 +9386,31 @@ mod tests {
         });
         let theirs =
             |state| serde_json::json!({"type": "state", "by": "them", "seq": 1, "state": state});
-        server.say(theirs(state.clone()));
-        looped.carry_out(Action::Tick).await;
+        looped.hears(&server, theirs(state.clone())).await;
         assert_eq!(looped.played(), ["play d at 30s"]);
         looped.started().await;
-        assert!(server.asked().is_empty());
+        assert!(server.asked(0).await.is_empty());
         // Their pause pauses here.
         state["playing"] = false.into();
-        server.say(theirs(state.clone()));
-        looped.carry_out(Action::Tick).await;
+        looped.hears(&server, theirs(state.clone())).await;
         assert_eq!(looped.played(), ["pause"]);
         assert!(!looped.app.now_playing.playing);
-        assert!(server.asked().is_empty());
+        assert!(server.asked(0).await.is_empty());
         // Their resume, once the end of the queue unloaded the track here,
         // loads it again where it was.
         looped.app.unloaded = true;
         state["playing"] = true.into();
         state["at"] = crate::listening::link::now().into();
-        server.say(theirs(state));
-        looped.carry_out(Action::Tick).await;
+        looped.hears(&server, theirs(state)).await;
         assert_eq!(looped.played(), ["play d at 30s"]);
-        assert!(server.asked().is_empty());
+        assert!(server.asked(0).await.is_empty());
         // Ended from its last row, for everyone.
         looped.key(KeyCode::Char('U')).await;
         for _ in 0..4 {
             looped.key(KeyCode::Char('j')).await;
         }
         looped.key(KeyCode::Enter).await;
-        assert_eq!(server.asked(), [r#"Some("leave")"#]);
+        assert_eq!(server.asked(1).await, [r#"Some("leave")"#]);
         assert_eq!(looped.app.status.as_deref(), Some("Session ended"));
         assert!(looped.screen().contains("Start a Session"));
     }
@@ -9394,15 +9433,16 @@ mod tests {
         }
         assert!(looped.screen().contains("Code: 123-456"));
         looped.key(KeyCode::Enter).await;
-        assert_eq!(server.asked(), [r#"join "123456" as "Sam""#]);
+        assert_eq!(server.asked(1).await, [r#"join "123456" as "Sam""#]);
 
         let state = serde_json::json!({
             "track": carried("sp-z", "Gone", "spotify"),
             "upcoming": [carried("d", "Song d", "sample")],
             "playing": true, "position": 0, "at": crate::listening::link::now(),
         });
-        server.say(session_joined(false, Some(state)));
-        looped.carry_out(Action::Tick).await;
+        looped
+            .hears(&server, session_joined(false, Some(state)))
+            .await;
         let said = "Gone is not on this service. Playback pauses here until the Session moves on.";
         assert_eq!(looped.app.status.as_deref(), Some(said));
         let shown = looped.screen();
@@ -9418,7 +9458,7 @@ mod tests {
             let held = "Waiting until the Session moves on from Gone";
             assert_eq!(looped.app.status.as_deref(), Some(held), "{key}");
         }
-        assert!(looped.played().is_empty() && server.asked().is_empty());
+        assert!(looped.played().is_empty() && server.asked(0).await.is_empty());
 
         // The session moves on to a song this service has.
         // Taken by the server a second ago.
@@ -9426,14 +9466,18 @@ mod tests {
             "track": carried("d", "Song d", "sample"), "upcoming": [],
             "playing": true, "position": 0, "at": crate::listening::link::now() - 1_000,
         });
-        server.say(serde_json::json!({"type": "state", "by": "them", "seq": 1, "state": next}));
-        looped.carry_out(Action::Tick).await;
+        looped
+            .hears(
+                &server,
+                serde_json::json!({"type": "state", "by": "them", "seq": 1, "state": next}),
+            )
+            .await;
         // From where the session got to since.
         assert_eq!(looped.played(), ["play d at 1s"]);
         looped.started().await;
         looped.press(' ').await;
         assert_eq!(looped.played(), ["pause"]);
-        assert_eq!(server.asked(), ["Song d false then "]);
+        assert_eq!(server.asked(1).await, ["Song d false then "]);
     }
 
     #[tokio::test]
@@ -9443,12 +9487,12 @@ mod tests {
         looped.app.config.sessions.server = server.url.clone();
         looped.key(KeyCode::Char('U')).await;
         looped.key(KeyCode::Enter).await;
-        server.say(session_joined(true, None));
-        looped.carry_out(Action::Tick).await;
-        server.asked();
+        looped.hears(&server, session_joined(true, None)).await;
+        let started = [r#"create as "Sam" on "sample""#, "nothing false then "];
+        assert_eq!(server.asked(2).await, started);
         looped.carry_out(Action::Quit).await;
         looped.app.listening.closed().await;
-        assert_eq!(server.asked(), [r#"Some("leave")"#]);
+        assert_eq!(server.asked(1).await, [r#"Some("leave")"#]);
     }
 
     #[tokio::test]
@@ -9468,8 +9512,9 @@ mod tests {
             "upcoming": [carried("b", "Song b", "sample")],
             "playing": true, "position": 0, "at": crate::listening::link::now(),
         });
-        server.say(session_joined(false, Some(state)));
-        looped.carry_out(Action::Tick).await;
+        looped
+            .hears(&server, session_joined(false, Some(state)))
+            .await;
         // From where the session got to meanwhile, a few milliseconds in.
         let played = looped.played();
         assert!(
@@ -9477,12 +9522,16 @@ mod tests {
             "{played:?}"
         );
         looped.started().await;
-        server.asked();
+        assert_eq!(server.asked(1).await, [r#"join "123456" as "Sam""#]);
         let finished = crate::playback::PlaybackEvent::Finished;
         looped.carry_out(Action::Playback(finished)).await;
         assert_eq!(looped.played(), ["play b"]);
         looped.started().await;
-        assert_eq!(server.asked(), Vec::<String>::new(), "the host says it");
+        assert_eq!(
+            server.asked(0).await,
+            Vec::<String>::new(),
+            "the host says it"
+        );
     }
 
     #[tokio::test]
@@ -9497,23 +9546,28 @@ mod tests {
             "track": carried("a", "Song a", "sample"), "upcoming": [],
             "playing": true, "position": 0, "at": crate::listening::link::now(),
         });
-        server.say(session_joined(false, Some(state)));
-        looped.carry_out(Action::Tick).await;
+        looped
+            .hears(&server, session_joined(false, Some(state)))
+            .await;
         looped.started().await;
         looped.played();
-        server.asked();
+        assert_eq!(server.asked(1).await, [r#"create as "Sam" on "sample""#]);
         let mut song = carried("d", "Song d", "sample");
         song["explicit"] = true.into();
         let state = serde_json::json!({
             "track": song, "upcoming": [],
             "playing": true, "position": 0, "at": crate::listening::link::now(),
         });
-        server.say(serde_json::json!({"type": "state", "by": "them", "seq": 1, "state": state}));
-        looped.carry_out(Action::Tick).await;
+        looped
+            .hears(
+                &server,
+                serde_json::json!({"type": "state", "by": "them", "seq": 1, "state": state}),
+            )
+            .await;
         assert_eq!(looped.played(), ["pause"], "a stops");
         let said = "Song d will not play here. Playback pauses here until the Session moves on.";
         assert_eq!(looped.app.status.as_deref(), Some(said));
-        assert!(server.asked().is_empty());
+        assert!(server.asked(0).await.is_empty());
     }
 
     /// Signed in to a public service or to a server of the listener's own,
