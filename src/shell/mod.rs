@@ -3112,7 +3112,9 @@ impl App {
             | settings::Setting::Notifications
             | settings::Setting::NerdFont => None,
             // What Discord shows follows now.
-            settings::Setting::LocalArtwork | settings::Setting::DiscordName => {
+            settings::Setting::LocalArtwork
+            | settings::Setting::DiscordName
+            | settings::Setting::ShowPaused => {
                 self.presence_shown = None;
                 None
             }
@@ -3367,7 +3369,7 @@ impl App {
             None => crate::presence::Presence::Off,
             Some(t) => {
                 let (playing, options) = (self.now_playing.playing, &self.config.discord);
-                let (cover, wanted) = match playing {
+                let (cover, wanted) = match playing || options.show_paused {
                     true => status_cover(&mut self.discord_covers, t, public_art, options),
                     false => (None, None),
                 };
@@ -3379,8 +3381,7 @@ impl App {
                     cover: cover.as_deref(),
                     service: listening_to(self.session.as_deref(), t),
                 };
-                let status = crate::presence::status(seen, options, std::time::SystemTime::now());
-                crate::presence::Presence::On(Box::new(status))
+                crate::presence::status(seen, options, std::time::SystemTime::now())
             }
         };
         if let Some(sender) = &self.presence {

@@ -697,6 +697,7 @@ like — and give the config its id:
 application_id = "1234567890123456789"
 name = "app"           # what follows "Listening to": app, service, music,
                        # title, artist, album-artist or artist-title
+show_paused = false    # keep the status up, its clock stopped, while paused
 local_artwork = true   # look a file's artist and album up for its cover
 ```
 

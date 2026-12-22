@@ -56,6 +56,8 @@ pub enum Setting {
     Discord,
     /// What the Discord status is called after "Listening to".
     DiscordName,
+    /// Whether the Discord status stays up while the track is paused.
+    ShowPaused,
     /// Whether a file's tags may go to public catalogues, to find the
     /// Discord status a cover.
     LocalArtwork,
@@ -85,7 +87,7 @@ pub enum Kind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 39] = [
+    pub const ALL: [Setting; 40] = [
         Setting::Service,
         Setting::Channel,
         Setting::Quality,
@@ -118,6 +120,7 @@ impl Setting {
         Setting::ScrobbleService,
         Setting::Discord,
         Setting::DiscordName,
+        Setting::ShowPaused,
         Setting::LocalArtwork,
         Setting::ServerAddress(crate::config::Server::Subsonic),
         Setting::ServerUser(crate::config::Server::Subsonic),
@@ -148,6 +151,7 @@ impl Setting {
             | Setting::NerdFont
             | Setting::Librefm
             | Setting::ScrobbleService
+            | Setting::ShowPaused
             | Setting::LocalArtwork => Kind::Toggle,
             Setting::LastfmKey
             | Setting::ListenbrainzServer
@@ -197,7 +201,10 @@ impl Setting {
             | Setting::TealfmHandle
             | Setting::TealfmPassword
             | Setting::ScrobbleService => "Scrobbling",
-            Setting::Discord | Setting::DiscordName | Setting::LocalArtwork => "Discord",
+            Setting::Discord
+            | Setting::DiscordName
+            | Setting::ShowPaused
+            | Setting::LocalArtwork => "Discord",
             Setting::ServerAddress(server) | Setting::ServerUser(server) => server.name(),
             Setting::Library => crate::config::Server::Subsonic.name(),
             Setting::LocalFolders => "Local files",
@@ -257,6 +264,7 @@ impl Setting {
             Setting::ScrobbleService => "Scrobble service plays",
             Setting::Discord => "Discord application id",
             Setting::DiscordName => "Status name",
+            Setting::ShowPaused => "Show when paused",
             Setting::LocalArtwork => "Covers of local files",
             Setting::ServerAddress(server) => server.address_label(),
             Setting::ServerUser(server) => server.user_label(),
@@ -305,6 +313,7 @@ impl Setting {
             }
             Setting::Discord => "From discord.com/developers; empty turns the presence off. {Enter} to type it.",
             Setting::DiscordName => "After \"Listening to\": the application, the service, or what plays. {h} or {l} to pick one.",
+            Setting::ShowPaused => "Keep the status on your Discord profile while the track is paused, its clock stopped.",
             Setting::LocalArtwork => "Look a file's artist and album up on Deezer, iTunes and MusicBrainz, for its cover.",
             Setting::ServerAddress(_) => "Used at the next sign-in. {Enter} to type it.",
             Setting::ServerUser(_) => "The password is asked on the sign-in screen. {Enter} to type it.",
@@ -614,6 +623,7 @@ pub fn cycle(config: &mut crate::config::Config, setting: Setting, forward: bool
         }
         Setting::Librefm => config.scrobble.librefm = !config.scrobble.librefm,
         Setting::LocalArtwork => config.discord.local_artwork = !config.discord.local_artwork,
+        Setting::ShowPaused => config.discord.show_paused = !config.discord.show_paused,
         Setting::DiscordName => {
             let all = crate::config::DiscordName::ALL;
             let at = all
@@ -946,6 +956,7 @@ fn value_of(
         Setting::SponsorBlock => on_off(config.playback.sponsorblock),
         Setting::Notifications => on_off(config.ui.notifications),
         Setting::LocalArtwork => on_off(config.discord.local_artwork),
+        Setting::ShowPaused => on_off(config.discord.show_paused),
         Setting::DiscordName => config.discord.name.label().to_string(),
         Setting::ScrobbleService => scrobbled_value(config, None),
         // Drawn with the icons themselves: a terminal cannot be asked what
@@ -1198,6 +1209,13 @@ pub fn render(
 mod tests {
     use super::*;
 
+    /// A pane that holds the whole page: three lines a row, and a heading
+    /// and the footer are less than a fourth. Measured from the rows, so
+    /// that adding one cannot break a test.
+    fn tall() -> u16 {
+        (Setting::ALL.len() * 4) as u16
+    }
+
     #[test]
     fn the_settings_window_follows_the_selection_and_shows_all_it_can() {
         let n = Setting::ALL.len();
@@ -1432,7 +1450,7 @@ mod tests {
         assert_eq!(Setting::TealfmPassword.scrobbler(), Some("tealfm"));
         assert!(Setting::TealfmHandle.is_scrobbling());
 
-        let buf = crate::shell::geometry::draw(120, 160, |f, area, palette| {
+        let buf = crate::shell::geometry::draw(120, tall(), |f, area, palette| {
             render(
                 f,
                 area,
@@ -1469,7 +1487,7 @@ mod tests {
                 }
             }
         }
-        let buf = crate::shell::geometry::draw(120, 160, |f, area, palette| {
+        let buf = crate::shell::geometry::draw(120, tall(), |f, area, palette| {
             render(
                 f,
                 area,
@@ -1557,6 +1575,18 @@ mod tests {
         assert_eq!(seen, all);
         cycle(&mut config, Setting::DiscordName, false);
         assert_eq!(read(&config), "Artist - Title");
+    }
+
+    #[test]
+    fn showing_the_status_while_paused_is_a_discord_toggle_off_until_turned_on() {
+        let mut config = crate::config::Config::default();
+        assert!(!config.discord.show_paused, "off, as in Sonora");
+        assert_eq!(Setting::ShowPaused.kind(), Kind::Toggle);
+        assert_eq!(Setting::ShowPaused.group(), "Discord");
+        cycle(&mut config, Setting::ShowPaused, true);
+        assert_eq!(value_of(&config, Setting::ShowPaused, &[]), "On");
+        cycle(&mut config, Setting::ShowPaused, false);
+        assert!(!config.discord.show_paused);
     }
 
     #[test]
@@ -1764,7 +1794,7 @@ mod tests {
             "and reaches the bottom at the last row: {bottom:?}"
         );
         assert!(
-            thumb(&state, 130).is_empty(),
+            thumb(&state, tall()).is_empty(),
             "a pane that holds it all has no bar"
         );
     }
@@ -1779,7 +1809,7 @@ mod tests {
         let _ = &fixed;
         let config = crate::config::Config::default();
         let state = SettingsState::default();
-        let buf = crate::shell::geometry::draw(120, 160, |f, area, palette| {
+        let buf = crate::shell::geometry::draw(120, tall(), |f, area, palette| {
             render(
                 f,
                 area,
