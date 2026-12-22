@@ -701,6 +701,8 @@ show_paused = false    # keep the status up, its clock stopped, while paused
 hide_details = false   # say only "Listening to music", since you began
 show_album = true      # name the album under the artists
 badge = "off"          # the small picture: off, service, artist or app
+service_button = true  # a button that opens the song on its service
+app_button = true      # a button that opens sonora-tui's page
 local_artwork = true   # look a file's artist and album up for its cover
 ```
 
@@ -727,6 +729,11 @@ under Rich Presence › Art Assets, keyed by the service's name: `tidal`,
 picture is the service's own, only where anyone may fetch it as with the
 covers above; elsewhere, while it is asked for, and with `hide_details`,
 the service's icon stands in.
+
+The buttons, Settings › Listen on button and Get sonora-tui button, are
+for your friends: Discord never shows you your own. Listen on opens the
+song's page on its service, so a file, a station or a hidden song gets
+none.
 
 Discord not running is not an error: it is tried again a little later.
 

@@ -42,6 +42,15 @@ pub struct Status {
     pub started: Option<i64>,
     pub ends: Option<i64>,
     pub badge: Option<Badge>,
+    /// Under the status, for the listener's friends: Discord shows the
+    /// listener none of their own.
+    pub buttons: Vec<Button>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Button {
+    pub label: String,
+    pub url: String,
 }
 
 /// The small picture on the cover, with its tooltip: an image uploaded to
@@ -81,6 +90,8 @@ pub struct Seen<'a> {
     pub position: Duration,
     pub cover: Option<&'a str>,
     pub portrait: Option<&'a str>,
+    /// The song's page on the service it came from, where it has one.
+    pub page: Option<&'a str>,
     pub source: Option<Source>,
     /// When the listener began, which a status without details counts
     /// from rather than from the track.
@@ -98,12 +109,14 @@ pub fn status(seen: Seen<'_>, options: &DiscordConfig, now: SystemTime) -> Prese
     let service = seen.source.map(|s| s.listening_to);
     let name = listening(options.name, track, service);
     let badge = badge(options.badge, &seen, options.hide_details);
+    let buttons = buttons(options, &seen);
     if options.hide_details {
         return Presence::On(Box::new(Status {
             name,
             details: ANONYMOUS.to_owned(),
             started: seen.playing.then(|| epoch(seen.since)),
             badge,
+            buttons,
             ..Status::default()
         }));
     }
@@ -119,7 +132,26 @@ pub fn status(seen: Seen<'_>, options: &DiscordConfig, now: SystemTime) -> Prese
         // A station has no length: its clock counts up, with no end.
         ends: (seen.playing && length > 0).then(|| started.saturating_add(length)),
         badge,
+        buttons,
     }))
+}
+
+/// The buttons the config asks for, as Sonora's status offers them: the
+/// song on its service, but for one with no page there or while hidden
+/// details would give the song away, and the application's own page.
+fn buttons(options: &DiscordConfig, seen: &Seen<'_>) -> Vec<Button> {
+    let wanted = options.service_button && !options.hide_details;
+    let page = seen.page.filter(|url| wanted && openable(url));
+    let song = page.zip(seen.source);
+    let listen = song.map(|(url, source)| Button {
+        label: format!("Listen on {}", source.name),
+        url: url.to_owned(),
+    });
+    let app = options.app_button.then(|| Button {
+        label: format!("Get {APP}"),
+        url: HOME.to_owned(),
+    });
+    listen.into_iter().chain(app).collect()
 }
 
 /// The small picture `choice` asks for, as Sonora's status picks it. The
@@ -152,6 +184,12 @@ fn badge(choice: DiscordBadge, seen: &Seen<'_>, hidden: bool) -> Option<Badge> {
             }
         }
     }
+}
+
+/// Whether Discord takes `url` behind a button: an https address within
+/// its length limit. It turns the whole status down over one it refuses.
+fn openable(url: &str) -> bool {
+    url.starts_with("https://") && url.encode_utf16().count() <= MAX_BUTTON_UNITS
 }
 
 /// What the status calls itself for `name`, or none to leave the
@@ -202,12 +240,16 @@ fn fit_text(value: &str) -> Option<String> {
 
 /// The longest line Discord takes, in UTF-16 units.
 const MAX_TEXT_UNITS: usize = 128;
+/// The longest address Discord takes behind a button, in UTF-16 units.
+const MAX_BUTTON_UNITS: usize = 512;
 /// What the status says where the track names nothing.
 const MUSIC: &str = "Music";
 /// What a status without details says, as Sonora's does.
 const ANONYMOUS: &str = "Listening to music";
 /// The key of the application's own badge, and its tooltip.
 const APP: &str = "sonora-tui";
+/// Where the application's button takes a friend who presses it.
+const HOME: &str = "https://github.com/ColinTenaguillo/sonora-tui";
 
 /// How long to leave Discord alone after it could not be reached.
 const RETRY: Duration = Duration::from_secs(15);
@@ -332,6 +374,11 @@ fn activity_of(status: &Status) -> activity::Activity<'_> {
         }
         activity = activity.assets(assets);
     }
+    if !status.buttons.is_empty() {
+        let buttons = status.buttons.iter();
+        let buttons = buttons.map(|b| activity::Button::new(b.label.as_str(), b.url.as_str()));
+        activity = activity.buttons(buttons.collect());
+    }
     if let Some(started) = status.started {
         let mut timestamps = activity::Timestamps::new().start(started);
         if let Some(ends) = status.ends {
@@ -373,6 +420,7 @@ mod tests {
             position: Duration::from_secs(30),
             cover: Some("https://i.scdn.co/image/kind-of-blue"),
             portrait: Some("https://i.scdn.co/image/miles"),
+            page: Some("https://open.spotify.com/track/so-what"),
             source: Some(Source {
                 kind: "spotify",
                 name: "Spotify",
@@ -394,6 +442,13 @@ mod tests {
         }
     }
 
+    /// The status itself, without the buttons under it.
+    fn drawn(presence: &Presence) -> serde_json::Value {
+        let mut sent = sent(presence);
+        sent.as_object_mut().map(|status| status.remove("buttons"));
+        sent
+    }
+
     fn on(presence: Presence) -> Status {
         match presence {
             Presence::On(status) => *status,
@@ -407,7 +462,7 @@ mod tests {
         let shown = status(seen(&track), &DiscordConfig::default(), at_noon());
         let noon = NOON as i64;
         assert_eq!(
-            sent(&shown),
+            drawn(&shown),
             serde_json::json!({
                 "type": 2,
                 "details": "So What",
@@ -435,7 +490,7 @@ mod tests {
             ..DiscordConfig::default()
         };
         assert_eq!(
-            sent(&status(paused, &stays, at_noon())),
+            drawn(&status(paused, &stays, at_noon())),
             serde_json::json!({
                 "type": 2,
                 "details": "So What",
@@ -460,7 +515,7 @@ mod tests {
         };
         let noon = NOON as i64;
         assert_eq!(
-            sent(&status(seen(&track), &hidden, at_noon())),
+            drawn(&status(seen(&track), &hidden, at_noon())),
             serde_json::json!({
                 "type": 2,
                 "name": "Spotify",
@@ -537,6 +592,77 @@ mod tests {
             ..seen(&track)
         };
         assert_eq!(small(DiscordBadge::Service, station, false), None);
+    }
+
+    #[test]
+    fn the_buttons_open_the_song_on_its_service_and_the_applications_page_as_the_config_asks() {
+        let track = so_what();
+        let labels = |options: DiscordConfig, seen: Seen<'_>| -> serde_json::Value {
+            sent(&status(seen, &options, at_noon()))["buttons"].clone()
+        };
+        let both = serde_json::json!([
+            { "label": "Listen on Spotify", "url": "https://open.spotify.com/track/so-what" },
+            { "label": "Get sonora-tui", "url": "https://github.com/ColinTenaguillo/sonora-tui" },
+        ]);
+        assert_eq!(
+            labels(DiscordConfig::default(), seen(&track)),
+            both,
+            "both by default"
+        );
+        let app = serde_json::json!([both[1].clone()]);
+        let hidden = DiscordConfig {
+            hide_details: true,
+            ..DiscordConfig::default()
+        };
+        assert_eq!(labels(hidden, seen(&track)), app, "the song stays hidden");
+        let unpaged = Seen {
+            page: None,
+            ..seen(&track)
+        };
+        assert_eq!(labels(DiscordConfig::default(), unpaged), app, "no page");
+        let long = format!("https://open.spotify.com/track/{}", "a".repeat(482));
+        for refused in ["http://open.spotify.com/track/so-what", long.as_str()] {
+            let refused = Seen {
+                page: Some(refused),
+                ..seen(&track)
+            };
+            assert_eq!(labels(DiscordConfig::default(), refused), app, "refused");
+        }
+        let longest = format!("https://open.spotify.com/track/{}", "a".repeat(481));
+        assert_eq!(longest.encode_utf16().count(), 512);
+        let taken = Seen {
+            page: Some(&longest),
+            ..seen(&track)
+        };
+        assert_eq!(
+            labels(DiscordConfig::default(), taken)[0]["url"],
+            longest.as_str()
+        );
+        let station = Seen {
+            source: None,
+            ..seen(&track)
+        };
+        assert_eq!(labels(DiscordConfig::default(), station), app, "no service");
+        let no_service = DiscordConfig {
+            service_button: false,
+            ..DiscordConfig::default()
+        };
+        assert_eq!(labels(no_service.clone(), seen(&track)), app);
+        let none = DiscordConfig {
+            app_button: false,
+            ..no_service
+        };
+        assert_eq!(
+            labels(none, seen(&track)),
+            serde_json::Value::Null,
+            "none sent"
+        );
+        let listen = DiscordConfig {
+            app_button: false,
+            ..DiscordConfig::default()
+        };
+        let alone = serde_json::json!([both[0].clone()]);
+        assert_eq!(labels(listen, seen(&track)), alone);
     }
 
     #[test]

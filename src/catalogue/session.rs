@@ -1418,6 +1418,17 @@ impl Session {
         self.changing(uuid, delete).await
     }
 
+    /// The page of `track` on this service, where anyone may open it: a
+    /// server of the listener's own has none, as its pages mean nothing
+    /// to anyone else and give its address away, and a file or a station
+    /// is no song of the service's.
+    pub fn track_page(&self, track: &Track) -> Option<String> {
+        self.features.get::<music::features::PublicService>()?;
+        let id = music::TrackId::from(track.id.0.as_str());
+        let id = id.provider().filter(|id| !id.is_empty())?;
+        self.api.share_url(music::MediaKind::Track, id)
+    }
+
     /// A public link to what `target` names: the one the service builds
     /// from its id, else one its server makes on request, as Navidrome
     /// does. A page of rows is no item of the service's, and has none.
