@@ -196,6 +196,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 
 [[package]]
+name = "artwork"
+version = "0.55.1"
+source = "git+https://github.com/sonorahq/sonora?rev=ca7e91202bb61707f27b23836594ee662232eeb5#ca7e91202bb61707f27b23836594ee662232eeb5"
+dependencies = [
+ "anyhow",
+ "fastrand",
+ "log",
+ "music",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "as-slice"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4938,6 +4953,7 @@ dependencies = [
  "anyhow",
  "apple",
  "apple-cf",
+ "artwork",
  "async-trait",
  "crossterm",
  "ctor",

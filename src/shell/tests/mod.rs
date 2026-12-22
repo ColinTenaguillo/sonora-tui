@@ -4,6 +4,7 @@ mod artist;
 mod collections;
 mod compacthead;
 mod deletion;
+mod discord;
 mod draw;
 mod favouritesonly;
 mod folders;

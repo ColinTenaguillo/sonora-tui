@@ -266,10 +266,22 @@ impl Config {
 /// Discord Rich Presence. The name shown beside the track is the
 /// application's, so it takes one of the user's own, registered at
 /// discord.com/developers; empty means off.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct DiscordConfig {
     pub application_id: String,
+    /// Whether a file's artist and album may go to public catalogues, to
+    /// find the status a cover. On by default, as in Sonora.
+    pub local_artwork: bool,
+}
+
+impl Default for DiscordConfig {
+    fn default() -> Self {
+        Self {
+            application_id: String::new(),
+            local_artwork: true,
+        }
+    }
 }
 
 /// A Sonora Sessions server of the listener's own, as `wss://host`;

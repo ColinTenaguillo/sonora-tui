@@ -1,0 +1,162 @@
+//! What the shell tells Discord: the status the listener's friends see.
+
+use super::*;
+use crate::presence::{Found, Presence, Search};
+
+/// A server of the listener's own signs its cover addresses with the
+/// account's sign-in.
+const SIGNED: &str = "https://nd.test/rest/getCoverArt?u=me&t=token&s=salt&id=al-1";
+const FOUND: &str = "https://cdn-images.dzcdn.net/images/cover/kind-of-blue/1000x1000.jpg";
+
+/// Signed in to `session`, playing So What, with Discord listening.
+fn playing(
+    session: std::sync::Arc<crate::catalogue::Session>,
+    id: &str,
+    cover: &str,
+) -> (App, std::sync::mpsc::Receiver<Presence>) {
+    let mut app = App {
+        session: Some(session),
+        ..App::default()
+    };
+    let (told, presence) = std::sync::mpsc::channel();
+    app.presence = Some(told);
+    let mut track =
+        crate::domain::Track::sample("So What", "Miles Davis", Duration::from_secs(545));
+    track.id = id.into();
+    track.album = "Kind of Blue".into();
+    track.cover = Some(cover.into());
+    app.now_playing.track = Some(track);
+    app.now_playing.playing = true;
+    (app, presence)
+}
+
+fn public() -> std::sync::Arc<crate::catalogue::Session> {
+    crate::catalogue::Session::sample_public(music::features::ServiceIds::Page)
+}
+
+/// The cover the last word to Discord showed.
+fn cover(presence: &std::sync::mpsc::Receiver<Presence>) -> Option<String> {
+    match presence.try_iter().last() {
+        Some(Presence::Playing { cover, .. }) => cover,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The search for a cover Discord was told without, answered `with`.
+fn answered(app: &mut App, search: Search, with: Result<Option<&str>, &str>) {
+    let cover = with.map(|found| found.map(Into::into)).map_err(Into::into);
+    let found = Found {
+        query: search.query,
+        cover,
+    };
+    app.update(Action::CoverFound(found));
+}
+
+#[test]
+fn a_cover_no_one_else_may_fetch_is_looked_up_by_name_and_shown_once_found() {
+    let (mut app, presence) = playing(sample_session(), "t-1", SIGNED);
+    let search = app.tell_presence().expect("looked up");
+    assert_eq!(cover(&presence), None, "never the signed address");
+    // Told again while the search runs, it is not started twice.
+    app.presence_shown = None;
+    assert!(app.tell_presence().is_none());
+    answered(&mut app, search, Ok(Some(FOUND)));
+    assert!(app.tell_presence().is_none(), "found once for good");
+    assert_eq!(cover(&presence).as_deref(), Some(FOUND));
+}
+
+#[test]
+fn a_cover_anyone_may_fetch_is_the_services_own_where_discord_takes_it() {
+    let open = "https://i.scdn.co/image/ab67616d0000b273";
+    let (mut app, presence) = playing(public(), "t-1", open);
+    assert!(app.tell_presence().is_none(), "nothing to look up");
+    assert_eq!(cover(&presence).as_deref(), Some(open));
+    // Discord fetches https alone, and refuses an address past 300 units:
+    // the cover is looked up instead.
+    let longest = format!("https://i.example/{}", "a".repeat(282));
+    let (mut app, presence) = playing(public(), "t-1", &longest);
+    assert!(app.tell_presence().is_none());
+    assert_eq!(cover(&presence), Some(longest.clone()));
+    for unshown in ["http://i.example/c.jpg".to_owned(), format!("{longest}a")] {
+        let (mut app, presence) = playing(public(), "t-1", &unshown);
+        assert!(app.tell_presence().is_some(), "{unshown}");
+        assert_eq!(cover(&presence), None);
+    }
+}
+
+#[test]
+fn a_files_cover_is_looked_up_by_its_tags_unless_the_config_keeps_them_home() {
+    let file = "local:/music/Kind of Blue/01 So What.flac";
+    let (mut app, presence) = playing(public(), file, "file:///music/Kind of Blue/cover.jpg");
+    assert!(app.tell_presence().is_some());
+    assert_eq!(cover(&presence), None);
+    let (mut app, presence) = playing(public(), file, "file:///music/Kind of Blue/cover.jpg");
+    app.config.discord.local_artwork = false;
+    assert!(app.tell_presence().is_none(), "its tags stay home");
+    assert_eq!(cover(&presence), None);
+}
+
+#[test]
+fn a_search_that_failed_or_found_nothing_is_not_made_again_for_that_cover() {
+    for answer in [Err("Deezer cannot be reached"), Ok(None)] {
+        let (mut app, presence) = playing(sample_session(), "t-1", SIGNED);
+        let search = app.tell_presence().expect("looked up");
+        assert_eq!(cover(&presence), None);
+        answered(&mut app, search, answer);
+        assert!(app.tell_presence().is_none(), "{answer:?}");
+        // Discord takes a few updates a minute: nothing new, none sent.
+        assert!(presence.try_recv().is_err(), "{answer:?} told again");
+        app.presence_shown = None;
+        assert!(app.tell_presence().is_none(), "{answer:?} asked again");
+        assert_eq!(cover(&presence), None);
+    }
+}
+
+#[test]
+fn an_answer_for_another_track_leaves_the_one_playing_without_its_cover() {
+    let (mut app, presence) = playing(sample_session(), "t-1", SIGNED);
+    let earlier = app.tell_presence().expect("looked up");
+    let mut next = crate::domain::Track::sample(
+        "Freddie Freeloader",
+        "Miles Davis",
+        Duration::from_secs(586),
+    );
+    next.album = "Someday My Prince Will Come".into();
+    app.now_playing.track = Some(next);
+    let search = app.tell_presence().expect("the next one looked up");
+    assert_eq!(cover(&presence), None);
+    answered(&mut app, earlier, Ok(Some(FOUND)));
+    assert!(app.tell_presence().is_none(), "its own search still runs");
+    assert!(presence.try_recv().is_err(), "not told of another's cover");
+    answered(&mut app, search, Ok(Some(FOUND)));
+    app.tell_presence();
+    assert_eq!(cover(&presence).as_deref(), Some(FOUND));
+}
+
+#[test]
+fn l_on_the_covers_of_local_files_row_keeps_a_files_tags_home_from_the_next_word_to_discord() {
+    let file = "local:/music/Kind of Blue/01 So What.flac";
+    let (mut app, presence) = playing(public(), file, "file:///music/Kind of Blue/cover.jpg");
+    app.sidebar.set_offered(&[sidebar::Section::Settings]);
+    app.sidebar.select(sidebar::Section::Settings);
+    app.last_main_width = 120;
+    app.last_main_height = 40;
+    let row = settings::Setting::ALL
+        .iter()
+        .position(|s| *s == settings::Setting::LocalArtwork);
+    app.settings.selected = row.expect("listed");
+    assert!(app.tell_presence().is_some(), "looked up while on");
+    assert_eq!(cover(&presence), None);
+    let row = |app: &mut App| {
+        let screen = drawn(app);
+        let line = screen
+            .lines()
+            .find_map(|l| l.split("Covers of local files").nth(1));
+        line.and_then(|after| after.split_whitespace().next().map(str::to_owned))
+    };
+    assert_eq!(row(&mut app).as_deref(), Some("On"));
+    press(&mut app, KeyCode::Char('l'));
+    assert_eq!(row(&mut app).as_deref(), Some("Off"));
+    assert!(app.tell_presence().is_none(), "its tags stay home");
+    assert_eq!(cover(&presence), None, "told again at once");
+}
