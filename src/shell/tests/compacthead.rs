@@ -357,6 +357,61 @@ fn the_sections_under_the_tracks_are_headed_by_the_compact_header_without_the_tr
 }
 
 #[test]
+fn slash_from_the_cards_under_a_pages_tracks_takes_the_selection_back_to_their_filter() {
+    // It typed into a box drawn nowhere: the keys did nothing to be seen.
+    let mut app = a_page(PageKind::Artist, 2);
+    walk(&mut app, KeyCode::Char('j'), 3);
+    press(&mut app, KeyCode::Char('/'));
+    for c in "track 02".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    let rows = pane(&mut app, 100, 40);
+    assert!(rows.iter().any(|r| r.contains("track 02█")), "{rows:#?}");
+    let shown = |title| row_of(&rows, title).is_some();
+    assert!(shown("Track 02") && !shown("Track 01"), "{rows:#?}");
+}
+
+#[test]
+fn slash_on_a_page_without_tracks_leaves_the_keys_to_its_cards() {
+    let mut app = a_page(PageKind::Artist, 0);
+    pane(&mut app, 100, 40);
+    press(&mut app, KeyCode::Char('/'));
+    let asked = key(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(asked, Some(Action::ActivateSelection)),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn slash_over_an_open_bio_leaves_the_keys_to_it() {
+    let mut app = an_album(5);
+    press(&mut app, KeyCode::Char('b'));
+    press(&mut app, KeyCode::Char('/'));
+    press(&mut app, KeyCode::Char('b'));
+    let rows = pane(&mut app, 100, 40);
+    assert!(
+        row_of(&rows, "Track 01").is_some(),
+        "b closed it: {rows:#?}"
+    );
+}
+
+#[test]
+fn slash_under_the_lyrics_leaves_the_keys_to_them() {
+    for mut app in [an_album(5), a_playlist(5)] {
+        press(&mut app, KeyCode::Char('L'));
+        assert!(row_of(&pane(&mut app, 100, 40), "Track 01").is_none());
+        press(&mut app, KeyCode::Char('/'));
+        press(&mut app, KeyCode::Char('L'));
+        let rows = pane(&mut app, 100, 40);
+        assert!(
+            row_of(&rows, "Track 01").is_some(),
+            "L closed them: {rows:#?}"
+        );
+    }
+}
+
+#[test]
 fn the_end_of_what_is_typed_and_the_caret_stay_in_the_compact_filter_box() {
     let mut app = an_album(30);
     walk(&mut app, KeyCode::Char('j'), 20);

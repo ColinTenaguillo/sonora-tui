@@ -9628,13 +9628,50 @@ impl App {
     }
 
     /// `/`: the keyboard back in the search's box, or in the filter box
-    /// of the view, which every view but the home page has.
+    /// of the view. Only where that box can be seen: typed into one out of
+    /// sight (under the lyrics, over the queue, on a page's cards) the keys
+    /// would show nothing, and the list behind would come back filtered by
+    /// them.
     fn slash_key(&mut self) -> Option<Action> {
+        if self.list_is_covered() {
+            return None;
+        }
         if self.on_search() {
             return Some(Action::BeginSearch);
         }
-        self.filtering = self.session.is_some() && !self.on_home();
+        self.filtering = self.session.is_some() && self.reach_filter_box();
         None
+    }
+
+    /// Whether the view showing draws a filter box, the selection taken to
+    /// it on a page.
+    fn reach_filter_box(&mut self) -> bool {
+        match self.showing() {
+            Showing::Artist => self.reach_page_tracks(),
+            // A view still loading draws its box once it comes, with what
+            // was typed meanwhile.
+            Showing::Tracks | Showing::Cards | Showing::Loading => true,
+            Showing::Section(sidebar::Section::Settings) => false,
+            Showing::Section(_) => !self.on_home(),
+            // The queue, the history, Zen, a song's page and a page of rows
+            // draw none.
+            _ => false,
+        }
+    }
+
+    /// The selection on the page's tracks, the page scrolled back up to them
+    /// if it was on the cards under them, where the page's only filter box
+    /// is. False on a page with no tracks, which has no box at all.
+    fn reach_page_tracks(&mut self) -> bool {
+        let tracks = artistview::Section::Tracks;
+        let page = self.artist.page.as_ref();
+        if !page.is_some_and(|page| artistview::Section::present(page).contains(&tracks)) {
+            return false;
+        }
+        if !self.on_page_tracks() {
+            (self.artist.section, self.artist.scroll) = (tracks.index(), 0);
+        }
+        true
     }
 
     /// The keys that act on the highlighted track.

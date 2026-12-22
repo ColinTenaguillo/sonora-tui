@@ -521,6 +521,19 @@ fn a_sent_search_waits_until_its_results_arrive() {
 }
 
 #[test]
+fn slash_under_the_lyrics_leaves_the_search_box_shut() {
+    // It opened the box under them, and L went into the query instead of
+    // closing the lyrics.
+    let mut app = on_search_results();
+    app.update(Action::SearchLoaded(Box::new(some_results())));
+    press(&mut app, KeyCode::Char('L'));
+    assert!(drawn(&mut app).contains("Nothing is playing."));
+    press(&mut app, KeyCode::Char('/'));
+    press(&mut app, KeyCode::Char('L'));
+    assert!(!drawn(&mut app).contains("Nothing is playing."));
+}
+
+#[test]
 fn keys_that_share_a_letter_do_what_the_screen_on_top_says() {
     // The search results: escape leaves search, `/` goes back to the
     // box, and h, l and t move within the results.
