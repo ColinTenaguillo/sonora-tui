@@ -82,7 +82,7 @@ pub fn status(seen: Seen<'_>, options: &DiscordConfig, now: SystemTime) -> Prese
         details: fit_text(&track.title).unwrap_or_else(|| MUSIC.to_owned()),
         state: fit_text(&track.artist),
         image: seen.cover.map(str::to_owned),
-        image_text: fit_text(&track.album),
+        image_text: options.show_album.then(|| fit_text(&track.album)).flatten(),
         started: seen.playing.then_some(started),
         // A station has no length: its clock counts up, with no end.
         ends: (seen.playing && length > 0).then(|| started.saturating_add(length)),
@@ -396,6 +396,20 @@ mod tests {
         };
         assert_eq!(on(status(paused, &kept, at_noon())).started, None);
         assert_eq!(status(paused, &hidden, at_noon()), Presence::Off);
+    }
+
+    #[test]
+    fn the_album_line_goes_when_the_config_leaves_it_out() {
+        let track = so_what();
+        let bare = DiscordConfig {
+            show_album: false,
+            ..DiscordConfig::default()
+        };
+        let cover = serde_json::json!({ "large_image": "https://i.scdn.co/image/kind-of-blue" });
+        assert_eq!(
+            sent(&status(seen(&track), &bare, at_noon()))["assets"],
+            cover
+        );
     }
 
     #[test]

@@ -699,6 +699,7 @@ name = "app"           # what follows "Listening to": app, service, music,
                        # title, artist, album-artist or artist-title
 show_paused = false    # keep the status up, its clock stopped, while paused
 hide_details = false   # say only "Listening to music", since you began
+show_album = true      # name the album under the artists
 local_artwork = true   # look a file's artist and album up for its cover
 ```
 
