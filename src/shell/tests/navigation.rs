@@ -63,6 +63,24 @@ fn the_home_page_has_no_filter_box() {
 }
 
 #[test]
+fn neither_settings_nor_the_queue_nor_the_history_has_a_filter_box() {
+    let mut app = signed_in(sidebar::Section::Settings);
+    press(&mut app, KeyCode::Char('/'));
+    assert!(!app.filtering, "settings");
+    // The keys went into the filter of the list behind, drawn nowhere,
+    // and it came back filtered by what nobody saw typed.
+    for list in [KeyCode::Char('Q'), KeyCode::Char('H')] {
+        let mut app = signed_in(sidebar::Section::Tracks);
+        app.tracks = some_tracks(&["Alpha", "Beta"]);
+        press(&mut app, list);
+        for code in [KeyCode::Char('/'), KeyCode::Char('ñ'), KeyCode::Enter, list] {
+            press(&mut app, code);
+        }
+        assert!(drawn(&mut app).contains("Alpha"), "{list:?}");
+    }
+}
+
+#[test]
 fn h_does_not_close_an_opened_album() {
     // It used to: the one place `h` meant something other than a
     // direction. Opening an album from the home page and reaching for
