@@ -724,6 +724,11 @@ pub enum Action {
     },
     /// What a search for the cover of the Discord status came back with.
     CoverFound(crate::presence::Found),
+    /// The larger pictures of the cover `of`, best first, for Zen to draw.
+    LargerCovers {
+        of: String,
+        urls: Vec<String>,
+    },
     /// Ask the lyrics providers about this track.
     LoadLyrics(crate::domain::TrackId),
     /// What they said.
@@ -4806,6 +4811,7 @@ impl App {
             | Action::Key(..)
             | Action::Error(..)
             | Action::Tick
+            | Action::LargerCovers { .. }
             | Action::TerminalAttached) => self.on_app_action(a),
             Action::ReadAheadDone => self.read_ahead_done(),
             Action::CoverFound(found) => {
@@ -5083,6 +5089,12 @@ impl App {
                 self.let_go()
                     .or_else(|| self.sleep_due())
                     .or_else(|| self.look_ahead(now))
+            }
+            Action::LargerCovers { of, urls } => {
+                if let Some(art) = self.artwork.as_mut() {
+                    art.larger_found(&of, urls);
+                }
+                None
             }
             Action::TerminalAttached => {
                 if let Some(art) = self.artwork.as_mut() {

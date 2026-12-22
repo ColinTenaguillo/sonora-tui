@@ -169,6 +169,11 @@ pub struct Artwork {
     picker: Picker,
     http: reqwest::Client,
     tx: UnboundedSender<Loaded>,
+    /// The cover Zen shows, by its address, and the larger pictures of it,
+    /// best first: none until they were looked up. Those of one cover only,
+    /// as each is several megabytes once decoded and nothing else leaves
+    /// the cache.
+    larger: Option<(String, Vec<String>)>,
 }
 
 impl Artwork {
@@ -238,7 +243,48 @@ impl Artwork {
             picker,
             http: crate::config::http(),
             tx,
+            larger: None,
         }
+    }
+
+    /// Whether the larger pictures of `cover` are still to be looked up: they
+    /// are being from then on, and those of the cover before it are let go.
+    /// Never in half blocks, too coarse to show the difference.
+    pub fn start_larger(&mut self, cover: &str) -> bool {
+        let coarse = self.picker.protocol_type() == ratatui_image::picker::ProtocolType::Halfblocks;
+        if coarse || self.larger.as_ref().is_some_and(|(of, _)| of == cover) {
+            return false;
+        }
+        let before = self.larger.replace((cover.to_owned(), Vec::new()));
+        for url in before.into_iter().flat_map(|(_, urls)| urls) {
+            self.cache.remove(&(url, Shape::Square));
+        }
+        true
+    }
+
+    /// The larger pictures of `cover`, best first, unless another cover is
+    /// shown by now.
+    pub fn larger_found(&mut self, cover: &str, urls: Vec<String>) {
+        if let Some((_, larger)) = self.larger.as_mut().filter(|(of, _)| of == cover) {
+            *larger = urls;
+        }
+    }
+
+    /// As [`Self::render_shaped`], from the best of the larger pictures
+    /// that is here, and from `url` itself until one is.
+    pub fn render_largest(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        url: &str,
+        shape: Shape,
+    ) -> bool {
+        let larger = self.larger.as_ref().filter(|(of, _)| of == url);
+        let mut best_first = larger.map_or(Vec::new(), |(_, urls)| urls.clone());
+        best_first.push(url.to_owned());
+        best_first
+            .iter()
+            .any(|url| self.render_shaped(frame, area, url, shape))
     }
 
     /// Draw the cover for `url`, masked to `shape`.
@@ -452,7 +498,8 @@ fn cover_resize() -> ratatui_image::Resize {
 /// 60 pixels for a row of quick picks. Spotify's names each size by the
 /// four hex digits after the kind: a track carries its album's 64 pixel
 /// cover and an artist row its 160 pixel portrait. Asking for the large one
-/// costs the same request and gives a card that is not a blur.
+/// costs the same request and gives a card that is not a blur. An address
+/// that already names a larger one than a card needs is left as it is.
 fn sized(url: &str) -> std::borrow::Cow<'_, str> {
     if let Some(rest) = url.strip_prefix("https://i.scdn.co/image/") {
         let large = match rest.get(..16) {
@@ -475,7 +522,7 @@ fn sized(url: &str) -> std::borrow::Cow<'_, str> {
         return url.into();
     }
     let h = digits(&rest[w + 2..]);
-    if h == 0 {
+    if h == 0 || rest[..w].parse::<u32>().is_ok_and(|w| w > 544) {
         return url.into();
     }
     format!("{}=w544-h544{}", &url[..start], &rest[w + 2 + h..]).into()
@@ -490,6 +537,20 @@ fn squared(image: image::DynamicImage) -> image::DynamicImage {
         true => image,
         false => image.crop_imm((w - side) / 2, (h - side) / 2, side, side),
     }
+}
+
+/// The side a square cover is kept at, at most: about what Zen draws it
+/// over on the largest screens. An original can be a scan of several
+/// thousand pixels, which the render loop would copy and scale at every
+/// size it is drawn.
+const LARGEST_SIDE: u32 = 1500;
+
+fn capped(image: image::DynamicImage) -> image::DynamicImage {
+    if image.width() <= LARGEST_SIDE {
+        return image;
+    }
+    let filter = image::imageops::FilterType::Triangle;
+    image.resize(LARGEST_SIDE, LARGEST_SIDE, filter)
 }
 
 /// How many rows a square cover `cols` wide fills, at this cell size.
@@ -553,13 +614,15 @@ impl Artwork {
         }
     }
 
-    /// Take a finished download into the cache.
+    /// Take a finished download into the cache, unless the picture was let
+    /// go of while it was on its way.
     pub fn insert(&mut self, loaded: Loaded) {
-        let entry = match loaded.decoded {
-            Some(image) => Entry::Ready(Ready::new(image)),
-            None => Entry::Failed,
-        };
-        self.cache.insert((loaded.url, loaded.shape), entry);
+        if let Some(entry) = self.cache.get_mut(&(loaded.url, loaded.shape)) {
+            *entry = match loaded.decoded {
+                Some(image) => Entry::Ready(Ready::new(image)),
+                None => Entry::Failed,
+            };
+        }
     }
 }
 
@@ -569,11 +632,15 @@ impl Artwork {
     pub(crate) fn holding(picker: Picker, url: &str, image: image::DynamicImage) -> Self {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let mut art = Self::with_picker(picker, tx);
-        art.cache.insert(
+        art.hold(url, image);
+        art
+    }
+
+    pub(crate) fn hold(&mut self, url: &str, image: image::DynamicImage) {
+        self.cache.insert(
             (url.to_owned(), Shape::Square),
             Entry::Ready(Ready::new(image)),
         );
-        art
     }
 }
 
@@ -602,7 +669,7 @@ async fn fetch_and_decode(
 
     // Decoding is CPU-bound and would stall the runtime's worker otherwise.
     tokio::task::spawn_blocking(move || {
-        let image = squared(image::load_from_memory(&bytes).ok()?);
+        let image = capped(squared(image::load_from_memory(&bytes).ok()?));
         let image = match shape {
             Shape::Square => image,
             // Half blocks carry no alpha, and the encoder blends the cleared
@@ -719,6 +786,25 @@ mod tests {
         assert!(decoded.is_some());
     }
 
+    #[tokio::test]
+    async fn an_original_larger_than_any_screen_shows_is_scaled_down_as_it_is_read() {
+        // A server hands out the picture as it was scanned: held whole, it
+        // is tens of megabytes, scaled again at every size it is drawn.
+        let dir = std::env::temp_dir().join(format!("sonora-tui-original-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut sides = Vec::new();
+        for (name, w, h) in [("scan", 1700, 1600), ("large", 1280, 1280)] {
+            let path = dir.join(format!("{name}.png"));
+            image::RgbImage::new(w, h).save(&path).unwrap();
+            let (http, url) = (crate::config::http(), format!("file://{}", path.display()));
+            let decoded = fetch_and_decode(&http, &Picker::halfblocks(), &url, Shape::Square).await;
+            let image = decoded.expect("read");
+            sides.push((image.width(), image.height()));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(sides, [(1500, 1500), (1280, 1280)]);
+    }
+
     #[test]
     fn google_thumbnails_are_asked_for_at_card_size() {
         assert_eq!(
@@ -742,7 +828,9 @@ mod tests {
             "https://i.scdn.co/image/short",
             "https://i.ytimg.com/vi/x/hqdefault.jpg",
             "https://resources.tidal.com/images/a/640x640.jpg?w=60-h",
+            "https://lh3.googleusercontent.com/abc=w1200-h1200-l90-rj",
             "https://lh3.googleusercontent.com/abc=w60",
+            "https://lh3.googleusercontent.com/abc=w60-h",
             "https://lh3.googleusercontent.com/abc",
         ] {
             assert_eq!(sized(untouched), untouched);
@@ -775,6 +863,7 @@ mod tests {
                 picker: Picker::halfblocks(),
                 http: crate::config::http(),
                 tx,
+                larger: None,
             };
             art.cache.insert(
                 ("u".to_string(), Shape::Square),
@@ -917,6 +1006,7 @@ mod tests {
             picker: Picker::halfblocks(),
             http: crate::config::http(),
             tx,
+            larger: None,
         };
 
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -1073,6 +1163,7 @@ mod tests {
                 picker: picker.clone(),
                 http: crate::config::http(),
                 tx,
+                larger: None,
             };
             art.cache
                 .insert(("u".into(), shape), Entry::Ready(Ready::new(image)));
@@ -1164,6 +1255,51 @@ mod tests {
         }
     }
 
+    /// A terminal that draws pictures, not half blocks.
+    fn kitty() -> Picker {
+        let mut picker = Picker::halfblocks();
+        picker.set_protocol_type(ratatui_image::picker::ProtocolType::Kitty);
+        picker
+    }
+
+    fn held(art: &Artwork, url: &str) -> bool {
+        art.cache.contains_key(&(url.to_owned(), Shape::Square))
+    }
+
+    #[test]
+    fn the_larger_pictures_of_a_cover_are_let_go_of_at_the_next_one_even_those_still_coming() {
+        // Nothing else leaves the cache: a song an album's large cover each
+        // would fill the memory by several megabytes at every track.
+        let mut art = Artwork::holding(kitty(), "small", image::DynamicImage::new_rgb8(8, 8));
+        assert!(art.start_larger("small"));
+        assert!(!art.start_larger("small"), "looked up once");
+        art.larger_found("small", vec!["original".into(), "large".into()]);
+        art.hold("large", image::DynamicImage::new_rgb8(8, 8));
+        art.cache
+            .insert(("original".into(), Shape::Square), Entry::Loading);
+
+        assert!(art.start_larger("next"));
+        assert!(!held(&art, "large") && !held(&art, "original"));
+        assert!(held(&art, "small"), "the rows still show this one");
+        art.insert(Loaded {
+            url: "original".into(),
+            shape: Shape::Square,
+            decoded: Some(image::DynamicImage::new_rgb8(8, 8)),
+        });
+        assert!(!held(&art, "original"), "it came too late to be drawn");
+
+        // An answer about the song before is not this one's.
+        art.larger_found("small", vec!["large".into()]);
+        assert_eq!(art.larger, Some(("next".into(), Vec::new())));
+    }
+
+    #[test]
+    fn half_blocks_are_never_given_a_larger_picture() {
+        let picker = Picker::halfblocks();
+        let mut art = Artwork::holding(picker, "small", image::DynamicImage::new_rgb8(8, 8));
+        assert!(!art.start_larger("small"));
+    }
+
     #[test]
     fn a_cover_keeps_the_encodings_of_its_latest_sizes_only() {
         // A terminal resized a step at a time asks for a new size each
@@ -1189,6 +1325,7 @@ mod tests {
             picker: Picker::halfblocks(),
             http: crate::config::http(),
             tx,
+            larger: None,
         };
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
@@ -1208,6 +1345,7 @@ mod tests {
             picker: Picker::halfblocks(),
             http: crate::config::http(),
             tx,
+            larger: None,
         };
         // No runtime here, so the spawn would panic; drive `request` inside
         // one and only check what it recorded.
@@ -1252,6 +1390,7 @@ mod cut_alignment {
             picker: Picker::halfblocks(),
             http: crate::config::http(),
             tx,
+            larger: None,
         };
         art.cache.insert(
             ("u".to_string(), Shape::Square),
