@@ -3445,6 +3445,8 @@ impl App {
                     _ => None,
                 };
                 let page = session.and_then(|s| s.track_page(t));
+                let pages = session.map(|s| s.artist_and_album_pages(t));
+                let (artist_page, album_page) = pages.unwrap_or_default();
                 let seen = crate::presence::Seen {
                     track: t,
                     playing,
@@ -3452,6 +3454,8 @@ impl App {
                     cover: cover.as_deref(),
                     portrait: portrait.as_deref(),
                     page: page.as_deref(),
+                    artist_page: artist_page.as_deref(),
+                    album_page: album_page.as_deref(),
                     source: source(session, t),
                     since: *self.listening_since.get_or_insert(now),
                 };

@@ -735,6 +735,10 @@ for your friends: Discord never shows you your own. Listen on opens the
 song's page on its service, so a file, a station or a hidden song gets
 none.
 
+On a public streaming service, the title, the artists and the cover
+open the song's, the first artist's and the album's pages; a server's
+pages, a file and a hidden song link nowhere.
+
 Discord not running is not an error: it is tried again a little later.
 
 ## Sonora Sessions

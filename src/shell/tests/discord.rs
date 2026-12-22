@@ -430,3 +430,47 @@ fn a_song_playing_on_after_another_service_is_signed_in_to_keeps_its_own_button(
     };
     assert_eq!(buttons.len(), 1, "the application's alone: {buttons:?}");
 }
+
+#[test]
+fn a_public_services_song_links_its_title_artist_and_cover_and_a_servers_does_not() {
+    let links = |session, id: &str| {
+        let (mut app, presence) = playing(session, id, "https://i.scdn.co/image/kind");
+        if let Some(track) = app.now_playing.track.as_mut() {
+            track.artists = vec![crate::domain::Credit {
+                id: "a-1".into(),
+                name: "Miles Davis".into(),
+            }];
+            track.album_id = Some("al-1".into());
+        }
+        app.tell_presence();
+        match presence.try_iter().last() {
+            Some(Presence::On(status)) => status.links,
+            other => panic!("{other:?}"),
+        }
+    };
+    let song = links(public(), "t-1");
+    assert_eq!(song.track.as_deref(), Some("https://sample.test/track/t-1"));
+    assert_eq!(
+        song.artist.as_deref(),
+        Some("https://sample.test/artist/a-1")
+    );
+    assert_eq!(
+        song.album.as_deref(),
+        Some("https://sample.test/album/al-1")
+    );
+    let server = links(
+        crate::catalogue::Session::sample_sharing(true, false),
+        "t-1",
+    );
+    assert_eq!(
+        server,
+        crate::presence::Links::default(),
+        "its pages give it away"
+    );
+    let file = links(public(), "local:/music/So What.flac");
+    assert_eq!(
+        file,
+        crate::presence::Links::default(),
+        "none on the service"
+    );
+}

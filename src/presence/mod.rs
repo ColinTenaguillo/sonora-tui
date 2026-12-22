@@ -45,6 +45,16 @@ pub struct Status {
     /// Under the status, for the listener's friends: Discord shows the
     /// listener none of their own.
     pub buttons: Vec<Button>,
+    pub links: Links,
+}
+
+/// The pages behind the title, the artists and the cover, which a friend
+/// clicks through to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Links {
+    pub track: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,8 +100,11 @@ pub struct Seen<'a> {
     pub position: Duration,
     pub cover: Option<&'a str>,
     pub portrait: Option<&'a str>,
-    /// The song's page on the service it came from, where it has one.
+    /// The pages of the song, its first credited artist and its album on
+    /// the service it came from, where it has them.
     pub page: Option<&'a str>,
+    pub artist_page: Option<&'a str>,
+    pub album_page: Option<&'a str>,
     pub source: Option<Source>,
     /// When the listener began, which a status without details counts
     /// from rather than from the track.
@@ -133,6 +146,17 @@ pub fn status(seen: Seen<'_>, options: &DiscordConfig, now: SystemTime) -> Prese
         ends: (seen.playing && length > 0).then(|| started.saturating_add(length)),
         badge,
         buttons,
+        links: Links {
+            track: seen.page.filter(|url| linkable(url)).map(str::to_owned),
+            artist: seen
+                .artist_page
+                .filter(|url| linkable(url))
+                .map(str::to_owned),
+            album: seen
+                .album_page
+                .filter(|url| linkable(url))
+                .map(str::to_owned),
+        },
     }))
 }
 
@@ -192,6 +216,11 @@ fn openable(url: &str) -> bool {
     url.starts_with("https://") && url.encode_utf16().count() <= MAX_BUTTON_UNITS
 }
 
+/// The same, behind a line or the cover, where it takes less.
+fn linkable(url: &str) -> bool {
+    url.starts_with("https://") && url.encode_utf16().count() <= MAX_LINK_UNITS
+}
+
 /// What the status calls itself for `name`, or none to leave the
 /// application's own name. A value the track leaves empty, such as an
 /// album artist the service does not name, says Music rather than
@@ -242,6 +271,8 @@ fn fit_text(value: &str) -> Option<String> {
 const MAX_TEXT_UNITS: usize = 128;
 /// The longest address Discord takes behind a button, in UTF-16 units.
 const MAX_BUTTON_UNITS: usize = 512;
+/// The longest address Discord takes behind a line or the cover.
+const MAX_LINK_UNITS: usize = 256;
 /// What the status says where the track names nothing.
 const MUSIC: &str = "Music";
 /// What a status without details says, as Sonora's does.
@@ -356,13 +387,22 @@ fn activity_of(status: &Status) -> activity::Activity<'_> {
     if let Some(name) = &status.name {
         activity = activity.name(name.as_str());
     }
+    if let Some(url) = &status.links.track {
+        activity = activity.details_url(url.as_str());
+    }
     if let Some(state) = &status.state {
         activity = activity.state(state.as_str());
+        if let Some(url) = &status.links.artist {
+            activity = activity.state_url(url.as_str());
+        }
     }
     if status.image.is_some() || status.image_text.is_some() || status.badge.is_some() {
         let mut assets = activity::Assets::new();
         if let Some(image) = &status.image {
             assets = assets.large_image(image.as_str());
+            if let Some(url) = &status.links.album {
+                assets = assets.large_url(url.as_str());
+            }
         }
         if let Some(text) = &status.image_text {
             assets = assets.large_text(text.as_str());
@@ -420,13 +460,26 @@ mod tests {
             position: Duration::from_secs(30),
             cover: Some("https://i.scdn.co/image/kind-of-blue"),
             portrait: Some("https://i.scdn.co/image/miles"),
-            page: Some("https://open.spotify.com/track/so-what"),
+            page: None,
+            artist_page: None,
+            album_page: None,
             source: Some(Source {
                 kind: "spotify",
                 name: "Spotify",
                 listening_to: "Spotify",
             }),
             since: UNIX_EPOCH + Duration::from_secs(NOON - 600),
+        }
+    }
+
+    /// The same, on a service with pages for the song, its artist and its
+    /// album.
+    fn paged(track: &Track) -> Seen<'_> {
+        Seen {
+            page: Some("https://open.spotify.com/track/so-what"),
+            artist_page: Some("https://open.spotify.com/artist/miles"),
+            album_page: Some("https://open.spotify.com/album/kind-of-blue"),
+            ..seen(track)
         }
     }
 
@@ -605,7 +658,7 @@ mod tests {
             { "label": "Get sonora-tui", "url": "https://github.com/ColinTenaguillo/sonora-tui" },
         ]);
         assert_eq!(
-            labels(DiscordConfig::default(), seen(&track)),
+            labels(DiscordConfig::default(), paged(&track)),
             both,
             "both by default"
         );
@@ -614,17 +667,17 @@ mod tests {
             hide_details: true,
             ..DiscordConfig::default()
         };
-        assert_eq!(labels(hidden, seen(&track)), app, "the song stays hidden");
+        assert_eq!(labels(hidden, paged(&track)), app, "the song stays hidden");
         let unpaged = Seen {
             page: None,
-            ..seen(&track)
+            ..paged(&track)
         };
         assert_eq!(labels(DiscordConfig::default(), unpaged), app, "no page");
         let long = format!("https://open.spotify.com/track/{}", "a".repeat(482));
         for refused in ["http://open.spotify.com/track/so-what", long.as_str()] {
             let refused = Seen {
                 page: Some(refused),
-                ..seen(&track)
+                ..paged(&track)
             };
             assert_eq!(labels(DiscordConfig::default(), refused), app, "refused");
         }
@@ -632,7 +685,7 @@ mod tests {
         assert_eq!(longest.encode_utf16().count(), 512);
         let taken = Seen {
             page: Some(&longest),
-            ..seen(&track)
+            ..paged(&track)
         };
         assert_eq!(
             labels(DiscordConfig::default(), taken)[0]["url"],
@@ -640,20 +693,20 @@ mod tests {
         );
         let station = Seen {
             source: None,
-            ..seen(&track)
+            ..paged(&track)
         };
         assert_eq!(labels(DiscordConfig::default(), station), app, "no service");
         let no_service = DiscordConfig {
             service_button: false,
             ..DiscordConfig::default()
         };
-        assert_eq!(labels(no_service.clone(), seen(&track)), app);
+        assert_eq!(labels(no_service.clone(), paged(&track)), app);
         let none = DiscordConfig {
             app_button: false,
             ..no_service
         };
         assert_eq!(
-            labels(none, seen(&track)),
+            labels(none, paged(&track)),
             serde_json::Value::Null,
             "none sent"
         );
@@ -662,7 +715,66 @@ mod tests {
             ..DiscordConfig::default()
         };
         let alone = serde_json::json!([both[0].clone()]);
-        assert_eq!(labels(listen, seen(&track)), alone);
+        assert_eq!(labels(listen, paged(&track)), alone);
+    }
+
+    #[test]
+    fn the_title_the_artists_and_the_cover_open_their_pages_where_discord_takes_them() {
+        let track = so_what();
+        let linked = |options: &DiscordConfig, seen: Seen<'_>| -> [serde_json::Value; 3] {
+            let sent = sent(&status(seen, options, at_noon()));
+            let at = |v: &serde_json::Value| v.clone();
+            [
+                at(&sent["details_url"]),
+                at(&sent["state_url"]),
+                at(&sent["assets"]["large_url"]),
+            ]
+        };
+        let all = [
+            "https://open.spotify.com/track/so-what",
+            "https://open.spotify.com/artist/miles",
+            "https://open.spotify.com/album/kind-of-blue",
+        ]
+        .map(serde_json::Value::from);
+        let options = DiscordConfig::default();
+        assert_eq!(linked(&options, paged(&track)), all);
+        let null = serde_json::Value::Null;
+        // The artists' line and the cover only link where they are shown.
+        let bare = Track {
+            artist: String::new(),
+            ..so_what()
+        };
+        let uncovered = Seen {
+            cover: None,
+            ..paged(&bare)
+        };
+        let title = [all[0].clone(), null.clone(), null.clone()];
+        assert_eq!(linked(&options, uncovered), title);
+        // An address Discord refuses is left out, not the status with it.
+        let long = format!("https://open.spotify.com/artist/{}", "a".repeat(225));
+        let refused = Seen {
+            artist_page: Some(&long),
+            album_page: Some("http://open.spotify.com/album/kind-of-blue"),
+            ..paged(&track)
+        };
+        let unlinked = [all[0].clone(), null.clone(), null.clone()];
+        assert_eq!(linked(&options, refused), unlinked);
+        let longest = format!("https://open.spotify.com/artist/{}", "a".repeat(224));
+        assert_eq!(longest.encode_utf16().count(), 256);
+        let taken = Seen {
+            artist_page: Some(&longest),
+            ..paged(&track)
+        };
+        assert_eq!(linked(&options, taken)[1], longest.as_str());
+        // Hidden details give nothing away.
+        let hidden = DiscordConfig {
+            hide_details: true,
+            ..DiscordConfig::default()
+        };
+        assert_eq!(
+            linked(&hidden, paged(&track)),
+            [null.clone(), null.clone(), null]
+        );
     }
 
     #[test]
