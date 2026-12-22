@@ -55,31 +55,26 @@ pub struct Seen<'a> {
     pub service: Option<&'a str>,
 }
 
-/// The status for what is `seen`, as `[discord]` asks for it, at `now`.
-pub fn status(seen: Seen<'_>, options: &DiscordConfig, now: SystemTime) -> Status {
+/// The status for what is `seen`, as `[discord]` asks for it, at `now`:
+/// none while paused unless it is asked to stay, as in Sonora, and then
+/// with no clock, so nothing goes on counting.
+pub fn status(seen: Seen<'_>, options: &DiscordConfig, now: SystemTime) -> Presence {
     let track = seen.track;
-    let name = listening(options.name, track, seen.service);
-    let details = fit_text(&track.title).unwrap_or_else(|| MUSIC.to_owned());
-    if !seen.playing {
-        return Status {
-            name,
-            details,
-            state: fit_text(&format!("{} (paused)", track.artist)),
-            ..Status::default()
-        };
+    if !seen.playing && !options.show_paused {
+        return Presence::Off;
     }
     let started = epoch(now.checked_sub(seen.position).unwrap_or(now));
     let length = i64::try_from(track.duration.as_secs()).unwrap_or(0);
-    Status {
-        name,
-        details,
+    Presence::On(Box::new(Status {
+        name: listening(options.name, track, seen.service),
+        details: fit_text(&track.title).unwrap_or_else(|| MUSIC.to_owned()),
         state: fit_text(&track.artist),
         image: seen.cover.map(str::to_owned),
         image_text: fit_text(&track.album),
-        started: Some(started),
+        started: seen.playing.then_some(started),
         // A station has no length: its clock counts up, with no end.
-        ends: (length > 0).then(|| started.saturating_add(length)),
-    }
+        ends: (seen.playing && length > 0).then(|| started.saturating_add(length)),
+    }))
 }
 
 /// What the status calls itself for `name`, or none to leave the
@@ -295,8 +290,18 @@ mod tests {
     }
 
     /// What Discord is sent, as it reads it.
-    fn sent(status: &Status) -> serde_json::Value {
-        serde_json::to_value(activity_of(status)).expect("an activity")
+    fn sent(presence: &Presence) -> serde_json::Value {
+        match presence {
+            Presence::On(status) => serde_json::to_value(activity_of(status)).expect("an activity"),
+            Presence::Off => serde_json::Value::Null,
+        }
+    }
+
+    fn on(presence: Presence) -> Status {
+        match presence {
+            Presence::On(status) => *status,
+            Presence::Off => panic!("nothing shown"),
+        }
     }
 
     #[test]
@@ -320,21 +325,36 @@ mod tests {
     }
 
     #[test]
-    fn a_paused_track_says_so_with_no_clock_and_a_station_counts_up_with_no_end() {
+    fn a_paused_track_leaves_the_profile_unless_asked_to_stay_and_then_stops_the_clock() {
         let track = so_what();
         let paused = Seen {
             playing: false,
             ..seen(&track)
         };
-        let shown = status(paused, &DiscordConfig::default(), at_noon());
+        let gone = status(paused, &DiscordConfig::default(), at_noon());
+        assert_eq!(gone, Presence::Off, "off by default, as in Sonora");
+        let stays = DiscordConfig {
+            show_paused: true,
+            ..DiscordConfig::default()
+        };
         assert_eq!(
-            sent(&shown),
+            sent(&status(paused, &stays, at_noon())),
             serde_json::json!({
                 "type": 2,
                 "details": "So What",
-                "state": "Miles Davis, John Coltrane (paused)",
+                "state": "Miles Davis, John Coltrane",
+                "assets": {
+                    "large_image": "https://i.scdn.co/image/kind-of-blue",
+                    "large_text": "Kind of Blue",
+                },
             })
         );
+        let playing = status(seen(&track), &stays, at_noon());
+        assert!(sent(&playing).get("timestamps").is_some(), "counts again");
+    }
+
+    #[test]
+    fn a_station_counts_up_with_no_end() {
         let station = Track {
             duration: Duration::ZERO,
             ..so_what()
@@ -348,7 +368,7 @@ mod tests {
             duration: Duration::from_secs(1),
             ..so_what()
         };
-        let shown = status(seen(&jingle), &DiscordConfig::default(), at_noon());
+        let shown = on(status(seen(&jingle), &DiscordConfig::default(), at_noon()));
         assert_eq!(shown.ends, Some(NOON as i64 - 29));
     }
 
@@ -480,7 +500,7 @@ mod tests {
             title: "x".repeat(200),
             ..so_what()
         };
-        let shown = status(seen(&track), &DiscordConfig::default(), at_noon());
+        let shown = on(status(seen(&track), &DiscordConfig::default(), at_noon()));
         assert_eq!(shown.details.len(), 128);
     }
 }

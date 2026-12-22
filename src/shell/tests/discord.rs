@@ -209,3 +209,32 @@ fn the_status_is_named_after_the_service_the_song_came_from() {
     assert_eq!(file.as_deref(), Some("Local Music"), "the listener's own");
     assert_eq!(named("station:http://jazz.test/live"), None, "no service's");
 }
+
+#[test]
+fn a_pause_takes_the_status_off_unless_the_show_when_paused_row_keeps_it_up() {
+    let (mut app, presence) = playing(public(), "t-1", "https://i.scdn.co/image/kind");
+    app.sidebar.set_offered(&[sidebar::Section::Settings]);
+    app.sidebar.select(sidebar::Section::Settings);
+    app.last_main_width = 120;
+    app.last_main_height = 40;
+    let row = settings::Setting::ALL
+        .iter()
+        .position(|s| *s == settings::Setting::ShowPaused);
+    app.settings.selected = row.expect("listed");
+    app.now_playing.playing = false;
+    app.tell_presence();
+    assert_eq!(presence.try_iter().last(), Some(Presence::Off));
+    press(&mut app, KeyCode::Char('l'));
+    app.tell_presence();
+    match presence.try_iter().last() {
+        Some(Presence::On(status)) => {
+            assert_eq!(status.details, "So What");
+            assert_eq!(
+                status.image.as_deref(),
+                Some("https://i.scdn.co/image/kind")
+            );
+            assert_eq!(status.started, None, "its clock stopped");
+        }
+        other => panic!("{other:?}"),
+    }
+}

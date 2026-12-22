@@ -272,6 +272,9 @@ pub struct DiscordConfig {
     pub application_id: String,
     /// What the status is called after "Listening to".
     pub name: DiscordName,
+    /// Whether the status stays up while the track is paused. Off by
+    /// default, as in Sonora.
+    pub show_paused: bool,
     /// Whether a file's artist and album may go to public catalogues, to
     /// find the status a cover. On by default, as in Sonora.
     pub local_artwork: bool,
@@ -282,6 +285,7 @@ impl Default for DiscordConfig {
         Self {
             application_id: String::new(),
             name: DiscordName::default(),
+            show_paused: false,
             local_artwork: true,
         }
     }
