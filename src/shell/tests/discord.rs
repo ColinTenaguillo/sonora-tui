@@ -37,7 +37,7 @@ fn public() -> std::sync::Arc<crate::catalogue::Session> {
 /// The cover the last word to Discord showed.
 fn cover(presence: &std::sync::mpsc::Receiver<Presence>) -> Option<String> {
     match presence.try_iter().last() {
-        Some(Presence::Playing { cover, .. }) => cover,
+        Some(Presence::On(status)) => status.image,
         other => panic!("{other:?}"),
     }
 }
@@ -159,4 +159,53 @@ fn l_on_the_covers_of_local_files_row_keeps_a_files_tags_home_from_the_next_word
     assert_eq!(row(&mut app).as_deref(), Some("Off"));
     assert!(app.tell_presence().is_none(), "its tags stay home");
     assert_eq!(cover(&presence), None, "told again at once");
+}
+
+#[test]
+fn l_on_the_status_name_row_renames_the_status_at_once() {
+    let (mut app, presence) = playing(public(), "t-1", "https://i.scdn.co/image/kind");
+    app.sidebar.set_offered(&[sidebar::Section::Settings]);
+    app.sidebar.select(sidebar::Section::Settings);
+    app.last_main_width = 120;
+    app.last_main_height = 40;
+    let row = settings::Setting::ALL
+        .iter()
+        .position(|s| *s == settings::Setting::DiscordName);
+    app.settings.selected = row.expect("listed");
+    app.tell_presence();
+    let name = |presence: &std::sync::mpsc::Receiver<Presence>| match presence.try_iter().last() {
+        Some(Presence::On(status)) => status.name,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(name(&presence), None, "the application's own");
+    let row = |app: &mut App| {
+        let screen = drawn(app);
+        let line = screen.lines().find_map(|l| l.split("Status name").nth(1));
+        line.map(|after| after.trim().split("  ").next().unwrap_or("").to_owned())
+    };
+    assert_eq!(row(&mut app).as_deref(), Some("Application"));
+    press(&mut app, KeyCode::Char('l'));
+    assert_eq!(row(&mut app).as_deref(), Some("Service"));
+    app.tell_presence();
+    assert_eq!(name(&presence).as_deref(), Some("Sample"));
+    press(&mut app, KeyCode::Char('l'));
+    app.tell_presence();
+    assert_eq!(name(&presence).as_deref(), Some("Music"));
+}
+
+#[test]
+fn the_status_is_named_after_the_service_the_song_came_from() {
+    let named = |id: &str| {
+        let (mut app, presence) = playing(public(), id, "https://i.scdn.co/image/kind");
+        app.config.discord.name = crate::config::DiscordName::Service;
+        app.tell_presence();
+        match presence.try_iter().last() {
+            Some(Presence::On(status)) => status.name,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(named("t-1").as_deref(), Some("Sample"));
+    let file = named("local:/music/Kind of Blue/01 So What.flac");
+    assert_eq!(file.as_deref(), Some("Local Music"), "the listener's own");
+    assert_eq!(named("station:http://jazz.test/live"), None, "no service's");
 }

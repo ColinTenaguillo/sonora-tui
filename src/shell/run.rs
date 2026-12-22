@@ -6507,7 +6507,7 @@ mod tests {
             looped.app.tell_presence();
             let notice = looped.app.track_to_announce().map(|n| n.title);
             let shown = presence.try_iter().map(|p| match p {
-                crate::presence::Presence::Playing { title, .. } => title,
+                crate::presence::Presence::On(status) => status.details,
                 other => format!("{other:?}"),
             });
             (shown.collect::<Vec<_>>(), notice)

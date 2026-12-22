@@ -386,6 +386,12 @@ impl Session {
         (self.profile.display_name.clone(), picture)
     }
 
+    /// What a status calls listening to this service: its name, or what
+    /// a folder of the listener's own files is.
+    pub fn listening_to(&self) -> &'static str {
+        self.provider.listening_to()
+    }
+
     /// Whether anyone can fetch the service's covers, so they may go to
     /// the others in a Sonora Session.
     pub fn public_art(&self) -> bool {
@@ -783,6 +789,7 @@ pub(super) fn track(t: music::Track) -> Track {
         isrc: t.meta.isrc.clone(),
         track_number: (t.track_number > 0).then_some(t.track_number),
         disc_number: (t.disc_number > 0).then_some(t.disc_number),
+        album_artist: t.album_artist.to_string(),
         plays: t.meta.playcount,
     }
 }

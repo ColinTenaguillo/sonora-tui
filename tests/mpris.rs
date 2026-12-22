@@ -75,6 +75,7 @@ async fn the_player_appears_on_the_bus_and_its_commands_reach_the_app() {
                 isrc: None,
                 track_number: None,
                 disc_number: None,
+                album_artist: String::new(),
                 credited: Vec::new(),
                 channels: Vec::new(),
                 plays: None,

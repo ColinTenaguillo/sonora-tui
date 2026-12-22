@@ -1193,7 +1193,7 @@ fn discord_is_sent_a_cover_only_where_anyone_can_fetch_it() {
         app.now_playing.playing = true;
         app.tell_presence();
         match presence.try_recv() {
-            Ok(crate::presence::Presence::Playing { cover, .. }) => cover,
+            Ok(crate::presence::Presence::On(status)) => status.image,
             other => panic!("{other:?}"),
         }
     };

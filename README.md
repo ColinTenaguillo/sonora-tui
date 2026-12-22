@@ -695,8 +695,15 @@ like — and give the config its id:
 ```toml
 [discord]
 application_id = "1234567890123456789"
+name = "app"           # what follows "Listening to": app, service, music,
+                       # title, artist, album-artist or artist-title
 local_artwork = true   # look a file's artist and album up for its cover
 ```
+
+`name`, Settings › Status name, is what your friends see after
+"Listening to": the application's own name, the service the song came
+from, Music, or the song's title, artists, album artist, or artists and
+title. Where the song names none of those, it says Music.
 
 The art is the service's own only where anyone may fetch it, as on
 Spotify, Deezer, Apple Music and SoundCloud: a server's cover address
