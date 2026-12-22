@@ -6,10 +6,13 @@
 //! its own, fed over a channel; a Discord that is not running is tried
 //! again later rather than reported on every track.
 
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use discord_rich_presence::{activity, DiscordIpc, DiscordIpcClient};
+
+use crate::config::{DiscordConfig, DiscordName};
+use crate::domain::Track;
 
 mod cover;
 pub use cover::{shareable, Covers, Found, Search};
@@ -17,25 +20,126 @@ pub use cover::{shareable, Covers, Found, Search};
 /// What to show, or that there is nothing to show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Presence {
-    Playing {
-        title: String,
-        artist: String,
-        album: String,
-        cover: Option<String>,
-        /// How far into the track the music is, so the profile's clock
-        /// counts from the right place.
-        position: Duration,
-        duration: Duration,
-    },
-    Paused {
-        title: String,
-        artist: String,
-    },
+    On(Box<Status>),
     Off,
 }
 
+/// The status as Discord draws it, line by line.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Status {
+    /// What it is called after "Listening to"; none leaves the
+    /// application's own name.
+    pub name: Option<String>,
+    /// The first line: the title.
+    pub details: String,
+    /// The second: the artists.
+    pub state: Option<String>,
+    pub image: Option<String>,
+    /// The album, under the artists.
+    pub image_text: Option<String>,
+    /// When the clock started and when it ends, in seconds since the
+    /// epoch: none while nothing plays.
+    pub started: Option<i64>,
+    pub ends: Option<i64>,
+}
+
+/// What a status is built from: the track, whether and how far it plays,
+/// the cover Discord may show, and what the service it came from calls
+/// listening to it, none for a station, which no service plays.
+#[derive(Debug, Clone, Copy)]
+pub struct Seen<'a> {
+    pub track: &'a Track,
+    pub playing: bool,
+    pub position: Duration,
+    pub cover: Option<&'a str>,
+    pub service: Option<&'a str>,
+}
+
+/// The status for what is `seen`, as `[discord]` asks for it, at `now`.
+pub fn status(seen: Seen<'_>, options: &DiscordConfig, now: SystemTime) -> Status {
+    let track = seen.track;
+    let name = listening(options.name, track, seen.service);
+    let details = fit_text(&track.title).unwrap_or_else(|| MUSIC.to_owned());
+    if !seen.playing {
+        return Status {
+            name,
+            details,
+            state: fit_text(&format!("{} (paused)", track.artist)),
+            ..Status::default()
+        };
+    }
+    let started = epoch(now.checked_sub(seen.position).unwrap_or(now));
+    let length = i64::try_from(track.duration.as_secs()).unwrap_or(0);
+    Status {
+        name,
+        details,
+        state: fit_text(&track.artist),
+        image: seen.cover.map(str::to_owned),
+        image_text: fit_text(&track.album),
+        started: Some(started),
+        // A station has no length: its clock counts up, with no end.
+        ends: (length > 0).then(|| started.saturating_add(length)),
+    }
+}
+
+/// What the status calls itself for `name`, or none to leave the
+/// application's own name. A value the track leaves empty, such as an
+/// album artist the service does not name, says Music rather than
+/// borrowing another field, as Sonora's status does.
+fn listening(name: DiscordName, track: &Track, service: Option<&str>) -> Option<String> {
+    let music = || Some(MUSIC.to_owned());
+    match name {
+        DiscordName::App => None,
+        DiscordName::Service => service.map(str::to_owned),
+        DiscordName::Music => music(),
+        DiscordName::Title => fit_text(&track.title).or_else(music),
+        DiscordName::Artist => fit_text(&track.artist).or_else(music),
+        DiscordName::AlbumArtist => fit_text(&track.album_artist).or_else(music),
+        DiscordName::ArtistTitle => {
+            let both = [track.artist.trim(), track.title.trim()];
+            let named: Vec<&str> = both.into_iter().filter(|s| !s.is_empty()).collect();
+            fit_text(&named.join(" - ")).or_else(music)
+        }
+    }
+}
+
+/// Cuts a value to what Discord takes in a line, or drops it if nothing
+/// is left: Discord turns the whole status down over one line too long.
+/// A lone character is padded with a no-break space, which Discord counts
+/// as the second it insists on and draws as nothing.
+fn fit_text(value: &str) -> Option<String> {
+    let mut units = 0;
+    let fitted: String = value
+        .trim()
+        .chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= MAX_TEXT_UNITS
+        })
+        .collect();
+    let mut fitted = fitted.trim_end().to_owned();
+    match fitted.chars().count() {
+        0 => None,
+        1 => {
+            fitted.push('\u{a0}');
+            Some(fitted)
+        }
+        _ => Some(fitted),
+    }
+}
+
+/// The longest line Discord takes, in UTF-16 units.
+const MAX_TEXT_UNITS: usize = 128;
+/// What the status says where the track names nothing.
+const MUSIC: &str = "Music";
+
 /// How long to leave Discord alone after it could not be reached.
 const RETRY: Duration = Duration::from_secs(15);
+/// How long a status has to stay wanted before it is sent, as Sonora's
+/// status waits: Discord takes a few updates a minute and drops the rest,
+/// so a row stepped through in Settings, or tracks skipped through, would
+/// leave it showing one passed on the way.
+const SETTLE: Duration = Duration::from_secs(1);
 
 /// Starts the presence thread for `application_id`. Dropping the sender
 /// ends it, clearing what was shown.
@@ -54,9 +158,15 @@ fn run(application_id: String, receiver: Receiver<Presence>) {
     let mut client = DiscordIpcClient::new(&application_id);
     let mut connected = false;
     let mut failed_at: Option<Instant> = None;
-    while let Ok(wanted) = receiver.recv() {
-        // Only the latest matters: a burst of changes is one update.
-        let wanted = receiver.try_iter().last().unwrap_or(wanted);
+    // What Discord shows, so the same status is not sent twice.
+    let mut shown: Option<Presence> = None;
+    while let Ok(first) = receiver.recv() {
+        let Some(wanted) = settled(&receiver, first, SETTLE) else {
+            break;
+        };
+        if shown.as_ref() == Some(&wanted) {
+            continue;
+        }
         if !connected {
             if failed_at.is_some_and(|at| at.elapsed() < RETRY) {
                 continue;
@@ -74,21 +184,42 @@ fn run(application_id: String, receiver: Receiver<Presence>) {
                 }
             }
         }
-        let mut scratch = String::new();
         let sent = match &wanted {
             Presence::Off => client.clear_activity(),
-            shown => client.set_activity(activity_of(shown, &mut scratch)),
+            Presence::On(status) => client.set_activity(activity_of(status)),
         };
-        if let Err(error) = sent {
-            tracing::info!("discord: lost ({error}); trying again later");
-            connected = false;
-            failed_at = Some(Instant::now());
+        match sent {
+            Ok(()) => shown = Some(wanted),
+            Err(error) => {
+                tracing::info!("discord: lost ({error}); trying again later");
+                connected = false;
+                failed_at = Some(Instant::now());
+                shown = None;
+            }
         }
     }
     if connected {
         let _ = client.clear_activity();
         let _ = client.close();
     }
+}
+
+/// The last of a burst: what is wanted once nothing newer came for
+/// `wait`, or none once the app has let go of the channel. Nothing to
+/// show goes at once.
+fn settled(
+    receiver: &Receiver<Presence>,
+    mut wanted: Presence,
+    wait: Duration,
+) -> Option<Presence> {
+    while wanted != Presence::Off {
+        match receiver.recv_timeout(wait) {
+            Ok(newer) => wanted = newer,
+            Err(RecvTimeoutError::Timeout) => break,
+            Err(RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+    Some(wanted)
 }
 
 /// Seconds since the epoch, as Discord's clock reads them.
@@ -98,73 +229,258 @@ fn epoch(at: SystemTime) -> i64 {
         .unwrap_or_default()
 }
 
-/// The activity for what is shown. Listening, titled by the track, with
-/// the artist under it and the album on the artwork; a clock that counts
-/// down the track while it plays, and nothing to count while it is paused.
-/// `scratch` holds the one line built here, for as long as the activity
-/// borrows it.
-fn activity_of<'a>(shown: &'a Presence, scratch: &'a mut String) -> activity::Activity<'a> {
-    match shown {
-        Presence::Playing {
-            title,
-            artist,
-            album,
-            cover,
-            position,
-            duration,
-        } => {
-            let started = epoch(SystemTime::now() - *position);
-            let ends = started + i64::try_from(duration.as_secs()).unwrap_or(0);
-            let mut assets = activity::Assets::new().large_text(album.as_str());
-            if let Some(cover) = cover {
-                assets = assets.large_image(cover.as_str());
-            }
-            activity::Activity::new()
-                .activity_type(activity::ActivityType::Listening)
-                .details(title.as_str())
-                .state(artist.as_str())
-                .assets(assets)
-                .timestamps(activity::Timestamps::new().start(started).end(ends))
-        }
-        Presence::Paused { title, artist } => {
-            *scratch = format!("{artist} (paused)");
-            activity::Activity::new()
-                .activity_type(activity::ActivityType::Listening)
-                .details(title.as_str())
-                .state(scratch.as_str())
-        }
-        Presence::Off => activity::Activity::new(),
+/// The activity Discord is sent for `status`: listening, its lines in
+/// their places, the cover and the album on the artwork, and the clock.
+fn activity_of(status: &Status) -> activity::Activity<'_> {
+    let mut activity = activity::Activity::new()
+        .activity_type(activity::ActivityType::Listening)
+        .details(status.details.as_str());
+    if let Some(name) = &status.name {
+        activity = activity.name(name.as_str());
     }
+    if let Some(state) = &status.state {
+        activity = activity.state(state.as_str());
+    }
+    if status.image.is_some() || status.image_text.is_some() {
+        let mut assets = activity::Assets::new();
+        if let Some(image) = &status.image {
+            assets = assets.large_image(image.as_str());
+        }
+        if let Some(text) = &status.image_text {
+            assets = assets.large_text(text.as_str());
+        }
+        activity = activity.assets(assets);
+    }
+    if let Some(started) = status.started {
+        let mut timestamps = activity::Timestamps::new().start(started);
+        if let Some(ends) = status.ends {
+            timestamps = timestamps.end(ends);
+        }
+        activity = activity.timestamps(timestamps);
+    }
+    activity
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_clock_starts_where_the_track_is_and_ends_where_it_will() {
-        let before = epoch(SystemTime::now());
-        let shown = Presence::Playing {
-            title: "Song".into(),
-            artist: "Someone".into(),
-            album: "Album".into(),
-            cover: None,
+    /// 2026-12-23, noon UTC: a clock reading for the tests to count from.
+    const NOON: u64 = 1_798_027_200;
+
+    fn so_what() -> Track {
+        Track {
+            album: "Kind of Blue".into(),
+            album_artist: "Miles Davis".into(),
+            ..Track::sample(
+                "So What",
+                "Miles Davis, John Coltrane",
+                Duration::from_secs(545),
+            )
+        }
+    }
+
+    fn seen(track: &Track) -> Seen<'_> {
+        Seen {
+            track,
+            playing: true,
             position: Duration::from_secs(30),
-            duration: Duration::from_secs(200),
-        };
-        // Built without a Discord: the activity is data until it is sent.
-        let mut scratch = String::new();
-        let _ = activity_of(&shown, &mut scratch);
-        let paused = Presence::Paused {
-            title: "Song".into(),
-            artist: "Someone".into(),
-        };
-        let _ = activity_of(&paused, &mut scratch);
-        assert_eq!(scratch, "Someone (paused)");
-        let started = epoch(SystemTime::now() - Duration::from_secs(30));
-        assert!(
-            started <= before - 29 && started >= before - 31,
-            "{started} vs {before}"
+            cover: Some("https://i.scdn.co/image/kind-of-blue"),
+            service: Some("Spotify"),
+        }
+    }
+
+    fn at_noon() -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(NOON)
+    }
+
+    /// What Discord is sent, as it reads it.
+    fn sent(status: &Status) -> serde_json::Value {
+        serde_json::to_value(activity_of(status)).expect("an activity")
+    }
+
+    #[test]
+    fn a_playing_track_is_sent_with_its_lines_its_cover_and_a_clock_from_where_it_is() {
+        let track = so_what();
+        let shown = status(seen(&track), &DiscordConfig::default(), at_noon());
+        let noon = NOON as i64;
+        assert_eq!(
+            sent(&shown),
+            serde_json::json!({
+                "type": 2,
+                "details": "So What",
+                "state": "Miles Davis, John Coltrane",
+                "assets": {
+                    "large_image": "https://i.scdn.co/image/kind-of-blue",
+                    "large_text": "Kind of Blue",
+                },
+                "timestamps": { "start": noon - 30, "end": noon - 30 + 545 },
+            })
         );
+    }
+
+    #[test]
+    fn a_paused_track_says_so_with_no_clock_and_a_station_counts_up_with_no_end() {
+        let track = so_what();
+        let paused = Seen {
+            playing: false,
+            ..seen(&track)
+        };
+        let shown = status(paused, &DiscordConfig::default(), at_noon());
+        assert_eq!(
+            sent(&shown),
+            serde_json::json!({
+                "type": 2,
+                "details": "So What",
+                "state": "Miles Davis, John Coltrane (paused)",
+            })
+        );
+        let station = Track {
+            duration: Duration::ZERO,
+            ..so_what()
+        };
+        let shown = status(seen(&station), &DiscordConfig::default(), at_noon());
+        assert_eq!(
+            sent(&shown)["timestamps"],
+            serde_json::json!({ "start": NOON as i64 - 30 })
+        );
+        let jingle = Track {
+            duration: Duration::from_secs(1),
+            ..so_what()
+        };
+        let shown = status(seen(&jingle), &DiscordConfig::default(), at_noon());
+        assert_eq!(shown.ends, Some(NOON as i64 - 29));
+    }
+
+    #[test]
+    fn the_album_is_on_the_artwork_with_no_cover_and_the_cover_with_no_album() {
+        let track = so_what();
+        let bare = Seen {
+            cover: None,
+            ..seen(&track)
+        };
+        let shown = status(bare, &DiscordConfig::default(), at_noon());
+        let album = serde_json::json!({ "large_text": "Kind of Blue" });
+        assert_eq!(sent(&shown)["assets"], album);
+        let single = Track {
+            album: String::new(),
+            ..so_what()
+        };
+        let shown = status(seen(&single), &DiscordConfig::default(), at_noon());
+        let cover = serde_json::json!({ "large_image": "https://i.scdn.co/image/kind-of-blue" });
+        assert_eq!(sent(&shown)["assets"], cover);
+    }
+
+    #[test]
+    fn the_status_is_named_as_the_config_asks_and_music_where_the_track_names_nothing() {
+        let track = so_what();
+        let named = |name, track: &Track, service| {
+            let seen = Seen {
+                service,
+                ..seen(track)
+            };
+            let options = DiscordConfig {
+                name,
+                ..DiscordConfig::default()
+            };
+            let shown = status(seen, &options, at_noon());
+            sent(&shown)
+                .get("name")
+                .map(|n| n.as_str().unwrap_or_default().to_owned())
+        };
+        let spotify = Some("Spotify");
+        let all = [
+            (DiscordName::App, None),
+            (DiscordName::Service, Some("Spotify")),
+            (DiscordName::Music, Some("Music")),
+            (DiscordName::Title, Some("So What")),
+            (DiscordName::Artist, Some("Miles Davis, John Coltrane")),
+            (DiscordName::AlbumArtist, Some("Miles Davis")),
+            (
+                DiscordName::ArtistTitle,
+                Some("Miles Davis, John Coltrane - So What"),
+            ),
+        ];
+        for (name, said) in all {
+            assert_eq!(named(name, &track, spotify).as_deref(), said, "{name:?}");
+        }
+        // A station is played by no service, and its artists are the
+        // song's it says it plays, which may be none.
+        assert_eq!(named(DiscordName::Service, &track, None), None);
+        let bare = Track {
+            artist: " ".into(),
+            album_artist: String::new(),
+            ..Track::sample("", "", Duration::ZERO)
+        };
+        for name in [
+            DiscordName::Title,
+            DiscordName::Artist,
+            DiscordName::AlbumArtist,
+            DiscordName::ArtistTitle,
+        ] {
+            assert_eq!(
+                named(name, &bare, spotify).as_deref(),
+                Some("Music"),
+                "{name:?}"
+            );
+        }
+        let untitled = Track {
+            title: String::new(),
+            ..so_what()
+        };
+        let artist = named(DiscordName::ArtistTitle, &untitled, spotify);
+        assert_eq!(artist.as_deref(), Some("Miles Davis, John Coltrane"));
+        let anonymous = Track {
+            artist: String::new(),
+            ..so_what()
+        };
+        let title = named(DiscordName::ArtistTitle, &anonymous, spotify);
+        assert_eq!(title.as_deref(), Some("So What"));
+    }
+
+    #[test]
+    fn a_status_is_sent_once_it_stays_wanted_and_nothing_to_show_at_once() {
+        let named = |name: &str| {
+            Presence::On(Box::new(Status {
+                details: name.to_owned(),
+                ..Status::default()
+            }))
+        };
+        let wait = Duration::from_millis(20);
+        let (sender, receiver) = channel();
+        for name in ["Music", "Title", "Artist"] {
+            let _ = sender.send(named(name));
+        }
+        let first = receiver.recv().ok();
+        let last = first.and_then(|first| settled(&receiver, first, wait));
+        assert_eq!(last, Some(named("Artist")), "the one stopped on");
+        let _ = sender.send(named("Title"));
+        let _ = sender.send(Presence::Off);
+        let off = settled(&receiver, Presence::Off, wait);
+        assert_eq!(off, Some(Presence::Off), "not held back");
+        assert_eq!(receiver.try_iter().count(), 2, "nor waiting on these");
+        drop(sender);
+        assert_eq!(
+            settled(&receiver, named("Music"), wait),
+            None,
+            "the app is gone"
+        );
+    }
+
+    #[test]
+    fn a_line_is_cut_to_what_discord_takes_and_a_lone_character_padded() {
+        let long = "a".repeat(127) + "é" + "b";
+        assert_eq!(fit_text(&long), Some("a".repeat(127) + "é"));
+        // Units, not characters: an emoji is two.
+        let emoji = "a".repeat(127) + "🎷";
+        assert_eq!(fit_text(&emoji), Some("a".repeat(127)));
+        assert_eq!(fit_text("  X  "), Some("X\u{a0}".to_owned()));
+        assert_eq!(fit_text("   "), None);
+        let track = Track {
+            title: "x".repeat(200),
+            ..so_what()
+        };
+        let shown = status(seen(&track), &DiscordConfig::default(), at_noon());
+        assert_eq!(shown.details.len(), 128);
     }
 }

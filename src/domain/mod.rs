@@ -160,6 +160,10 @@ pub struct Track {
     pub track_number: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disc_number: Option<u32>,
+    /// Who the album is credited to, when the service says: what the
+    /// Discord status can be named after.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub album_artist: String,
     /// How many times it was played, when the service counts: the user's
     /// own plays on a server of theirs, everyone's on Spotify. Left out of
     /// the history, where it would only go stale.
@@ -209,6 +213,7 @@ impl Track {
             isrc: None,
             track_number: None,
             disc_number: None,
+            album_artist: String::new(),
             plays: None,
         }
     }

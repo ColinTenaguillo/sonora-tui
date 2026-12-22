@@ -270,6 +270,8 @@ impl Config {
 #[serde(default)]
 pub struct DiscordConfig {
     pub application_id: String,
+    /// What the status is called after "Listening to".
+    pub name: DiscordName,
     /// Whether a file's artist and album may go to public catalogues, to
     /// find the status a cover. On by default, as in Sonora.
     pub local_artwork: bool,
@@ -279,7 +281,49 @@ impl Default for DiscordConfig {
     fn default() -> Self {
         Self {
             application_id: String::new(),
+            name: DiscordName::default(),
             local_artwork: true,
+        }
+    }
+}
+
+/// What the Discord status is called after "Listening to", as Sonora's
+/// Status name setting offers: the application's own name, which is
+/// Sonora's there and the one registered for this here, or what is
+/// playing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DiscordName {
+    #[default]
+    App,
+    Service,
+    Music,
+    Title,
+    Artist,
+    AlbumArtist,
+    ArtistTitle,
+}
+
+impl DiscordName {
+    pub const ALL: [Self; 7] = [
+        Self::App,
+        Self::Service,
+        Self::Music,
+        Self::Title,
+        Self::Artist,
+        Self::AlbumArtist,
+        Self::ArtistTitle,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::App => "Application",
+            Self::Service => "Service",
+            Self::Music => "Music",
+            Self::Title => "Title",
+            Self::Artist => "Artist",
+            Self::AlbumArtist => "Album artist",
+            Self::ArtistTitle => "Artist - Title",
         }
     }
 }
@@ -791,6 +835,22 @@ fn write_owner_only(path: &std::path::Path, text: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_discord_status_name_reads_as_written_and_is_the_applications_own_unset() {
+        let read = |text: &str| toml::from_str::<Config>(text).map(|c| c.discord.name);
+        assert_eq!(read("").ok(), Some(DiscordName::App));
+        let named = read("[discord]\nname = \"album-artist\"\n");
+        assert_eq!(named.ok(), Some(DiscordName::AlbumArtist));
+        let named = read("[discord]\nname = \"artist-title\"\n");
+        assert_eq!(named.ok(), Some(DiscordName::ArtistTitle));
+        assert!(
+            read("[discord]\nname = \"Artist\"\n").is_err(),
+            "as written"
+        );
+        let written = toml::to_string(&Config::default()).unwrap_or_default();
+        assert!(written.contains("name = \"app\""), "{written}");
+    }
 
     #[cfg(unix)]
     #[test]

@@ -1547,6 +1547,22 @@ pub enum Queueable {
     Playlist(String),
 }
 
+/// What the status calls listening to the service `track` came from: a
+/// file is the listener's own whatever the service signed in to, with the
+/// words sonora's own provider of files has for it, and a station is no
+/// service's.
+fn listening_to(
+    session: Option<&crate::catalogue::Session>,
+    track: &crate::domain::Track,
+) -> Option<&'static str> {
+    let id = music::TrackId::from(track.id.as_str());
+    match (id.is_local(), id.is_station()) {
+        (true, _) => Some("Local Music"),
+        (_, true) => None,
+        _ => session.map(|s| s.listening_to()),
+    }
+}
+
 /// The cover the Discord status shows for `track`, and the search to make
 /// for it. The service's own goes only where anyone may fetch it, as
 /// Sonora's status sends it: a server's cover address carries what signs
@@ -1558,8 +1574,9 @@ fn status_cover(
     covers: &mut crate::presence::Covers,
     track: &crate::domain::Track,
     public_art: bool,
-    local_artwork: bool,
+    options: &crate::config::DiscordConfig,
 ) -> (Option<String>, Option<crate::presence::Search>) {
+    let local_artwork = options.local_artwork;
     let id = music::TrackId::from(track.id.as_str());
     let own = public_art && !id.is_local() && !id.is_station();
     let shown = track
@@ -3095,7 +3112,7 @@ impl App {
             | settings::Setting::Notifications
             | settings::Setting::NerdFont => None,
             // What Discord shows follows now.
-            settings::Setting::LocalArtwork => {
+            settings::Setting::LocalArtwork | settings::Setting::DiscordName => {
                 self.presence_shown = None;
                 None
             }
@@ -3348,24 +3365,23 @@ impl App {
         let mut search = None;
         let shown = match &self.now_playing.track {
             None => crate::presence::Presence::Off,
-            Some(t) if self.now_playing.playing => {
-                let local_artwork = self.config.discord.local_artwork;
-                let (cover, wanted) =
-                    status_cover(&mut self.discord_covers, t, public_art, local_artwork);
+            Some(t) => {
+                let (playing, options) = (self.now_playing.playing, &self.config.discord);
+                let (cover, wanted) = match playing {
+                    true => status_cover(&mut self.discord_covers, t, public_art, options),
+                    false => (None, None),
+                };
                 search = wanted;
-                crate::presence::Presence::Playing {
-                    title: t.title.clone(),
-                    artist: t.artist.clone(),
-                    album: t.album.clone(),
-                    cover,
+                let seen = crate::presence::Seen {
+                    track: t,
+                    playing,
                     position: self.now_playing.position,
-                    duration: t.duration,
-                }
+                    cover: cover.as_deref(),
+                    service: listening_to(self.session.as_deref(), t),
+                };
+                let status = crate::presence::status(seen, options, std::time::SystemTime::now());
+                crate::presence::Presence::On(Box::new(status))
             }
-            Some(t) => crate::presence::Presence::Paused {
-                title: t.title.clone(),
-                artist: t.artist.clone(),
-            },
         };
         if let Some(sender) = &self.presence {
             let _ = sender.send(shown);
