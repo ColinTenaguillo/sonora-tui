@@ -64,6 +64,10 @@ pub enum Setting {
     ShowAlbum,
     /// The small picture on the Discord status's cover.
     DiscordBadge,
+    /// Whether a button under the Discord status opens the song.
+    ServiceButton,
+    /// Whether a button under the Discord status opens sonora-tui's page.
+    AppButton,
     /// Whether a file's tags may go to public catalogues, to find the
     /// Discord status a cover.
     LocalArtwork,
@@ -93,7 +97,7 @@ pub enum Kind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 43] = [
+    pub const ALL: [Setting; 45] = [
         Setting::Service,
         Setting::Channel,
         Setting::Quality,
@@ -130,6 +134,8 @@ impl Setting {
         Setting::HideDetails,
         Setting::ShowAlbum,
         Setting::DiscordBadge,
+        Setting::ServiceButton,
+        Setting::AppButton,
         Setting::LocalArtwork,
         Setting::ServerAddress(crate::config::Server::Subsonic),
         Setting::ServerUser(crate::config::Server::Subsonic),
@@ -164,6 +170,8 @@ impl Setting {
             | Setting::ShowPaused
             | Setting::HideDetails
             | Setting::ShowAlbum
+            | Setting::ServiceButton
+            | Setting::AppButton
             | Setting::LocalArtwork => Kind::Toggle,
             Setting::LastfmKey
             | Setting::ListenbrainzServer
@@ -219,6 +227,8 @@ impl Setting {
             | Setting::HideDetails
             | Setting::ShowAlbum
             | Setting::DiscordBadge
+            | Setting::ServiceButton
+            | Setting::AppButton
             | Setting::LocalArtwork => "Discord",
             Setting::ServerAddress(server) | Setting::ServerUser(server) => server.name(),
             Setting::Library => crate::config::Server::Subsonic.name(),
@@ -283,6 +293,8 @@ impl Setting {
             Setting::HideDetails => "Hide details",
             Setting::ShowAlbum => "Show album",
             Setting::DiscordBadge => "Badge",
+            Setting::ServiceButton => "Listen on button",
+            Setting::AppButton => "Get sonora-tui button",
             Setting::LocalArtwork => "Covers of local files",
             Setting::ServerAddress(server) => server.address_label(),
             Setting::ServerUser(server) => server.user_label(),
@@ -335,6 +347,8 @@ impl Setting {
             Setting::HideDetails => "Say only that music is playing, without the title, artists, album or cover.",
             Setting::ShowAlbum => "Name the album on the line under the artists.",
             Setting::DiscordBadge => "The service's icon, the artist's picture or sonora-tui's. {h} or {l} to pick one.",
+            Setting::ServiceButton => "A button that opens the song on its service, for your friends: you never see your own.",
+            Setting::AppButton => "A button under the status that opens sonora-tui's page.",
             Setting::LocalArtwork => "Look a file's artist and album up on Deezer, iTunes and MusicBrainz, for its cover.",
             Setting::ServerAddress(_) => "Used at the next sign-in. {Enter} to type it.",
             Setting::ServerUser(_) => "The password is asked on the sign-in screen. {Enter} to type it.",
@@ -647,6 +661,8 @@ pub fn cycle(config: &mut crate::config::Config, setting: Setting, forward: bool
         Setting::ShowPaused => config.discord.show_paused = !config.discord.show_paused,
         Setting::HideDetails => config.discord.hide_details = !config.discord.hide_details,
         Setting::ShowAlbum => config.discord.show_album = !config.discord.show_album,
+        Setting::ServiceButton => config.discord.service_button = !config.discord.service_button,
+        Setting::AppButton => config.discord.app_button = !config.discord.app_button,
         Setting::DiscordBadge => {
             let all = &crate::config::DiscordBadge::ALL;
             config.discord.badge = step(all, config.discord.badge, forward);
@@ -989,6 +1005,8 @@ fn value_of(
         Setting::ShowPaused => on_off(config.discord.show_paused),
         Setting::HideDetails => on_off(config.discord.hide_details),
         Setting::ShowAlbum => on_off(config.discord.show_album),
+        Setting::ServiceButton => on_off(config.discord.service_button),
+        Setting::AppButton => on_off(config.discord.app_button),
         Setting::DiscordName => config.discord.name.label().to_string(),
         Setting::DiscordBadge => config.discord.badge.label().to_string(),
         Setting::ScrobbleService => scrobbled_value(config, None),
@@ -1667,6 +1685,24 @@ mod tests {
         cycle(&mut config, Setting::DiscordBadge, true);
         cycle(&mut config, Setting::DiscordBadge, true);
         assert_eq!(config.discord.badge, DiscordBadge::Off, "round");
+    }
+
+    #[test]
+    fn the_two_buttons_are_discord_toggles_on_until_turned_off() {
+        let mut config = crate::config::Config::default();
+        type On = fn(&crate::config::Config) -> bool;
+        let rows: [(Setting, On); 2] = [
+            (Setting::ServiceButton, |c| c.discord.service_button),
+            (Setting::AppButton, |c| c.discord.app_button),
+        ];
+        for (row, on) in rows {
+            assert!(on(&config), "on, as in Sonora: {row:?}");
+            assert_eq!(row.kind(), Kind::Toggle);
+            assert_eq!(row.group(), "Discord");
+            cycle(&mut config, row, true);
+            assert_eq!(value_of(&config, row, &[]), "Off", "{row:?}");
+            assert!(!on(&config));
+        }
     }
 
     #[test]

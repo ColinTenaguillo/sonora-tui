@@ -386,3 +386,47 @@ fn a_file_is_named_and_badged_as_the_listeners_own_whatever_the_service() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn the_listen_on_button_opens_the_song_on_its_service_and_a_file_gets_none() {
+    let buttons = |id: &str| {
+        let (mut app, presence) = playing(public(), id, "https://i.scdn.co/image/kind");
+        app.tell_presence();
+        match presence.try_iter().last() {
+            Some(Presence::On(status)) => status.buttons,
+            other => panic!("{other:?}"),
+        }
+    };
+    let song = buttons("t-1");
+    assert_eq!(song.len(), 2, "{song:?}");
+    assert_eq!(song[0].label, "Listen on Sample");
+    assert_eq!(song[0].url, "https://sample.test/track/t-1");
+    let file = buttons("local:/music/So What.flac");
+    assert_eq!(file.len(), 1, "the application's alone: {file:?}");
+}
+
+#[test]
+fn a_song_playing_on_after_another_service_is_signed_in_to_keeps_its_own_button() {
+    let (mut app, presence) = playing(public(), "t-1", "https://i.scdn.co/image/kind");
+    let listen = |presence: &std::sync::mpsc::Receiver<Presence>| match presence.try_iter().last() {
+        Some(Presence::On(status)) => status.buttons.first().map(|b| b.url.clone()),
+        other => panic!("{other:?}"),
+    };
+    app.tell_presence();
+    let page = Some("https://sample.test/track/t-1".to_owned());
+    assert_eq!(listen(&presence), page);
+    app.session = Some(crate::catalogue::Session::sample_sharing(true, false));
+    app.presence_shown = None;
+    app.tell_presence();
+    assert_eq!(listen(&presence), page, "still the service it plays from");
+    // The next song is the new service's, which is a server of the
+    // listener's own: its page would give the server's address away.
+    let next = app.now_playing.track.as_mut().map(|t| t.id = "t-2".into());
+    assert!(next.is_some());
+    app.tell_presence();
+    let buttons = match presence.try_iter().last() {
+        Some(Presence::On(status)) => status.buttons,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(buttons.len(), 1, "the application's alone: {buttons:?}");
+}

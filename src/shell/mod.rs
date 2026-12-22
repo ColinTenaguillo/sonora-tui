@@ -2452,6 +2452,13 @@ pub struct App {
     pub discord_covers: crate::presence::Covers,
     /// The artists' pictures the services gave for the Discord badge.
     pub discord_portraits: crate::presence::Portraits,
+    /// The song last told to Discord and the session it played under,
+    /// which signing in to another service leaves playing: the status
+    /// goes on naming and linking it as that service's.
+    pub presence_session: Option<(
+        crate::domain::TrackId,
+        std::sync::Arc<crate::catalogue::Session>,
+    )>,
     /// When something began to play, which a Discord status without
     /// details counts from; none while nothing does.
     pub listening_since: Option<std::time::SystemTime>,
@@ -3146,7 +3153,9 @@ impl App {
             | settings::Setting::ShowPaused
             | settings::Setting::HideDetails
             | settings::Setting::ShowAlbum
-            | settings::Setting::DiscordBadge => {
+            | settings::Setting::DiscordBadge
+            | settings::Setting::ServiceButton
+            | settings::Setting::AppButton => {
                 self.presence_shown = None;
                 None
             }
@@ -3400,7 +3409,15 @@ impl App {
             return wanted;
         }
         self.presence_shown = key;
-        let session = self.session.as_deref();
+        let owner = match (&self.presence_session, &self.now_playing.track) {
+            (Some((id, owner)), Some(t)) if *id == t.id => Some(owner.clone()),
+            (_, t) => self.session.clone().filter(|_| t.is_some()),
+        };
+        self.presence_session = owner
+            .clone()
+            .zip(self.now_playing.track.as_ref())
+            .map(|(s, t)| (t.id.clone(), s));
+        let session = owner.as_deref();
         let now = std::time::SystemTime::now();
         let shown = match &self.now_playing.track {
             None => {
@@ -3427,12 +3444,14 @@ impl App {
                     }
                     _ => None,
                 };
+                let page = session.and_then(|s| s.track_page(t));
                 let seen = crate::presence::Seen {
                     track: t,
                     playing,
                     position: self.now_playing.position,
                     cover: cover.as_deref(),
                     portrait: portrait.as_deref(),
+                    page: page.as_deref(),
                     source: source(session, t),
                     since: *self.listening_since.get_or_insert(now),
                 };

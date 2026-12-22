@@ -280,6 +280,10 @@ pub struct DiscordConfig {
     pub hide_details: bool,
     /// The small picture on the cover.
     pub badge: DiscordBadge,
+    /// Whether a button opens the song on the service it came from.
+    pub service_button: bool,
+    /// Whether a button opens sonora-tui's page.
+    pub app_button: bool,
     /// Whether the album is named on the line under the artists. On by
     /// default, as in Sonora.
     pub show_album: bool,
@@ -296,6 +300,8 @@ impl Default for DiscordConfig {
             show_paused: false,
             hide_details: false,
             badge: DiscordBadge::default(),
+            service_button: true,
+            app_button: true,
             show_album: true,
             local_artwork: true,
         }
