@@ -275,6 +275,9 @@ pub struct DiscordConfig {
     /// Whether the status stays up while the track is paused. Off by
     /// default, as in Sonora.
     pub show_paused: bool,
+    /// Whether the status leaves the song out and says only that music
+    /// plays.
+    pub hide_details: bool,
     /// Whether a file's artist and album may go to public catalogues, to
     /// find the status a cover. On by default, as in Sonora.
     pub local_artwork: bool,
@@ -286,6 +289,7 @@ impl Default for DiscordConfig {
             application_id: String::new(),
             name: DiscordName::default(),
             show_paused: false,
+            hide_details: false,
             local_artwork: true,
         }
     }
