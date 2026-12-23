@@ -13370,6 +13370,82 @@ mod tests {
         assert!(screen(&mut looped).contains(&foot), "{pane:#?}");
     }
 
+    /// Thirty lines, "{word} 1" to "{word} 30". Read in full by itself in the
+    /// pane, a comment saying them takes thirty-three rows with who wrote it,
+    /// "Show less" and the blank under it: thirteen more than the pane has.
+    fn thirty_lines(word: &str) -> String {
+        let lines: Vec<String> = (1..=30).map(|n| format!("{word} {n}")).collect();
+        lines.join("\n")
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn j_reads_on_down_a_comment_taller_than_the_pane_before_it_goes_to_the_next() {
+        let talker = comment("Talker", &thirty_lines("Line"));
+        let page = vec![talker, comment("Poet", &thirty_lines("Verse"))];
+        let mut looped = commented(Some(vec![page])).await;
+        looped.press('W').await;
+        // Both read in full, and the cursor back on the first.
+        keys(&mut looped, &['j', 'm', 'k', 'm'].map(KeyCode::Char)).await;
+        assert_eq!(comments_pane(&mut looped)[..2], ["Talker", "Line 1"]);
+        for n in 1..=13 {
+            key(&mut looped, KeyCode::Char('j')).await;
+            assert_eq!(comments_pane(&mut looped)[0], format!("Line {n}"));
+        }
+        let end = ["Line 30", "Show less", ""];
+        assert_eq!(comments_pane(&mut looped)[17..], end);
+        key(&mut looped, KeyCode::Char('k')).await;
+        assert_eq!(comments_pane(&mut looped)[0], "Line 12", "back up a row");
+        key(&mut looped, KeyCode::Char('j')).await;
+        assert_eq!(comments_pane(&mut looped)[17..], end);
+        // Its end in sight, the next one, and back up to this one: each from
+        // its first row.
+        key(&mut looped, KeyCode::Char('j')).await;
+        assert_eq!(comments_pane(&mut looped)[..2], ["Poet", "Verse 1"]);
+        assert_eq!(picked(&mut looped), ["Poet"]);
+        key(&mut looped, KeyCode::Char('k')).await;
+        assert_eq!(comments_pane(&mut looped)[..2], ["Talker", "Line 1"]);
+        assert_eq!(picked(&mut looped), ["Talker"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_comment_read_down_is_cut_again_from_its_first_row() {
+        let page = vec![comment("Talker", &thirty_lines("Line"))];
+        let mut looped = commented(Some(vec![page])).await;
+        looped.press('W').await;
+        key(&mut looped, KeyCode::Char('m')).await;
+        for _ in 0..5 {
+            comments_pane(&mut looped);
+            key(&mut looped, KeyCode::Char('j')).await;
+        }
+        assert_eq!(comments_pane(&mut looped)[0], "Line 5");
+        key(&mut looped, KeyCode::Char('m')).await;
+        let pane = comments_pane(&mut looped);
+        assert_eq!(pane[..2], ["Talker", "Line 1"]);
+        assert_eq!(pane[5..7], ["… Read more", ""]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn h_on_a_reply_read_down_goes_to_the_first_row_of_the_comment_it_answers() {
+        let asked = answered("Talker", &thirty_lines("Line"), 1, "thread");
+        let reply = comment("Fan", &thirty_lines("Verse"));
+        let shelf = crate::catalogue::Shelf {
+            comments: Some(vec![vec![asked]]),
+            replies: [("thread".to_owned(), vec![vec![reply]])].into(),
+            ..Default::default()
+        };
+        let mut looped = playing_song(shelf).await;
+        looped.press('W').await;
+        // The reply shown, and both read in full.
+        keys(&mut looped, &['l', 'm', 'j', 'm'].map(KeyCode::Char)).await;
+        for _ in 0..5 {
+            comments_pane(&mut looped);
+            key(&mut looped, KeyCode::Char('j')).await;
+        }
+        assert_eq!(comments_pane(&mut looped)[0], "    Verse 5");
+        key(&mut looped, KeyCode::Char('h')).await;
+        assert_eq!(comments_pane(&mut looped)[..2], ["Talker", "Line 1"]);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_comment_longer_than_four_rows_is_cut_there_until_m_reads_the_rest() {
         let long = comment("Poet", "one\ntwo\nthree\nfour\nfive\nsix");

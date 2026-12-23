@@ -73,6 +73,10 @@ pub struct Pane {
     /// the order they are drawn.
     cursor: Spot,
     top: usize,
+    /// How many rows of the comment or reply picked are read past, above
+    /// the pane, and how many it has more than the pane, as last drawn.
+    within: usize,
+    over: usize,
     /// The comments and replies read in full, by id.
     unfolded: HashSet<String>,
     /// The comments playback passed, oldest first.
@@ -332,7 +336,10 @@ impl Pane {
         if let Some(thread) = comment.and_then(|c| threads.get_mut(&c.id)) {
             thread.open = false;
         }
-        self.cursor.reply = None;
+        self.pick(Spot {
+            reply: None,
+            ..self.cursor
+        });
     }
 
     /// Keep what a read for round `round` brought back: of the comments,
@@ -495,8 +502,17 @@ impl Pane {
         self.pops.retain(|pop| pop.ends > now);
     }
 
-    /// The cursor one comment or reply down, or up.
+    /// The cursor one comment or reply down, or up; a row down the one it is
+    /// on, or up, while that one, taller than the pane, goes on that way.
     pub fn step(&mut self, down: bool) {
+        let within = match down {
+            true => self.over.min(self.within + 1),
+            false => self.within.saturating_sub(1),
+        };
+        if within != self.within {
+            self.within = within;
+            return;
+        }
         let spots = self.spots();
         let at = spots.iter().position(|spot| *spot == self.cursor);
         let at = at.unwrap_or_default();
@@ -504,7 +520,14 @@ impl Pane {
             true => (at + 1).min(spots.len().saturating_sub(1)),
             false => at.saturating_sub(1),
         };
-        self.cursor = spots.get(to).copied().unwrap_or_default();
+        self.pick(spots.get(to).copied().unwrap_or_default());
+    }
+
+    /// The cursor on `spot`, from its first row where it was not there yet.
+    fn pick(&mut self, spot: Spot) {
+        if self.cursor != spot {
+            (self.cursor, self.within, self.over) = (spot, 0, 0);
+        }
     }
 
     /// The comments and the replies shown, in the order they are drawn.
@@ -678,9 +701,16 @@ pub fn render(
         *last += 1;
     }
     let cursor = cursor.unwrap_or_default();
-    pane.top = top(&room, cursor, pane.top, inner.height.into());
+    let height = usize::from(inner.height);
+    pane.top = top(&room, cursor, pane.top, height);
+    pane.over = room[cursor].saturating_sub(height);
+    pane.within = pane.within.min(pane.over);
+    // Those rows are of the first in view, which the one picked then is.
+    let mut above = pane.within;
     let mut y = inner.y;
     for (piece, height) in pieces.into_iter().zip(heights).skip(pane.top) {
+        let skip = std::mem::take(&mut above);
+        let height = height.saturating_sub(skip);
         let left = inner.bottom().saturating_sub(y);
         let area = Rect {
             x: inner.x + piece.indent,
@@ -689,7 +719,8 @@ pub fn render(
             height: u16::try_from(height).unwrap_or(u16::MAX).min(left),
         };
         // What it says stops at its rows, cut or not; the rest is under.
-        let rows = u16::try_from(piece.rows).unwrap_or(u16::MAX);
+        let rows = piece.rows.saturating_sub(skip);
+        let rows = u16::try_from(rows).unwrap_or(u16::MAX);
         let said = Rect {
             height: area.height.min(rows),
             ..area
@@ -699,8 +730,13 @@ pub fn render(
             height: area.height - said.height,
             ..area
         };
-        frame.render_widget(wrapped(piece.said), said);
-        frame.render_widget(wrapped(piece.under), under);
+        let past = |lines, rows: usize| {
+            let rows = u16::try_from(rows).unwrap_or(u16::MAX);
+            wrapped(lines).scroll((rows, 0))
+        };
+        frame.render_widget(past(piece.said, skip), said);
+        let skip = skip.saturating_sub(piece.rows);
+        frame.render_widget(past(piece.under, skip), under);
         y += area.height;
     }
     if more && y < inner.bottom() {

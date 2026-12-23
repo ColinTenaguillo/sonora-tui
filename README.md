@@ -623,8 +623,10 @@ take turns over the main pane. `l` shows the replies to the comment
 picked under it, and more of them when they show already; `h` hides
 them. SoundCloud lists the replies among the comments, so they come with
 them. A comment or a reply that runs past four rows of the pane is cut
-there, as in Sonora: `m` on it reads it in full, and cuts it again. A
-comment left at a moment of the song says when, and `Enter` on
+there, as in Sonora: `m` on it reads it in full, and cuts it again. `j`
+reads on down one taller than the pane, a row at a time, before it goes
+to the next, and `k` back up. A comment left at a moment of the song
+says when, and `Enter` on
 it plays the song from there. While the pane is open, those comments pop
 up at its foot as playback passes them, as in Sonora: the first three of
 each stretch of two seconds, three at most at once, for five seconds
