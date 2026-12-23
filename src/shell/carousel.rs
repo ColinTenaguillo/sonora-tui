@@ -650,9 +650,17 @@ pub fn render<F>(
         return;
     }
 
+    // Only a key scrolls the row, by the cards there was room for then, and
+    // the pane may be of another width since: scrolled here to where the
+    // selected card is whole, and back from a blank after the last one.
+    let whole = cards_to_land_in(area.width);
+    let mut offset = state.offset;
+    super::cursor::scroll_into_view(&mut offset, state.selected, whole);
+    offset = offset.min(cards.len().saturating_sub(whole));
+
     let mut x = row.x;
     let right = row.x + row.width;
-    for (i, card) in cards.iter().enumerate().skip(state.offset) {
+    for (i, card) in cards.iter().enumerate().skip(offset) {
         // The card at the edge shows as much of itself as fits and is cut
         // there, the way the web client leaves one half-scrolled.
         if x >= right {
@@ -2033,6 +2041,35 @@ mod tests {
         s.next(0, 3);
         assert_eq!(s.selected, 0);
         assert_eq!(s.offset, 0);
+    }
+
+    #[test]
+    fn a_row_scrolled_for_another_width_still_shows_the_selected_card_whole() {
+        let cards: Vec<Card> = (0..12)
+            .map(|i| Card::new(format!("Card {i:02}"), "An Artist"))
+            .collect();
+        let shown = |width, state: CarouselState| {
+            let buf = crate::shell::geometry::draw(width, 14, |f, area, p| {
+                let row = Row {
+                    heading: "Row",
+                    cards: &cards,
+                    state: &state,
+                    focused: true,
+                    always_more: false,
+                    liked: &nobody,
+                };
+                render(f, area, p, row, |_, _, _, _| false)
+            });
+            crate::shell::geometry::text(&buf)
+        };
+        // The sidebar back beside it: four cards whole where six were.
+        let (offset, selected) = (0, 5);
+        let narrower = shown(91, CarouselState { offset, selected });
+        assert!(narrower.contains("Card 05"), "{narrower}");
+        // And gone, in a wide window: nine, with no blank after the last.
+        let (offset, selected) = (8, 8);
+        let wider = shown(170, CarouselState { offset, selected });
+        assert!(wider.contains("Card 03"), "{wider}");
     }
 
     #[test]
