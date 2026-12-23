@@ -8,6 +8,7 @@ fn beta() -> crate::domain::TrackId {
 /// What Beta's file says, as the form opens on it.
 fn read(app: &mut App) {
     app.update(Action::TagsRead {
+        request: app.form_asked,
         id: beta(),
         title: "Beta".into(),
         tags: Box::new(music::TrackTags {
@@ -23,7 +24,7 @@ fn t_reads_the_tags_of_the_track_under_the_cursor_into_a_form_that_takes_every_k
     let mut app = on_files(1);
     let sent = key(&mut app, KeyCode::Char('T'));
     assert!(
-        matches!(&sent, Some(Action::ReadTags { id, title }) if *id == beta() && title == "Beta"),
+        matches!(&sent, Some(Action::ReadTags { id, title, .. }) if *id == beta() && title == "Beta"),
         "{sent:?}"
     );
     app.update(sent.expect("sent"));
@@ -62,6 +63,26 @@ fn t_reads_the_tags_of_the_track_under_the_cursor_into_a_form_that_takes_every_k
     assert!(app.tag_form.is_none());
     assert_eq!(app.take_repaint(), Repaint::Wipe);
     assert!(!drawn(&mut app).contains("╭ Tags "));
+}
+
+#[test]
+fn tags_asked_for_before_the_last_t_leave_what_is_typed_in_its_form() {
+    let mut app = on_files(0);
+    // T on Alpha, then on Beta, whose file is read first.
+    press(&mut app, KeyCode::Char('T'));
+    let alpha = Action::TagsRead {
+        request: app.form_asked,
+        id: app.tracks[0].id.clone(),
+        title: "Alpha".into(),
+        tags: Box::default(),
+    };
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('T'));
+    read(&mut app);
+    key(&mut app, KeyCode::Char('x'));
+    app.update(alpha);
+    let screen = drawn(&mut app);
+    assert!(screen.contains("› Title          Betax_"), "{screen}");
 }
 
 #[test]
