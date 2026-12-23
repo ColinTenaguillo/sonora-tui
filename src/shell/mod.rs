@@ -7688,6 +7688,10 @@ impl App {
         match event {
             PlaybackEvent::Error(e) => {
                 self.say(e);
+                // To a Session, a track that will not play here rather than
+                // a pause for everyone in it.
+                self.tally.fails += 1;
+                self.tally.failed = self.now_playing.track.as_ref().map(|t| t.id.clone());
                 // A refusal the engine stops on: what played before it is
                 // over, however far it got.
                 self.settle_listen(self.now_playing.position, music::Cause::Listener);

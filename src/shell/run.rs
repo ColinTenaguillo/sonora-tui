@@ -9878,6 +9878,33 @@ mod tests {
         assert!(server.asked(0).await.is_empty());
     }
 
+    #[tokio::test]
+    async fn a_song_the_service_refuses_here_goes_on_for_the_others_in_the_session() {
+        let mut server = SessionServer::start().await;
+        let mut looped = beside_soloist(false).await;
+        looped.app.config.sessions.server = server.url.clone();
+        looped.key(KeyCode::Char('U')).await;
+        looped.key(KeyCode::Enter).await;
+        let state = serde_json::json!({
+            "track": carried("a", "Song a", "sample"), "upcoming": [],
+            "playing": true, "position": 0, "at": crate::listening::link::now(),
+        });
+        let joined = session_joined(false, Some(state.clone()));
+        looped.hears(&server, joined).await;
+        assert_eq!(looped.played().len(), 1, "a is asked for");
+        assert_eq!(server.asked(1).await, [r#"create as "Sam" on "sample""#]);
+        let refused = crate::playback::PlaybackEvent::Error("no keys".into());
+        looped.carry_out(Action::Playback(refused)).await;
+        assert!(server.asked(0).await.is_empty(), "not paused for them");
+        let said = "Song a will not play here. Playback pauses here until the Session moves on.";
+        assert_eq!(looped.app.status.as_deref(), Some(said));
+        // Nor asked for again, and refused again, each time one of them
+        // pauses and plays.
+        let theirs = serde_json::json!({"type": "state", "by": "them", "seq": 1, "state": state});
+        looped.hears(&server, theirs).await;
+        assert!(looped.played().is_empty());
+    }
+
     /// Signed in to a public service or to a server of the listener's own,
     /// on its list of one song.
     async fn listing(public: bool, name: &str, cover: Option<&str>) -> Looped {
