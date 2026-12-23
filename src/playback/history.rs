@@ -83,6 +83,19 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_history_that_cannot_be_written_leaves_the_last_one() {
+        let path = scratch("unwritten");
+        let kept = Track::sample("Kept", "Band", Duration::from_secs(200));
+        save_history(&path, std::iter::once(&kept));
+        // A folder in the place of the staging file.
+        std::fs::create_dir_all(path.with_extension("json.tmp")).unwrap();
+        save_history(&path, std::iter::empty());
+        let left = load_history(&path);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        assert_eq!(left, [kept]);
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_history_is_written_readable_by_its_owner_alone_as_its_covers_can_sign_in() {
