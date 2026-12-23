@@ -6,6 +6,8 @@
 //! visible and render only those, rather than drawing everything into an
 //! oversized buffer and cropping.
 
+use std::sync::atomic::{AtomicU16, Ordering};
+
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -17,68 +19,42 @@ use super::theme::Palette;
 /// Rows of cover on a card.
 pub const COVER_HEIGHT: u16 = 8;
 
-/// Columns a card is wide, for a square cover.
+/// The width and the height of a terminal cell, in pixels.
 ///
-/// Not a constant: it depends on the shape of a terminal cell, which varies
-/// by terminal and font. Sixteen columns assumes a cell exactly twice as
+/// What a square cover's columns are worked out from, as it varies by
+/// terminal and font. Sixteen for eight rows assumes a cell exactly twice as
 /// tall as it is wide; on cells of 19x30 the cover only fills twelve of
 /// them and the other four are empty, always on the same side, which is
 /// what made a selected card's shading look lopsided.
 ///
-/// Set once at startup from the size the image picker measured, and read
-/// from everywhere that lays cards out.
-static CARD_COLUMNS: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(16);
+/// Set once at startup to the size the image picker measured, and read
+/// from everywhere that lays covers out.
+static CELL: (AtomicU16, AtomicU16) = (AtomicU16::new(10), AtomicU16::new(20));
 
-/// The width a card is drawn at.
+/// The width a card is drawn at: its cover's.
 pub fn card_width() -> u16 {
-    CARD_COLUMNS.load(std::sync::atomic::Ordering::Relaxed)
+    square_width(COVER_HEIGHT)
 }
 
-/// Work out the card width from a terminal cell's pixel size.
-///
-/// A cover is square, so it needs as many columns as `COVER_HEIGHT` rows of
-/// pixels covers. Clamped: a terminal reporting something absurd should give
-/// a card that is merely wrong rather than one that is zero or fills the
-/// pane.
+/// Size every cover from a terminal cell of this many pixels.
 pub fn set_cell_size(cell_w: u16, cell_h: u16) {
-    CARD_COLUMNS.store(
-        columns_for_cell(cell_w, cell_h),
-        std::sync::atomic::Ordering::Relaxed,
-    );
+    CELL.0.store(cell_w, Ordering::Relaxed);
+    CELL.1.store(cell_h, Ordering::Relaxed);
 }
 
 /// How many columns a square thumbnail of `rows` needs.
 ///
-/// The same rule a card follows, for the smaller artwork in a track row and
-/// a track grid: those had their own fixed pairs, which assumed the same
-/// 1:2 cell and were wrong in the same way.
+/// One rule for a card, and for the smaller artwork in a track row and a
+/// track grid: those had their own fixed pairs, which assumed the same 1:2
+/// cell and were wrong in the same way.
 pub fn square_width(rows: u16) -> u16 {
-    square_width_of(rows, card_width())
+    let cell = ratatui_image::FontSize {
+        width: CELL.0.load(Ordering::Relaxed),
+        height: CELL.1.load(Ordering::Relaxed),
+    };
+    super::artwork::square_cols(rows, cell)
 }
 
-/// The proportion itself, with the card width passed in.
-///
-/// Separate so it can be checked at widths other than the default — at
-/// sixteen columns for eight rows the ratio is exactly two, which any
-/// fixed two-columns-per-row rule also satisfies, so a test that only ever
-/// sees that width cannot tell the two apart.
-fn square_width_of(rows: u16, card: u16) -> u16 {
-    (rows * card).div_ceil(COVER_HEIGHT).max(1)
-}
-
-/// The card width a cell of this size calls for.
-///
-/// Separate from the store so it can be tested without writing the global
-/// that every other test reads — the suite runs in parallel, and a test that
-/// reached in to change it would make the rest flaky.
-fn columns_for_cell(cell_w: u16, cell_h: u16) -> u16 {
-    if cell_w == 0 {
-        return 16;
-    }
-    // Clamped: a terminal reporting something absurd should give a card that
-    // is merely wrong rather than one that is zero or fills the pane.
-    (COVER_HEIGHT * cell_h).div_ceil(cell_w).clamp(8, 40)
-}
 /// Cover, then title, then artist, then the year or the track count.
 pub const CARD_HEIGHT: u16 = COVER_HEIGHT + 3;
 /// The gutter between cards.
@@ -1759,12 +1735,19 @@ mod tests {
         assert!(square_width(3) < card, "a three-row thumbnail is smaller");
         assert!(square_width(1) >= 1, "and never zero columns");
 
-        // At other card widths, where a fixed two-columns-per-row no
-        // longer coincides with the proportion.
-        assert_eq!(square_width_of(3, 13), 5, "a 13-column card");
-        assert_eq!(square_width_of(3, 20), 8, "a 20-column one");
-        assert_eq!(square_width_of(8, 13), 13, "a full cover is the card");
-        assert_eq!(square_width_of(1, 8), 1, "and never zero");
+        // On other cells, where a fixed two-columns-per-row no longer
+        // coincides with the proportion.
+        assert_eq!(cover_on((19, 30), 3), 5, "a 13-column card");
+        assert_eq!(cover_on((8, 20), 3), 8, "a 20-column one");
+        assert_eq!(cover_on((30, 19), 1), 1, "and never zero");
+    }
+
+    /// The columns of a cover `rows` tall on a cell this wide and this
+    /// tall. Passed in, as the suite runs in parallel: a test that changed
+    /// the cell every other one reads would make the rest flaky.
+    fn cover_on((width, height): (u16, u16), rows: u16) -> u16 {
+        let cell = ratatui_image::FontSize { width, height };
+        crate::shell::artwork::square_cols(rows, cell)
     }
 
     #[test]
@@ -1773,25 +1756,24 @@ mod tests {
         // cell is exactly twice as tall as it is wide; anywhere else the
         // cover fills part of its card and the rest is empty, always on the
         // same side.
-        assert_eq!(columns_for_cell(7, 14), 16, "the classic 1:2 cell");
-        assert_eq!(columns_for_cell(10, 20), 16, "and any other 1:2");
+        let card = |cell| cover_on(cell, COVER_HEIGHT);
+        assert_eq!(card((7, 14)), 16, "the classic 1:2 cell");
+        assert_eq!(card((10, 20)), 16, "and any other 1:2");
 
         // Ratios that are not 1:2 give a different card.
-        assert_eq!(columns_for_cell(19, 30), 13, "8 rows of 30px is 240px wide");
-        assert_eq!(columns_for_cell(8, 20), 20, "a tall narrow cell needs more");
-        assert_eq!(columns_for_cell(12, 18), 12, "a squat one needs fewer");
+        assert_eq!(card((19, 30)), 13, "8 rows of 30px is 240px wide");
+        assert_eq!(card((8, 20)), 20, "a tall narrow cell needs more");
+        assert_eq!(card((12, 18)), 12, "a squat one needs fewer");
     }
 
     #[test]
     fn an_absurd_cell_size_gives_a_wrong_card_rather_than_a_broken_one() {
         // A terminal that reports nonsense should not produce a card of
         // zero columns or one that fills the pane.
-        assert_eq!(columns_for_cell(0, 20), 16, "no width at all falls back");
-        assert!(
-            columns_for_cell(1, 200) <= 40,
-            "and an extreme ratio is capped"
-        );
-        assert!(columns_for_cell(200, 1) >= 8, "as is the other extreme");
+        let card = |cell| cover_on(cell, COVER_HEIGHT);
+        assert_eq!(card((0, 20)), 16, "no width at all falls back");
+        assert_eq!(card((1, u16::MAX)), 40, "and an extreme ratio is capped");
+        assert_eq!(card((200, 1)), 8, "as is the other extreme");
     }
 
     #[test]
