@@ -360,6 +360,21 @@ fn some_results() -> crate::search::Results {
     }
 }
 
+/// The search that found `results`, opened over whatever `app` shows: its
+/// box left, on the tab `tab`.
+fn search_over(app: &mut App, results: crate::search::Results, tab: searchview::Tab) {
+    press(app, KeyCode::Char('s'));
+    for c in results.query.chars() {
+        press(app, KeyCode::Char(c));
+    }
+    press(app, KeyCode::Enter);
+    app.update(Action::SearchLoaded(Box::new(results)));
+    for _ in searchview::Tab::ALL.iter().take_while(|t| **t != tab) {
+        press(app, KeyCode::Tab);
+    }
+    assert_eq!(app.showing(), Showing::Search(tab));
+}
+
 /// A card for the track `id`, named as the card is.
 fn track_card(title: &str, subtitle: &str, id: &str) -> carousel::Card {
     let track = crate::domain::Track {

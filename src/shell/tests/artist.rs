@@ -702,6 +702,33 @@ fn f_follows_the_artist_whose_page_is_open_whatever_is_selected() {
 }
 
 #[test]
+fn f_and_the_pin_key_act_on_the_result_lit_not_on_the_page_under_the_search() {
+    // The page stays open under the search, out of sight: both keys took
+    // its artist, whatever was lit in the results.
+    let mut app = with_artist_open();
+    app.artist.page.as_mut().expect("open").id = "42".into();
+    search_over(&mut app, some_results(), searchview::Tab::Top);
+    assert_eq!(
+        app.selected_favourable(),
+        Some((Favourable::Artist("0".into()), "Artist 0".to_string()))
+    );
+
+    // A track is neither followed nor pinned.
+    press(&mut app, KeyCode::Tab);
+    let asked = key(&mut app, KeyCode::Char('F'));
+    assert!(asked.is_none(), "{asked:?}");
+    press(&mut app, KeyCode::Char('!'));
+    assert_eq!(app.status, None, "nothing to say of a pin");
+
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(
+        app.selected_favourable(),
+        Some((Favourable::Artist("42".into()), "Daft Punk".to_string())),
+        "the page again, the search closed"
+    );
+}
+
+#[test]
 fn f_follows_the_artist_whose_card_is_selected() {
     let mut app = signed_in(sidebar::Section::Profiles);
     app.artists = vec![crate::library::Artist {

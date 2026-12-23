@@ -1656,6 +1656,37 @@ fn the_keys_leave_a_playlist_alone_under_a_search() {
 }
 
 #[test]
+fn the_playlist_keys_act_on_the_playlist_found_not_on_the_one_under_the_search() {
+    // The one open stays open under the search, out of sight: V made it
+    // private and D asked to delete it, with another lit in the results.
+    let mut app = with_own_playlist_open();
+    app.playlists[1].owned = true;
+    let mut results = some_results();
+    results.playlists[0] = app.playlists[1].clone();
+    search_over(&mut app, results, searchview::Tab::Playlists);
+    let made = key(&mut app, KeyCode::Char('V'));
+    let Some(Action::Edit(playlistedit::Edit::Visibility { uuid, .. })) = &made else {
+        panic!("{made:?}");
+    };
+    assert_eq!(uuid, "theirs");
+    press(&mut app, KeyCode::Char('D'));
+    let screen = drawn(&mut app);
+    assert!(screen.contains("Delete \"Theirs\"?"), "{screen}");
+}
+
+#[test]
+fn on_a_track_found_the_keys_of_the_playlist_under_the_search_do_nothing() {
+    let mut app = with_own_playlist_open();
+    search_over(&mut app, some_results(), searchview::Tab::Tracks);
+    let acts = |c: &char| {
+        let asked = key(&mut app, KeyCode::Char(*c));
+        asked.is_some() || app.prompt.take().is_some()
+    };
+    let acted: Vec<char> = "FVmD".chars().filter(acts).collect();
+    assert!(acted.is_empty(), "on Mine, out of sight: {acted:?}");
+}
+
+#[test]
 fn a_sorted_or_filtered_playlist_is_not_reordered() {
     let mut app = with_own_playlist_open();
     app.tracklist.sort = Some(crate::shell::tracklist::Column::Title);

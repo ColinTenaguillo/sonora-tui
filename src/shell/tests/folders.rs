@@ -261,6 +261,26 @@ fn a_playlist_in_a_folder_is_the_one_the_playlist_keys_act_on() {
 }
 
 #[test]
+fn on_a_track_found_the_keys_of_the_folder_under_the_search_leave_it_alone() {
+    // A search opened in a folder is drawn over it: z shuffled what the
+    // folder holds, m, f and D asked about it, and N made a playlist in it.
+    let mut app = with_folders();
+    press(&mut app, KeyCode::Char('h'));
+    press(&mut app, KeyCode::Enter);
+    search_over(&mut app, some_results(), searchview::Tab::Tracks);
+    let names_it = |c: &char| {
+        let asked = key(&mut app, KeyCode::Char(*c));
+        let said = format!("{asked:?}{}", drawn(&mut app));
+        app.prompt = None;
+        said.contains("Moods")
+    };
+    let named: Vec<char> = "zmfDN".chars().filter(names_it).collect();
+    assert!(named.is_empty(), "of Moods, out of sight: {named:?}");
+    let z = key(&mut app, KeyCode::Char('z'));
+    assert!(matches!(z, Some(Action::ToggleShuffle)), "{z:?}");
+}
+
+#[test]
 fn a_folder_open_keeps_a_card_lit_when_a_reading_leaves_it_fewer() {
     let mut app = with_folders();
     press(&mut app, KeyCode::Char('h'));
