@@ -298,8 +298,8 @@ struct Header {
     /// Where the name and blurb start, as an offset from the left, and the
     /// columns they have.
     text: Option<(u16, u16)>,
-    /// Lines of blurb drawn, and whether the key to open the rest is offered.
-    bio: Option<(u16, bool)>,
+    /// Lines of blurb drawn.
+    bio: Option<u16>,
     height: u16,
 }
 
@@ -347,27 +347,16 @@ fn header_layout(page: &ArtistPage, bio_open: bool, width: u16, height: u16) -> 
     } else {
         rows.saturating_sub(2)
     };
-    let Some(bio) = page.bio.as_deref().filter(|_| lines > 0) else {
-        return Header {
-            portrait,
-            text,
-            bio: None,
-            height: rows + 1,
-        };
-    };
-    // Only worth offering when there is more than what is drawn: a short
-    // blurb that already fits points at a key that would change nothing.
-    let hint = bio.chars().count() > usize::from(lines) * usize::from(text_w);
-    let used = lines + if hint { 3 } else { 2 };
-    let height = if bio_open {
-        used.max(rows) + 1
-    } else {
-        rows + 1
+    let bio = (page.bio.is_some() && lines > 0).then_some(lines);
+    let height = match bio {
+        // Under the name and a blank, with a row for the keys that scroll it.
+        Some(lines) if bio_open => (lines + 3).max(rows) + 1,
+        _ => rows + 1,
     };
     Header {
         portrait,
         text,
-        bio: Some((lines, hint)),
+        bio,
         height,
     }
 }
@@ -377,13 +366,19 @@ fn header_layout(page: &ArtistPage, bio_open: bool, width: u16, height: u16) -> 
 pub fn bio_overflow(page: &ArtistPage, width: u16, height: u16) -> u16 {
     // Beside the scrollbar's column, as `layout` and the renderer count.
     let width = super::scrollbar::content_width(width);
-    let header = header_layout(page, true, width, height);
-    let (Some((_, text_w)), Some((lines, _)), Some(bio)) =
+    bio_cut(page, &header_layout(page, true, width, height))
+}
+
+/// How many wrapped lines of the blurb lie past those `header` draws.
+/// Counted as they are drawn: a line break ends one short, and a Japanese
+/// letter takes two columns. Not the blank ones after its last word.
+fn bio_cut(page: &ArtistPage, header: &Header) -> u16 {
+    let (Some((_, text_w)), Some(lines), Some(bio)) =
         (header.text, header.bio, page.bio.as_deref())
     else {
         return 0;
     };
-    let total = Paragraph::new(bio)
+    let total = Paragraph::new(bio.trim_end())
         .wrap(ratatui::widgets::Wrap { trim: true })
         .line_count(text_w);
     u16::try_from(total)
@@ -477,7 +472,7 @@ where
             height: rows,
         },
     );
-    if let (Some((lines, hint)), Some(bio)) = (header.bio, page.bio.as_deref()) {
+    if let (Some(lines), Some(bio)) = (header.bio, page.bio.as_deref()) {
         frame.render_widget(
             Paragraph::new(bio)
                 .style(palette.subtitle())
@@ -490,7 +485,9 @@ where
                 height: lines,
             },
         );
-        if hint {
+        // Only worth offering when there is more than what is drawn: a short
+        // blurb that already fits points at a key that would change nothing.
+        if bio_cut(page, &header) > 0 {
             let hint = if bio_open {
                 "  {j}/{k} to scroll, {b} to close"
             } else {
@@ -1463,9 +1460,9 @@ mod tests {
     #[test]
     fn a_short_blurb_offers_nothing_to_open() {
         // The hint points at a key; a blurb that already fits would have it
-        // change nothing.
+        // change nothing, whatever blank lines were left after it.
         let mut p = full_page();
-        p.bio = Some("Two words.".into());
+        p.bio = Some(format!("Two words.{}", "\n".repeat(9)));
         let tracks = tracklist::TrackListState::default();
         let g: [carousel::CarouselState; Section::ALL.len()] = Default::default();
         let favourites = std::collections::HashSet::new();
@@ -1499,6 +1496,33 @@ mod tests {
             !text.contains("b for more"),
             "with nothing behind it:\n{text}"
         );
+    }
+
+    /// `n` short lines, as someone lists their dates or their links.
+    fn short_lines(n: usize) -> Option<String> {
+        let lines: Vec<String> = (0..n).map(|i| format!("line {i}")).collect();
+        Some(lines.join("\n"))
+    }
+
+    #[test]
+    fn a_blurb_cut_by_its_line_breaks_or_wide_letters_says_there_is_more() {
+        // Neither has as many letters as the six lines beside the portrait
+        // have columns: a break ends a line short, and these letters take
+        // two columns each.
+        for bio in [short_lines(10), Some("あ".repeat(400))] {
+            let mut p = full_page();
+            p.bio = bio;
+            let text = geometry::text(&draw_page(&p, 44));
+            assert!(text.contains("b for more"), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_open_blurb_of_many_short_lines_names_the_keys_that_scroll_it() {
+        let mut p = full_page();
+        p.bio = short_lines(60);
+        let text = geometry::text(&draw_headed(&p, Head::Bio, 44));
+        assert!(text.contains("to scroll, b to close"), "{text}");
     }
 
     #[test]
@@ -1581,6 +1605,10 @@ mod tests {
     }
 
     fn draw_page(p: &ArtistPage, height: u16) -> ratatui::buffer::Buffer {
+        draw_headed(p, Head::Whole, height)
+    }
+
+    fn draw_headed(p: &ArtistPage, head: Head, height: u16) -> ratatui::buffer::Buffer {
         let tracks = tracklist::TrackListState::default();
         let g: [carousel::CarouselState; Section::ALL.len()] = Default::default();
         let favourites = std::collections::HashSet::new();
@@ -1598,7 +1626,7 @@ mod tests {
                     filtering: false,
                     rows: &g,
                     scroll: 0,
-                    head: Head::Whole,
+                    head,
                     bio_scroll: 0,
                     liked: &carousel::nobody,
                     favourites: &favourites,
