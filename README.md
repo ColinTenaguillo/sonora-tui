@@ -660,8 +660,9 @@ skip_providers = ["tidal"]   # as [provider] kind names them: services whose pla
 ```
 
 Last.fm and Libre.fm approve the account in the browser, once, at the first
-start after. The linked accounts are kept in `scrobble.json` beside the
-config, mode `0600`. A listen a service has not taken yet waits in
+start after, and Last.fm again once its key or secret changes. The linked
+accounts are kept in `scrobble.json` beside the config, mode `0600`. A listen
+a service has not taken yet waits in
 `scrobble-backlog.json` beside it, oldest first and up to two hundred a
 service, and goes out with the next one, or on the next start once the
 accounts are linked: one earned offline, or still going out when the app

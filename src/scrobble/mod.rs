@@ -220,10 +220,11 @@ fn unnamed(said: &str, handle: &str) -> String {
 
 /// The account kept from the last run for the service `id`, while it still
 /// stands: not a ListenBrainz or Maloja account linked with another token or
-/// key, or to another server, than the config now names, nor a teal.fm one
-/// linked with another app password: one revoked and replaced in the file by
-/// hand would otherwise be sent for ever, and the listens would go on to the
-/// old server.
+/// key, or to another server, than the config now names, nor a Last.fm one
+/// linked with another API key or secret, nor a teal.fm one linked with
+/// another app password: one revoked and replaced in the file by hand would
+/// otherwise be sent for ever, and the listens would go on to the old
+/// server.
 fn still_linked<'a>(
     stored: &'a HashMap<String, Kept>,
     id: &str,
@@ -240,7 +241,8 @@ pub fn stands(config: &ScrobbleConfig, l: &Linked) -> bool {
     secret.is_some_and(|secret| linked_with(&l.account, &secret))
 }
 
-/// Whether `account` was linked with `secret`.
+/// Whether `account` was linked with `secret`. Every kind is named: one left
+/// to a catch-all would have its account kept whatever the config says.
 fn linked_with(account: &Account, secret: &Secret) -> bool {
     // The address is kept as sonora rewrote it: with a scheme, and without
     // the `/1` ListenBrainz's API is under.
@@ -249,6 +251,10 @@ fn linked_with(account: &Account, secret: &Secret) -> bool {
         same_address(server.strip_suffix("/1").unwrap_or(server), &account.server)
     };
     match secret {
+        Secret::None => true,
+        Secret::Keys { key, secret } => {
+            (account.key.as_str(), account.secret.as_str()) == (key.trim(), secret.trim())
+        }
         Secret::Token { token, server } => account.session == token.trim() && at(server),
         Secret::Server { url, key } => {
             account.session == key.trim() && same_address(url, &account.server)
@@ -259,7 +265,6 @@ fn linked_with(account: &Account, secret: &Secret) -> bool {
             identifier,
             password,
         } => account.session == password.trim() && names(account, identifier),
-        _ => true,
     }
 }
 
@@ -1094,6 +1099,33 @@ mod tests {
         assert!(!stands("https://m.example.org", "k"), "https now");
         assert!(!stands("http://n.example.org", "k"), "another server");
         assert!(!stands("http://m.example.org", "l"), "another key");
+    }
+
+    #[test]
+    fn a_kept_lastfm_account_stands_until_the_config_names_another_key_or_secret() {
+        let account = Account {
+            key: "a".into(),
+            secret: "s".into(),
+            session: "x".into(),
+            ..Account::default()
+        };
+        let kept = Kept {
+            account,
+            enabled: true,
+        };
+        let stored: HashMap<String, Kept> = [("lastfm".to_owned(), kept)].into();
+        let named = |key: &str, secret: &str| Secret::Keys {
+            key: key.into(),
+            secret: secret.into(),
+        };
+        for (secret, stands) in [
+            (named(" a ", "s"), true),
+            (named("b", "s"), false),
+            (named("a", "t"), false),
+        ] {
+            let kept = still_linked(&stored, "lastfm", &secret);
+            assert_eq!(kept.is_some(), stands, "{secret:?}");
+        }
     }
 
     #[test]
