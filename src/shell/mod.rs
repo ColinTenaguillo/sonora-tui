@@ -3906,6 +3906,7 @@ impl App {
         self.folders_writing = false;
         self.session = Some(session);
         self.forget_moved_covers();
+        self.read_open_again();
         // What `x` took out of the last account's playlists and the
         // service had yet to hear of is not this one's to take out.
         self.removing.clear();
@@ -3915,6 +3916,18 @@ impl App {
         self.status = None;
         self.status_since = None;
         self.say_held();
+    }
+
+    /// The view open is asked for again on the session just opened: its
+    /// tracks went with the one that expired, or its fetch was what that one
+    /// was refused. A page, cards or a folder already drawn stay as they are.
+    fn read_open_again(&mut self) {
+        let drawn = self.artist.page.is_some() || self.song.page.is_some() || self.opened_grid();
+        let request = self.next_request();
+        if let Some(open) = self.open.as_mut().filter(|o| !drawn && o.target.is_some()) {
+            open.request = request;
+            self.awaiting = true;
+        }
     }
 
     /// Lets go of the covers a Subsonic server gave at an address it has

@@ -53,6 +53,10 @@ pub struct Shelf {
     /// Asked for the stars, the service says it no longer takes the
     /// session, as one that has signed it out does.
     pub stars_refused: bool,
+    /// Once set, the service no longer takes the session, as one that has
+    /// signed it out: whatever it writes down is refused, and so are its
+    /// pages of rows.
+    pub expired: std::sync::atomic::AtomicBool,
     /// Every track the service holds, where its library is all of it, as
     /// on a server or a folder of files: a shelf with these makes the
     /// session one of those.
@@ -441,6 +445,15 @@ impl Sample {
         }
     }
 
+    /// Refused once the shelf says its session has expired.
+    fn taken(&self) -> Result<()> {
+        let expired = |s: &Arc<Shelf>| s.expired.load(std::sync::atomic::Ordering::Relaxed);
+        if self.shelf.as_ref().is_some_and(expired) {
+            return Err(music::SignInFailure(music::SignInProblem::Credentials).into());
+        }
+        Ok(())
+    }
+
     fn note(&self, edit: String) -> Result<()> {
         self.write_down(|shelf| &shelf.edits, edit)
     }
@@ -462,6 +475,7 @@ impl Sample {
     }
 
     fn write_down(&self, log: impl Fn(&Shelf) -> &Mutex<Vec<String>>, line: String) -> Result<()> {
+        self.taken()?;
         let Some(shelf) = &self.shelf else { nothing!() };
         if let Ok(mut lines) = log(shelf).lock() {
             lines.push(line);
@@ -828,6 +842,7 @@ impl MusicApi for Sample {
     /// Every track as quick picks, where the library is all of them, as a
     /// folder of music draws them.
     async fn home(&self) -> Result<music::HomeFeed> {
+        self.taken()?;
         let all = self.shelf.as_ref().and_then(|s| s.all_tracks.clone());
         Ok(music::HomeFeed {
             quick_picks: all,
@@ -840,6 +855,7 @@ impl MusicApi for Sample {
         })
     }
     async fn genres(&self) -> Result<Vec<music::Genre>> {
+        self.taken()?;
         Ok(self.on_shelf(|s| &s.genres))
     }
 }
@@ -847,6 +863,7 @@ impl MusicApi for Sample {
 #[async_trait]
 impl EditorsPicks for Sample {
     async fn editors_picks(&self) -> Result<music::GenreDetail> {
+        self.taken()?;
         self.listed("the editors' picks");
         match self.shelf.as_ref().and_then(|s| s.picks.clone()) {
             Some(page) if page.name != "down" => Ok(page),
