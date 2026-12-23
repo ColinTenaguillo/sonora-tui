@@ -37,7 +37,7 @@ use music::Report;
 use scrobbling::{Account, Play, Secret, Service, Threshold};
 
 use crate::catalogue::Session;
-use crate::config::ScrobbleConfig;
+use crate::config::{same_address, ScrobbleConfig};
 use crate::domain::{Track, TrackId};
 
 /// A service with the account it is linked to, and whether listens go to
@@ -186,10 +186,11 @@ pub async fn link(
 
 /// The account kept from the last run for the service `id`, while it still
 /// stands: not when a Settings row of the service just changed, which links
-/// it again with what was typed, nor for a ListenBrainz account linked with
-/// another token, or to another server, than the config now names, nor for
-/// a teal.fm account linked with another app password: one revoked and
-/// replaced in the file by hand would otherwise be sent for ever.
+/// it again with what was typed, nor for a ListenBrainz or Maloja account
+/// linked with another token or key, or to another server, than the config
+/// now names, nor for a teal.fm account linked with another app password:
+/// one revoked and replaced in the file by hand would otherwise be sent for
+/// ever, and the listens would go on to the old server.
 fn still_linked<'a>(
     stored: &'a HashMap<String, Kept>,
     id: &str,
@@ -201,11 +202,16 @@ fn still_linked<'a>(
     }
     let kept = stored.get(id).filter(|k| k.account.linked())?;
     let account = &kept.account;
+    // The address is kept as sonora rewrote it: with a scheme, and without
+    // the `/1` ListenBrainz's API is under.
+    let at = |server: &str| {
+        let server = server.trim().trim_end_matches('/');
+        same_address(server.strip_suffix("/1").unwrap_or(server), &account.server)
+    };
     match secret {
-        // sonora keeps the server as it rewrote it -- scheme added, `/1`
-        // dropped -- so a host is all the two have in common.
-        Secret::Token { token, server }
-            if account.session != token.trim() || host(&account.server) != host(server) =>
+        Secret::Token { token, server } if account.session != token.trim() || !at(server) => None,
+        Secret::Server { url, key }
+            if account.session != key.trim() || !same_address(url, &account.server) =>
         {
             None
         }
@@ -1019,6 +1025,45 @@ mod tests {
             "none now"
         );
         assert!(still_linked(&own, lb, &token("t", "lb.example.org/1/"), None).is_some());
+        assert!(
+            still_linked(&own, lb, &token("t", "https://lb.example.org/other"), None).is_none(),
+            "another server of the same host"
+        );
+
+        // Linked over http: the token would go on being sent in clear.
+        let plain: HashMap<String, Kept> =
+            [("listenbrainz".to_owned(), account("http://lb.example.org"))].into();
+        assert!(
+            still_linked(&plain, lb, &token("t", "https://lb.example.org"), None).is_none(),
+            "https now"
+        );
+        assert!(still_linked(&plain, lb, &token("t", "lb.example.org/1/"), None).is_some());
+    }
+
+    #[test]
+    fn a_kept_maloja_account_stands_until_the_config_names_another_server_or_key() {
+        let account = Account {
+            session: "k".into(),
+            server: "http://m.example.org".into(),
+            ..Account::default()
+        };
+        let kept = Kept {
+            account,
+            enabled: true,
+        };
+        let stored: HashMap<String, Kept> = [("maloja".to_owned(), kept)].into();
+        let stands = |url: &str, key: &str| {
+            let secret = Secret::Server {
+                url: url.into(),
+                key: key.into(),
+            };
+            still_linked(&stored, "maloja", &secret, None).is_some()
+        };
+        assert!(stands("http://m.example.org/", " k "));
+        assert!(stands("m.example.org", "k"), "with no scheme");
+        assert!(!stands("https://m.example.org", "k"), "https now");
+        assert!(!stands("http://n.example.org", "k"), "another server");
+        assert!(!stands("http://m.example.org", "l"), "another key");
     }
 
     #[test]
