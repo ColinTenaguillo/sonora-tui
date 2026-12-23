@@ -1,6 +1,8 @@
 //! What the log file is written through.
 
 use std::io::{self, Write};
+use std::path::PathBuf;
+use std::sync::LazyLock;
 
 use tracing::Subscriber;
 use tracing_subscriber::fmt::MakeWriter;
@@ -32,7 +34,7 @@ where
         .finish()
 }
 
-/// A log writer that passes each record through `music::redact`: an address
+/// A log writer that passes each record through [`redact`]: an address
 /// loses its user info, query and fragment, the name after `user:` or
 /// `/user/` is hidden and the home folder reads as `~`. The `music` crate
 /// logs those as they are and leaves the hiding to whoever owns the log, and
@@ -53,13 +55,36 @@ impl<W: Write> Write for Redacted<W> {
     /// never split across two calls.
     fn write(&mut self, record: &[u8]) -> io::Result<usize> {
         let text = String::from_utf8_lossy(record);
-        self.0.write_all(music::redact(&text).as_bytes())?;
+        self.0.write_all(redact(&text).as_bytes())?;
         Ok(record.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
         self.0.flush()
     }
+}
+
+/// `text` as the log may have it: without the home folder, however it is
+/// written there, then passed through `music::redact`.
+pub(crate) fn redact(text: &str) -> String {
+    static HOME: LazyLock<PathBuf> = LazyLock::new(|| std::env::home_dir().unwrap_or_default());
+    music::redact(&without_home(text, &HOME.to_string_lossy())).into_owned()
+}
+
+/// `text` with `~` for the folder `home`, which has the account's name in
+/// it. On Windows `{:?}` doubles its backslashes, and a music folder can be
+/// typed with slashes: `music::redact` finds neither.
+fn without_home(text: &str, home: &str) -> String {
+    let home = home.trim_end_matches(['/', '\\']);
+    let mut text = text.to_owned();
+    // A shorter one would be found all over the line.
+    if home.len() > 1 {
+        let quoted = format!("{home:?}");
+        for home in [home, quoted.trim_matches('"'), &home.replace('\\', "/")] {
+            text = text.replace(home, "~");
+        }
+    }
+    text
 }
 
 /// Takes over stderr while the TUI owns the terminal: each line written to
@@ -210,6 +235,33 @@ pub(crate) mod tests {
         assert!(line.contains("https://api.example/v1/me?"), "{line}");
         assert!(!line.contains("colin"), "{line}");
         assert!(!line.contains("s3cret"), "{line}");
+    }
+
+    #[test]
+    fn a_path_quoted_in_the_log_does_not_say_the_home_folder() {
+        // On Windows, where the tests see the user's own, its backslashes
+        // are doubled in the quotes.
+        let song = std::env::home_dir().expect("a home").join("a.mp3");
+        let line = logged(|| tracing::info!("no songs like {song:?}"));
+        assert!(line.contains("no songs like \"~"), "{line}");
+    }
+
+    #[test]
+    fn a_windows_home_folder_is_taken_out_of_a_path_however_it_is_written() {
+        let home = r"C:\Users\Jane Doe";
+        let song = crate::domain::TrackId(format!(r"local:{home}\Music\a.mp3"));
+        let line = without_home(&format!("{song} is {song:?}"), home);
+        assert_eq!(
+            line,
+            r#"local:~\Music\a.mp3 is TrackId("local:~\\Music\\a.mp3")"#
+        );
+        // As a music folder can be typed in the config.
+        let typed = without_home("cannot read folder C:/Users/Jane Doe/Music", home);
+        assert_eq!(typed, "cannot read folder ~/Music");
+        // No folder, or one that is all over the line.
+        for home in ["", "/", "."] {
+            assert_eq!(without_home("/srv/a.mp3", home), "/srv/a.mp3");
+        }
     }
 
     #[test]

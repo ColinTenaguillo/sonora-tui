@@ -1224,8 +1224,10 @@ fn told(app: &App, action: &Action) -> String {
         _ => &whole,
     };
     // Hidden before it is cut, as what writes the log finds the password in
-    // an address by the `@` after it, which may be cut off.
-    music::redact(told).chars().take(120).collect()
+    // an address by the `@` after it, and the home folder by the whole of
+    // it: either may be cut off.
+    let hidden = crate::config::log::redact(told);
+    hidden.chars().take(120).collect()
 }
 
 /// Whatever that opened is fetched now, off the view it left on
@@ -11018,6 +11020,19 @@ mod tests {
         let log = logged(&mut App::default(), [adding]);
         assert!(log.contains("https://"), "{log}");
         assert!(!log.contains("s3cret"), "{log}");
+    }
+
+    #[test]
+    fn the_home_folder_is_not_in_the_debug_log_where_the_action_is_cut_short_inside_it() {
+        let home = std::env::home_dir().expect("a home");
+        let home = home.to_string_lossy();
+        // What is kept of the action ends two letters before the folder
+        // does, or a little earlier where its backslashes are doubled.
+        let before = "Error(\"".len() + home.len() - 2;
+        let padding = "x".repeat(120usize.saturating_sub(before));
+        let failed = Action::Error(format!("{padding}{home}"));
+        let log = logged(&mut App::default(), [failed]);
+        assert!(log.contains(&format!("{padding}~")), "{log}");
     }
 
     #[test]
