@@ -3327,7 +3327,6 @@ fn load_collection(
     for section in READ_AT_SIGN_IN {
         load_section(&catalogue, section, &tx);
     }
-    tokio::spawn(load_artists(Arc::clone(&catalogue), tx.clone()));
     // One reply with every favourited id, for the key that toggles them:
     // the sections above are pages of covers, this is the list.
     tokio::spawn(load_favourite_ids(Arc::clone(&catalogue), tx.clone()));
@@ -3346,6 +3345,7 @@ fn load_section(
             sidebar::Section::Tracks => load_tracks(client, t).await,
             sidebar::Section::Playlists => read_playlists(&client, &t).await,
             sidebar::Section::Albums => load_albums(client, t).await,
+            sidebar::Section::Profiles => load_artists(client, t).await,
             sidebar::Section::Music => load_home_rows(client, t).await,
             // Read by requests of their own.
             _ => {}
@@ -3631,7 +3631,7 @@ async fn load_artists(
             tracing::info!("loaded {} artists", artists.len());
             let _ = t.send(from_session(&client, Action::ArtistsLoaded(artists)));
         }
-        Err(e) => tracing::warn!("could not load artists: {e}"),
+        Err(e) => load_failed(&client, sidebar::Section::Profiles, &e, &t),
     }
 }
 
@@ -7448,16 +7448,22 @@ mod tests {
             (Section::Tracks, "song"),
             (Section::Playlists, "mix"),
             (Section::Albums, "album"),
+            (Section::Profiles, "artist"),
         ];
         for (gone_to, (section, what)) in (1..).zip(sections) {
             looped.carry_out(Action::GoToSection(section)).await;
             let drawn = screen(&mut looped);
             assert!(drawn.contains(&format!("Lena's {what}")), "{drawn}");
             let app = &looped.app;
-            let lists = [app.tracks.len(), app.playlists.len(), app.albums.len()];
+            let lists = [
+                app.tracks.len(),
+                app.playlists.len(),
+                app.albums.len(),
+                app.artists.len(),
+            ];
             assert_eq!(lists.into_iter().sum::<usize>(), gone_to, "{what}");
         }
-        assert!(looped.app.home.rows.is_empty() && looped.app.artists.is_empty());
+        assert!(looped.app.home.rows.is_empty());
     }
 
     #[tokio::test(start_paused = true)]

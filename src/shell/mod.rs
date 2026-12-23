@@ -1832,10 +1832,11 @@ pub enum Reading {
 }
 
 /// The sections signing in reads, each on its own.
-pub const READ_AT_SIGN_IN: [sidebar::Section; 4] = [
+pub const READ_AT_SIGN_IN: [sidebar::Section; 5] = [
     sidebar::Section::Tracks,
     sidebar::Section::Playlists,
     sidebar::Section::Albums,
+    sidebar::Section::Profiles,
     sidebar::Section::Music,
 ];
 
@@ -5682,6 +5683,8 @@ impl App {
                 None
             }
             Action::ArtistsLoaded(artists) => {
+                self.readings
+                    .insert(sidebar::Section::Profiles, Reading::Read);
                 self.artists = artists;
                 self.artist_grid.clamp(self.artists.len());
                 self.refresh_collection_home();
@@ -8764,6 +8767,7 @@ impl App {
             sidebar::Section::Playlists => self.playlists.is_empty(),
             sidebar::Section::Albums => self.albums.is_empty(),
             sidebar::Section::Tracks => self.tracks.is_empty(),
+            sidebar::Section::Profiles => self.artists.is_empty(),
             sidebar::Section::Radio => self.stations.is_empty(),
             _ => false,
         }
@@ -8788,6 +8792,7 @@ impl App {
             sidebar::Section::Tracks => !hearts.tracks.is_empty(),
             sidebar::Section::Playlists => !hearts.playlists.is_empty(),
             sidebar::Section::Albums => !hearts.albums.is_empty(),
+            sidebar::Section::Profiles => !hearts.artists.is_empty(),
             _ => false,
         }
     }
