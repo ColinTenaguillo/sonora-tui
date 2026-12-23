@@ -1417,6 +1417,30 @@ fn the_service_row_picks_a_service_and_enter_switches_to_it() {
 }
 
 #[test]
+fn shuffle_and_repeat_outlive_a_change_of_service_which_empties_the_queue() {
+    let _plain = icons::Fixed::at(false);
+    // Another service, then the same one over another library or channel.
+    for leave in [Action::SwitchProvider, Action::ReloadSession] {
+        let left = format!("{leave:?}");
+        let mut app = signed_in(sidebar::Section::Tracks);
+        app.queue = crate::playback::Queue::new(some_tracks(&["One", "Two"]), 0);
+        press(&mut app, KeyCode::Char('z'));
+        press(&mut app, KeyCode::Char('r'));
+        app.update(leave);
+        assert!(app.queue.is_empty(), "{left}");
+        app.update(Action::SessionOpened(sample_session()));
+        app.now_playing.track = some_tracks(&["Three"]).pop();
+        let buf = geometry::draw(100, 30, |f, _, _| draw(f, &mut app));
+        for button in [nowplaying::SHUFFLE, icons::repeat()] {
+            let at = geometry::find(&buf, button).expect("the button");
+            let lit = buf[(at.start, at.row)].fg;
+            let text = geometry::text(&buf);
+            assert_eq!(lit, app.palette.accent, "{button} after {left}:\n{text}");
+        }
+    }
+}
+
+#[test]
 fn soundcloud_comes_after_deezer_on_the_service_row() {
     let mut app = signed_in(sidebar::Section::Settings);
     app.config_path = None;

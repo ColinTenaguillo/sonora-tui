@@ -3246,7 +3246,8 @@ impl App {
     /// lists, the queue, the view -- and stand ready to sign in to the one
     /// the config now names. What is the app's rather than the service's
     /// stays: the config, the keys, the palette, the artwork cache, the
-    /// window size, the history, the equaliser, Discord and the scrobblers.
+    /// window size, shuffle and repeat, the history, the equaliser, Discord
+    /// and the scrobblers.
     fn leave_service(&mut self) {
         if let Some(task) = self.login_task.take() {
             task.abort();
@@ -3256,7 +3257,6 @@ impl App {
         self.settle_listen(self.now_playing.position, music::Cause::Listener);
         self.show_now_playing();
         let kept = std::mem::take(self);
-        let history: Vec<crate::domain::Track> = kept.queue.history().cloned().collect();
         *self = App {
             config: kept.config,
             config_path: kept.config_path,
@@ -3270,6 +3270,7 @@ impl App {
             release_since: kept.release_since,
             last_main_width: kept.last_main_width,
             last_main_height: kept.last_main_height,
+            queue: kept.queue.emptied(),
             history_file: kept.history_file,
             subsonic_kept_at: kept.subsonic_kept_at,
             plays: kept.plays,
@@ -3294,7 +3295,6 @@ impl App {
             repaint: Repaint::Wipe,
             ..App::default()
         };
-        self.queue.restore_history(history);
         match crate::catalogue::provider_for(&self.config) {
             Ok(provider) => self.provider = Some(provider),
             Err(error) => {
