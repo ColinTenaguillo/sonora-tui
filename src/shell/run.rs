@@ -12455,6 +12455,38 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_file_deleted_while_another_plays_leaves_the_music_on_and_lines_up_what_follows_it() {
+        use crate::playback::Cmd;
+        let song = |n: &str| music::Track {
+            id: Some(format!("local:/music/{n}.flac").as_str().into()),
+            name: format!("Song {n}"),
+            playable: true,
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            files: true,
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(["1", "2", "3"].map(song).into()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        looped.press_code(KeyCode::Enter).await;
+        looped.all_fetched().await;
+        assert_eq!(looped.line_up(), ["preload local:/music/2.flac"]);
+        keys(&mut looped, &['j', 'd', 'y'].map(KeyCode::Char)).await;
+        assert_eq!(looped.edits(), ["delete local:/music/2.flac"]);
+        // The engine hears of the song it had lined up, and of nothing else.
+        let told: Vec<Cmd> = looped.commands.try_iter().collect();
+        let lined_up = matches!(
+            told.as_slice(),
+            [Cmd::Unline, Cmd::Preload(id)] if id.as_str() == "local:/music/3.flac"
+        );
+        assert!(lined_up, "{} told", told.len());
+        let bar = looped.bar();
+        assert!(bar.contains("Song 1"), "{bar}");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_deleted_file_playing_last_stops_the_music_and_leaves_the_history() {
         use crate::playback::Cmd;
         let song = |n: &str| music::Track {
