@@ -3956,6 +3956,7 @@ impl App {
         });
         self.gathering = None;
         self.folders_writing = false;
+        self.settle_account(&session);
         self.session = Some(session);
         self.forget_moved_covers();
         self.read_open_again();
@@ -3968,6 +3969,23 @@ impl App {
         self.status = None;
         self.status_since = None;
         self.say_held();
+    }
+
+    /// The server account `session` signed in to is the one the config names
+    /// from here on. Jellyfin keeps a sign-in under its own name for the
+    /// user, whatever was typed, an e-mail address for one: the config takes
+    /// that name, or the next start would find another user's sign-in kept.
+    fn settle_account(&mut self, session: &crate::catalogue::Session) {
+        let server = session.service().and_then(|kind| kind.server());
+        let (Some(server), Some(held)) = (server, session.connection()) else {
+            return;
+        };
+        let named = self.config.server_mut(server);
+        (named.server_emptied, named.username_emptied) = (false, false);
+        if !named.is_account(&held.server, &held.username) {
+            named.username = held.username;
+            self.save_config();
+        }
     }
 
     /// The view open is asked for again on the session just opened: its
@@ -8695,18 +8713,21 @@ impl App {
     }
 
     /// Whether the service is a server whose sign-in the provider keeps,
-    /// for the server the config names: Enter resumes it, with no
-    /// password. One kept for another server is not, or a server changed
-    /// in Settings would go on reading the old one.
+    /// for the account the config names: Enter resumes it, with no
+    /// password. One kept for another server or another user is not, or
+    /// what was changed in Settings would go on opening the old account.
     pub fn resumes_kept_sign_in(&self) -> bool {
-        let (Some(server), Some(provider)) = (self.config.provider.kind.server(), &self.provider)
+        let (Some(server), Some(held)) = (self.config.provider.kind.server(), self.held_account())
         else {
             return false;
         };
-        provider.stored()
-            && provider
-                .location()
-                .is_some_and(|at| self.config.server(server).is_at(&at))
+        let named = self.config.server(server);
+        named.is_account(&held.server, &held.username)
+    }
+
+    /// The account whose sign-in the provider keeps.
+    fn held_account(&self) -> Option<music::Connection> {
+        self.provider.as_ref().and_then(|p| p.connection())
     }
 
     /// The login screen for the server the config names: the server and
@@ -8732,14 +8753,10 @@ impl App {
         // server has not moved, or after a try at the new address, the
         // kept one is what was refused.
         let keeps = !matches!(self.login, login::LoginState::Failed(_))
-            && self
-                .provider
-                .as_ref()
-                .and_then(|p| p.connection())
-                .is_some_and(|held| {
-                    held.username.eq_ignore_ascii_case(kept.username.trim())
-                        && !kept.is_at(&held.server)
-                });
+            && self.held_account().is_some_and(|held| {
+                held.username.eq_ignore_ascii_case(kept.username.trim())
+                    && !kept.is_at(&held.server)
+            });
         login::LoginState::Password {
             server: kept.server.trim().to_owned(),
             username: kept.username.trim().to_owned(),

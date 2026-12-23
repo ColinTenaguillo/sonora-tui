@@ -753,6 +753,33 @@ fn jellyfin_holding(at: &'static str, configured: &str) -> App {
     app
 }
 
+/// A session on the account the provider keeps the sign-in of.
+fn opened(app: &App) -> std::sync::Arc<crate::catalogue::Session> {
+    let provider = app.provider.clone().expect("a provider");
+    crate::catalogue::Session::sample_on(provider)
+}
+
+/// On Settings, signed in to Jellyfin as colin.
+fn on_jellyfin() -> App {
+    let mut app = jellyfin_holding("https://jf.example.org", "https://jf.example.org");
+    app.session = Some(opened(&app));
+    app.sidebar.select(sidebar::Section::Settings);
+    app
+}
+
+/// The sign-in screen Enter on the Service row leads to. The provider is
+/// made again there, and finds the sign-in the one before it kept.
+fn signed_in_again(app: &mut App) -> String {
+    go_to_setting(app, settings::Setting::Service);
+    let provider = app.provider.clone();
+    let enter = key(app, KeyCode::Enter).and_then(|a| app.update(a));
+    assert!(matches!(enter, Some(Action::SwitchProvider)), "{enter:?}");
+    app.update(Action::SwitchProvider);
+    app.provider = provider;
+    app.update(Action::BeginLogin);
+    drawn(app)
+}
+
 #[test]
 fn a_sign_in_kept_for_the_configured_server_is_resumed_without_a_password() {
     let mut app = jellyfin_holding("https://jf.example.org", "jf.example.org/");
@@ -795,6 +822,92 @@ fn a_sign_in_kept_over_http_is_not_resumed_for_the_https_address_the_config_name
         );
         assert!(app.resumes_kept_sign_in(), "{configured}");
     }
+}
+
+#[test]
+fn another_user_typed_in_settings_is_asked_for_their_password_on_the_same_server() {
+    let mut app = on_jellyfin();
+    let user = settings::Setting::ServerUser(crate::config::Server::Jellyfin);
+    retype(&mut app, user, "sam");
+    let screen = signed_in_again(&mut app);
+    assert!(screen.contains("as sam"), "{screen}");
+    assert!(screen.contains("password:"), "{screen}");
+}
+
+#[test]
+fn a_jellyfin_user_emptied_in_settings_is_offered_quick_connect_until_one_signs_in() {
+    let mut app = on_jellyfin();
+    let user = settings::Setting::ServerUser(crate::config::Server::Jellyfin);
+    retype(&mut app, user, "");
+    let screen = signed_in_again(&mut app);
+    let offered = "Leave it empty to sign in by Quick Connect.";
+    assert!(screen.contains(offered), "{screen}");
+
+    // Signed in so, coming back to the service asks nothing. The row stays
+    // empty, for Quick Connect to be offered again if the server refuses
+    // what is kept.
+    let session = opened(&app);
+    app.update(Action::SessionOpened(session));
+    assert_eq!(app.config.jellyfin.username, "");
+    app.session = None;
+    app.update(Action::BeginLogin);
+    let screen = drawn(&mut app);
+    assert!(screen.contains("Contacting Jellyfin…"), "{screen}");
+}
+
+#[test]
+fn a_server_and_a_user_left_as_they_were_in_settings_are_resumed_without_a_password() {
+    // Signed in by Quick Connect: no user is named.
+    let mut app = on_jellyfin();
+    app.config.jellyfin.username.clear();
+    let server = crate::config::Server::Jellyfin;
+    retype(&mut app, settings::Setting::ServerUser(server), "");
+    // Taken out, then thought better of.
+    for address in ["", "https://jf.example.org"] {
+        retype(&mut app, settings::Setting::ServerAddress(server), address);
+    }
+    app.session = None;
+    app.update(Action::BeginLogin);
+    let screen = drawn(&mut app);
+    assert!(screen.contains("Contacting Jellyfin…"), "{screen}");
+}
+
+#[test]
+fn a_sign_in_kept_is_resumed_where_the_config_leaves_its_account_unnamed() {
+    // As it does after a sign-in made in the Sonora app, or by Quick
+    // Connect. A name is the same in any case, and typed with a space.
+    let at = "https://jf.example.org";
+    for (server, user) in [("", ""), (at, ""), (at, "Colin ")] {
+        let mut app = jellyfin_holding(at, server);
+        app.config.jellyfin.username = user.into();
+        app.update(Action::BeginLogin);
+        let screen = drawn(&mut app);
+        let resumed = screen.contains("Contacting Jellyfin…");
+        assert!(resumed, "{user:?} at {server:?}: {screen}");
+    }
+}
+
+#[test]
+fn a_user_signed_in_by_e_mail_is_kept_under_the_name_the_server_answers_with() {
+    // The account is kept under that name: the address, taken for another
+    // user, would have its password asked at every start.
+    let account = "server = \"https://jf.example.org\"\nusername = \"colin@example.org\"";
+    let config = format!("[provider]\nkind = \"jellyfin\"\n\n[jellyfin]\n{account}\n");
+    let (mut app, path) = on_the_volume_of(&config);
+    let at = "https://jf.example.org";
+    app.provider = Some(std::sync::Arc::new(HeldSignIn { at }));
+    let written = || std::fs::read_to_string(&path).expect("a config");
+    // One opened too late, on a service left since, is not this account's.
+    app.update(Action::SessionOpened(sample_session()));
+    assert_eq!(written(), config);
+    let session = opened(&app);
+    app.update(Action::SessionOpened(session));
+    assert_eq!(written(), config.replace("colin@example.org", "colin"));
+    app.session = None;
+    app.update(Action::BeginLogin);
+    let screen = drawn(&mut app);
+    assert!(screen.contains("Contacting Jellyfin…"), "{screen}");
+    let _ = path.parent().map(std::fs::remove_dir_all);
 }
 
 #[test]
