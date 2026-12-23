@@ -1370,13 +1370,15 @@ fn a_radio_of_nothing_new_is_a_dead_end_too() {
     assert!(tick(&mut app).is_none());
 
     // What is new depends on the queue and the history, so playing the
-    // album again, ending on the same track, asks again.
+    // album again, ending on the same track, asks again. Three and Four,
+    // queued by hand, come first: on to Three, and two are left.
     app.queue.start_context(
         vec![radio_track(1, "One", None), radio_track(4, "Four", None)],
         0,
         None,
         None,
     );
+    app.queue.next();
     assert!(
         tick(&mut app).is_some(),
         "a new queue starts with no dead end"

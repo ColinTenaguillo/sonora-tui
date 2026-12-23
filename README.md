@@ -490,7 +490,8 @@ into a box is never remapped, nor are the keys the sign-in screen names.
 apart the way the services' own clients keep them:
 
 - **Queued** — what you asked for by name. Survives starting another album,
-  because you asked for the track rather than the album it came from.
+  and plays right after the track you start it on, because you asked for the
+  track rather than the album it came from.
 - The **album, playlist or mix** you started. Replaced when you start
   another one.
 - **Autoplay** — similar tracks, filled in as the queue nears its end, and

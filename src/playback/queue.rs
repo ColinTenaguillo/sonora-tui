@@ -186,9 +186,9 @@ impl Taken {
 
 /// The tracks queued up, and where in them the player is.
 ///
-/// One list, ordered `User` then `Context` then `Autoplay`, rather than
-/// three lists to keep in step: shuffle, repeat and the position cursor all
-/// work on indices, and three of everything would mean three of those too.
+/// One list of all three sources, rather than three lists to keep in step:
+/// shuffle, repeat and the position cursor all work on indices, and three
+/// of everything would mean three of those too.
 #[derive(Debug, Default, Clone)]
 pub struct Queue {
     list: Vec<Entry>,
@@ -257,8 +257,32 @@ impl Queue {
     /// This is what playing a track from a list does. The album that was
     /// playing goes, and so does any autoplay trailing it -- that radio was
     /// chosen to follow a track nobody is listening to any more. What the
-    /// user asked for by name stays, ahead of the new context, because they
-    /// asked for the track rather than for the album it came from.
+    /// user asked for by name stays, right after the track the new context
+    /// starts on, because they asked for the track rather than for the
+    /// album it came from.
+    pub fn start_context(
+        &mut self,
+        tracks: Vec<Track>,
+        start: usize,
+        named: Option<String>,
+        origin: Option<Origin>,
+    ) {
+        self.begin(tracks, start, named, origin, |_| {});
+    }
+
+    /// The same with shuffle on. The track at `start` plays first all the
+    /// same, and what was queued by hand next, not dealt in with the rest.
+    pub fn start_context_shuffled(
+        &mut self,
+        tracks: Vec<Track>,
+        start: usize,
+        named: Option<String>,
+        origin: Option<Origin>,
+        rng: &mut impl FnMut(usize) -> usize,
+    ) {
+        self.begin(tracks, start, named, origin, |q| q.set_shuffled(true, rng));
+    }
+
     /// `tracks` started as a new list, shuffle on, the first to play as
     /// random as the rest: a context started and then shuffled keeps the
     /// track it was started from first. Shuffle off gives them back in the
@@ -269,55 +293,53 @@ impl Queue {
         named: Option<String>,
         rng: &mut impl FnMut(usize) -> usize,
     ) {
-        self.start_context(tracks, 0, named, None);
-        let first = self.at;
-        shuffle(&mut self.order[first..], rng);
-        self.shuffled = true;
+        self.begin(tracks, 0, named, None, |q| {
+            shuffle(&mut q.order, rng);
+            q.shuffled = true;
+        });
     }
 
-    pub fn start_context(
+    /// `tracks` in place of the queue, starting at `start` and in the order
+    /// `lay_out` gives them, then what was queued by hand put next.
+    fn begin(
         &mut self,
         tracks: Vec<Track>,
         start: usize,
         named: Option<String>,
         origin: Option<Origin>,
+        lay_out: impl FnOnce(&mut Self),
     ) {
-        let played = self.at;
-        let mut all: Vec<Entry> = Vec::new();
-        for (i, entry) in self.list.drain(..).enumerate() {
-            // Only what is still ahead: a hand-queued track already played
-            // is as done as any other.
-            let ahead = self
-                .order
-                .iter()
-                .position(|o| *o == i)
-                .is_some_and(|p| p > played);
-            if entry.source == Source::User && ahead {
-                all.push(entry);
-            }
-        }
+        // Only what is still ahead: a hand-queued track already played is
+        // as done as any other. So is the one the queue is on, unless it
+        // never started, queued with nothing playing: the last track heard
+        // is another then.
+        let heard = self.history.front().map(|t| &t.id) == self.current().map(|t| &t.id);
+        let ahead = self.order.iter().skip(self.at + usize::from(heard));
+        let by_hand: Vec<Entry> = ahead
+            .map(|i| &self.list[*i])
+            .filter(|entry| entry.source == Source::User)
+            .cloned()
+            .collect();
+        let kept = by_hand.len();
 
-        let kept_len = all.len();
-        all.extend(queued(tracks, Source::Context));
+        self.list = queued(tracks, Source::Context);
         // Its entries by name: they are numbered from a count every queue
         // shares, so another one filled meanwhile leaves gaps between them.
         self.whole = match &origin {
-            Some(Origin { whole: true, .. }) => all[kept_len..].iter().map(|e| e.uid).collect(),
+            Some(Origin { whole: true, .. }) => self.list.iter().map(|e| e.uid).collect(),
             _ => Vec::new(),
         };
-        // The new context's own starting track, shifted past what was kept.
-        let at = kept_len + start;
-
-        self.order = (0..all.len()).collect();
-        self.list = all;
+        self.order = (0..self.list.len()).collect();
         self.shuffled = false;
-        self.at = at.min(self.list.len().saturating_sub(1));
+        self.at = start.min(self.list.len().saturating_sub(1));
         self.context = named;
         self.origin = origin.map(|origin| origin.from);
         self.dead_ends.clear();
+        lay_out(self);
+        self.put_next(by_hand);
         tracing::debug!(
             tracks = self.list.len(),
-            kept = kept_len,
+            kept,
             at = self.at,
             context = ?self.context,
             origin = ?self.origin,
@@ -343,12 +365,16 @@ impl Queue {
     /// went. In one go: one at a time, a playlist of thousands moved the
     /// rest of the queue and rebuilt its order once for each.
     pub fn play_next_all(&mut self, tracks: Vec<Track>) -> usize {
+        self.put_next(queued(tracks, Source::User))
+    }
+
+    fn put_next(&mut self, entries: Vec<Entry>) -> usize {
         let at = self.insert_point();
         let mut place = (self.at + 1).min(self.order.len());
         while self.source_at(place) == Some(Source::User) {
             place += 1;
         }
-        self.insert_by_hand(at, place, tracks);
+        self.insert_by_hand(at, place, entries);
         at
     }
 
@@ -363,7 +389,7 @@ impl Queue {
             |(i, entry): (usize, &Entry)| Some(i) == playing || entry.source != Source::Autoplay;
         let last = self.list.iter().enumerate().rposition(ahead);
         let at = last.map_or(0, |i| i + 1);
-        self.insert_by_hand(at, place, tracks);
+        self.insert_by_hand(at, place, queued(tracks, Source::User));
         at
     }
 
@@ -376,11 +402,11 @@ impl Queue {
         last.map_or(first, |row| row + 1)
     }
 
-    /// Put `tracks` in the list at `at`, and in play order at `place`, past
+    /// Put `entries` in the list at `at`, and in play order at `place`, past
     /// what is playing: shuffled, everything else plays in the order it did.
-    fn insert_by_hand(&mut self, at: usize, place: usize, tracks: Vec<Track>) {
-        let added = at..at + tracks.len();
-        self.list.splice(at..at, queued(tracks, Source::User));
+    fn insert_by_hand(&mut self, at: usize, place: usize, entries: Vec<Entry>) {
+        let added = at..at + entries.len();
+        self.list.splice(at..at, entries);
         for i in self.order.iter_mut().filter(|i| **i >= at) {
             *i += added.len();
         }
@@ -1394,6 +1420,7 @@ mod tests {
         let taken = q.take(3).expect("the last");
         q.put_back(vec![taken]);
         q.next();
+        q.remember(&named("Track 0", 0));
         assert_eq!(uids(&q), with_copy);
         // A list started over is of other plays.
         q.start_context(tracks(3), 1, None, None);
@@ -1500,13 +1527,13 @@ mod tests {
 
         let entries = q.entries();
         assert_eq!(
-            entries[0].0.title,
+            entries[1].0.title,
             "By hand",
-            "still first: {:?}",
+            "still next: {:?}",
             entries.iter().map(|(t, _)| &t.title).collect::<Vec<_>>()
         );
-        assert_eq!(entries[0].1, Source::User);
-        assert_eq!(entries[1].1, Source::Context, "then the new album");
+        assert_eq!(entries[1].1, Source::User);
+        assert_eq!(entries[2].1, Source::Context, "then the new album");
     }
 
     #[test]
@@ -1517,10 +1544,43 @@ mod tests {
         q.play_next(named("By hand", 99));
         q.next();
         assert_eq!(q.current().map(|t| t.title.as_str()), Some("By hand"));
+        q.remember(&named("By hand", 99));
 
         q.start_context(tracks(2), 0, None, None);
         let titles: Vec<&str> = q.entries().iter().map(|(t, _)| t.title.as_str()).collect();
         assert!(!titles.contains(&"By hand"), "played, so gone: {titles:?}");
+    }
+
+    #[test]
+    fn what_was_queued_by_hand_plays_right_after_the_track_a_new_list_starts_on() {
+        let list = || vec![named("X", 10), named("Y", 11), named("Z", 12)];
+        let playing = |q: &Queue| q.current().map(|t| t.title.clone()).unwrap_or_default();
+        let mut q = Queue::new(tracks(3), 0);
+        q.play_next(named("By hand", 99));
+        let told = q.shared(|_| true).queue.upcoming[0].uid.clone();
+        q.start_context(list(), 1, None, None);
+        assert_eq!(rows(&q), ["X", "Y", "By hand+", "Z"]);
+        assert_eq!(playing(&q), "Y");
+        assert_eq!(q.row_of(&told), Some(2), "the same play of it");
+
+        // As much with the list shuffled from its first track on.
+        let mut q = Queue::new(tracks(3), 0);
+        q.play_next(named("By hand", 99));
+        q.start_shuffled(list(), None, &mut |_| 0);
+        assert_eq!(rows(&q), ["Y", "By hand+", "Z", "X"]);
+        assert_eq!(playing(&q), "Y");
+        q.set_shuffled(false, &mut |_| 0);
+        assert_eq!(rows(&q), ["X", "Y", "By hand+", "Z"]);
+
+        // Several, in the order they were to play in, which under shuffle
+        // is not the one they were queued in.
+        let mut q = Queue::new(tracks(3), 0);
+        q.set_shuffled(true, &mut |_| 0);
+        q.play_next_all(vec![named("A", 50), named("B", 51)]);
+        assert_eq!(q.move_rows(&[2], 1), Some(1));
+        assert_eq!(rows(&q)[..3], ["0", "B+", "A+"]);
+        q.start_context(list(), 0, None, None);
+        assert_eq!(rows(&q), ["X", "B+", "A+", "Y", "Z"]);
     }
 
     #[test]
@@ -2502,7 +2562,7 @@ mod tests {
             let mut q = Queue::default();
             let mut next_id = round * 100_000;
             for step in 0..300 {
-                let op = rng() % 12;
+                let op = rng() % 14;
                 let fresh = |n: usize, next_id: &mut u64| -> Vec<Track> {
                     (0..n)
                         .map(|_| {
@@ -2556,6 +2616,17 @@ mod tests {
                         let n = q.len() as u64 + 2;
                         let rows = [(rng() % n) as usize, (rng() % n) as usize];
                         q.move_rows(&rows, (rng() % n) as usize);
+                    }
+                    11 => {
+                        let tracks = fresh((rng() % 6) as usize, &mut next_id);
+                        let start = (rng() % 6) as usize;
+                        let mut r = |n: usize| (rng() % n as u64) as usize;
+                        q.start_context_shuffled(tracks, start, None, None, &mut r);
+                    }
+                    12 => {
+                        let tracks = fresh((rng() % 6) as usize, &mut next_id);
+                        let mut r = |n: usize| (rng() % n as u64) as usize;
+                        q.start_shuffled(tracks, None, &mut r);
                     }
                     _ => {
                         q.repeat = q.repeat.cycle();

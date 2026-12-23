@@ -2442,16 +2442,15 @@ fn queue_list(
 ) {
     // The listener's own start wins over a folder still being read.
     app.gathering = None;
-    let shuffled = app.queue.shuffled();
+    let (queue, rng) = (&mut app.queue, &mut crate::playback::clock_rng());
     // A new context rather than a new queue: what the
     // user put next by hand outlives the album it was
     // queued over, and the radio trailing the old one
     // goes. Repeat is the player's mode, not the
     // queue's contents, so it is left alone.
-    app.queue.start_context(list, at, named, origin);
-    if shuffled {
-        app.queue
-            .set_shuffled(true, &mut crate::playback::clock_rng());
+    match queue.shuffled() {
+        true => queue.start_context_shuffled(list, at, named, origin, rng),
+        false => queue.start_context(list, at, named, origin),
     }
 }
 
@@ -5063,6 +5062,52 @@ mod tests {
         assert!(looped.line_up().is_empty(), "not before it is all here");
         looped.all_fetched().await;
         assert_eq!(looped.line_up(), ["preload 2"]);
+    }
+
+    /// What plays once `n` is pressed, each of `times`.
+    async fn skipped_to(looped: &mut Looped, times: usize) -> Vec<String> {
+        let mut played = Vec::new();
+        for _ in 0..times {
+            looped.press('n').await;
+            let track = looped.app.now_playing.track.as_ref();
+            played.push(track.map(|t| t.title.clone()).unwrap_or_default());
+        }
+        played
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_queued_with_e_plays_next_once_another_track_is_started() {
+        let mut looped = playing(&["1", "2", "3", "4"]).await;
+        let (e, j, k) = (KeyCode::Char('e'), KeyCode::Char('j'), KeyCode::Char('k'));
+        // Song 4 asked for next, then Song 2 started.
+        keys(&mut looped, &[j, j, j, e, k, k, KeyCode::Enter]).await;
+        assert!(looped.bar().contains("Song 2"));
+        assert_eq!(skipped_to(&mut looped, 2).await, ["Song 4", "Song 3"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn songs_queued_with_e_play_next_in_their_order_once_another_is_started_under_shuffle() {
+        let songs = [
+            "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12",
+        ];
+        let mut looped = playing(&songs).await;
+        let (e, j, k) = (KeyCode::Char('e'), KeyCode::Char('j'), KeyCode::Char('k'));
+        // Song 5, Song 3 and Song 4 asked for next, then Song 8 started.
+        keys(&mut looped, &[KeyCode::Char('z'), j, j, j, j, e, k, k, e]).await;
+        keys(&mut looped, &[j, e, j, j, j, j, KeyCode::Enter]).await;
+        assert!(looped.bar().contains("Song 8"));
+        assert!(looped.app.queue.shuffled());
+        let asked_for = ["Song 5", "Song 3", "Song 4"];
+        assert_eq!(skipped_to(&mut looped, 3).await, asked_for);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn songs_queued_with_e_before_anything_plays_come_after_the_track_started() {
+        let mut looped = beside_soloist(false).await;
+        let (e, j) = (KeyCode::Char('e'), KeyCode::Char('j'));
+        keys(&mut looped, &[e, j, e, j, j, KeyCode::Enter]).await;
+        assert!(looped.bar().contains("Song d"));
+        assert_eq!(skipped_to(&mut looped, 2).await, ["Song a", "Song b"]);
     }
 
     #[test]
@@ -9705,19 +9750,20 @@ mod tests {
         let road = || Some(Collection::Playlist("pl-1".into()));
         looped.carry_out(start("f", road())).await;
         assert_eq!(played(&looped), ["f at 7s"]);
-        assert!(titles(&looped).ends_with(&["Song e".into(), "Song f".into()]));
+        // Then the one it added, as one queued by hand.
+        assert_eq!(titles(&looped), ["Song e", "Song f", "Song e"]);
         assert_eq!(looped.app.queue.context_name(), Some("Road"));
         let told = looped.app.queue.shared(|_| true);
         assert_eq!(told.within, road());
-        // One that playlist no longer lists plays alone.
+        // One that playlist no longer lists plays alone, but for that.
         looped.carry_out(start("a", road())).await;
         assert_eq!(played(&looped), ["a at 7s"]);
-        assert_eq!(titles(&looped), ["Song a"]);
+        assert_eq!(titles(&looped), ["Song a", "Song e"]);
         // Not read, or not allowed: the player let go of ours for it.
         for other in ["unknown", "c"] {
             looped.carry_out(start(other, None)).await;
             assert_eq!(played(&looped), ["a again"], "for {other}");
-            assert_eq!(titles(&looped), ["Song a"]);
+            assert_eq!(titles(&looped), ["Song a", "Song e"]);
         }
         assert!(screen(&mut looped).contains("Song c — "));
 
