@@ -987,14 +987,21 @@ mod tests {
 
     #[test]
     fn a_partial_block_never_runs_past_the_end() {
-        // Rounding up in the last cell would push an eighth past the bar's
-        // width and shunt whatever follows it.
+        // It goes in the cell after the full ones: a column too far, near the
+        // end of the track, is past the bar and over whatever follows it. The
+        // frame is wider than the bar, so that shows.
+        use crate::shell::geometry;
         for pct in 90..=100 {
-            let row = progress_row(20, f64::from(pct) / 100.0);
+            let buf = geometry::draw(24, 1, |f, area, palette| {
+                let bar = Rect { width: 20, ..area };
+                render_progress(f, bar, palette, f64::from(pct) / 100.0);
+            });
+            let drawn = geometry::occupied(&buf, 0).expect("the bar");
             assert_eq!(
-                row.chars().count(),
-                20,
-                "at {pct}% the bar is still 20 cells:\n{row}"
+                (drawn.start, drawn.end),
+                (0, 20),
+                "at {pct}%: {:?}",
+                geometry::row(&buf, 0)
             );
         }
     }
@@ -1392,29 +1399,35 @@ mod tests {
     #[test]
     fn the_bar_stays_inside_the_players_own_rows() {
         // One row lower is one row closer to running out of them; a bar
-        // drawn past the band would land on the border or vanish.
+        // drawn past the band would land on the border or vanish. The frame
+        // is taller than the player, so what runs past it shows.
         use crate::shell::geometry;
-        let palette = Palette::detect();
-        for height in 1..=crate::shell::layout::NOW_PLAYING_HEIGHT {
-            let state = NowPlaying {
-                track: Some(track()),
-                position: Duration::from_secs(108),
-                playing: true,
-                quality: Some("24-bit 44.1kHz".into()),
-                tier: Tier::Max,
-                ..Default::default()
+        let state = NowPlaying {
+            track: Some(track()),
+            position: Duration::from_secs(108),
+            playing: true,
+            quality: Some("24-bit 44.1kHz".into()),
+            tier: Tier::Max,
+            ..Default::default()
+        };
+        let drawn = |height: u16| {
+            let modes = Modes {
+                spectrum: vec![0.5; 32],
+                ..Modes::default()
             };
-            let buf = geometry::draw(100, height, move |f, area, p| {
-                render(f, area, p, &state, Modes::default())
-            });
-            if let Some(progress) = find_progress(&buf, &palette) {
-                assert!(
-                    progress.row < height,
-                    "at height {height} the bar is drawn on row {}",
-                    progress.row
-                );
-            }
+            geometry::draw(100, height + 4, |f, area, p| {
+                render(f, Rect { height, ..area }, p, &state, modes)
+            })
+        };
+        let whole = crate::shell::layout::NOW_PLAYING_HEIGHT;
+        for height in 1..=whole {
+            let buf = drawn(height);
+            let past = (height..height + 4).find(|y| geometry::occupied(&buf, *y).is_some());
+            assert_eq!(past, None, "{height} rows high\n{}", geometry::text(&buf));
         }
+        // With all its rows, the bar and the spectrum are both there.
+        let text = geometry::text(&drawn(whole));
+        assert!(text.contains("1:48") && text.contains('▄'), "{text}");
     }
 
     /// The bar, drawn at its real height, for the geometry assertions.
