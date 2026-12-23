@@ -188,6 +188,11 @@ const SONORA_ORDER: [&str; 12] = [
 /// in a fresh install of Sonora.
 const WORDED_FIRST: bool = true;
 
+/// How long a source may take before it counts as one that did not answer.
+/// Most set no limit of their own on their requests, and what waits for
+/// every answer would wait for good on a server that never gives one.
+const SOURCE_WAIT: Duration = Duration::from_secs(15);
+
 /// Ask `asked` at once and keep the best answer, by Sonora's ranking as a
 /// fresh install sets it: a sheet timed word by word over one timed by line, over a
 /// plain one; of one kind, the source earlier in its order; then a close
@@ -196,7 +201,7 @@ const WORDED_FIRST: bool = true;
 /// As in Sonora, the first synced sheet in goes to `show` at once and
 /// stays while the other sources answer; the best is given as soon as no
 /// source still to answer could beat it, or once all have. A plain sheet
-/// waits for every answer.
+/// waits for every answer, each for `SOURCE_WAIT` at most.
 async fn search_in(
     query: music::LyricsQuery,
     asked: Vec<Arc<dyn music::LyricsProvider>>,
@@ -206,7 +211,11 @@ async fn search_in(
     let mut pending: Vec<&'static str> = asked.iter().map(|p| p.name()).collect();
     let mut answers: futures::stream::FuturesUnordered<_> = asked
         .iter()
-        .map(|p| async { (p.name(), p.search(&query).await) })
+        .map(|p| async {
+            let answer = tokio::time::timeout(SOURCE_WAIT, p.search(&query)).await;
+            let answer = answer.unwrap_or_else(|_| Err(anyhow::anyhow!("nothing in time")));
+            (p.name(), answer)
+        })
         .collect();
     let (mut hits, mut unanswered, mut shown) = (Vec::new(), false, false);
     let mut displayed: Option<music::LyricsHit> = None;
@@ -596,12 +605,25 @@ mod tests {
         }
     }
 
+    /// What a search of `asked` ends on, the clock run on for what it waits
+    /// for: one still going after a minute never ends.
+    fn ends_on(query: music::LyricsQuery, asked: Vec<Arc<dyn music::LyricsProvider>>) -> Found {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .expect("a runtime")
+            .block_on(async {
+                let search = search_in(query, asked, |_| ());
+                tokio::time::timeout(Duration::from_secs(60), search).await
+            })
+            .expect("the search never ends")
+    }
+
     #[test]
     fn nothing_found_while_a_source_did_not_answer_is_not_taken_for_no_lyrics() {
         let track = Track::sample("Song", "Someone", Duration::from_secs(30));
-        let ask = |asked: Vec<Arc<dyn music::LyricsProvider>>| {
-            futures::executor::block_on(search_in(query(&track, "own", "own"), asked, |_| ()))
-        };
+        let ask = |asked| ends_on(query(&track, "own", "own"), asked);
         assert!(matches!(
             ask(vec![Arc::new(Own(None)), Arc::new(Down)]),
             Found::Unanswered
@@ -619,13 +641,7 @@ mod tests {
     #[test]
     fn a_sheet_the_service_has_is_the_one_shown() {
         let track = Track::sample("Song", "Someone", Duration::from_secs(30));
-        let ask = |own: Own| {
-            futures::executor::block_on(search_in(
-                query(&track, "own", "own"),
-                vec![Arc::new(own)],
-                |_| (),
-            ))
-        };
+        let ask = |own: Own| ends_on(query(&track, "own", "own"), vec![Arc::new(own)]);
         assert!(matches!(ask(Own(Some(sheet()))), Found::Sheet { .. }));
         assert!(matches!(ask(Own(None)), Found::Nothing));
     }
@@ -763,11 +779,7 @@ mod tests {
         let asked = query(&track, "own", "own");
         let hit = |source| lyrics::catalog::hit(source, &asked, sheet());
         let shown = |hit: music::LyricsHit| {
-            let found = futures::executor::block_on(search_in(
-                asked.clone(),
-                vec![Arc::new(Answers(hit))],
-                |_| (),
-            ));
+            let found = ends_on(asked.clone(), vec![Arc::new(Answers(hit))]);
             let mut pane = Pane::default();
             pane.found.insert(track.id.clone(), found);
             drawn(&mut pane, Some(&track), Duration::ZERO)
@@ -816,7 +828,7 @@ mod tests {
         };
         let shown = |sources| {
             let mut pane = Pane::default();
-            let found = futures::executor::block_on(search_in(asked.clone(), sources, |_| ()));
+            let found = ends_on(asked.clone(), sources);
             pane.found.insert(track.id.clone(), found);
             drawn(&mut pane, Some(&track), Duration::ZERO)
         };
@@ -958,8 +970,7 @@ mod tests {
             instrumental: true,
             ..lyrics::catalog::hit("LrcLib", &asked, lyrics::plain(""))
         };
-        let found =
-            futures::executor::block_on(search_in(asked, vec![Arc::new(Answers(marked))], |_| ()));
+        let found = ends_on(asked, vec![Arc::new(Answers(marked))]);
         assert_eq!(found, Found::Instrumental);
     }
 
@@ -1001,6 +1012,37 @@ mod tests {
         assert!(shown.is_empty(), "{shown:?}");
         assert!(last.contains("Words that are not timed"), "{last}");
         assert!(last.contains("Lyrics from LrcLib"), "{last}");
+    }
+
+    /// The pane of `track` once a search of `other` ends, beside a Kugou
+    /// that takes the question and never answers it.
+    fn drawn_beside_a_silent_source(
+        track: &Track,
+        other: Arc<dyn music::LyricsProvider>,
+    ) -> String {
+        let kugou = later("Kugou", Vec::new(), futures::future::pending());
+        let found = ends_on(query(track, "own", "own"), vec![kugou, other]);
+        let mut pane = Pane::default();
+        pane.found.insert(track.id.clone(), found);
+        drawn(&mut pane, Some(track), Duration::ZERO)
+    }
+
+    #[test]
+    fn a_plain_sheet_shows_though_a_source_never_answers() {
+        let track = Track::sample("Song", "Someone", Duration::from_secs(30));
+        let plain = lyrics::plain("Words that are not timed\nand go on for a while");
+        let plain = lyrics::catalog::hit("LrcLib", &query(&track, "own", "own"), plain);
+        let text = drawn_beside_a_silent_source(&track, Arc::new(Answers(plain)));
+        assert!(text.contains("Words that are not timed"), "{text}");
+        assert!(text.contains("Lyrics from LrcLib"), "{text}");
+    }
+
+    #[test]
+    fn a_source_that_never_answers_is_said_when_no_other_has_the_words() {
+        let track = Track::sample("Song", "Someone", Duration::from_secs(30));
+        let text = drawn_beside_a_silent_source(&track, Arc::new(Own(None)));
+        assert!(text.contains("a source did not answer"), "{text}");
+        assert!(!text.contains("Looking for the words"), "{text}");
     }
 
     #[test]
