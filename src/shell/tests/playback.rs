@@ -4614,6 +4614,47 @@ fn what_is_asked_of_a_playlist_waits_on_the_rows_x_took_out_of_it() {
 }
 
 #[test]
+fn rules_saved_while_a_track_goes_out_of_the_playlist_stay_in_the_editor_which_says_so() {
+    let mut app = with_mine_holding(&["One", "Two"]);
+    x_sent(&mut app);
+    let mine = music::SmartPlaylist {
+        id: "mine".into(),
+        name: "Mine".into(),
+        ..Default::default()
+    };
+    let editor = smartedit::SmartForm::of(mine, music::RuleVocabulary::NAVIDROME);
+    app.smart_form = Some(editor);
+    let renamed = [KeyCode::Enter, KeyCode::Char('s'), KeyCode::Enter];
+    for code in renamed.into_iter().chain([KeyCode::Char('s')]) {
+        let asked = key(&mut app, code);
+        assert!(asked.is_none(), "not saved yet: {asked:?}");
+    }
+    // In the editor too, which can cover the status line.
+    app.status = None;
+    let page = drawn(&mut app);
+    for shown in ["Name      Mines", "last track out: press s again"] {
+        assert!(page.contains(shown), "{shown}:\n{page}");
+    }
+    app.update(edited(-1));
+    let save = key(&mut app, KeyCode::Char('s'));
+    assert!(
+        matches!(&save, Some(Action::Edit(playlistedit::Edit::Rules { .. }))),
+        "{save:?}"
+    );
+    // On screen, a refusal hides the token of an address it quotes, as the
+    // status line does.
+    app.update(save.expect("a save"));
+    let request = app.smart_form.as_ref().and_then(|form| form.saving);
+    app.update(Action::SaveAnswered {
+        request: request.expect("on its way"),
+        refused: Some("refused at https://nd.test/api/playlist?jwt=abc".into()),
+    });
+    let page = drawn(&mut app);
+    let shown = "refused at https://nd.test/api/playlist?<redacted>";
+    assert!(page.contains(shown), "{page}");
+}
+
+#[test]
 fn u_in_the_queue_puts_back_what_x_took_out_of_a_playlist_while_its_word_is_up() {
     let mut app = with_mine_holding(&["One", "Two"]);
     press(&mut app, KeyCode::Char('x'));
@@ -4775,6 +4816,7 @@ fn every_write_to_a_playlist_and_every_read_of_its_tracks_names_it() {
         ),
         (
             Edit::Rules {
+                request: RequestId::default(),
                 uuid: uuid.clone(),
                 name: name.clone(),
                 update: Box::default(),

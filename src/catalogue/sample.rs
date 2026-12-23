@@ -169,7 +169,8 @@ pub struct Shelf {
     /// rules, as Navidrome does. Each reading is written down in `listed`
     /// as "rules of {playlist}", a playlist made as "create smart {name}:
     /// {rules}" and a change as "update {playlist}: {what changed}", both
-    /// as the server is sent them.
+    /// as the server is sent them. It refuses to make one named "locked",
+    /// or to change the playlist "locked".
     pub rules: Option<Mutex<HashMap<String, SmartRules>>>,
     /// An ordinary playlist takes rules, which turn it into a smart one,
     /// as on Navidrome; without, only one filled from rules has them, as
@@ -1228,6 +1229,9 @@ impl SmartPlaylists for Sample {
     }
 
     async fn create_smart_playlist(&self, name: &str, rules: &SmartRules) -> Result<String> {
+        if name == "locked" {
+            bail!("the server refused {name}");
+        }
         self.note(format!("create smart {name}: {}", rules.to_wire()))?;
         let id = name.to_lowercase();
         self.keep_rules(&id, rules);
@@ -1239,6 +1243,9 @@ impl SmartPlaylists for Sample {
         id: &str,
         update: SmartPlaylistUpdate,
     ) -> Result<SmartPlaylist> {
+        if id == "locked" {
+            bail!("the server refused {id}");
+        }
         self.note(format!("update {id}: {}", update.to_wire()))?;
         if let Some(rules) = &update.rules {
             self.keep_rules(id, rules);
