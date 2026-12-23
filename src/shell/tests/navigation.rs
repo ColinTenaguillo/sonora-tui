@@ -41,13 +41,24 @@ fn a_section_emptied_by_an_open_view_is_fetched_again_on_the_way_in() {
 
 #[test]
 fn a_section_being_read_or_read_as_empty_is_not_asked_for_again() {
-    use sidebar::Section::{Albums, Playlists, Tracks};
+    use sidebar::Section::{Albums, Explore, Music, Playlists, Radio, Tracks};
+    let session = sample_session();
     let no_tracks = Action::TracksLoaded {
         tracks: Vec::new(),
         favourites: None,
         asked: 1,
     };
+    let no_station = Action::StationsLoaded {
+        from: session.clone(),
+        stations: Vec::new(),
+    };
     let lists = [
+        (Music, "LoadHome", Action::HomeLoaded(Box::default())),
+        (
+            Explore,
+            "LoadExplore",
+            Action::ExploreLoaded(Box::default()),
+        ),
         (
             Playlists,
             "LoadList(Playlists)",
@@ -55,9 +66,11 @@ fn a_section_being_read_or_read_as_empty_is_not_asked_for_again() {
         ),
         (Albums, "LoadList(Albums)", Action::AlbumsLoaded(Vec::new())),
         (Tracks, "LoadList(Tracks)", no_tracks),
+        (Radio, "LoadStations", no_station),
     ];
     for (section, load, empty) in lists {
         let mut app = signed_in(section);
+        app.session = Some(session.clone());
         let come_back = |app: &mut App| {
             app.update(Action::GoToSection(sidebar::Section::Settings));
             let asked = app.update(Action::GoToSection(section));
@@ -65,7 +78,10 @@ fn a_section_being_read_or_read_as_empty_is_not_asked_for_again() {
         };
         let first = come_back(&mut app);
         let on_its_way = come_back(&mut app);
-        app.update(Action::LoadFailed(section));
+        app.update(Action::LoadFailed {
+            section,
+            why: "down".into(),
+        });
         let failed = come_back(&mut app);
         app.update(empty);
         let asked = [first, on_its_way, failed, come_back(&mut app)];
@@ -128,8 +144,10 @@ fn walking_the_sidebar_while_the_whole_library_is_read_starts_no_other_reading()
         app.provider = Some(std::sync::Arc::new(apple::AppleProvider::new()));
         app.update(load);
         let steps = app.sidebar.shown().len() - 1;
-        let asked: Vec<String> = (0..steps)
-            .filter_map(|_| app.update(Action::SidebarNext))
+        let down = (0..steps).map(|_| Action::SidebarNext);
+        let up = (0..steps).map(|_| Action::SidebarPrevious);
+        let asked: Vec<String> = (down.chain(up))
+            .filter_map(|step| app.update(step))
             .map(|asked| format!("{asked:?}"))
             .collect();
         // Explore is read as it is gone to, and the outputs on each visit.
@@ -636,6 +654,7 @@ fn editors_picks_that_fail_say_why_and_are_asked_for_again_on_the_way_back() {
         text.contains("has nothing to show here yet") && !text.contains("Could not"),
         "{text}"
     );
+    app.update(Action::GoBack);
     let other =
         crate::catalogue::Session::sample_with(std::sync::Arc::new(crate::catalogue::Shelf {
             picks: Some(music::GenreDetail::default()),
@@ -1512,12 +1531,79 @@ fn an_empty_home_says_loading_until_the_reply_and_nothing_after() {
 }
 
 #[test]
+fn a_home_or_explore_page_that_fails_says_why_until_u_asks_again_and_keeps_the_rows_it_had() {
+    for (section, name, load) in [
+        (sidebar::Section::Music, "the home page", "LoadHome"),
+        (sidebar::Section::Explore, "Explore", "LoadExplore"),
+    ] {
+        let mut app = signed_in(section);
+        let ask_and_fail = |app: &mut App| {
+            let asked = key(app, KeyCode::Char('u'));
+            assert_eq!(format!("{asked:?}"), format!("Some({load})"));
+            assert!(!drawn(app).contains("Could not load"), "on its way");
+            app.update(Action::LoadFailed {
+                section,
+                why: "error sending request for url \
+                      (https://api.example/v1/pages/home?token=s3cret): operation timed out"
+                    .into(),
+            });
+            let said = app.status.clone().unwrap_or_default();
+            let wanted = format!("could not load {name}: error sending request");
+            assert!(said.starts_with(&wanted), "{said}");
+        };
+        // Refused twice: asked for again, it says so rather than why it
+        // failed before.
+        for _ in 0..2 {
+            ask_and_fail(&mut app);
+            let text = drawn(&mut app);
+            for shown in [
+                &*format!("Could not load {name}:"),
+                // Longer than the pane is wide.
+                "error sending request for url",
+                "(https://api.example/v1/pages/home?<redacted>): operation timed out",
+                "u tries again.",
+            ] {
+                assert!(text.contains(shown), "{shown}:\n{text}");
+            }
+            assert!(!text.contains("Loading"), "{text}");
+        }
+
+        let page = Box::new(picks_of_one());
+        app.update(match section {
+            sidebar::Section::Music => Action::HomeLoaded(page),
+            _ => Action::ExploreLoaded(page),
+        });
+        ask_and_fail(&mut app);
+        let text = drawn(&mut app);
+        assert!(
+            text.contains("Lead") && !text.contains("Could not load"),
+            "{text}"
+        );
+        // A page opened from one of its cards and found empty is another.
+        app.update(Action::ActivateSelection);
+        app.update(Action::PageLoaded {
+            request: open_request(&app),
+            title: "Lead".into(),
+            home: Box::default(),
+        });
+        let text = drawn(&mut app);
+        assert!(
+            text.contains("has nothing to show here yet") && !text.contains("Could not load"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn an_empty_explore_says_the_service_has_none_and_leaves_the_home_page_to_its_rows() {
     let mut app = signed_in(sidebar::Section::Explore);
     app.update(Action::ExploreLoaded(Box::new(crate::browse::Home {
         rows: Vec::new(),
     })));
     assert!(drawn(&mut app).contains("has no Explore page"));
+    // Read again, it says how far that has got instead.
+    key(&mut app, KeyCode::Char('u'));
+    assert!(drawn(&mut app).contains("Loading"));
     app.update(Action::HomeLoaded(Box::new(picks_of_one())));
     let moved = key(&mut app, KeyCode::Char('1')).expect("bound");
     app.update(moved);

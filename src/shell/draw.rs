@@ -39,13 +39,16 @@ fn notice(
     frame: &mut ratatui::Frame,
     area: ratatui::layout::Rect,
     palette: &theme::Palette,
-    lines: Vec<ratatui::text::Line<'static>>,
+    lines: Vec<String>,
 ) {
-    let height = (lines.len() as u16).min(area.height);
+    // Wrapped, as why a reading failed is often longer than the pane is wide.
+    let lines = ratatui::widgets::Paragraph::new(ratatui::text::Text::from_iter(lines))
+        .style(palette.subtitle())
+        .alignment(ratatui::layout::Alignment::Center)
+        .wrap(ratatui::widgets::Wrap { trim: true });
+    let height = (lines.line_count(area.width) as u16).min(area.height);
     frame.render_widget(
-        ratatui::widgets::Paragraph::new(lines)
-            .style(palette.subtitle())
-            .alignment(ratatui::layout::Alignment::Center),
+        lines,
         ratatui::layout::Rect {
             y: area.y + area.height / 3,
             height,
@@ -341,35 +344,37 @@ fn draw_section(
 /// What a page of rows says rather than staying blank: no such page on
 /// this service, a reading refused, the reply still on its way, or nothing
 /// in it. None when it has rows to draw.
-fn rows_notice(
-    app: &App,
-    section: sidebar::Section,
-    state: &home::HomeState,
-    loaded: bool,
-) -> Option<Vec<String>> {
-    let opened = app.opened_page.is_some();
-    if section == sidebar::Section::Explore && !opened && app.explore_empty {
-        let none = format!("{} has no Explore page.", app.service_name());
-        return Some(vec![
-            none,
-            app.keymap.fill("Search ({s}) still covers its catalogue."),
-        ]);
-    }
-    if !state.rows.is_empty() {
+fn rows_notice(app: &App, section: sidebar::Section) -> Option<Vec<String>> {
+    if !app.rows_on_screen().rows.is_empty() {
         return None;
     }
-    if let (sidebar::Section::Picks, false, Some(Err(why))) = (section, opened, &app.picks_read) {
-        let why = why.clone();
-        return Some(vec![
-            "Could not load the editors' picks:".into(),
-            why,
+    let reading = app.readings.get(&section);
+    Some(match (section, reading) {
+        // A page opened from one of its cards is drawn only once it is in.
+        _ if app.opened_page.is_some() => empty_notice(app, section, Some(&Reading::Read)),
+        (sidebar::Section::Explore, Some(Reading::Read)) => vec![
+            format!("{} has no Explore page.", app.service_name()),
+            app.keymap.fill("Search ({s}) still covers its catalogue."),
+        ],
+        _ => empty_notice(app, section, reading),
+    })
+}
+
+/// What `section` says with nothing to show, by how far the `reading` of
+/// it has got.
+fn empty_notice(app: &App, section: sidebar::Section, reading: Option<&Reading>) -> Vec<String> {
+    match reading {
+        None | Some(Reading::Asked) => vec![waiting::animated("Loading…").into_owned()],
+        Some(Reading::Failed(why)) => vec![
+            format!("Could not load {}:", page_name(section)),
+            why.clone(),
             app.keymap.fill("{u} tries again."),
-        ]);
+        ],
+        Some(Reading::Read) => {
+            let none = format!("{} has nothing to show here yet.", app.service_name());
+            vec![none]
+        }
     }
-    Some(vec![match loaded {
-        false => waiting::animated("Loading…").into_owned(),
-        true => format!("{} has nothing to show here yet.", app.service_name()),
-    }])
 }
 
 fn draw_rows(
@@ -381,16 +386,8 @@ fn draw_rows(
     app.rows_on_screen_mut()
         .settle(area.height, scrollbar::content_width(area.width));
     let palette = app.palette;
-    let (state, loaded) = match section {
-        sidebar::Section::Explore => (&app.explore, app.explore_loaded),
-        sidebar::Section::Picks => (&app.picks, app.picks_read.is_some()),
-        _ => (&app.home, app.home_loaded),
-    };
-    // A page opened from one of the section's cards is drawn in its place.
-    let state = app.opened_page.as_ref().unwrap_or(state);
     // No early return: the bar below is drawn after this.
-    if let Some(lines) = rows_notice(app, section, state, loaded) {
-        let lines = lines.into_iter().map(ratatui::text::Line::from).collect();
+    if let Some(lines) = rows_notice(app, section) {
         notice(frame, area, &palette, lines);
     } else {
         // `artwork` needs &mut to cache what it decodes, and the closure
@@ -402,7 +399,7 @@ fn draw_rows(
             frame,
             area,
             &palette,
-            state,
+            app.rows_on_screen(),
             MAIN_FOCUSED,
             &liked,
             cover_drawer(&mut art),

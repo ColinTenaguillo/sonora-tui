@@ -1467,7 +1467,7 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         Action::PlayQueued => play_queued(app, cmd_tx),
         Action::Autoplay { seed } => autoplay(app, seed, action_tx),
         Action::RunSearch(query) => run_search(app, query, action_tx),
-        Action::LoadHome => load_home(app, action_tx),
+        Action::LoadHome => load_list(app, sidebar::Section::Music, action_tx),
         Action::LoadFavourites => {
             if let Some(session) = &app.session {
                 load_collection(std::sync::Arc::clone(session), action_tx.clone());
@@ -2772,24 +2772,6 @@ fn load_list(
     }
 }
 
-fn load_home(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
-    if let Some(session) = &app.session {
-        let (client, t) = (std::sync::Arc::clone(session), action_tx.clone());
-        tokio::spawn(async move {
-            match client.home().await {
-                Ok(home) => {
-                    tracing::info!("loaded home: {} rows", home.rows.len());
-                    let _ = t.send(from_session(&client, Action::HomeLoaded(Box::new(home))));
-                }
-                Err(e) => {
-                    tracing::warn!("could not load the home page: {e}");
-                    let _ = t.send(refusal(&client, e));
-                }
-            }
-        });
-    }
-}
-
 /// The service asked which of `tracks`, coming up in the queue, are made
 /// by AI; the answer names the account it came from.
 fn ask_ai_marks(
@@ -2838,10 +2820,7 @@ fn load_explore(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action
                     let home = Action::ExploreLoaded(Box::new(home));
                     let _ = t.send(from_session(&client, home));
                 }
-                Err(e) => {
-                    tracing::warn!("could not load explore: {e}");
-                    let _ = t.send(refusal(&client, e));
-                }
+                Err(e) => load_failed(&client, sidebar::Section::Explore, &e, &t),
             }
         });
     }
@@ -2851,13 +2830,13 @@ fn load_stations(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Actio
     if let Some(session) = &app.session {
         let (client, t) = (std::sync::Arc::clone(session), action_tx.clone());
         tokio::spawn(async move {
-            let _ = t.send(match client.radio_stations().await {
-                Ok(stations) => Action::StationsLoaded {
-                    from: client,
-                    stations,
-                },
-                Err(e) => refusal(&client, e),
-            });
+            match client.radio_stations().await {
+                Ok(stations) => {
+                    let from = client;
+                    let _ = t.send(Action::StationsLoaded { from, stations });
+                }
+                Err(e) => load_failed(&client, sidebar::Section::Radio, &e, &t),
+            }
         });
     }
 }
@@ -3352,11 +3331,10 @@ fn load_collection(
     // One reply with every favourited id, for the key that toggles them:
     // the sections above are pages of covers, this is the list.
     tokio::spawn(load_favourite_ids(Arc::clone(&catalogue), tx.clone()));
-    tokio::spawn(load_pins(Arc::clone(&catalogue), tx.clone()));
-    tokio::spawn(load_home_rows(catalogue, tx));
+    tokio::spawn(load_pins(catalogue, tx));
 }
 
-/// Fetch the list of the library `section` shows, and that one alone.
+/// Fetch what `section` shows, and that alone.
 fn load_section(
     client: &std::sync::Arc<crate::catalogue::Session>,
     section: sidebar::Section,
@@ -3368,25 +3346,26 @@ fn load_section(
             sidebar::Section::Tracks => load_tracks(client, t).await,
             sidebar::Section::Playlists => read_playlists(&client, &t).await,
             sidebar::Section::Albums => load_albums(client, t).await,
+            sidebar::Section::Music => load_home_rows(client, t).await,
             // Read by requests of their own.
             _ => {}
         }
     });
 }
 
-/// Log why what `section` shows could not be read, and have it read again
-/// as it is gone to, or sign out where the service no longer takes the
-/// session.
+/// Log why what `section` shows could not be read, and tell its page, or
+/// sign out where the service no longer takes the session.
 fn load_failed(
     client: &std::sync::Arc<crate::catalogue::Session>,
     section: sidebar::Section,
     e: &crate::catalogue::Error,
     t: &tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
-    tracing::warn!("could not load {}: {e}", section.label());
+    tracing::warn!("could not load {}: {e}", page_name(section));
+    let why = e.to_string();
     let told = match e {
         crate::catalogue::Error::Unauthorized => Action::SessionExpired,
-        _ => Action::LoadFailed(section),
+        _ => Action::LoadFailed { section, why },
     };
     let _ = t.send(from_session(client, told));
 }
@@ -3748,14 +3727,12 @@ async fn load_home_rows(
     client: std::sync::Arc<crate::catalogue::Session>,
     t: tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
-    // The same call `LoadHome` makes: one page loaded two ways is two
-    // ways for it to differ, and it did.
     match client.home().await {
         Ok(home) => {
             tracing::info!("loaded home: {} rows", home.rows.len());
             let _ = t.send(from_session(&client, Action::HomeLoaded(Box::new(home))));
         }
-        Err(e) => tracing::warn!("could not load the home page: {e}"),
+        Err(e) => load_failed(&client, sidebar::Section::Music, &e, &t),
     }
 }
 
@@ -7549,6 +7526,45 @@ mod tests {
         let explore = screen(&mut looped);
         assert!(explore.contains("Lena's genre"), "{explore}");
         assert!(!explore.contains("Milo's genre"), "{explore}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_home_or_explore_page_that_fails_says_why_and_is_read_again_on_the_way_back() {
+        let shelf = crate::catalogue::Shelf {
+            feed: vec![shelf_of("down", &[], None)],
+            genres: vec![music::Genre {
+                id: music::ItemId::provider("down"),
+                name: "down".into(),
+                cover: None,
+            }],
+            saved_tracks: Some(Vec::new()),
+            saved_albums: Some(Vec::new().into()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Music).await;
+        let says = |looped: &mut Looped, wanted: [&str; 3]| {
+            let drawn = screen(looped);
+            assert!(wanted.iter().all(|said| drawn.contains(said)), "{drawn}");
+            assert!(!drawn.contains("Loading"), "{drawn}");
+        };
+        let home = [
+            "Could not load the home page:",
+            "the home page is down",
+            "u tries again.",
+        ];
+        says(&mut looped, home);
+        looped.press('2').await;
+        let explore = [
+            "Could not load Explore:",
+            "the genres are down",
+            "u tries again.",
+        ];
+        says(&mut looped, explore);
+        let back = Action::GoToSection(Section::Music);
+        let asked = looped.app.update(back).expect("read again");
+        assert!(screen(&mut looped).contains("Loading"));
+        looped.carry_out(asked).await;
+        says(&mut looped, home);
     }
 
     #[tokio::test(start_paused = true)]

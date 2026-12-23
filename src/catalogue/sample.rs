@@ -222,9 +222,10 @@ pub struct Shelf {
     /// "shelf {id}"; an id it lacks fails, as one the service no longer
     /// knows.
     pub shelves: Option<HashMap<String, music::GenreDetail>>,
-    /// The rows of the home page, after the tracks played lately.
+    /// The rows of the home page, after the tracks played lately; one
+    /// titled "down" fails it.
     pub feed: Vec<music::GenreSection>,
-    /// The genres the Explore page lists.
+    /// The genres the Explore page lists; one named "down" fails it.
     pub genres: Vec<music::Genre>,
     /// The service plays stations of its own, as Apple Music does: each is
     /// the shelf's tracks under "station {id}", then "station {id} {n}",
@@ -864,19 +865,23 @@ impl MusicApi for Sample {
     async fn home(&self) -> Result<music::HomeFeed> {
         self.taken()?;
         let all = self.shelf.as_ref().and_then(|s| s.all_tracks.clone());
+        let sections = self.on_shelf(|s| &s.feed);
+        if sections.iter().any(|section| section.title == "down") {
+            bail!("the home page is down");
+        }
         Ok(music::HomeFeed {
             quick_picks: all,
-            sections: self
-                .shelf
-                .as_ref()
-                .map(|s| s.feed.clone())
-                .unwrap_or_default(),
+            sections,
             ..Default::default()
         })
     }
     async fn genres(&self) -> Result<Vec<music::Genre>> {
         self.taken()?;
-        Ok(self.on_shelf(|s| &s.genres))
+        let genres = self.on_shelf(|s| &s.genres);
+        if genres.iter().any(|genre| genre.name == "down") {
+            bail!("the genres are down");
+        }
+        Ok(genres)
     }
 }
 
