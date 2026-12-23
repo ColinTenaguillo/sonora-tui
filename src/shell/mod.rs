@@ -8011,11 +8011,16 @@ impl App {
     }
 
     fn on_finished(&mut self) -> Option<Action> {
-        self.tally.ends += 1;
         // The sleep timer set to the end of the track: this
         // is it. Nothing is lined up behind it while the
         // timer is set, so the engine stops here.
         let asleep = self.sleep.take_if(|s| *s == Sleep::EndOfTrack).is_some();
+        // An end that is counted moves a Sonora Session on to its next
+        // song, playing. The timer's is a pause there.
+        match asleep {
+            true => self.listening.doze(),
+            false => self.tally.ends += 1,
+        }
         // A track ending on its own moves the queue on, which
         // is what makes an album play through. `advance`
         // rather than `next`: repeat-one applies to a track
