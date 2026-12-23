@@ -3795,6 +3795,7 @@ mod tests {
     use crate::shell::signin_window::Outcome;
     use crate::shell::{Action, App};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::sync::atomic::Ordering;
     use std::time::Duration;
 
     /// What `told` says, which counts only while `client` is the session
@@ -5929,8 +5930,10 @@ mod tests {
             self.carry_out(Action::Tick).await;
         }
 
-        /// Signed in again to the same shelf once the session has expired.
+        /// Signed in again to the same shelf once the session has expired:
+        /// the service takes the new one.
         async fn sign_in_again(&mut self) {
+            self.shelf.expired.store(false, Ordering::Relaxed);
             let shelf = std::sync::Arc::clone(&self.shelf);
             let again = crate::catalogue::Session::sample_with(shelf);
             self.carry_out(Action::SessionOpened(again)).await;
@@ -11657,6 +11660,84 @@ mod tests {
         let mut looped = Looped::signed_in(shelf, Section::Playlists).await;
         key(&mut looped, KeyCode::Enter).await;
         looped
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_playlist_open_as_the_session_expires_is_read_again_once_signed_in() {
+        // Its tracks went with the session, and nothing asked for them: its
+        // name stood over an empty list.
+        let mut looped = mine_holding(&["1", "2"]).await;
+        assert!(screen(&mut looped).contains("Song 1"));
+        looped.carry_out(Action::SessionExpired).await;
+        let again = crate::catalogue::Session::sample_with(looped.shelf.clone());
+        let opened = Some(Action::SessionOpened(again));
+        super::settle(&mut looped.app, opened, &looped.out, &mut looped.fetched);
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Loading"), "until it is here: {drawn}");
+        looped.carry_out(Action::Tick).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Song 1"), "{drawn}");
+        assert!(drawn.contains("Song 2"), "{drawn}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_playlist_refused_for_an_expired_session_is_read_once_signed_in_again() {
+        // Its opening was what the service refused, and its "Loading…" waited
+        // on for good.
+        let mut looped = mine_holding(&["1", "2"]).await;
+        key(&mut looped, KeyCode::Esc).await;
+        looped.shelf.expired.store(true, Ordering::Relaxed);
+        key(&mut looped, KeyCode::Enter).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("your session expired"), "{drawn}");
+        looped.sign_in_again().await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Song 1"), "{drawn}");
+        assert!(!drawn.contains("Loading"), "{drawn}");
+    }
+
+    /// `shelf` with a song and an album starred.
+    fn starred(shelf: crate::catalogue::Shelf) -> crate::catalogue::Shelf {
+        let song = music::Track {
+            id: Some("1".into()),
+            name: "Song 1".into(),
+            playable: true,
+            ..Default::default()
+        };
+        let album = music::Album {
+            id: music::ItemId::provider("album"),
+            name: "Album".into(),
+            ..Default::default()
+        };
+        crate::catalogue::Shelf {
+            tracks: [("album".to_owned(), vec![song.clone()])].into(),
+            saved_tracks: Some(vec![song]),
+            saved_albums: Some(vec![album].into()),
+            ..shelf
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_page_or_a_folder_open_as_the_session_expires_is_still_there_once_signed_in() {
+        // Nothing of theirs went with the session: read again, a page would
+        // start over, and nothing would ever answer for a folder.
+        use crate::shell::Showing;
+        let (enter, h) = (KeyCode::Enter, KeyCode::Char('h'));
+        let opened = [
+            (Section::Albums, vec![enter], Showing::Artist),
+            (Section::Tracks, vec![KeyCode::Char('w')], Showing::Song),
+            (Section::Playlists, vec![h, enter], Showing::Cards),
+        ];
+        for (section, opens, shown) in opened {
+            let mut looped = Looped::signed_in(starred(moods()), section).await;
+            keys(&mut looped, &opens).await;
+            assert_eq!(looped.app.showing(), shown);
+            let (asked, before) = (looped.fetched, screen(&mut looped));
+            looped.carry_out(Action::SessionExpired).await;
+            looped.sign_in_again().await;
+            assert_eq!(looped.fetched, asked, "{shown:?} was read again");
+            assert_eq!(screen(&mut looped), before);
+        }
     }
 
     #[tokio::test(start_paused = true)]
