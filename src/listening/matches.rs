@@ -8,11 +8,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::future::join_all;
-use logic::matching::{self, Here, Hit};
+use logic::matching::{self, Here, Hit, Proof};
 use music::features::IsrcLookup;
 use music::{MusicApi, SongRef, Track, TrackId};
 
 use super::wire::{Carried, Shared};
+use crate::config::ProviderKind;
 
 /// How many songs one lookup looks for before what it found is applied, so the track playing
 /// does not wait for the whole queue.
@@ -28,11 +29,13 @@ const BACKOFF: &[Duration] = &[
     Duration::from_secs(20),
 ];
 
-/// A track of another provider, as the session names it.
+/// A track of another provider, or of a server people run themselves, as the session names it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Foreign {
     provider: String,
     id: TrackId,
+    /// Its name and length, on such a server: two of them may give the same id to two songs.
+    tags: Option<(String, Duration)>,
 }
 
 /// A song to look for here, and the track the session carries it as.
@@ -91,6 +94,19 @@ pub struct Matches {
     /// The songs given up on after every lookup for them failed, which the listener hears as
     /// something else than a song this provider does not have.
     gave_up: HashSet<Foreign>,
+}
+
+impl Foreign {
+    /// What names `carried` in the session, wherever it is from.
+    pub fn of(carried: &Carried, session: &str) -> Option<Self> {
+        let provider = carried.from(session);
+        let own_server = ProviderKind::of_slug(provider).is_some_and(ProviderKind::own_server);
+        Some(Self {
+            provider: provider.to_owned(),
+            id: carried.id.clone()?,
+            tags: own_server.then(|| (carried.name.clone(), carried.duration)),
+        })
+    }
 }
 
 impl Wanted {
@@ -156,6 +172,18 @@ impl Matches {
             self.shared_as.insert(id, wanted.carried);
         }
         self.found.insert(wanted.foreign, track);
+    }
+
+    /// Takes `tracks` as the ones of the server here, so they play as themselves when the session
+    /// brings them back: from there they look like any song of a server of that kind.
+    pub fn own<'a>(&mut self, tracks: impl Iterator<Item = &'a Track>, here: &str) {
+        for track in tracks {
+            let carried = Carried::new(track.clone(), here);
+            if let Some(foreign) = foreign(&carried, here, here) {
+                let known = self.found.entry(foreign).or_default();
+                known.get_or_insert(carried.track);
+            }
+        }
     }
 
     /// Whether a song whose lookup failed may be looked for again by now.
@@ -308,9 +336,7 @@ impl Matches {
         session: &str,
         here: &str,
     ) -> Option<Vec<(Carried, bool)>> {
-        let key = |carried: &Carried, queued: bool| {
-            (carried.from(session).to_owned(), carried.id.clone(), queued)
-        };
+        let key = |carried: &Carried, queued: bool| (Foreign::of(carried, session), queued);
         let playable: Vec<_> = shared
             .upcoming
             .iter()
@@ -367,11 +393,12 @@ impl Pairing<'_> {
     }
 }
 
-/// Looks for every song of `wanted` on the provider signed in here, at once. A song that cannot
-/// be looked for at all counts as one this provider does not have, while a lookup that failed or
-/// ran past `TIMEOUT` is one to try again.
+/// Looks for every song of `wanted` on the provider signed in here, `here` by its slug, at once.
+/// A song that cannot be looked for at all counts as one this provider does not have, while a
+/// lookup that failed or ran past `TIMEOUT` is one to try again.
 pub async fn find(
     wanted: Vec<Wanted>,
+    here: &str,
     api: Arc<dyn MusicApi>,
     isrc: Option<Arc<dyn IsrcLookup>>,
 ) -> Vec<(Wanted, Found)> {
@@ -380,24 +407,47 @@ pub async fn find(
         isrc: isrc.as_deref(),
     };
     let found = join_all(wanted.iter().map(|wanted| async {
-        let Some(song) = SongRef::of(&wanted.carried) else {
-            return Found::Missing;
-        };
-        match tokio::time::timeout(TIMEOUT, matching::find(&song, place)).await {
+        let name = &wanted.song().name;
+        match tokio::time::timeout(TIMEOUT, look_for(wanted, here, place)).await {
             Ok(Ok(Some(hit))) => Found::Here(std::sync::Arc::new(hit)),
             Ok(Ok(None)) => Found::Missing,
             Ok(Err(error)) => {
-                tracing::warn!("listening: cannot look for {}: {error:#}", song.title);
+                tracing::warn!("listening: cannot look for {name}: {error:#}");
                 Found::Failed
             }
             Err(_) => {
-                tracing::warn!("listening: looking for {} took too long", song.title);
+                tracing::warn!("listening: looking for {name} took too long");
                 Found::Failed
             }
         }
     }))
     .await;
     wanted.into_iter().zip(found).collect()
+}
+
+/// Looks for one song on `place`. Friends may listen on one and the same server, and a search
+/// there may miss a song it holds: the one under the id they shared is taken first, where it has
+/// the same name and length.
+async fn look_for(wanted: &Wanted, here: &str, place: Here<'_>) -> anyhow::Result<Option<Hit>> {
+    let song = wanted.song();
+    if let Some(id) = song
+        .provider_id()
+        .filter(|_| wanted.foreign.provider == here)
+    {
+        let same = |track: &Track| track.name == song.name && track.duration == song.duration;
+        if let Some(track) = place.api.track(id).await.ok().filter(same) {
+            return Ok(Some(Hit {
+                track,
+                proof: Proof::Name,
+                drift: None,
+                score: None,
+            }));
+        }
+    }
+    match SongRef::of(song) {
+        Some(song) => matching::find(&song, place).await,
+        None => Ok(None),
+    }
 }
 
 /// The session's upcoming tracks as it carries them, each with whether it was queued by hand.
@@ -410,14 +460,12 @@ fn listed(shared: &Shared) -> impl Iterator<Item = (Carried, bool)> + '_ {
 }
 
 /// The foreign track `carried` names, or `None` for a track of this provider, a file or a
-/// station.
+/// station. The slug of a server people run themselves names its software, not the server, so
+/// nothing says that a track of one is this one's.
 fn foreign(carried: &Carried, session: &str, here: &str) -> Option<Foreign> {
-    let provider = carried.from(session);
-    let id = carried.id.clone()?;
-    (provider != here && !id.plays_locally()).then(|| Foreign {
-        provider: provider.to_owned(),
-        id,
-    })
+    let song = Foreign::of(carried, session)?;
+    let elsewhere = song.provider != here || song.tags.is_some();
+    (elsewhere && !song.id.plays_locally()).then_some(song)
 }
 
 #[cfg(test)]
@@ -518,6 +566,14 @@ mod tests {
         assert_eq!(local.queued, [0]);
     }
 
+    /// The lists of a service may give one song two lengths, a fraction of a second apart.
+    #[test]
+    fn a_song_of_a_service_shared_with_another_length_is_not_looked_for_again() {
+        let (matches, mut shared) = found_but_b();
+        shared.track.as_mut().unwrap().track.duration = Duration::from_millis(200_400);
+        assert!(matches.wanted(&shared, "spotify", "deezer").is_empty());
+    }
+
     #[test]
     fn a_playing_song_not_found_is_missing() {
         let (matches, shared) = found_but_b();
@@ -592,6 +648,33 @@ mod tests {
             matches.localise(&shared, "spotify", "deezer"),
             Localised::Unchecked(_)
         ));
+    }
+
+    /// Friends who share a server have each other's songs under the same ids, which a search for
+    /// a song with little to go by may not find.
+    #[tokio::test]
+    async fn a_friend_on_the_same_server_has_the_very_song_and_another_server_s_id_is_no_proof() {
+        for (name, secs, same) in [
+            ("1234", 0, true),
+            ("1234", 90, false),
+            ("Another", 0, false),
+        ] {
+            let there = Track {
+                name: name.into(),
+                duration: Duration::from_secs(secs),
+                ..track("1234")
+            };
+            let shelf = crate::catalogue::Shelf {
+                all_tracks: Some(vec![there]),
+                ..Default::default()
+            };
+            let server = crate::catalogue::Session::sample_with(shelf.into());
+            let shared = state(carried("1234", server.kind()), vec![], vec![]);
+            let wanted = Matches::default().wanted(&shared, server.kind(), "plex");
+            let found = server.find_for_session(wanted).await;
+            let here = matches!(found[0].1, Found::Here(_));
+            assert_eq!(here, same, "{name}, {secs}s");
+        }
     }
 
     /// Two releases of one song can be found here as the same track. Each session track still

@@ -766,9 +766,10 @@ Discord not running is not an error: it is tried again a little later.
 out. Whatever anyone in it plays, pauses or seeks to then plays the same
 for everyone, in step to a fraction of a second, and its queue is
 everyone's queue. Each member listens on the service they are signed in
-to: a song from another service is looked for on yours, by its ISRC or
-its title, artists and length, and one yours lacks holds playback here
-until the Session moves on. Local files are not shared.
+to: a song from another service, or from a friend's own Plex, Jellyfin
+or Subsonic server, is looked for on yours, by its ISRC or its title,
+artists and length, and one yours lacks holds playback here until the
+Session moves on. Local files are not shared.
 
 Sessions go through Sonora's own server. To use one of your own, name it
 in Settings or in the config; `SONORA_SESSION_SERVER` in the environment

@@ -759,6 +759,84 @@ fn a_member_signed_in_to_another_service_stays_where_each_plays_their_own() {
     assert!(listening.room().is_none());
 }
 
+/// Following a friend who plays x of their own `server`, then 1234 and b:
+/// the one here has x as 11 and 1234 as 987, and lacks b.
+fn beside_another(server: &'static str) -> (Listening, UnboundedReceiver<Request>) {
+    let on = |here| Here {
+        provider: server,
+        ..here
+    };
+    let now = on(here("a", 30, &[]));
+    let mut playing = state("x", server, true, 10_000);
+    playing["upcoming"] = vec![carried("1234", server), carried("b", server)].into();
+    let (mut listening, sent) = joined(false, Some(playing), &now);
+    let (wanted, rest) = finds(&mut listening);
+    let songs: Vec<&str> = wanted.iter().map(|w| w.song().name.as_str()).collect();
+    assert_eq!(songs, ["Song x", "Song 1234", "Song b"], "{server}");
+    assert_eq!(rest, ["pause"]);
+    let found = wanted.into_iter().map(|w| {
+        let found = match w.song().name.as_str() {
+            "Song x" => hit("11"),
+            "Song 1234" => hit("987"),
+            _ => Found::Missing,
+        };
+        (w, found)
+    });
+    listening.found(found.collect(), server, &now);
+    let play = "play Song 11 at 10s true then Song 987";
+    assert_eq!(orders(&mut listening), [play]);
+    listening.carried_out(&on(here("11", 10, &["987"])));
+    (listening, sent)
+}
+
+#[test]
+fn a_song_of_a_friend_s_own_server_is_looked_for_on_the_one_here() {
+    for server in ["plex", "jellyfin", "subsonic"] {
+        beside_another(server);
+    }
+}
+
+#[test]
+fn a_song_of_the_server_here_is_not_the_one_a_friend_s_has_under_its_id() {
+    // Under another title, and under the same one with another length.
+    for (name, secs) in [("Own", 200), ("Song 1234", 90)] {
+        let (mut listening, mut sent) = beside_another("plex");
+        let own = Here {
+            provider: "plex",
+            track: Some(Track {
+                name: name.into(),
+                duration: Duration::from_secs(secs),
+                ..song("1234")
+            }),
+            ..here("1234", 0, &[])
+        };
+        listening.playback(&own);
+        // Played alone, without what the friend had behind theirs.
+        let told = shared(&mut sent);
+        assert_eq!(told, [format!("{name} true then ")], "{secs}s");
+        // The friend pauses it, and it is still the one here.
+        let mut paused = state("1234", "plex", false, 0);
+        paused["track"]["name"] = name.into();
+        paused["track"]["duration"]["secs"] = secs.into();
+        paused["upcoming"] = serde_json::json!([]);
+        listening.heard(says("me", 1, paused.clone()), &own);
+        listening.heard(says("them", 1, paused), &own);
+        assert_eq!(orders(&mut listening), ["pause"], "{name}, {secs}s");
+    }
+}
+
+#[test]
+fn signing_in_again_to_one_s_own_server_leaves_its_song_playing() {
+    let now = Here {
+        provider: "plex",
+        ..here("1234", 10, &["c"])
+    };
+    let (mut listening, _sent) = joined(true, None, &now);
+    listening.signed_in(&now);
+    let asked = orders(&mut listening);
+    assert!(asked.is_empty(), "{asked:?}");
+}
+
 #[test]
 fn a_session_waits_while_no_account_is_in_and_goes_on_with_the_next_service() {
     let now = here("a", 30, &["b"]);

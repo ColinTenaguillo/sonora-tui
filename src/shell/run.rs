@@ -1266,7 +1266,8 @@ fn find_for_session(
     tokio::spawn(async move {
         let provider = session.kind().to_owned();
         let found = session.find_for_session(wanted).await;
-        let _ = tx.send(Action::SessionFound { provider, found });
+        let found = Action::SessionFound { provider, found };
+        let _ = tx.send(from_session(&session, found));
     });
 }
 
@@ -11115,6 +11116,51 @@ mod tests {
         let theirs = serde_json::json!({"type": "state", "by": "them", "seq": 1, "state": state});
         looped.hears(&server, theirs).await;
         assert!(looped.played().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_s_song_found_on_a_server_since_left_is_not_played_by_its_id_there() {
+        let holding = |id: &str| {
+            let song = music::Track {
+                id: Some(id.into()),
+                name: "Song x".into(),
+                artists: "The Band".into(),
+                playable: true,
+                ..Default::default()
+            };
+            crate::catalogue::Shelf {
+                saved_tracks: Some(Vec::new()),
+                all_tracks: Some(vec![song]),
+                ..Default::default()
+            }
+        };
+        let mut looped = Looped::signed_in(holding("left"), Section::Tracks).await;
+        let mut song = carried("sp-x", "Song x", "spotify");
+        song["artists"] = "The Band".into();
+        let state = serde_json::json!({
+            "track": song, "upcoming": [],
+            "playing": true, "position": 0, "at": crate::listening::link::now(),
+        });
+        let joined = serde_json::from_value(session_joined(false, Some(state)));
+        let heard = Action::SessionHeard {
+            link: looped.app.session_link,
+            heard: crate::listening::Heard::Reply(joined.expect("a reply")),
+        };
+        // Looked for on the one, still out as the other is signed in to.
+        super::settle(
+            &mut looped.app,
+            Some(heard),
+            &looped.out,
+            &mut looped.fetched,
+        );
+        let here = crate::catalogue::Session::sample_with(holding("here").into());
+        looped.app.session = Some(here);
+        looped.carry_out(Action::SessionReady).await;
+        let played = looped.played();
+        assert!(
+            matches!(played.as_slice(), [one] if one.starts_with("play here")),
+            "{played:?}"
+        );
     }
 
     /// Signed in to a public service or to a server of the listener's own,

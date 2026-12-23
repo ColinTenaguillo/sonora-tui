@@ -25,7 +25,7 @@ pub use matches::{Found, Wanted};
 pub use wire::{Capability, Member};
 
 use link::Link;
-use matches::{Localised, Matches};
+use matches::{Foreign, Localised, Matches};
 use wire::{Carried, Reason, Reply, Request, Shared, VERSION};
 
 /// How many digits a session code has.
@@ -643,6 +643,7 @@ impl Listening {
             return self.leave();
         }
         self.matches.clear();
+        self.own(here);
         self.finding = false;
         self.hold = None;
         self.told = None;
@@ -1053,6 +1054,7 @@ impl Listening {
 
     /// Tells the session that `state` is what it plays now.
     fn share(&mut self, state: Shared, here: &Here) {
+        self.own(here);
         let Some(link) = &self.link else {
             return;
         };
@@ -1075,6 +1077,13 @@ impl Listening {
             ..state
         });
         self.settle(here);
+    }
+
+    /// Takes what plays and is queued here as songs of the server here.
+    fn own(&mut self, here: &Here) {
+        let coming = here.upcoming.iter().map(|(track, _)| track);
+        let songs = here.track.iter().chain(coming);
+        self.matches.own(songs, here.provider);
     }
 
     /// Takes playback here as what the session plays.
@@ -1278,7 +1287,7 @@ impl Listening {
         };
         let session = room.provider.as_str();
         let same = |a: Option<&Carried>, b: &Carried| {
-            a.is_some_and(|a| a.id == b.id && a.from(session) == b.from(session))
+            a.is_some_and(|a| Foreign::of(a, session) == Foreign::of(b, session))
         };
         let was = shared.track.as_ref();
         let playing = track
@@ -1501,6 +1510,9 @@ fn ids(tracks: &[(Track, bool)]) -> Vec<(TrackId, bool)> {
 fn note_found(wanted: &Wanted, found: &Found, here: &str) {
     let song = wanted.song();
     match found {
+        Found::Here(hit) if hit.track.id == song.id => {
+            tracing::info!("listening: {} is on this server too, by its id", song.name);
+        }
         Found::Here(hit) => tracing::info!(
             "listening: {} by {} plays here as {} from {}, by {}",
             song.name,
