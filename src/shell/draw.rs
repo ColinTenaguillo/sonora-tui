@@ -794,7 +794,7 @@ fn status_box(
 fn draw_overlays(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layout::Rect) {
     draw_panes(frame, app, main);
     if app.cdm.shown() {
-        drmview::render(frame, frame.area(), &app.palette, &app.cdm);
+        drmview::render(frame, frame.area(), &app.palette, &mut app.cdm);
     }
     draw_boxes(frame, app);
 }

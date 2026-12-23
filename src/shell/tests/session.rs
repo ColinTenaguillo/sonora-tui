@@ -1418,6 +1418,30 @@ fn a_protected_service_asks_for_the_module_and_the_keys_answer_it() {
 }
 
 #[test]
+fn the_terms_scroll_no_further_than_their_last_line() {
+    // `j` held past them left an empty box, the line that names y and n
+    // gone with them, and `k` had to be pressed as many times to come back.
+    let mut app = signed_in(sidebar::Section::Tracks);
+    let terms: Vec<String> = (0..40).map(|n| format!("line {n}")).collect();
+    app.update(Action::CdmOffered {
+        version: "4.10".into(),
+        license: terms.join("\n"),
+    });
+    for _ in 0..200 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    let end = drawn(&mut app);
+    assert!(
+        end.contains("line 39") && end.contains("accept and install"),
+        "{end}"
+    );
+    assert!(!end.contains("line 15"), "scrolled to their end:\n{end}");
+    press(&mut app, KeyCode::Char('k'));
+    let up = drawn(&mut app);
+    assert!(up.contains("line 15"), "one line up at once:\n{up}");
+}
+
+#[test]
 fn the_service_row_picks_a_service_and_enter_switches_to_it() {
     let mut app = signed_in(sidebar::Section::Settings);
     app.config_path = None;

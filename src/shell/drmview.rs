@@ -79,9 +79,9 @@ pub fn describe(origin: music::drm::Origin) -> &'static str {
     }
 }
 
-pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, cdm: &Cdm) {
+pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, cdm: &mut Cdm) {
     let bold = Style::default().add_modifier(Modifier::BOLD);
-    let (lines, tall): (Vec<Line>, bool) = match cdm {
+    let (lines, tall): (Vec<Line>, bool) = match &*cdm {
         Cdm::Wanted => (
             vec![
                 // Sonora's words: either service may be the one asking.
@@ -143,21 +143,25 @@ pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, cdm: &Cdm) {
         .border_style(palette.rule());
     let inner = block.inner(modal);
     frame.render_widget(block, modal);
+    let said = Paragraph::new(lines)
+        .alignment(if tall {
+            Alignment::Left
+        } else {
+            Alignment::Center
+        })
+        .wrap(Wrap { trim: false });
     let scroll = match cdm {
-        Cdm::Offered { scroll, .. } => *scroll,
+        // The keys only count: how many rows the terms take once wrapped is
+        // known here, so this is where `j` is stopped at the last of them.
+        Cdm::Offered { scroll, .. } => {
+            let rows = said.line_count(inner.width);
+            let most = rows.saturating_sub(inner.height.into());
+            *scroll = (*scroll).min(u16::try_from(most).unwrap_or(u16::MAX));
+            *scroll
+        }
         _ => 0,
     };
-    frame.render_widget(
-        Paragraph::new(lines)
-            .alignment(if tall {
-                Alignment::Left
-            } else {
-                Alignment::Center
-            })
-            .wrap(Wrap { trim: false })
-            .scroll((scroll, 0)),
-        inner,
-    );
+    frame.render_widget(said.scroll((scroll, 0)), inner);
 }
 
 #[cfg(test)]
@@ -165,7 +169,8 @@ mod tests {
     use super::*;
 
     fn drawn(cdm: &Cdm) -> String {
-        let buf = crate::shell::geometry::draw(90, 20, |f, area, p| render(f, area, p, cdm));
+        let mut cdm = cdm.clone();
+        let buf = crate::shell::geometry::draw(90, 20, |f, area, p| render(f, area, p, &mut cdm));
         crate::shell::geometry::text(&buf)
     }
 
@@ -195,8 +200,8 @@ mod tests {
 
     #[test]
     fn the_question_keeps_its_keys_in_view_on_a_narrow_terminal() {
-        let buf =
-            crate::shell::geometry::draw(58, 20, |f, area, p| render(f, area, p, &Cdm::Wanted));
+        let mut cdm = Cdm::Wanted;
+        let buf = crate::shell::geometry::draw(58, 20, |f, area, p| render(f, area, p, &mut cdm));
         let wanted = crate::shell::geometry::text(&buf);
         assert!(wanted.contains("y download   n not now"), "{wanted}");
     }
