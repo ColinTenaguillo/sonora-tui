@@ -323,7 +323,16 @@ pub enum Action {
     /// Signed in, or a stored session resumed.
     SessionOpened(std::sync::Arc<crate::catalogue::Session>),
     BeginLogin,
+    /// The service no longer takes the session in hand. A request says so
+    /// inside `FromSession`, as the session it was sent on may be over.
     SessionExpired,
+    /// `answer`, which counts only while `from` is the session in hand: a
+    /// request ends when its service answers, and by then the listener may
+    /// be signed in elsewhere.
+    FromSession {
+        from: std::sync::Arc<crate::catalogue::Session>,
+        answer: Box<Action>,
+    },
     SidebarNext,
     SidebarPrevious,
     TrackNext,
@@ -5015,6 +5024,7 @@ impl App {
             | Action::ScrobblersLinked(..)
             | Action::ScrobblerAnswered(..)
             | Action::ReleaseOut(..)) => self.on_session_action(a),
+            Action::FromSession { from, answer } => self.ours(&from).then_some(*answer),
             a @ (Action::CdmFound(..)
             | Action::AnswerCdm(..)
             | Action::CdmOffered { .. }
@@ -6120,13 +6130,16 @@ impl App {
     }
 
     fn on_session_expired(&mut self) -> Option<Action> {
+        // The listen is left to end where the track does: a refused fetch
+        // leaves it playing, and the listen keeps the session it plays on.
+        // The engine is left running too, and can be refused a track it was
+        // loading once no session is left to end: the sign-in forgotten
+        // would then be the next one's.
+        self.session.take()?;
         // Log the sign-out, not just a failure. Silence here made a
         // spurious one impossible to trace: the token was gone with
         // nothing in the log to say who removed it.
         tracing::warn!("session rejected — signing out");
-        // The listen is left to end where the track does: a refused fetch
-        // leaves it playing, and the listen keeps the session it plays on.
-        self.session = None;
         if let Some(provider) = &self.provider {
             provider.sign_out();
         }

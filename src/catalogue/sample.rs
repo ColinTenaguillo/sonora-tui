@@ -777,8 +777,12 @@ impl MusicApi for Sample {
     async fn playlist_covers(&self, _: &str, _: usize) -> Result<Vec<String>> {
         nothing!()
     }
-    /// Every track, whatever was asked, where the library is all of them.
-    async fn search(&self, _: &str) -> Result<Vec<Track>> {
+    /// Every track, whatever was asked, where the library is all of them;
+    /// asked for "refused", the service no longer takes the session.
+    async fn search(&self, query: &str) -> Result<Vec<Track>> {
+        if query == "refused" {
+            return Err(music::SignInFailure(music::SignInProblem::Credentials).into());
+        }
         let Some(all) = self.shelf.as_ref().and_then(|s| s.all_tracks.clone()) else {
             nothing!()
         };
