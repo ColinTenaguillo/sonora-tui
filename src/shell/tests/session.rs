@@ -493,6 +493,26 @@ fn a_text_setting_is_typed_in_its_box_and_written_on_enter() {
 }
 
 #[test]
+fn a_secret_is_drawn_as_dots_in_the_box_it_is_typed_in() {
+    use settings::Setting::{LastfmSecret, ListenbrainzToken, MalojaKey, TealfmPassword};
+    for row in [LastfmSecret, ListenbrainzToken, MalojaKey, TealfmPassword] {
+        let mut app = signed_in(sidebar::Section::Settings);
+        settings::set_text(&mut app.config, row, "hunter2");
+        while app.settings.current() != row {
+            app.settings.next();
+        }
+        // The box opens on the secret the config holds.
+        for (code, dots) in [(KeyCode::Enter, 7), (KeyCode::Char('x'), 8)] {
+            press(&mut app, code);
+            let screen = drawn(&mut app);
+            let hidden = format!("│ {}_", "\u{2022}".repeat(dots));
+            assert!(screen.contains(&hidden), "{row:?}:\n{screen}");
+            assert!(!screen.contains("hunter2"), "{row:?}:\n{screen}");
+        }
+    }
+}
+
+#[test]
 fn session_expired_clears_the_session_and_tracks_and_shows_the_login_modal() {
     let mut app = App {
         session: Some(sample_session()),
