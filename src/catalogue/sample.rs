@@ -563,10 +563,11 @@ impl MusicApi for Sample {
     async fn profile(&self) -> Result<UserProfile> {
         nothing!()
     }
-    /// The tracks under `id`, as its top ones.
+    /// The tracks under `id`, as its top ones, and its portrait.
     async fn artist(&self, id: &str) -> Result<Artist> {
         self.write_down(|shelf| &shelf.read, format!("artist {id}"))?;
         Ok(Artist {
+            cover_large: self.kept(|shelf| shelf.portraits.get(id)).ok(),
             top_tracks: self.tracks_under(id)?,
             ..Default::default()
         })
