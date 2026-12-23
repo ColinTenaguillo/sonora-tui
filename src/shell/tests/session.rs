@@ -1631,16 +1631,19 @@ fn the_sound_server_calls_the_stream_after_the_song_playing() {
 fn the_equaliser_setting_reaches_the_shared_equaliser_at_once() {
     let mut app = signed_in(sidebar::Section::Settings);
     app.config_path = None;
-    app.config.audio.equalizer = "rock".into();
-    app.apply_equalizer();
-    assert!(app.equalizer.0.enabled());
-    assert_eq!(
-        *app.equalizer.0.curve(),
-        music::equalizer::Preset::Rock.curve()
-    );
+    while app.settings.current() != settings::Setting::Equalizer {
+        app.settings.next();
+    }
+    // From off, where the row starts, through every preset there is.
+    for preset in music::equalizer::Preset::ALL {
+        press(&mut app, KeyCode::Char('l'));
+        let step = preset.id();
+        assert!(app.equalizer.0.enabled(), "{step}");
+        assert_eq!(*app.equalizer.0.curve(), preset.curve(), "{step}");
+    }
 
-    app.config.audio.equalizer = "off".into();
-    app.apply_equalizer();
+    // And back round to off.
+    press(&mut app, KeyCode::Char('l'));
     assert!(!app.equalizer.0.enabled());
     assert_eq!(
         *app.equalizer.0.curve(),
