@@ -1172,6 +1172,12 @@ mod tests {
             enabled: false,
         };
         save(&file, &[linked]).expect("saved");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&file).expect("there").permissions();
+            assert_eq!(mode.mode() & 0o777, 0o600, "its owner's alone");
+        }
         let again = load(&file);
         assert!(!again["listenbrainz"].enabled, "the switch is written back");
         assert_eq!(again["listenbrainz"].account.name, "me");
