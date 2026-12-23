@@ -92,7 +92,7 @@ jobs:
           path: ${{ runner.temp }}/pins
       - run: cp "$RUNNER_TEMP/pins/Cargo.toml" "$RUNNER_TEMP/pins/Cargo.lock" .
 
-      - uses: peter-evans/create-pull-request@v8
+      - uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         with:
           branch: deps/music
           # Without this the commit is signed with the login of whoever
