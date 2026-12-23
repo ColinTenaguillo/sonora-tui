@@ -1876,6 +1876,9 @@ fn jump_in_queue(app: &mut App, at: usize, cmd_tx: &std::sync::mpsc::Sender<crat
         app.queue.jump_to(from);
         return;
     }
+    // The listener's pick wins over a folder still being read, as a list
+    // of their own does.
+    app.gathering = None;
     app.queue_list.selected = at;
     play_queued(app, cmd_tx);
 }
@@ -9697,6 +9700,34 @@ mod tests {
             .as_ref()
             .map(|t| t.title.clone());
         assert_eq!(playing.as_deref(), Some("Own"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_track_picked_in_the_queue_while_a_folder_is_read_wins_over_it() {
+        let mut looped = Looped::signed_in(moods(), Section::Playlists).await;
+        looped.press('h').await;
+        looped.press_code(KeyCode::Enter).await;
+        let songs = ["One", "Two"].map(|title| crate::domain::Track {
+            id: crate::domain::TrackId(title.into()),
+            ..crate::domain::Track::sample(title, "A", Duration::from_secs(60))
+        });
+        looped.app.queue = crate::playback::Queue::new(songs.to_vec(), 0);
+        // Read once the test yields, as above, after the jump.
+        let (app, out, fetched) = (&mut looped.app, &looped.out, &mut looped.fetched);
+        let jump = [KeyCode::Char('Q'), KeyCode::Char('j'), KeyCode::Enter];
+        for code in [KeyCode::Char('z')].into_iter().chain(jump) {
+            let asked = app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+            super::settle(app, asked, out, fetched);
+        }
+        looped.carry_out(Action::Tick).await;
+        let read = looped.shelf.read.lock().expect("read").clone();
+        assert_eq!(read, ["playlist p2", "playlist p4"], "the folder was read");
+        let drawn = screen(&mut looped);
+        assert!(
+            drawn.contains("One") && !drawn.contains("Track 2"),
+            "{drawn}"
+        );
+        assert!(looped.bar().contains("Two"), "{drawn}");
     }
 
     #[tokio::test(start_paused = true)]

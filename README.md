@@ -258,7 +258,8 @@ keeping its folder. Enter opens a folder: the folders in it, then its
 playlists, under the names of the folders around it ("Moods / Calm").
 `z` there reads every playlist inside, however deep, and plays all their
 tracks shuffled, leaving out one the service fails to read; a list you
-start while they are read wins over it. `m` renames the folder under the
+start while they are read, or a track you play from the queue, wins over
+it. `m` renames the folder under the
 cursor, or the one open when it is empty, and `D` deletes it after a `y`,
 once what it holds is moved to the folder around it: none of its
 playlists goes. `N` makes a playlist in the folder open, or after a Tab
