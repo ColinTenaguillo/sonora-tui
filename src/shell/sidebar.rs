@@ -258,6 +258,30 @@ mod tests {
     }
 
     #[test]
+    fn the_readme_gives_the_number_settings_has_on_each_service() {
+        let readme = include_str!("../../README.md").replace("\r\n", "\n");
+        let paragraph = |holding: &str| {
+            let mut all = readme.split("\n\n").map(|p| p.replace('\n', " "));
+            all.find(|p| p.contains(holding)).unwrap_or_default()
+        };
+        let settings = paragraph("Settings (`7`");
+        // What a service adds is sonora's to say, once signed in to it.
+        for (service, adds) in [
+            ("YouTube Music", &[Section::Releases][..]),
+            ("Subsonic", &[Section::Radio]),
+            ("Spotify", &[Section::Releases, Section::Picks]),
+        ] {
+            let mut s = SidebarState::default();
+            s.set_offered(adds);
+            let before = settings.split(service).next().unwrap_or_default();
+            let said = before.rsplit('`').nth(1).unwrap_or_default();
+            assert_eq!(said, s.shown().len().to_string(), "{service}: {settings}");
+        }
+        let releases = paragraph("a nav entry New releases");
+        assert!(releases.contains("YouTube Music"), "{releases}");
+    }
+
+    #[test]
     fn an_entry_that_goes_leaves_the_one_after_it_selected_whatever_else_goes() {
         let mut s = SidebarState::default();
         s.set_offered(&[Section::Picks, Section::Releases]);

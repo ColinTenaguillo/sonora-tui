@@ -78,8 +78,8 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
 - Apple Music's own stations, on its genre pages and home rows: Enter
   lists what the station plays, as `R` does for a radio, and Apple Music
   files those plays under the station
-- New releases: what the artists you follow on Spotify or Apple Music
-  brought out lately, newest first
+- New releases: what the artists you follow on Spotify, Apple Music or
+  YouTube Music brought out lately, newest first
 - Editors' picks: the page of what Spotify's or Apple Music's editors
   picked as new
 - Smart playlists, which a Navidrome or Plex server fills from rules on
@@ -183,11 +183,13 @@ The service comes from the config, and TIDAL is the default:
 kind = "tidal"   # spotify, apple, deezer, soundcloud, youtube, subsonic, jellyfin, plex, local
 ```
 
-Settings (`7`, `8` on a Subsonic server, which lists Radio, or `9` on
-Spotify and Apple Music, which list Editors' picks and New releases) has the
-same choice as its first row: pick a service with `h`/`l`, press
-Enter, and the app leaves the one it is on and signs in to the other. On the sign-in screen itself, `Tab` steps to the next service. Each
-service keeps its own session, so coming back asks nothing.
+Settings (`7`; `8` on a Subsonic server, which lists Radio, and on
+YouTube Music signed in, which lists New releases; `9` on Spotify and
+Apple Music, which list Editors' picks as well) has the same choice as
+its first row: pick a service with `h`/`l`, press Enter, and the app
+leaves the one it is on and signs in to the other. On the sign-in screen
+itself, `Tab` steps to the next service. Each service keeps its own
+session, so coming back asks nothing.
 
 Each signs in from the same screen, its own way:
 
@@ -227,15 +229,15 @@ too: your other Spotify apps then show this queue, and skipping, picking,
 reordering or starting a song there does the same here. A newer Soloist is
 installed at start, as Sonora does.
 
-On Spotify and Apple Music, a nav entry New releases sits just above
-Settings: what the artists you follow brought out in the last six
-months, newest first, each card with the day it came out and, unless it
-is an album, whether it is a single, an EP or a compilation. A record
-announced for a later day waits for it. Enter opens the album, and `j`
-past the last row reaches six months further back while some artist has
-older ones, asking the service again only about those, and about any it
-could not answer for, which the status line names with the others'
-releases still listed.
+On Spotify, Apple Music and YouTube Music (signed in, not as a guest), a
+nav entry New releases sits just above Settings: what the artists you
+follow brought out in the last six months, newest first, each card with
+the day it came out and, unless it is an album, whether it is a single,
+an EP or a compilation. A record announced for a later day waits for it.
+Enter opens the album, and `j` past the last row reaches six months
+further back while some artist has older ones, asking the service again
+only about those, and about any it could not answer for, which the
+status line names with the others' releases still listed.
 
 On Spotify and Apple Music, a nav entry Editors' picks sits under Explore:
 the page of what the service's editors picked as new, led on Apple Music by
@@ -243,9 +245,10 @@ a Featured row whose cards say how the editors file each pick ("New
 album"), then their shelves. `u` reads it again, and one that could not be
 read says why and is asked for again on the way back to it.
 
-There, the home page also has a row of the newest twenty of New releases
-after its first row, and a row of Editors' picks after it, the featured
-picks or else the first shelf; `o` on either goes to its entry.
+Wherever New releases is listed, the home page has a row of its newest
+twenty as well, after the service's first row, and on Spotify and Apple
+Music a row of Editors' picks after that one, the featured picks or else
+the first shelf; `o` on either goes to its entry.
 
 On Spotify, Apple Music and TIDAL, Playlists lists the folders the
 account files its playlists into before the playlists outside them, each
@@ -430,7 +433,7 @@ Press `?` in the app for the full list.
 | `g` | Navidrome, Plex: the rules of the playlist open or under the cursor, yours only, in an editor — on Navidrome an ordinary playlist takes rules too, and keeps its tracks until its first condition is changed. `j` `k` move, `←` `→` change a condition's test or a group's all/any, `f` `F` its field, Enter edits the value, `a` adds a condition, `g` a group, `d` removes one, `s` saves and Esc leaves. A rule Sonora has no row for is kept as written |
 | `d` | Local files: delete the selected track's file from the disk, after a `y` to the question that names it. It cannot be brought back; the track leaves the lists, the queue and every playlist, and the one playing gives way to the next |
 | `T` | Local files: edit the tags of the selected track's file in a form: title, artists, numbers, album, year, genre and the rest, the artists apart by a semicolon. Enter writes them and the folder is read again, so every list shows the track as it now reads; Esc leaves the file as it was. Space on the form's last line, Keep file date, gives the file back the date it had once written, so it keeps its place among what was added last; the box stays as it was left. What is playing goes on |
-| `<` `>` | In a playlist of yours or one shared with you, in its own order: move the highlighted track up / down (Spotify, Subsonic, local files), or those picked with `v`, together. In the queue: the same, among what is still to come |
+| `<` `>` | In a playlist of yours or one shared with you, in its own order: move the highlighted track up / down, or those picked with `v`, together. In the queue: the same, among what is still to come |
 | `n` / `p` | Next / previous in the queue |
 | `.` / `,` | Ten seconds forward / back in the track |
 | `e` / `E` | Queue the selected track, the tracks picked with `v`, or a whole album or playlist, next or after the rest |
@@ -557,6 +560,8 @@ The rows the engine reads, all written to the config:
 
 ```toml
 [audio]
+quality = "HI_RES_LOSSLESS"   # or LOSSLESS, HIGH, LOW: the best to ask the service for
+volume = 1.0            # from 0.0 to 1.0
 normalisation = false   # bring every track to one level, from the service's own measure
 gapless = true          # line the next track up behind this one
 equalizer = "off"       # or flat, rock, pop, jazz, classical, electronic, acoustic,
@@ -566,7 +571,8 @@ output = ""             # empty for the system's default, or an id the Output ro
 match_rate = false      # on a direct output, follow each track's sample rate
 ```
 
-The equaliser changes as you step through the presets. A preset that
+The volume moves on its row of Settings, with `h` and `l`: no key changes
+it elsewhere. The equaliser changes as you step through the presets. A preset that
 boosts can push the loudest peaks past full scale, where they clip; with
 the Limiter row on, they are turned down instead, at once. Normalisation and
 gapless restart the engine, which picks the track back up where it was.
