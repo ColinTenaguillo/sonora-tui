@@ -544,9 +544,9 @@ fn resume_kept(
         return;
     }
     app.login = login::LoginState::Busy(format!("Contacting {name}…"));
-    let tx = action_tx.clone();
+    let (asking, tx) = (app.start_signing_in(), action_tx.clone());
     let task = tokio::spawn(async move {
-        let _ = tx.send(resumed(provider).await);
+        let _ = tx.send(resumed(provider, asking).await);
     });
     app.login_task = Some(task.abort_handle());
 }
@@ -554,7 +554,10 @@ fn resume_kept(
 /// What the loop is told of the sign-in `provider` keeps. Never another
 /// sign-in in its place, as Enter starts: that opens the browser, which
 /// starting the app must not.
-async fn resumed(provider: std::sync::Arc<dyn crate::catalogue::Provider>) -> Action {
+async fn resumed(
+    provider: std::sync::Arc<dyn crate::catalogue::Provider>,
+    asking: RequestId,
+) -> Action {
     let name = provider.label();
     match provider.restore().await {
         Ok(Some(session)) => {
@@ -572,7 +575,10 @@ async fn resumed(provider: std::sync::Arc<dyn crate::catalogue::Provider>) -> Ac
         // perfectly good token on disk, and Enter tries it again.
         Err(e) => {
             tracing::warn!("the stored {name} session could not be resumed: {e:#}");
-            Action::Error(format!("{e:#}"))
+            Action::SignInFailed {
+                sign_in: asking,
+                message: format!("{e:#}"),
+            }
         }
     }
 }
@@ -3701,8 +3707,11 @@ async fn sign_in(
     }
     // The sign-in kept may still be good, which asking for another would
     // not tell: Enter tries it again.
-    if let Some(why) = unreached {
-        let _ = tx.send(Action::Error(why));
+    if let Some(message) = unreached {
+        let _ = tx.send(Action::SignInFailed {
+            sign_in: asking,
+            message,
+        });
         return;
     }
     let prompt: music::PromptSink = {
@@ -3726,7 +3735,10 @@ async fn sign_in(
         }
         Err(e) => {
             tracing::warn!("could not sign in to {name}: {e:#}");
-            let _ = tx.send(Action::Error(format!("{e:#}")));
+            let _ = tx.send(Action::SignInFailed {
+                sign_in: asking,
+                message: format!("{e:#}"),
+            });
         }
     }
 }
@@ -11307,7 +11319,10 @@ mod tests {
         app.config.jellyfin.server = "https://jf.example.org".into();
         super::connect(&mut app, &crate::shell::login::Secret::default(), &tx);
         match rx.recv().await {
-            Some(Action::Error(said)) => assert_eq!(said, r#"asked as "" with 0 password"#),
+            Some(Action::SignInFailed { sign_in, message }) => {
+                assert_eq!(message, r#"asked as "" with 0 password"#);
+                assert_eq!(app.signing_in, Some(sign_in));
+            }
             other => panic!("the sign-in is attempted, got {other:?}"),
         }
     }
@@ -11374,7 +11389,10 @@ mod tests {
             };
             super::start_sign_in(&mut app, music::SignIn::Secret, &tx);
             match rx.recv().await {
-                Some(Action::Error(said)) => assert_eq!(said, told),
+                Some(Action::SignInFailed { sign_in, message }) => {
+                    assert_eq!(message, told);
+                    assert_eq!(app.signing_in, Some(sign_in));
+                }
                 other => panic!("{why}: {other:?}"),
             }
         }

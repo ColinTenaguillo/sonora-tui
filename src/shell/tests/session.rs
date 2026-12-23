@@ -739,7 +739,11 @@ fn a_server_moved_in_settings_offers_to_keep_the_password_it_was_signed_in_with(
         other => panic!("Enter signs in with no password, got {other:?}"),
     }
     // Refused there: what is kept is not what the new address takes.
-    app.update(Action::Error("Wrong username or password".into()));
+    let refused = Action::SignInFailed {
+        sign_in: app.start_signing_in(),
+        message: "Wrong username or password".into(),
+    };
+    app.update(refused);
     app.update(Action::BeginLogin);
     assert!(matches!(app.login, login::LoginState::Password { .. }));
     assert!(!drawn(&mut app).contains(KEEP));
@@ -892,6 +896,36 @@ fn without_a_session_an_error_routes_to_the_login_modal() {
         login::LoginState::Failed(ref msg) => assert_eq!(msg, "network unreachable"),
         other => panic!("expected LoginState::Failed, got {other:?}"),
     }
+}
+
+#[test]
+fn an_error_from_elsewhere_leaves_the_password_being_typed_and_the_code_to_confirm() {
+    // A request of the service just left can fail while the next is signed
+    // in to. Taken for that sign-in's own failure, it took the prompt down:
+    // the rest of a password was then read as keys, and a q in it quit.
+    let late = || Action::Error("tidal timed out".into());
+    let mut app = App::default();
+    app.config.provider.kind = crate::config::ProviderKind::Subsonic;
+    app.config.subsonic.server = "music.example.org".into();
+    app.config.subsonic.username = "colin".into();
+    app.update(Action::BeginLogin);
+    key(&mut app, KeyCode::Char('a'));
+    app.update(late());
+    let typed = key(&mut app, KeyCode::Char('q'));
+    assert!(typed.is_none(), "{typed:?}");
+    let text = drawn(&mut app);
+    assert!(text.contains("password: \u{2022}\u{2022}"), "{text}");
+    assert!(!text.contains("tidal timed out"), "{text}");
+
+    let mut app = App::default();
+    let code = music::SignInPrompt::Code {
+        code: "ABCDE".into(),
+        url: "https://link.tidal.com/ABCDE".into(),
+    };
+    prompted(&mut app, code);
+    app.update(late());
+    let text = drawn(&mut app);
+    assert!(text.contains("ABCDE"), "{text}");
 }
 
 #[test]
@@ -1152,6 +1186,36 @@ fn a_prompt_from_a_sign_in_that_was_left_is_dropped() {
         prompt: window(),
     });
     assert!(asked.is_some(), "its own still is");
+}
+
+#[test]
+fn a_sign_in_that_failed_says_so_and_one_that_was_left_does_not() {
+    let failed = |sign_in, message: &str| Action::SignInFailed {
+        sign_in,
+        message: message.into(),
+    };
+    let mut app = App::default();
+    let left = app.start_signing_in();
+    app.update(Action::CancelLogin);
+    app.update(failed(left, "cancelled"));
+    let text = drawn(&mut app);
+    assert!(text.contains("Press Enter to begin."), "{text}");
+
+    // Nor is its failure taken for that of the one that followed, whose own
+    // is shown, without the token in its address.
+    let next = app.start_signing_in();
+    app.login = login::LoginState::Busy("Contacting Spotify…".into());
+    app.update(failed(left, "cancelled"));
+    let text = drawn(&mut app);
+    assert!(text.contains("Contacting Spotify…"), "{text}");
+    app.update(failed(
+        next,
+        "no answer from https://api.example/v1?token=s3cret",
+    ));
+    let text = drawn(&mut app);
+    assert!(text.contains("Sign-in failed"), "{text}");
+    assert!(text.contains("no answer from"), "{text}");
+    assert!(!text.contains("s3cret"), "{text}");
 }
 
 #[test]
