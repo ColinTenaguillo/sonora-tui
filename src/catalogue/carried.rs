@@ -207,4 +207,19 @@ mod tests {
         assert!(!ours.exists());
         assert!(!dir.join("c.json.carried").exists(), "nor of the write");
     }
+
+    #[test]
+    fn a_sign_in_that_cannot_be_written_to_sonoras_place_is_kept_for_the_next_start() {
+        let dir = dir("blocked");
+        let (ours, theirs) = (dir.join("token.json"), dir.join("accounts/c.json"));
+        std::fs::write(&ours, OURS).unwrap();
+        // A file where the folder to write it in goes.
+        std::fs::write(dir.join("accounts"), "").unwrap();
+
+        carry(std::slice::from_ref(&ours), &theirs);
+
+        assert!(!theirs.exists());
+        assert_eq!(std::fs::read_to_string(&ours).unwrap(), OURS);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
