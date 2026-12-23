@@ -1094,6 +1094,53 @@ fn p_on_an_album_or_a_playlist_adds_all_its_tracks_to_the_playlist_picked() {
     }
 }
 
+/// The list `P` opens over an album, searched for `text`.
+fn playlists_searched_for(text: &str) -> App {
+    let mut app = with_albums(1);
+    // The second holds the letters of "min" in the same order: a search
+    // for it finds both.
+    app.playlists = vec![
+        owned_playlist("road", "Road", true),
+        owned_playlist("moving", "Moving On", true),
+        owned_playlist("mine", "Mine", true),
+    ];
+    for code in "P/".chars().chain(text.chars()) {
+        press(&mut app, KeyCode::Char(code));
+    }
+    app
+}
+
+#[test]
+fn enter_after_a_search_in_p_s_list_adds_to_the_first_playlist_found() {
+    // It asked for the name of a new one: the row that makes one stayed on
+    // top of what the search found, under the cursor.
+    let mut app = playlists_searched_for("min");
+    let text = drawn(&mut app);
+    assert!(text.contains("Mine"), "{text}");
+    assert!(!text.contains("Create a playlist"), "{text}");
+    match key(&mut app, KeyCode::Enter) {
+        Some(Action::Edit(playlistedit::Edit::AddTo { uuid, .. })) => assert_eq!(uuid, "mine"),
+        other => panic!("expected the album into Mine, got {other:?}"),
+    }
+}
+
+#[test]
+fn enter_on_a_search_in_p_s_list_that_finds_none_adds_nothing_and_keeps_the_list() {
+    let mut app = playlists_searched_for("zz");
+    assert!(key(&mut app, KeyCode::Enter).is_none());
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("Add \"Album 0\" to a playlist") && text.contains("No matches"),
+        "{text}"
+    );
+    // Rubbed out, the search gives back the row that makes one, lit first.
+    press(&mut app, KeyCode::Backspace);
+    press(&mut app, KeyCode::Backspace);
+    press(&mut app, KeyCode::Enter);
+    let text = drawn(&mut app);
+    assert!(text.contains("A new playlist for \"Album 0\""), "{text}");
+}
+
 #[test]
 fn rebound_keys_are_letters_in_the_search_filter_and_sign_in_boxes() {
     // Rebinding translated every key before the boxes read it: with quit

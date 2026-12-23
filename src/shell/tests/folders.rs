@@ -965,6 +965,77 @@ fn f_asks_which_folder_a_playlist_goes_in_by_path_and_moves_it_there() {
     assert_eq!(written(key(&mut app, KeyCode::Enter)), out);
 }
 
+/// The list `f` opens over Rain, in Moods, searched for `text`.
+fn searched_for(text: &str) -> App {
+    let mut app = with_folders();
+    // Ahead of Calm in the list, and holding its letters in the same
+    // order: a search for it finds both.
+    let mut outline = moods();
+    outline.insert(0, folder("f3", "Classical Moods", Vec::new()));
+    app.update(read_folders(&app, outline));
+    press(&mut app, KeyCode::Char('h'));
+    press(&mut app, KeyCode::Enter);
+    for code in "lf/".chars().chain(text.chars()) {
+        press(&mut app, KeyCode::Char(code));
+    }
+    app
+}
+
+#[test]
+fn enter_after_a_search_moves_the_playlist_to_the_first_folder_found() {
+    // It took the playlist out of its folder: the way out of every folder
+    // stayed on top of what the search found, under the cursor.
+    let mut app = searched_for("calm");
+    let text = drawn(&mut app);
+    assert!(text.contains("Moods / Calm"), "{text}");
+    for row in ["No folder", "New folder"] {
+        assert!(!text.contains(row), "{row}:\n{text}");
+    }
+    let into_calm = moved(
+        Entry::Playlist("p2".into()),
+        "Rain",
+        Some(("f2", "Moods / Calm")),
+    );
+    assert_eq!(written(key(&mut app, KeyCode::Enter)), into_calm);
+}
+
+#[test]
+fn enter_on_a_folder_search_that_finds_none_moves_nothing_and_keeps_the_list() {
+    use crate::shell::geometry;
+    let mut app = searched_for("zz");
+    assert!(key(&mut app, KeyCode::Enter).is_none());
+    let buf = geometry::draw(100, 30, |f, _, _| crate::shell::draw(f, &mut app));
+    let text = geometry::text(&buf);
+    assert!(text.contains("Move \"Rain\" to a folder"), "{text}");
+    let none = geometry::find(&buf, "No matches").expect(&text);
+    let lit = buf[(none.start, none.row)].bg == app.palette.selection;
+    assert!(!lit, "no row to pick:\n{text}");
+    // Rubbed out, the search gives back every row.
+    press(&mut app, KeyCode::Backspace);
+    press(&mut app, KeyCode::Backspace);
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("No folder") && text.contains("New folder"),
+        "{text}"
+    );
+}
+
+#[test]
+fn f_with_no_folder_to_move_to_offers_a_new_one_whatever_is_typed() {
+    // No box to search them in is drawn then, so nothing would say why
+    // the rows went.
+    let mut app = with_folders();
+    app.update(read_folders(&app, Vec::new()));
+    for code in "f/m".chars() {
+        press(&mut app, KeyCode::Char(code));
+    }
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("New folder") && !text.contains("No matches"),
+        "{text}"
+    );
+}
+
 #[test]
 fn f_on_a_folder_leaves_out_itself_and_those_inside_it_and_new_folder_files_it_in_one() {
     let mut app = with_folders();

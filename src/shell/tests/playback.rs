@@ -2436,6 +2436,9 @@ fn the_playlist_lit_in_p_s_list_stays_lit_as_the_playlists_are_read_again() {
     // asks for a name.
     let asked = added_to(&[p, down], &["Road", "Moon"]);
     assert!(asked.contains("A new playlist for \"A Song\""), "{asked}");
+    // Under a search too, though the first it finds by then is another.
+    let asked = added_to(&searched, &["Roma", "Moon"]);
+    assert!(asked.contains("A new playlist for \"A Song\""), "{asked}");
 }
 
 #[test]

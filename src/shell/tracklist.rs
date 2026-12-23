@@ -358,7 +358,7 @@ pub fn visible_rows_of(height: u16, banner: Option<bool>, chrome: Chrome) -> usi
 }
 
 /// The tracks the filter box keeps, each with where it stands in the
-/// list: title, artist or album, matched as [`super::fuzzy::matches`]
+/// list: title, artist or album, matched as [`super::fuzzy::rank`]
 /// matches -- without case or accents, a word at a time.
 pub fn filter<'a>(tracks: &'a [Track], needle: &str) -> Vec<(usize, &'a Track)> {
     super::fuzzy::ranked(tracks.iter().enumerate(), needle, |t| {
