@@ -309,7 +309,8 @@ fn queue_collection(
 /// The tracks of every playlist of a folder, read at once, for `z` to
 /// play: one that fails or does not answer in time is left out rather
 /// than failing the lot, and their order does not matter, as they are
-/// shuffled.
+/// shuffled. With no track from the others, its failure is the answer: the
+/// folder is not known to be empty.
 fn gather_folder(
     app: &App,
     request: RequestId,
@@ -320,7 +321,7 @@ fn gather_folder(
     let (name, playlists) = (name.to_owned(), playlists.to_vec());
     // Answered all the same, or `z` would wait on it for good.
     let Some(session) = &app.session else {
-        let tracks = Vec::new();
+        let tracks = Err("not signed in".to_string());
         let _ = action_tx.send(Action::FolderGathered {
             request,
             name,
@@ -332,17 +333,27 @@ fn gather_folder(
     tokio::spawn(async move {
         let client = &client;
         let reads = playlists.iter().map(|uuid| async move {
-            let read = tokio::time::timeout(QUEUE_FETCH_LIMIT, client.playlist_tracks(uuid));
-            (uuid, read.await)
+            let read = tokio::time::timeout(QUEUE_FETCH_LIMIT, client.playlist_tracks(uuid))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(crate::catalogue::Error::Other("no answer in time".into()))
+                });
+            (uuid, read)
         });
-        let mut tracks = Vec::new();
+        let (mut tracks, mut failed) = (Vec::new(), None);
         for (uuid, read) in futures::future::join_all(reads).await {
             match read {
-                Ok(Ok(read)) => tracks.extend(read),
-                Ok(Err(e)) => tracing::warn!("cannot read {uuid} in {name}: {e}"),
-                Err(_) => tracing::warn!("no answer in time for {uuid} in {name}"),
+                Ok(read) => tracks.extend(read),
+                Err(e) => {
+                    tracing::warn!("cannot read {uuid} in {name}: {e}");
+                    failed = Some(e.to_string());
+                }
             }
         }
+        let tracks = match failed {
+            Some(why) if tracks.is_empty() => Err(why),
+            _ => Ok(tracks),
+        };
         let _ = tx.send(Action::FolderGathered {
             request,
             name,
@@ -9655,16 +9666,51 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_folder_asked_for_with_no_session_is_answered_with_no_tracks() {
+    async fn z_in_a_folder_whose_playlists_cannot_be_read_says_why_and_not_that_it_is_empty() {
+        let id = music::ItemId::provider;
+        let failed = "a sample session has no service behind it";
+        for (inside, why) in [("p2", failed), ("stalled", "no answer in time")] {
+            let folder = music::PlaylistFolder {
+                id: id("f1"),
+                name: "Moods".into(),
+                entries: vec![music::OutlineEntry::Playlist(id(inside))],
+            };
+            let rain = music::Playlist {
+                id: id(inside),
+                name: "Rain".into(),
+                ..Default::default()
+            };
+            let shelf = crate::catalogue::Shelf {
+                playlists: vec![rain],
+                outline: Some(vec![music::OutlineEntry::Folder(folder)].into()),
+                tracks: Default::default(),
+                ..moods()
+            };
+            let mut looped = Looped::signed_in(shelf, Section::Playlists).await;
+            looped.press_code(KeyCode::Enter).await;
+            looped.press('z').await;
+            // As long as one that never answers is waited for.
+            tokio::time::sleep(super::QUEUE_FETCH_LIMIT).await;
+            looped.carry_out(Action::Tick).await;
+            let drawn = screen(&mut looped);
+            let said = format!("Moods could not be read: {why}");
+            assert!(drawn.contains(&said), "{said}\n{drawn}");
+            assert!(looped.app.queue.is_empty());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_folder_asked_for_with_no_session_is_answered_and_not_said_to_be_empty() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let asked = crate::shell::RequestId(3);
-        super::gather_folder(&App::default(), asked, "Moods", &["p1".into()], &tx);
-        let answer = rx.try_recv();
-        let answered = matches!(
-            &answer,
-            Ok(Action::FolderGathered { request, tracks, .. }) if *request == asked && tracks.is_empty()
-        );
-        assert!(answered, "{answer:?}");
+        let mut app = App {
+            gathering: Some(asked),
+            ..App::default()
+        };
+        super::gather_folder(&app, asked, "Moods", &["p1".into()], &tx);
+        app.update(rx.try_recv().expect("answered"));
+        let said = "Moods could not be read: not signed in";
+        assert_eq!(app.status.as_deref(), Some(said));
     }
 
     #[tokio::test(start_paused = true)]

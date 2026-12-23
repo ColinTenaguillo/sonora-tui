@@ -377,11 +377,12 @@ pub enum Action {
         name: String,
         playlists: Vec<String>,
     },
-    /// The tracks of the playlists `request` read, those that could be.
+    /// The tracks of the playlists `request` read, those that could be, or
+    /// why none could.
     FolderGathered {
         request: RequestId,
         name: String,
-        tracks: Vec<crate::domain::Track>,
+        tracks: Result<Vec<crate::domain::Track>, String>,
     },
     /// Take the queued tracks at these rows out of the queue.
     RemoveQueued(Vec<usize>),
@@ -10238,13 +10239,20 @@ impl App {
         &mut self,
         request: RequestId,
         name: String,
-        tracks: Vec<crate::domain::Track>,
+        tracks: Result<Vec<crate::domain::Track>, String>,
     ) -> Option<Action> {
         if self.gathering != Some(request) {
             return None;
         }
         self.gathering = None;
-        // None read, or none with a track: a failed read is in the log.
+        let tracks = match tracks {
+            Ok(tracks) => tracks,
+            Err(why) => {
+                let why = music::redact(&why);
+                self.say(format!("{name} could not be read: {why}"));
+                return None;
+            }
+        };
         if tracks.is_empty() {
             self.say(format!("nothing in {name} to play"));
             return None;
