@@ -220,6 +220,13 @@ impl ProviderKind {
             _ => None,
         }
     }
+
+    /// Whether it runs on people's own servers, where the id of a song on
+    /// one is another song's on the next, or none's. Plex does too, though
+    /// it is signed in to without an address.
+    pub fn own_server(self) -> bool {
+        matches!(self, Self::Subsonic | Self::Jellyfin | Self::Plex)
+    }
 }
 
 /// A service on the listener's own server, each with its own section of

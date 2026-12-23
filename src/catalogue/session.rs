@@ -451,7 +451,8 @@ impl Session {
         wanted: Vec<crate::listening::Wanted>,
     ) -> Vec<(crate::listening::Wanted, crate::listening::Found)> {
         let isrc = self.features.get::<dyn music::features::IsrcLookup>();
-        crate::listening::matches::find(wanted, Arc::clone(&self.api), isrc).await
+        let api = Arc::clone(&self.api);
+        crate::listening::matches::find(wanted, self.kind(), api, isrc).await
     }
 
     /// The engine that plays this session's tracks.
