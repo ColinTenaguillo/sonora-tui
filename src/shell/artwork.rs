@@ -652,14 +652,21 @@ fn square_rows(cols: u16, cell: ratatui_image::FontSize) -> u16 {
     ((cols * cell.width) / cell.height).max(1)
 }
 
-/// How many columns a square cover `rows` tall fills — `square_rows` the
-/// other way about, for a cover cut at the right-hand edge of a carousel
-/// rather than at the bottom of a grid.
-fn square_cols(rows: u16, cell: ratatui_image::FontSize) -> u16 {
+/// How many columns a square cover `rows` tall needs — `square_rows` the
+/// other way about, for the layout and for a cover cut at the right-hand
+/// edge of a carousel rather than at the bottom of a grid.
+///
+/// Rounded up, and once: with a whole column to spare the cover would be
+/// taken for a taller one and lose its bottom row. Held to between one and
+/// five columns a row, as a terminal reporting something absurd should get
+/// a cover that is merely wrong rather than none, or one that fills the
+/// pane.
+pub(super) fn square_cols(rows: u16, cell: ratatui_image::FontSize) -> u16 {
     if cell.width == 0 {
-        return rows;
+        return 2 * rows;
     }
-    ((rows * cell.height) / cell.width).max(1)
+    let cols = rows.saturating_mul(cell.height).div_ceil(cell.width);
+    cols.clamp(rows, 5 * rows)
 }
 
 /// How many covers are on their way at once: about a page of them, which
@@ -1296,6 +1303,47 @@ mod tests {
             ),
             9
         );
+    }
+
+    #[test]
+    fn a_square_covers_width_is_never_taken_for_a_taller_one() {
+        // What the layout gives a cover is read back as it is drawn: a row
+        // more than it was given, and its bottom row is cut off.
+        for (width, height) in [(14, 30), (7, 15), (19, 30), (8, 17), (9, 19), (10, 20)] {
+            let cell = ratatui_image::FontSize { width, height };
+            for rows in 1..=60 {
+                let cols = square_cols(rows, cell);
+                let read = square_rows(cols, cell);
+                assert_eq!(read, rows, "{cols} columns of {width}x{height}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_tall_cover_on_a_narrow_cell_keeps_its_bottom_row() {
+        let cell = ratatui_image::FontSize {
+            width: 14,
+            height: 30,
+        };
+        // The one way to say how large a cell is without a terminal to ask.
+        #[allow(deprecated)]
+        let mut picker = Picker::from_fontsize(cell);
+        picker.set_protocol_type(ratatui_image::picker::ProtocolType::Halfblocks);
+        // Red, but for a blue strip along its bottom: half a row of it at
+        // twenty-one rows.
+        let picture = image::RgbImage::from_fn(640, 640, |_, y| match y < 620 {
+            true => image::Rgb([255, 0, 0]),
+            false => image::Rgb([0, 0, 255]),
+        });
+        let mut art = Artwork::holding(picker, "u", image::DynamicImage::ImageRgb8(picture));
+        let rows = 21;
+        let area = Rect::new(0, 0, square_cols(rows, cell), rows);
+        let buf = crate::shell::geometry::draw(60, rows, |f, _, _| {
+            assert!(art.render_shaped(f, area, "u", Shape::Square));
+        });
+        let last = &buf[(20, rows - 1)];
+        let blue = |c| matches!(rgb(c), [red, _, blue] if blue > red);
+        assert!(blue(last.fg) || blue(last.bg), "{last:?}");
     }
 
     /// A file for a cover to be read from, not there yet, and its address.
