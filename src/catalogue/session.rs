@@ -4334,27 +4334,6 @@ mod tests {
         assert!(found.is_empty() && read.is_empty(), "{found:?} {read:?}");
     }
 
-    fn session_with(extras: Radio) -> super::Session {
-        use crate::catalogue::sample::Sample;
-        let signed_in = Sample::session();
-        super::Session {
-            name: "Sample",
-            profile: signed_in.profile,
-            provider: std::sync::Arc::new(Sample::default()),
-            api: signed_in.api,
-            extras: std::sync::Arc::new(extras),
-            playback: signed_in.playback,
-            shape: signed_in.shape,
-            features: signed_in.features,
-            lyrics: None,
-            deleted: Default::default(),
-            pages_ahead: Default::default(),
-            playlists_ahead: Default::default(),
-            liked: Default::default(),
-            memberships: Default::default(),
-        }
-    }
-
     fn wait<T>(what: impl std::future::Future<Output = T>) -> T {
         tokio::runtime::Builder::new_current_thread()
             .build()
@@ -4555,16 +4534,6 @@ mod tests {
             more(Ok(Vec::new())),
         ));
         assert_eq!(ids(tracks), ["1"]);
-    }
-
-    #[test]
-    fn a_radio_whose_playlist_cannot_be_listed_is_the_plain_station() {
-        // The sample service lists no playlist and plays no station: the
-        // name is dropped with the list it could not give, and what comes
-        // back is the station's own answer, here its failure.
-        let seed = crate::domain::TrackId::from(1);
-        let named = wait(session_with(Radio).radio(&seed, false));
-        assert!(matches!(named, Err(super::Error::Other(_))), "{named:?}");
     }
 
     #[test]
@@ -5282,6 +5251,39 @@ mod tests {
         assert_eq!((ids(tracks), named), (vec!["a".to_owned()], Some("mix:1")));
         let (tracks, _) = session.radio(&s, false).await.expect("the radio");
         assert_eq!(ids(tracks), ["m1", "a"]);
+    }
+
+    #[tokio::test]
+    async fn a_radio_whose_playlist_cannot_be_listed_is_the_plain_station() {
+        let shelf = Arc::new(super::super::Shelf {
+            tracks: [("radio of s".to_owned(), songs(&["a"]))].into(),
+            ..Default::default()
+        });
+        let mut session = super::Session::sample_with(Arc::clone(&shelf));
+        Arc::get_mut(&mut session).expect("alone").extras = Arc::new(Radio);
+        let radio = session.radio(&TrackId("s".into()), false).await;
+        let (tracks, named) = radio.expect("the station");
+        assert_eq!((ids(tracks), named), (vec!["a".to_owned()], None));
+        let read = shelf.read.lock().unwrap().clone();
+        assert_eq!(read, ["playlist mix:1"], "the playlist was asked for");
+    }
+
+    #[tokio::test]
+    async fn a_radio_whose_playlist_is_all_made_by_ai_is_the_plain_station() {
+        let shelf = Arc::new(super::super::Shelf {
+            tracks: [
+                ("mix:1".to_owned(), songs(&["m1"])),
+                ("radio of s".to_owned(), songs(&["a"])),
+            ]
+            .into(),
+            marked: Some(vec!["m1".into()]),
+            ..Default::default()
+        });
+        let mut session = super::Session::sample_with(shelf);
+        Arc::get_mut(&mut session).expect("alone").extras = Arc::new(Radio);
+        let radio = session.radio(&TrackId("s".into()), true).await;
+        let (tracks, named) = radio.expect("the station");
+        assert_eq!((ids(tracks), named), (vec!["a".to_owned()], None));
     }
 
     #[tokio::test]
