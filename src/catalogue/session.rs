@@ -2105,12 +2105,11 @@ impl Session {
     /// add is. Every copy of a track goes with it, so one that had two
     /// rows is named once.
     pub async fn remove_tracks_from_playlist(&self, uuid: &str, rows: &[TrackId]) -> Result<()> {
-        let mut ids: Vec<String> = Vec::new();
-        for TrackId(id) in rows {
-            if !ids.contains(id) {
-                ids.push(id.clone());
-            }
-        }
+        let mut seen = HashSet::new();
+        let ids: Vec<String> = (rows.iter())
+            .filter(|id| seen.insert(*id))
+            .map(|id| id.0.clone())
+            .collect();
         let remove = async { self.api.remove_tracks_from_playlist(uuid, &ids).await };
         self.changing(uuid, async { remove.await.map_err(error) })
             .await

@@ -241,6 +241,29 @@ fn p_adds_every_picked_track_once_to_the_playlist_chosen() {
 }
 
 #[test]
+fn p_with_a_library_of_thousands_picked_opens_its_box_at_once() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    // Ids as long as each other, as one service's are: none is told from
+    // the next by its length.
+    let song = |n: u32| crate::domain::Track {
+        id: crate::domain::TrackId(format!("{n:022}")),
+        ..crate::domain::Track::sample("Song", "An Artist", Duration::from_secs(100))
+    };
+    app.tracks = (0..20_000).map(song).collect();
+    let picking = std::time::Instant::now();
+    ctrl(&mut app, 'a');
+    let picking = picking.elapsed();
+    let asking = std::time::Instant::now();
+    press(&mut app, KeyCode::Char('P'));
+    let asking = asking.elapsed();
+    let text = drawn(&mut app);
+    assert!(text.contains("Add 20000 tracks to a playlist"), "{text}");
+    // Both go through the list once and take about as long; with each track
+    // looked for among those before it, P takes dozens of times longer.
+    assert!(asking < picking * 10, "{asking:?} against {picking:?}");
+}
+
+#[test]
 fn angle_brackets_move_the_picked_rows_of_a_playlist_together_and_the_service_hears_the_order() {
     let mut app = with_mine_holding(&["One", "Two", "Three", "Four", "Five"]);
     press(&mut app, KeyCode::Down);
