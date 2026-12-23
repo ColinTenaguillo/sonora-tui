@@ -148,6 +148,43 @@ fn v_shows_the_albums_and_playlists_as_a_list_and_back() {
     );
 }
 
+/// Whether the row lit on the screen is of the album `title`.
+fn lights(screen: &str, title: &str) -> bool {
+    let lit = |line: &str| line.contains('\u{2590}') && line.contains(&format!("{title} "));
+    screen.lines().any(lit)
+}
+
+#[test]
+fn v_opens_the_list_on_the_album_selected_among_the_covers() {
+    // The covers are scrolled by rows of three, the list by one album: it
+    // opened on the ninth, with the cursor on the twenty-fifth.
+    let mut app = with_albums(30);
+    drawn(&mut app);
+    for _ in 0..8 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    press(&mut app, KeyCode::Char('v'));
+    let screen = drawn(&mut app);
+    assert!(lights(&screen, "Album 24"), "{screen}");
+}
+
+#[test]
+fn a_filter_typed_at_the_end_of_the_albums_list_shows_what_it_matches() {
+    // The one row left was above the window, scrolled to the end of all of
+    // them: nothing was drawn under the column headers.
+    let mut app = with_albums(30);
+    app.state.cards = crate::state::CardLayout::List;
+    drawn(&mut app);
+    for _ in 0..29 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    for typed in ['/', '2', '9'] {
+        press(&mut app, KeyCode::Char(typed));
+    }
+    let screen = drawn(&mut app);
+    assert!(lights(&screen, "Album 29"), "{screen}");
+}
+
 #[test]
 fn an_opened_playlist_gives_the_list_its_length_and_a_reload_keeps_it() {
     // No service lists a playlist's length the same way, so it is added up

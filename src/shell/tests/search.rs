@@ -723,6 +723,45 @@ fn the_tracks_tab_keeps_its_own_room_after_the_selection_was_in_top_results_trac
     }
 }
 
+#[test]
+fn a_window_made_shorter_keeps_the_selected_track_of_the_tracks_tab_drawn() {
+    // Scrolled on a key alone, the tab went on drawing its first tracks,
+    // and Enter played one off the screen.
+    let mut app = searched();
+    let titles: Vec<String> = (0..30).map(|i| format!("Track {i}")).collect();
+    let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+    app.search.as_mut().unwrap().results.tracks = some_tracks(&titles);
+    drawn_at(&mut app, 60);
+    press(&mut app, KeyCode::Tab);
+    for _ in 0..12 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    let short = drawn_at(&mut app, 24);
+    assert!(
+        lit_track(&short).is_some_and(|l| l.contains("Track 12 ")),
+        "{short}"
+    );
+}
+
+#[test]
+fn the_tracks_of_top_results_do_not_scroll_to_the_cursor_of_the_tracks_tab() {
+    // They share it, but the keys are on the artists here, and the few rows
+    // under those are for the best tracks found.
+    let mut app = searched();
+    drawn_at(&mut app, 50);
+    press(&mut app, KeyCode::Tab);
+    for _ in 0..5 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    drawn_at(&mut app, 50);
+    for _ in 1..searchview::Tab::ALL.len() {
+        press(&mut app, KeyCode::Tab);
+    }
+    let top = drawn_at(&mut app, 50);
+    assert!(!top.contains("Track 5"), "only a few fit:\n{top}");
+    assert!(top.contains("Track 0"), "{top}");
+}
+
 /// The search for "daft punk" with nothing but playlists found.
 fn found_only_playlists() -> App {
     let mut app = signed_in(sidebar::Section::Music);

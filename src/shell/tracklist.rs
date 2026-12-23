@@ -811,17 +811,31 @@ fn render_rows<F>(
     // way the home page's own rows do. Counting whole rows alone ended the
     // list on a hard edge with a band of pane under it, which reads as the
     // list having stopped rather than carrying on.
-    let visible = super::cursor::fit(area.height, ROW_HEIGHT, 0).0;
+    let fits = super::cursor::fit(area.height, ROW_HEIGHT, 0);
+    let visible = fits.0;
+
+    // Only a key scrolls the list, and since the last one it may have lost
+    // rows, or room, or taken the place of a grid of covers: the window is
+    // put over the cursor as it is drawn, no further down than the last page.
+    // Only where the cursor shows: the tracks of a search's top results have
+    // the one of its Tracks tab, and would scroll to it with the keys on the
+    // artists above them.
+    let whole = super::cursor::landable(fits);
+    let mut offset = state.offset;
+    if list.focused {
+        super::cursor::scroll_into_view(&mut offset, state.selected, whole);
+    }
+    offset = offset.min(tracks.len().saturating_sub(whole));
 
     // Beside the rows themselves, not the whole pane: the bar marks how far
     // down the list you are, and a bar that started at the heading and
     // stopped short of the player was measuring something nobody scrolls.
-    super::scrollbar::render(frame, area, palette, tracks.len(), state.offset, visible);
+    super::scrollbar::render(frame, area, palette, tracks.len(), offset, visible);
 
     let picked = state.picked_of(tracks.iter().copied());
-    for (i, track) in tracks.iter().enumerate().skip(state.offset).take(visible) {
+    for (i, track) in tracks.iter().enumerate().skip(offset).take(visible) {
         // Every row `fit` counts starts above the bottom.
-        let y = area.y + (i - state.offset) as u16 * ROW_HEIGHT;
+        let y = area.y + (i - offset) as u16 * ROW_HEIGHT;
         render_row(
             frame,
             Rect {
