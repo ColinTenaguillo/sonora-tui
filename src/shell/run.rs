@@ -2015,6 +2015,7 @@ fn edit_playlist(
     if let Some(session) = &app.session {
         let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
         let edit = edit.clone();
+        let save = edit.request();
         let replaced = match &edit {
             playlistedit::Edit::Cover {
                 uuid,
@@ -2025,6 +2026,10 @@ fn edit_playlist(
         };
         tokio::spawn(async move {
             let done = apply_edit(&client, edit).await;
+            // Before the playlists are read again, which can take a while.
+            if let Some(request) = save {
+                let _ = tx.send(save_answered(request, &done));
+            }
             let failed = done.is_err();
             finish_edit(&client, &tx, done).await;
             // After the playlists are read again: the picture may have
@@ -2033,7 +2038,20 @@ fn edit_playlist(
                 let _ = tx.send(Action::CoverReplaceFailed(uuid));
             }
         });
+    } else if let Some(request) = edit.request() {
+        // Answered all the same, or the editor would wait for good.
+        let refused = Some("not signed in".to_owned());
+        let _ = action_tx.send(Action::SaveAnswered { request, refused });
     }
+}
+
+/// What the form up on the save `request` is told once it is `done`.
+fn save_answered<T>(request: RequestId, done: &crate::catalogue::Result<T>) -> Action {
+    let refused = match done {
+        Err(crate::catalogue::Error::Other(why)) => Some(why.clone()),
+        Ok(_) | Err(crate::catalogue::Error::Unauthorized) => None,
+    };
+    Action::SaveAnswered { request, refused }
 }
 
 /// The tracks `P` adds: the one selected, or those of the album or the
@@ -2206,11 +2224,13 @@ async fn apply_edit(
             image,
             before,
         } => cover(client, uuid, image.as_deref(), before).await,
-        Edit::MakeSmart { name, rules } => client
+        Edit::MakeSmart { name, rules, .. } => client
             .create_smart_playlist(&name, &rules)
             .await
             .map(|uuid| Edited::of(format!("{name} made"), uuid)),
-        Edit::Rules { uuid, name, update } => client
+        Edit::Rules {
+            uuid, name, update, ..
+        } => client
             .update_smart_playlist(&uuid, *update)
             .await
             .map(|()| Edited::of(format!("{name} saved"), uuid)),
@@ -9820,6 +9840,112 @@ mod tests {
                 Some(crate::catalogue::NO_SMART_PLAYLISTS)
             );
         }
+    }
+
+    /// The editor up on a new playlist called `name`, of the tracks titled
+    /// Hey, and what `s` asks for there.
+    async fn new_rules(looped: &mut Looped, name: &str) -> Option<Action> {
+        key(looped, KeyCode::Char('G')).await;
+        typed(looped, name);
+        keys(looped, &[KeyCode::Enter, KeyCode::Down, KeyCode::Down]).await;
+        key(looped, KeyCode::Enter).await;
+        typed(looped, "Hey");
+        key(looped, KeyCode::Enter).await;
+        looped.app.on_key(KeyCode::Char('s').into())
+    }
+
+    const HEY: &str = "title        is                   \"Hey\"";
+
+    #[tokio::test(start_paused = true)]
+    async fn rules_the_server_refuses_stay_in_the_editor_with_the_reason() {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(smart(true), Section::Playlists).await;
+        let save = new_rules(&mut looped, "locked").await;
+        looped.carry_out_refused(save.expect("a save")).await;
+        // Said in the editor too, which stays once the status line is empty.
+        looped.app.status = None;
+        let drawn = screen(&mut looped);
+        for shown in ["Name      locked", HEY, "the server refused locked"] {
+            assert!(drawn.contains(shown), "{shown}:\n{drawn}");
+        }
+        // Given another name, it is made, and the editor goes.
+        keys(&mut looped, &[KeyCode::Up, KeyCode::Up, KeyCode::Enter]).await;
+        keys(&mut looped, &[KeyCode::Backspace; 6]).await;
+        typed(&mut looped, "Fresh");
+        keys(&mut looped, &[KeyCode::Enter, KeyCode::Char('s')]).await;
+        let hey = r#"{"all":[{"is":{"title":"Hey"}}]}"#;
+        assert_eq!(looped.edits(), [format!("create smart Fresh: {hey}")]);
+        assert!(!screen(&mut looped).contains("Smart playlist"));
+
+        // So it goes for a playlist changed.
+        let mut shelf = smart(true);
+        shelf.playlists[1].id = music::ItemId::provider("locked");
+        let mut looped = Looped::signed_in(shelf, Section::Playlists).await;
+        looped.press('l').await;
+        looped.press('g').await;
+        keys(&mut looped, &[KeyCode::Down, KeyCode::Down, KeyCode::Enter]).await;
+        typed(&mut looped, "Hey");
+        key(&mut looped, KeyCode::Enter).await;
+        let save = looped.app.on_key(KeyCode::Char('s').into());
+        looped.carry_out_refused(save.expect("a save")).await;
+        looped.app.status = None;
+        let drawn = screen(&mut looped);
+        for shown in ["Name      Mine", HEY, "the server refused locked"] {
+            assert!(drawn.contains(shown), "{shown}:\n{drawn}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_save_of_the_rules_under_way_takes_no_key_but_esc_and_its_answer_is_no_other_save_s()
+    {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(smart(true), Section::Playlists).await;
+        let save = new_rules(&mut looped, "locked").await;
+        looped.send(save);
+        // "saving…" takes one line, and what it stands in for may take more.
+        assert!(looped.app.repaint == crate::shell::Repaint::Redraw);
+        key(&mut looped, KeyCode::Char('d')).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains(HEY), "{drawn}");
+        assert!(drawn.contains("saving "), "{drawn}");
+        key(&mut looped, KeyCode::Esc).await;
+        assert!(!screen(&mut looped).contains("Smart playlist"));
+
+        // Refused once the editor is up on another save, which it says
+        // nothing of.
+        let save = new_rules(&mut looped, "Fresh").await;
+        looped.send(save);
+        let refused = looped.rx.recv().await;
+        looped.send(refused);
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Name      Fresh"), "{drawn}");
+        assert!(drawn.contains("saving "), "{drawn}");
+        looped.app.repaint = crate::shell::Repaint::default();
+        looped.carry_out_refused(Action::Tick).await;
+        assert!(!screen(&mut looped).contains("Smart playlist"));
+        assert!(looped.app.repaint == crate::shell::Repaint::Wipe);
+        assert_eq!(looped.app.status.as_deref(), Some("Fresh made"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rules_saved_once_signed_out_stay_in_the_editor_and_a_save_that_signs_out_closes_it() {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(smart(true), Section::Playlists).await;
+        let save = new_rules(&mut looped, "Fresh").await;
+        let session = looped.app.session.take();
+        looped.carry_out_refused(save.expect("a save")).await;
+        let drawn = screen(&mut looped);
+        for shown in ["Name      Fresh", HEY, "not signed in"] {
+            assert!(drawn.contains(shown), "{shown}:\n{drawn}");
+        }
+        // The sign-in screen has the keyboard then, not the editor.
+        looped.app.session = session;
+        looped.shelf.expired.store(true, Ordering::Relaxed);
+        let save = looped.app.on_key(KeyCode::Char('s').into());
+        looped.carry_out_refused(save.expect("a save")).await;
+        let drawn = screen(&mut looped);
+        assert!(!drawn.contains("Smart playlist"), "{drawn}");
+        assert!(drawn.contains("your session expired"), "{drawn}");
     }
 
     fn scratch(name: &str) -> std::path::PathBuf {

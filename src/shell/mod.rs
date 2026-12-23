@@ -285,6 +285,13 @@ pub enum Action {
         from: std::sync::Arc<crate::catalogue::Session>,
         playlist: Box<music::SmartPlaylist>,
     },
+    /// The answer to the save `request` of the rules' editor, which stays
+    /// up for it: taken, or why it was `refused`. None too from a session
+    /// the service no longer takes, as the sign-in screen needs the keys.
+    SaveAnswered {
+        request: RequestId,
+        refused: Option<String>,
+    },
     /// The file's tags, for the form to open on.
     TagsRead {
         request: RequestId,
@@ -5261,17 +5268,9 @@ impl App {
                 self.say(format!("reading the rules of {title}…"));
                 None
             }
-            Action::RulesRead {
-                request,
-                from,
-                playlist,
-            } => self.on_rules_read(request, &from, *playlist),
-            Action::TagsRead {
-                request,
-                id,
-                title,
-                tags,
-            } => self.on_tags_read(request, id, title, *tags),
+            a @ (Action::RulesRead { .. }
+            | Action::TagsRead { .. }
+            | Action::SaveAnswered { .. }) => self.on_form_action(a),
             Action::WriteTags { title, .. } => {
                 self.say(format!("writing the tags of {title}…"));
                 None
@@ -6100,6 +6099,26 @@ impl App {
                 wanted,
                 refused,
             } => self.on_playlist_reordered(&uuid, wanted, refused),
+            other => unreachable!("{other:?} is routed elsewhere by update"),
+        }
+    }
+
+    /// What the rules' editor and the tag form open on, and the answer to a
+    /// save of the rules.
+    fn on_form_action(&mut self, action: Action) -> Option<Action> {
+        match action {
+            Action::RulesRead {
+                request,
+                from,
+                playlist,
+            } => self.on_rules_read(request, &from, *playlist),
+            Action::TagsRead {
+                request,
+                id,
+                title,
+                tags,
+            } => self.on_tags_read(request, id, title, *tags),
+            Action::SaveAnswered { request, refused } => self.on_save_answered(request, refused),
             other => unreachable!("{other:?} is routed elsewhere by update"),
         }
     }
@@ -7363,6 +7382,7 @@ impl App {
 
     fn on_edit(&mut self, edit: playlistedit::Edit) -> Option<Action> {
         use playlistedit::Edit;
+        self.wait_on_rules(&edit);
         self.say(match edit {
             Edit::AddTo { title, .. } => format!("adding to {title}…"),
             Edit::Create { name, .. } => format!("creating {name}…"),
@@ -7507,6 +7527,12 @@ impl App {
         let busy = |uuid: &&str| self.removing.get(*uuid).is_some_and(unanswered);
         match playlists_of(&asked).iter().any(busy) {
             true => {
+                // The rules' editor can cover the status line, and says it
+                // until the next key.
+                if let Some(form) = self.smart_form.as_mut() {
+                    let why = "still taking the last track out: press s again in a moment";
+                    form.refused = Some(why.to_owned());
+                }
                 self.say("still taking the last track out…");
                 None
             }
@@ -9245,7 +9271,8 @@ impl App {
     }
 
     /// A key into the rules' editor. What it cannot take is said, and the
-    /// editor stays up to put it right.
+    /// editor stays up to put it right. A save leaves it up as well, as what
+    /// was typed is nowhere else until the server has taken it.
     fn on_smart_form_key(&mut self, code: KeyCode) -> Option<Action> {
         let form = self.smart_form.as_mut()?;
         let before = form.shape();
@@ -9261,20 +9288,24 @@ impl App {
                 self.say(why);
                 return None;
             }
-            smartedit::Outcome::Closed => None,
-            smartedit::Outcome::Create { name, rules } => Some(playlistedit::Edit::MakeSmart {
+            smartedit::Outcome::Closed => {
+                self.smart_form = None;
+                self.repaint = Repaint::Wipe;
+                return None;
+            }
+            smartedit::Outcome::Create { name, rules } => playlistedit::Edit::MakeSmart {
+                request: self.next_request(),
                 name,
                 rules: Box::new(rules),
-            }),
-            smartedit::Outcome::Update { id, name, update } => Some(playlistedit::Edit::Rules {
+            },
+            smartedit::Outcome::Update { id, name, update } => playlistedit::Edit::Rules {
+                request: self.next_request(),
                 uuid: id,
                 name,
                 update: Box::new(update),
-            }),
+            },
         };
-        self.smart_form = None;
-        self.repaint = Repaint::Wipe;
-        edit.map(Action::Edit)
+        Some(Action::Edit(edit))
     }
 
     fn on_artist_pick_key(&mut self, pressed: KeyCode) -> Option<Action> {
@@ -11476,6 +11507,30 @@ impl App {
         let vocabulary = current.smart_vocabulary()?;
         self.status = None;
         self.smart_form = Some(smartedit::SmartForm::of(playlist, vocabulary));
+        None
+    }
+
+    /// The rules' editor waits from here for the answer to `edit`, its save:
+    /// one held back before this leaves the editor in use.
+    fn wait_on_rules(&mut self, edit: &playlistedit::Edit) {
+        if let (Some(form), Some(request)) = (self.smart_form.as_mut(), edit.request()) {
+            form.saving = Some(request);
+            // "saving…" takes one line, and the note before it may take more.
+            self.repaint = self.repaint.max(Repaint::Redraw);
+        }
+    }
+
+    /// The answer to the save `request`, for the rules' editor still up on
+    /// it: taken, it goes; refused, it stays as it is and says why.
+    fn on_save_answered(&mut self, request: RequestId, refused: Option<String>) -> Option<Action> {
+        let form = self.smart_form.as_mut()?;
+        form.saving.take_if(|asked| *asked == request)?;
+        // An error often quotes the address it failed on, token included.
+        form.refused = refused.map(|why| music::redact(&why).into_owned());
+        if form.refused.is_none() {
+            self.smart_form = None;
+            self.repaint = Repaint::Wipe;
+        }
         None
     }
 

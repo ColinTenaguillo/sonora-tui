@@ -20,6 +20,7 @@ use music::{
 
 use super::playlistedit::{inside, note_lines, typing_end};
 use super::theme::Palette;
+use super::RequestId;
 
 /// One line of the editor, top to bottom. A path is the rule's place
 /// down from the top group: `[]` is that group, `[1, 0]` the first rule
@@ -73,7 +74,10 @@ pub struct SmartForm {
     at: usize,
     /// What is being typed into the row lit, or none while moving.
     typing: Option<String>,
-    /// Why the last key did nothing, until the next one.
+    /// The save on its way to the server, until it is answered.
+    pub saving: Option<RequestId>,
+    /// Why the last key did nothing, or its save was refused, until the
+    /// next one.
     pub refused: Option<String>,
 }
 
@@ -91,6 +95,7 @@ impl SmartForm {
             vocabulary,
             at: 0,
             typing: Some(String::new()),
+            saving: None,
             refused: None,
         }
     }
@@ -119,11 +124,20 @@ impl SmartForm {
             vocabulary,
             at: 0,
             typing: None,
+            saving: None,
             refused: None,
         }
     }
 
     pub fn on_key(&mut self, code: KeyCode) -> Outcome {
+        // A change made now would not be in the save under way, and would
+        // go with the editor once the server has taken that.
+        if self.saving.is_some() {
+            return match code {
+                KeyCode::Esc => Outcome::Closed,
+                _ => Outcome::Kept,
+            };
+        }
         let outcome = match self.typing.take() {
             Some(typed) => self.on_typing_key(typed, code),
             None => self.on_row_key(code),
@@ -694,9 +708,13 @@ fn type_over(row: &mut Vec<Span<'static>>, typed: &str, inside: usize) {
     row.push(bold(format!("{end}_")));
 }
 
-/// Why the last key did nothing, else what the server would refuse first,
-/// else a warning of a sync that may undo the edit.
+/// That a save is under way, else why the last key or save was refused,
+/// else what the server would refuse first, else a warning of a sync that
+/// may undo the edit.
 fn note(form: &SmartForm) -> String {
+    if form.saving.is_some() {
+        return super::waiting::animated("saving…").into_owned();
+    }
     if let Some(why) = &form.refused {
         return why.clone();
     }

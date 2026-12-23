@@ -30,7 +30,7 @@ use super::carousel::wide;
 use super::folderedit::{Ask, FolderEdit};
 use super::layout::centred;
 use super::theme::Palette;
-use super::Queueable;
+use super::{Queueable, RequestId};
 
 /// What `P` puts into a playlist: the selected track, those picked, or
 /// every track of the album or playlist whose card is selected, which the
@@ -179,16 +179,29 @@ pub enum Edit {
     },
     /// A playlist the server fills from `rules`.
     MakeSmart {
+        request: RequestId,
         name: String,
         rules: Box<music::SmartRules>,
     },
     /// The playlist `uuid`, called `name` once saved, changed as `update`
     /// says.
     Rules {
+        request: RequestId,
         uuid: String,
         name: String,
         update: Box<music::SmartPlaylistUpdate>,
     },
+}
+
+impl Edit {
+    /// The request the rules' editor stays up on, for an edit that is a
+    /// save of it.
+    pub fn request(&self) -> Option<RequestId> {
+        match self {
+            Edit::MakeSmart { request, .. } | Edit::Rules { request, .. } => Some(*request),
+            _ => None,
+        }
+    }
 }
 
 /// What a key did to the prompt.
