@@ -2358,28 +2358,34 @@ mod tests {
 
     #[test]
     fn listens_heard_for_one_account_never_go_to_another_linked_after_it() {
-        let fake = Arc::new(Fake::default());
-        *fake.refuse.lock().expect("lock") = Some("Alice's".into());
-        let as_named = |name: &str| Linked {
-            account: Account {
-                name: name.into(),
-                ..Account::default()
-            },
-            ..linked_to(&fake)
-        };
-        let mut outbox = Outbox {
-            finished: vec![listened(&song("Alice's"), 100)],
-            ..Outbox::default()
-        };
-        send(&[as_named("alice")], &mut outbox);
-        *fake.refuse.lock().expect("lock") = None;
+        let alice = ("alice", "");
+        // Someone else, then the same name on another server.
+        for after in [("bob", ""), ("alice", "https://lb.example.org")] {
+            let fake = Arc::new(Fake::default());
+            *fake.refuse.lock().expect("lock") = Some("Alice's".into());
+            let linked = |(name, server): (&str, &str)| Linked {
+                account: Account {
+                    name: name.into(),
+                    server: server.into(),
+                    ..Account::default()
+                },
+                ..linked_to(&fake)
+            };
+            let mut outbox = Outbox {
+                finished: vec![listened(&song("Alice's"), 100)],
+                ..Outbox::default()
+            };
+            send(&[linked(alice)], &mut outbox);
+            *fake.refuse.lock().expect("lock") = None;
 
-        outbox.send_waiting("fake");
-        send(&[as_named("bob")], &mut outbox);
-        assert!(fake.filed.lock().expect("lock").is_empty(), "not Bob's");
-        outbox.send_waiting("fake");
-        send(&[as_named("alice")], &mut outbox);
-        assert_eq!(*fake.filed.lock().expect("lock"), ["Alice's"]);
+            outbox.send_waiting("fake");
+            send(&[linked(after)], &mut outbox);
+            let filed = fake.filed.lock().expect("lock").clone();
+            assert!(filed.is_empty(), "{filed:?} went to {after:?}");
+            outbox.send_waiting("fake");
+            send(&[linked(alice)], &mut outbox);
+            assert_eq!(*fake.filed.lock().expect("lock"), ["Alice's"]);
+        }
     }
 
     #[test]
