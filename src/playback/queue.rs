@@ -1684,25 +1684,6 @@ mod tests {
     }
 
     #[test]
-    fn probe_queue_shape() {
-        let mut q = Queue::new(tracks(4), 0);
-        q.next(); // playing Track 1
-        eprintln!("--- playing Track 1, then queue two by hand ---");
-        q.play_next(named("Hand A", 90));
-        q.play_next(named("Hand B", 91));
-        for (i, (t, s)) in q.entries().iter().enumerate() {
-            let mark = if i == q.position() { ">" } else { " " };
-            eprintln!("{mark} {:?}  {}", s, t.title);
-        }
-        eprintln!("--- then play_last ---");
-        q.play_last(named("Hand C", 92));
-        for (i, (t, s)) in q.entries().iter().enumerate() {
-            let mark = if i == q.position() { ">" } else { " " };
-            eprintln!("{mark} {:?}  {}", s, t.title);
-        }
-    }
-
-    #[test]
     fn what_has_been_played_is_remembered_newest_first() {
         let mut q = Queue::new(tracks(3), 0);
         for i in 0..3 {

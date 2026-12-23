@@ -2614,41 +2614,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn probe_fold() {
-        let favourites = std::collections::HashSet::new();
-        let state = TrackListState::default();
-        let all = tracks(20);
-        let buf = crate::shell::geometry::draw(90, 43, |f, area, palette| {
-            let refs: Vec<&Track> = all.iter().collect();
-            render(
-                f,
-                area,
-                palette,
-                TrackList {
-                    labels: Labels::TRACKS,
-                    tracks: &refs,
-                    state: &state,
-                    focused: false,
-                    playing: None,
-                    tier: super::super::nowplaying::Tier::Low,
-                    banner: None,
-                    chrome: Chrome::Full,
-                    filtering: false,
-                    favourites: &favourites,
-                },
-                |_, _, _, _| false,
-            )
-        });
-        for (i, l) in crate::shell::geometry::text(&buf)
-            .lines()
-            .enumerate()
-            .skip(36)
-        {
-            println!("PROBE {i:2} |{}|", l.trim_end());
-        }
-    }
-
     /// The list drawn in the top left `w` by `h` of a terminal larger on
     /// both sides, so what it draws past its own edges shows there, with
     /// `banner` over it when given.
