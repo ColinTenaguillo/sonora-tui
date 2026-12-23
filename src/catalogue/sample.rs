@@ -1363,8 +1363,8 @@ impl PlaylistFiles for Sample {
 
 #[async_trait]
 impl PlaylistOrder for Sample {
-    async fn reorder_playlist(&self, _: &str, _: &[String], _: &[String]) -> Result<()> {
-        nothing!()
+    async fn reorder_playlist(&self, id: &str, _: &[String], wanted: &[String]) -> Result<()> {
+        self.note(format!("order {id}: {}", wanted.join(" ")))
     }
 }
 

@@ -6180,9 +6180,15 @@ impl App {
             login::LoginState::Failed("your session expired — press Enter to sign in again".into());
         self.tracks.clear();
         self.favourites.forget();
-        // A removal on its way went out on the session that ended, and its
-        // answer may never come: `x` would wait on that playlist for good.
-        self.removing.clear();
+        // A removal or a move on its way went out on the session that ended,
+        // and its answer may never come: `x`, `<` and `>` would wait on that
+        // playlist for good. The views of it left show what the service may
+        // not have taken: they read it again once come back to.
+        let changed = std::mem::take(&mut self.removing).into_keys();
+        let changed = changed.chain(std::mem::take(&mut self.reorders).into_keys());
+        for uuid in changed {
+            self.left_views_of(&uuid).for_each(drop);
+        }
         // Nor may that of a search still out, on screen or left: it would say
         // "Searching…" for good.
         let left = self.back.iter_mut().chain(&mut self.forward);
