@@ -1318,6 +1318,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_issue_forms_offer_every_service() {
+        for form in [
+            include_str!("../../.github/ISSUE_TEMPLATE/bug.yml"),
+            include_str!("../../.github/ISSUE_TEMPLATE/feature.yml"),
+        ] {
+            for kind in ProviderKind::ALL {
+                // The forms say "Subsonic", as the README does.
+                let option = format!("- {}", kind.label().trim_end_matches(" server"));
+                assert!(
+                    form.lines().any(|line| line.trim() == option),
+                    "no {option:?} in:\n{form}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_tls_provider_every_client_is_built_on_offers_post_quantum_key_exchange_first() {
         let _client = http();
         let provider = rustls::crypto::CryptoProvider::get_default().expect("installed");
