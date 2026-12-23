@@ -9,6 +9,13 @@
 //! "kesha" Ke$ha -- no fuzzy matcher does that, since `$` is not `s` to
 //! one, and it is what someone typing the name means.
 
+#[cfg(test)]
+thread_local! {
+    /// How many texts this thread has folded: a list folds its rows on
+    /// every frame, and the tests count what one pass over it costs.
+    pub(super) static FOLDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Lowercase, accents taken off.
 ///
 /// A table rather than a normalisation crate: the letters that turn up in
@@ -16,6 +23,10 @@
 /// the rest of Unicode buys nothing here.
 pub fn fold(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
+    #[cfg(test)]
+    {
+        FOLDED.set(FOLDED.get() + 1);
+    }
     for c in s.chars().flat_map(char::to_lowercase) {
         match c {
             'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => out.push('a'),
