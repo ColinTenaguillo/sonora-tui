@@ -19,8 +19,9 @@ pub struct NowPlaying {
     /// The last seek's target, and when it was asked for, until the engine
     /// reports from there.
     seeking: Option<(Duration, std::time::Instant)>,
-    /// When `position` was last read off the engine or set here.
-    placed: Option<std::time::Instant>,
+    /// When `position` was last read off the engine or set here, on tokio's
+    /// clock, which a test can stop.
+    placed: Option<tokio::time::Instant>,
 }
 
 /// How near a report must land to the target to be the seek arriving: the
@@ -67,7 +68,7 @@ impl NowPlaying {
     /// Put the bar here, whatever seek was on its way: a new track, an end.
     pub fn place(&mut self, at: Duration) {
         self.position = at;
-        self.placed = Some(std::time::Instant::now());
+        self.placed = Some(tokio::time::Instant::now());
         self.seeking = None;
     }
 
@@ -759,26 +760,28 @@ fn render_badges(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn the_live_position_carries_on_from_a_fresh_report_while_playing() {
+    #[tokio::test(start_paused = true)]
+    async fn the_live_position_carries_on_from_a_fresh_report_while_playing() {
+        let ms = Duration::from_millis;
         let mut state = super::NowPlaying {
             playing: true,
             ..Default::default()
         };
         assert_eq!(state.live(), Duration::ZERO, "never placed");
-        state.report(Duration::from_secs(10));
-        std::thread::sleep(Duration::from_millis(40));
-        let live = state.live();
-        assert!(live >= Duration::from_millis(10_040), "{live:?}");
-        assert!(live < Duration::from_millis(10_300), "{live:?}");
+        state.report(ms(10_000));
+        tokio::time::advance(ms(40)).await;
+        assert_eq!(state.live(), ms(10_040));
         state.playing = false;
-        assert_eq!(state.live(), Duration::from_secs(10), "paused");
-        // A report from before a pause is not carried on.
+        assert_eq!(state.live(), ms(10_000), "paused");
         state.playing = true;
-        state.placed = state.placed.map(|at| at - super::CARRIED);
-        assert_eq!(state.live(), Duration::from_secs(10));
-        state.seek_to(Duration::from_secs(30));
-        assert!(state.live() >= Duration::from_secs(30));
+        tokio::time::advance(ms(259)).await;
+        assert_eq!(state.live(), ms(10_299), "fresh still");
+        // A report from before a pause is not carried on.
+        tokio::time::advance(ms(1)).await;
+        assert_eq!(state.live(), ms(10_000));
+        state.seek_to(ms(30_000));
+        tokio::time::advance(ms(40)).await;
+        assert_eq!(state.live(), ms(30_040), "from the seek's target");
     }
 
     #[test]

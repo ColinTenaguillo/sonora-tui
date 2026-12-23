@@ -2041,13 +2041,13 @@ fn tab_passes_over_the_music_folders_in_a_session_which_enter_there_would_leave(
     ));
 }
 
-#[test]
-fn the_session_is_told_where_the_song_is_now_not_where_it_was_last_reported() {
+#[tokio::test(start_paused = true)]
+async fn the_session_is_told_where_the_song_is_now_not_where_it_was_last_reported() {
     let mut app = in_session();
     app.now_playing.playing = true;
     app.now_playing.place(Duration::from_secs(10));
-    std::thread::sleep(Duration::from_millis(30));
-    assert!(app.session_here().position >= Duration::from_millis(10_030));
+    tokio::time::advance(Duration::from_millis(30)).await;
+    assert_eq!(app.session_here().position, Duration::from_millis(10_030));
 }
 
 #[test]
