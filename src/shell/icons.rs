@@ -8,25 +8,28 @@
 //! One place, so a change of icon lands everywhere at once and the two sets
 //! cannot drift apart.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
-/// Read on every draw, so it is a global rather than threaded through every
-/// render call: the icons are leaves of the tree and passing a config down
-/// to each of them is a change to every signature in the shell.
-///
-/// Set by hand rather than detected. A terminal does not say what font it
-/// is using, and the glyphs cannot be measured either: nerd fonts set the
-/// x-advance of every glyph to one cell, which is also what a font without
-/// them advances when it draws a replacement box. lazygit, starship and
-/// yazi all ask rather than guess.
-static NERD_FONT: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    /// Read on every draw, so it is a global rather than threaded through every
+    /// render call: the icons are leaves of the tree and passing a config down
+    /// to each of them is a change to every signature in the shell.
+    ///
+    /// Each thread has its own, so it is set on the one that draws, the event
+    /// loop's: the tests draw on several at once, not all with the same set.
+    ///
+    /// Set by hand rather than detected. A terminal does not say what font it
+    /// is using, and the glyphs cannot be measured either: nerd fonts set the
+    /// x-advance of every glyph to one cell, which is also what a font without
+    /// them advances when it draws a replacement box. lazygit, starship and
+    /// yazi all ask rather than guess.
+    static NERD_FONT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 pub fn set_nerd_font(on: bool) {
-    NERD_FONT.store(on, Ordering::Relaxed);
+    NERD_FONT.set(on);
 }
 
 pub fn nerd_font() -> bool {
-    NERD_FONT.load(Ordering::Relaxed)
+    NERD_FONT.get()
 }
 
 fn pick(plain: &'static str, nerd: &'static str) -> &'static str {
@@ -177,31 +180,22 @@ pub fn repeat_one() -> &'static str {
     pick("\u{2460}", "\u{f0e2}")
 }
 
-/// Hold the icon set still for the length of a test.
-///
-/// The setting is process-wide and the suite runs in parallel, so a test
-/// that switches sets would otherwise be read half-way through by another
-/// one drawing a bar. Every test that touches it takes this, and puts the
-/// old value back on the way out.
+/// Draw with one icon set for as long as this is held, and with the one
+/// before it again afterwards.
 #[cfg(test)]
 pub struct Fixed {
     was: bool,
-    _guard: std::sync::MutexGuard<'static, ()>,
 }
 
 #[cfg(test)]
 impl Fixed {
     pub fn at(on: bool) -> Self {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        // A poisoned lock means another test panicked while holding it,
-        // which says nothing about this one: take it anyway.
-        let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let was = nerd_font();
         set_nerd_font(on);
-        Self { was, _guard: guard }
+        Self { was }
     }
 
-    /// Switch sets without giving up the lock.
+    /// Switch sets part-way through.
     pub fn set(&self, on: bool) {
         set_nerd_font(on);
     }
@@ -217,6 +211,18 @@ impl Drop for Fixed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_icon_set_a_test_switches_is_its_own() {
+        // Each test runs on a thread of its own, several at a time: one
+        // that drew the plain set could look for a nerd-font glyph another
+        // had just turned on, and fail now and then.
+        let _plain = Fixed::at(false);
+        std::thread::spawn(|| set_nerd_font(true))
+            .join()
+            .expect("the other thread");
+        assert_eq!(favourite(), "♥");
+    }
 
     #[test]
     fn the_plain_set_is_what_an_unconfigured_app_draws() {
