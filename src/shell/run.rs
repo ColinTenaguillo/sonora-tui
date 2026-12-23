@@ -1498,7 +1498,11 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         Action::SetVolume(v) => {
             let _ = cmd_tx.send(crate::playback::Cmd::Volume(*v));
         }
-        Action::LookForCdm => look_for_cdm(action_tx),
+        Action::LookForCdm => {
+            // Reads browser folders: off the loop's thread.
+            let finding = tokio::task::spawn_blocking(music::drm::find);
+            look_for_cdm(app, finding, action_tx);
+        }
         Action::Share {
             target,
             title,
@@ -1512,7 +1516,7 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         Action::ReadRules { uuid, .. } => read_rules(app, uuid, action_tx),
         Action::WriteTags { id, title, tags } => write_tags(app, id, title, tags, action_tx),
         Action::TagsWritten { session, track, .. } => retag_queue(app, session, track),
-        Action::DownloadCdm => download_cdm(app, action_tx),
+        Action::DownloadCdm => download_cdm(app, music::drm::offer(), action_tx),
         Action::Preload(id) => {
             let _ = cmd_tx.send(crate::playback::Cmd::Preload(id.clone()));
         }
@@ -2935,26 +2939,31 @@ fn toggle_pause(app: &App, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd
     let _ = cmd_tx.send(cmd);
 }
 
-fn look_for_cdm(action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
+fn look_for_cdm(
+    app: &mut App,
+    finding: tokio::task::JoinHandle<Option<music::drm::Found>>,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
     let tx = action_tx.clone();
-    tokio::spawn(async move {
-        // Reads browser folders: off the loop's thread.
-        let found = tokio::task::spawn_blocking(music::drm::find)
-            .await
-            .ok()
-            .flatten();
+    let task = tokio::spawn(async move {
+        let found = finding.await.ok().flatten();
         let _ = tx.send(Action::CdmFound(found.map(|f| f.origin)));
     });
+    app.cdm_task = Some(task.abort_handle());
 }
 
 /// Download, show the terms, wait for the word, install. The archive
 /// stays in this task: the screen only sees the terms.
-fn download_cdm(app: &mut App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
+fn download_cdm(
+    app: &mut App,
+    offering: impl std::future::Future<Output = anyhow::Result<music::drm::Offer>> + Send + 'static,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
     let (answer, asked) = tokio::sync::oneshot::channel();
     app.cdm_answer = Some(answer);
     let tx = action_tx.clone();
-    tokio::spawn(async move {
-        let offer = match music::drm::offer().await {
+    let task = tokio::spawn(async move {
+        let offer = match offering.await {
             Ok(offer) => offer,
             Err(e) => {
                 tracing::warn!("widevine: cannot download the module: {e:#}");
@@ -2973,6 +2982,7 @@ fn download_cdm(app: &mut App, action_tx: &tokio::sync::mpsc::UnboundedSender<Ac
         }
         install_cdm(offer, &tx).await;
     });
+    app.cdm_task = Some(task.abort_handle());
 }
 
 async fn install_cdm(offer: music::drm::Offer, tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
@@ -13104,6 +13114,37 @@ mod tests {
         let screen = drawn(&mut app);
         assert!(screen.contains("Contacting YouTube Music…"), "{screen}");
         assert!(service.stored(), "the sign-in it resumes is not forgotten");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_widevine_search_or_download_ends_once_the_service_it_is_for_is_left() {
+        // Else its terms come up over the next service, or its failure
+        // answers what that one asks about the module.
+        for (searching, left) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut app = App::default();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let slowly = tokio::time::sleep(Duration::from_secs(5));
+            if searching {
+                let nowhere = tokio::spawn(async {
+                    slowly.await;
+                    None
+                });
+                super::look_for_cdm(&mut app, nowhere, &tx);
+            } else {
+                let failing = async {
+                    slowly.await;
+                    Err(anyhow::anyhow!("no answer"))
+                };
+                super::download_cdm(&mut app, failing, &tx);
+            }
+            tokio::task::yield_now().await;
+            if left {
+                app.update(Action::SwitchProvider);
+            }
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            let said = rx.try_recv().ok();
+            assert_eq!(said.is_none(), left, "searching: {searching}, {said:?}");
+        }
     }
 
     #[test]

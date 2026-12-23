@@ -2541,6 +2541,9 @@ pub struct App {
     pub cdm: drmview::Cdm,
     /// The download waiting on the user's word about Google's terms.
     pub cdm_answer: Option<tokio::sync::oneshot::Sender<bool>>,
+    /// The search for the module, or its download and install, to stop when
+    /// the service is left: what it says would be taken for the next one's.
+    pub cdm_task: Option<tokio::task::AbortHandle>,
     /// Which list is open over the pane, if one is.
     pub list: Option<List>,
     /// Where in the queue the user is. The selection is set to what is
@@ -3281,7 +3284,7 @@ impl App {
     /// window size, shuffle and repeat, the history, the equaliser, the
     /// outputs, Discord and the scrobblers.
     fn leave_service(&mut self) {
-        if let Some(task) = self.login_task.take() {
+        for task in self.login_task.iter().chain(&self.cdm_task) {
             task.abort();
         }
         // The music stops here: a listen it earned is filed, and the outbox
@@ -5480,6 +5483,10 @@ impl App {
 
     /// The Widevine module: finding it, offering it, and the answer.
     fn on_cdm_action(&mut self, action: Action) -> Option<Action> {
+        // Word of it was on its way as the service it is for was left.
+        if self.cdm == drmview::Cdm::Unneeded {
+            return None;
+        }
         match action {
             Action::CdmFound(found) => self.on_cdm_found(found),
             Action::AnswerCdm(yes) => self.answer_cdm(yes),
