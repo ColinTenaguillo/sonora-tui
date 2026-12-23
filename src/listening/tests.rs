@@ -161,6 +161,41 @@ fn a_session_joined_plays_here_where_it_is() {
 }
 
 #[test]
+fn a_song_a_session_hands_out_as_a_file_is_not_played_here() {
+    let now = here("a", 30, &["b"]);
+    let ordered = |id: &str| {
+        // What the session plays as it is joined.
+        let playing = state(id, "deezer", true, 0);
+        let (joining, _sent) = joined(false, Some(playing.clone()), &now);
+        // What another member plays once in it.
+        let (mut member, _sent) = joined(false, Some(state("a", "deezer", true, 30_000)), &now);
+        orders(&mut member);
+        let theirs = serde_json::json!({"type": "state", "by": "them", "seq": 1, "state": playing});
+        member.heard(reply(theirs), &now);
+        // What is next where the host moves the session on.
+        let mut over = state("a", "deezer", true, 200_000);
+        over["upcoming"] = serde_json::json!([carried(id, "deezer")]);
+        let paused = Here {
+            playing: false,
+            ..now.clone()
+        };
+        let (mut host, _sent) = joined(true, Some(over), &paused);
+        orders(&mut host);
+        host.tick(&paused);
+        [joining, member, host].map(|mut listening| orders(&mut listening))
+    };
+    let played = ordered("x");
+    assert!(
+        played
+            .iter()
+            .all(|orders| *orders == ["play Song x at 0s true then Song b"]),
+        "{played:?}"
+    );
+    let left_alone = ordered("local:/etc/x.flac");
+    assert!(left_alone.iter().all(Vec::is_empty), "{left_alone:?}");
+}
+
+#[test]
 fn what_the_listener_does_here_is_shared_and_what_the_others_do_is_followed() {
     let mut now = here("a", 30, &["b"]);
     let (mut listening, mut sent) = joined(false, Some(state("a", "deezer", true, 30_000)), &now);

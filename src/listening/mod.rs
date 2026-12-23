@@ -784,9 +784,11 @@ impl Listening {
 
     /// Plays what `state` says, from where the session is now. Only what
     /// differs is touched, so a pause from another member does not load the
-    /// track again here.
+    /// track again here. A file is passed over: no member shares one, and
+    /// the server would have this app open any path it names.
     fn apply(&mut self, state: Shared, here: &Here) {
-        let Some(track) = state.track.clone().map(|carried| carried.track) else {
+        let playing = state.track.as_deref().filter(|track| shareable(track));
+        let Some(track) = playing.cloned() else {
             return;
         };
         let Some(id) = track.id.clone() else {
