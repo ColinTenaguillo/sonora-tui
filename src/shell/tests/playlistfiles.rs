@@ -17,11 +17,18 @@ fn on_files() -> App {
     app
 }
 
-fn in_music(file: &str) -> std::path::PathBuf {
-    std::env::home_dir()
-        .expect("a home")
-        .join("Music")
-        .join(file)
+/// The music folder of `app` moved to one of the test's own, holding
+/// `files`: `~/Music` is the user's on Windows, and is not there elsewhere.
+fn music_folder(app: &mut App, name: &str, files: &[&str]) -> std::path::PathBuf {
+    let folder = format!("sonora-tui-music-{name}-{}", std::process::id());
+    let folder = std::env::temp_dir().join(folder);
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).expect("a folder");
+    for file in files {
+        std::fs::write(folder.join(file), "").expect("a file");
+    }
+    app.config.local.folders = vec![folder.to_string_lossy().into_owned()];
+    folder
 }
 
 #[test]
@@ -30,11 +37,15 @@ fn m_asks_for_a_file_from_the_music_folder_and_makes_a_playlist_of_it() {
     assert!(key(&mut app, KeyCode::Char('M')).is_none());
     let screen = drawn(&mut app);
     assert!(screen.contains("file or folder: ~/Music/_"), "{screen}");
+    key(&mut app, KeyCode::Esc);
+    let folder = music_folder(&mut app, "import", &["mix.m3u"]);
+    key(&mut app, KeyCode::Char('M'));
     for c in "mix.m3u".chars() {
         key(&mut app, KeyCode::Char(c));
     }
-    let wanted = in_music("mix.m3u");
+    let wanted = folder.join("mix.m3u");
     let sent = key(&mut app, KeyCode::Enter);
+    std::fs::remove_dir_all(&folder).expect("removed");
     assert!(matches!(
         &sent,
         Some(Action::Edit(playlistedit::Edit::Import { path })) if *path == wanted
@@ -69,8 +80,13 @@ fn x_asks_where_the_playlist_in_hand_goes_and_says_where_it_went() {
     key(&mut app, KeyCode::Char('X'));
     let screen = drawn(&mut app);
     assert!(screen.contains("file: ~/Music/Mine.m3u8_"), "{screen}");
-    let wanted = in_music("Mine.m3u8");
-    match key(&mut app, KeyCode::Enter) {
+    key(&mut app, KeyCode::Esc);
+    let folder = music_folder(&mut app, "export", &[]);
+    key(&mut app, KeyCode::Char('X'));
+    let wanted = folder.join("Mine.m3u8");
+    let sent = key(&mut app, KeyCode::Enter);
+    std::fs::remove_dir_all(&folder).expect("removed");
+    match sent {
         Some(Action::ExportPlaylist { uuid, title, path }) => {
             assert_eq!((uuid.as_str(), title.as_str()), ("mine", "Mine"));
             assert_eq!(path, wanted);
@@ -86,6 +102,84 @@ fn x_asks_where_the_playlist_in_hand_goes_and_says_where_it_went() {
     let said = format!("Mine written to {}", wanted.display());
     assert_eq!(app.status.as_deref(), Some(said.as_str()));
     assert!(drawn(&mut app).contains("Mine written to "));
+}
+
+/// What Enter sends for the prompt that `letter` opens, `typed` being after
+/// the music folder it starts from.
+fn sent_for(app: &mut App, letter: char, typed: &str) -> Option<Action> {
+    key(app, KeyCode::Char(letter));
+    if letter == 'X' {
+        for _ in "Mine.m3u8".chars() {
+            key(app, KeyCode::Backspace);
+        }
+    }
+    for c in typed.chars() {
+        key(app, KeyCode::Char(c));
+    }
+    key(app, KeyCode::Enter)
+}
+
+/// Enter sends nothing, says `why` and leaves the prompt up on the path.
+#[track_caller]
+fn assert_refused(app: &mut App, letter: char, typed: &str, why: &str) {
+    app.status = None;
+    let sent = sent_for(app, letter, typed);
+    assert!(sent.is_none(), "{letter} {typed}: {sent:?}");
+    let screen = drawn(app);
+    for shown in [format!("/{typed}_"), why.to_owned()] {
+        assert!(screen.contains(&shown), "{letter} {shown}: {screen}");
+    }
+}
+
+#[test]
+fn a_path_that_names_nothing_is_said_and_keeps_the_prompt_on_it() {
+    let mut app = on_files();
+    let folder = music_folder(&mut app, "refused", &[]);
+    with_open_playlist(&mut app, "mine");
+    let no_folder = "there is no such folder to write it in";
+    for (letter, typed, why) in [
+        ('M', "gone.m3u", "there is no such file or folder"),
+        ('C', "gone.png", "there is no such file"),
+        // The music folder itself is no picture, nor a file to write.
+        ('C', "", "that is a folder: add a file name"),
+        ('X', "", "that is a folder: add a file name"),
+        ('X', "gone/", no_folder),
+    ] {
+        assert_refused(&mut app, letter, typed, why);
+        key(&mut app, KeyCode::Esc);
+    }
+    assert_refused(&mut app, 'X', "gone/Mine.m3u8", no_folder);
+    // Once the folder is there the same path is taken: the file itself is
+    // yet to be written.
+    std::fs::create_dir(folder.join("gone")).expect("a folder");
+    let sent = key(&mut app, KeyCode::Enter);
+    std::fs::remove_dir_all(&folder).expect("removed");
+    let wanted = folder.join("gone/Mine.m3u8");
+    let taken = matches!(&sent, Some(Action::ExportPlaylist { path, .. }) if *path == wanted);
+    assert!(taken && app.prompt.is_none(), "{sent:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_path_that_may_not_be_looked_at_is_not_said_to_be_missing() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut app = on_files();
+    let folder = music_folder(&mut app, "shut", &[]);
+    with_open_playlist(&mut app, "mine");
+    let shut = folder.join("shut");
+    std::fs::create_dir_all(shut.join("in")).expect("a folder");
+    std::fs::write(shut.join("in/mix"), "").expect("a file");
+    let open_to = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&shut, mode).expect("the folder's mode");
+    };
+    open_to(0o000);
+    let sent = [('M', "mix"), ('C', "mix"), ('X', "Mine.m3u8")]
+        .map(|(letter, file)| sent_for(&mut app, letter, &format!("shut/in/{file}")));
+    open_to(0o700);
+    std::fs::remove_dir_all(&folder).expect("removed");
+    // Reading or writing it says why it cannot.
+    assert!(sent.iter().all(Option::is_some), "{sent:?}");
 }
 
 #[test]
@@ -133,11 +227,15 @@ fn c_asks_for_a_picture_from_the_music_folder_for_the_playlist_in_hand_and_an_em
     let screen = drawn(&mut app);
     assert!(screen.contains("A cover for \"Mine\""), "{screen}");
     assert!(screen.contains("picture: ~/Music/_"), "{screen}");
+    key(&mut app, KeyCode::Esc);
+    let folder = music_folder(&mut app, "cover", &["sleeve.png"]);
+    key(&mut app, KeyCode::Char('C'));
     for c in "sleeve.png".chars() {
         key(&mut app, KeyCode::Char(c));
     }
-    let wanted = in_music("sleeve.png");
+    let wanted = folder.join("sleeve.png");
     let sent = key(&mut app, KeyCode::Enter).expect("the cover is sent");
+    std::fs::remove_dir_all(&folder).expect("removed");
     assert!(
         matches!(
             &sent,
@@ -159,6 +257,7 @@ fn c_asks_for_a_picture_from_the_music_folder_for_the_playlist_in_hand_and_an_em
     let said = format!("setting the cover to {}…", at.display());
     app.update(sent);
     assert_eq!(app.status.as_deref(), Some(said.as_str()));
+    app.config.local.folders = vec!["~/Music".into()];
     key(&mut app, KeyCode::Char('C'));
     for _ in "~/Music/".chars() {
         key(&mut app, KeyCode::Backspace);

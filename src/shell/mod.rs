@@ -9086,6 +9086,10 @@ impl App {
         }
         let takers = self.playlists_taking_tracks();
         let outcome = playlistedit::on_key(self.prompt.as_mut()?, code, &takers);
+        if let playlistedit::Outcome::Refused(why) = outcome {
+            self.say(why);
+            return None;
+        }
         // A write to the folders refused while another runs keeps the
         // prompt, with what was typed in it.
         let refused =
@@ -9101,7 +9105,9 @@ impl App {
     /// What a prompt that closed asks for.
     fn prompt_answered(&mut self, outcome: playlistedit::Outcome) -> Option<Action> {
         match outcome {
-            playlistedit::Outcome::Kept | playlistedit::Outcome::Closed => None,
+            playlistedit::Outcome::Kept
+            | playlistedit::Outcome::Refused(_)
+            | playlistedit::Outcome::Closed => None,
             playlistedit::Outcome::Done(edit) => self.unless_put_back(edit).map(Action::Edit),
             playlistedit::Outcome::Folders(edit) => self.ask_folders(edit),
             playlistedit::Outcome::Export { uuid, title, path } => {
