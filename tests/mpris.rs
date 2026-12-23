@@ -64,6 +64,9 @@ impl PrivateBus {
         ] {
             std::env::set_var(folder, &home);
         }
+        // The covers are asked of a server on this machine, which a proxy
+        // the shell names could not reach.
+        std::env::set_var("NO_PROXY", "127.0.0.1");
         Some(Self {
             daemon,
             home,
