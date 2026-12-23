@@ -1157,6 +1157,7 @@ fn with_keys_moved(app: App) -> App {
         ("quit", "$"),
         ("search", "0"),
         ("lyrics", "="),
+        ("comments", "|"),
         ("biography", "&"),
         ("favourites_only", "%"),
         ("down", ";"),
@@ -1211,6 +1212,15 @@ fn every_hint_names_the_key_its_action_was_moved_to() {
         app.list = zen.then_some(List::Zen);
         shows(app, "= twice");
     }
+
+    let mut app = signed_in(sidebar::Section::Music);
+    let track = some_tracks(&["One"]).remove(0);
+    app.comments.open = true;
+    let ask = app.comments.wanted(Some(&track.id), true).expect("a read");
+    let failed = commentsview::Read::Failed;
+    app.comments.arrived(ask.round, None, failed);
+    app.now_playing.track = Some(track);
+    shows(app, "| twice");
 
     // One too long for its lines, shut and then open.
     for (open, hint) in [(false, "& for more"), (true, ";/' to scroll, & to close")] {

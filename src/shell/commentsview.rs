@@ -17,6 +17,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
+use super::keymap::Keymap;
 use super::layout::centred;
 use super::nowplaying::format_time;
 use super::theme::Palette;
@@ -199,6 +200,11 @@ impl Pane {
         // A song chosen from its page is let go with the pane.
         if !self.open {
             self.chosen = None;
+        }
+        // Asked for again once the pane opens, not on every event, where a
+        // service that stays down would be asked in a loop.
+        if matches!(self.state, State::Failed) {
+            self.forget();
         }
         // Shut, the pane is passed nothing; open, playback is seen afresh.
         self.pops.clear();
@@ -619,7 +625,14 @@ pub async fn read(feed: CommentFeed) -> Read {
 
 /// The pane, centred over `area`, `now` being the time in seconds since
 /// the Unix epoch the comments' ages are counted to.
-pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, pane: &mut Pane, now: i64) {
+pub fn render(
+    frame: &mut Frame,
+    area: Rect,
+    palette: &Palette,
+    keymap: &Keymap,
+    pane: &mut Pane,
+    now: i64,
+) {
     let modal = centred(area, WIDTH, area.height.saturating_sub(2));
     frame.render_widget(Clear, modal);
     let block = Block::default()
@@ -636,8 +649,8 @@ pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, pane: &mut Pane,
             next,
             threads,
         } if !comments.is_empty() => (comments, next, threads),
-        state => {
-            let said = Paragraph::new(said(state))
+        _ => {
+            let said = Paragraph::new(keymap.fill(said(pane)))
                 .style(palette.subtitle())
                 .alignment(Alignment::Center)
                 .wrap(Wrap { trim: true });
@@ -854,13 +867,16 @@ fn wrapped(lines: Vec<Line>) -> Paragraph {
     Paragraph::new(lines).wrap(Wrap { trim: false })
 }
 
-/// What the pane says in place of comments, in Sonora's words.
-fn said(state: &State) -> &'static str {
-    match state {
+/// What the pane says in place of comments, in Sonora's words, and how
+/// those that could not be read are asked for again: not those of a song
+/// chosen from its page, which the pane lets go of as it shuts.
+fn said(pane: &Pane) -> &'static str {
+    match pane.state {
         State::Idle => "Play something to read what listeners say about it",
         State::Unsupported => "This song's service keeps no comments",
         State::Loading => "Loading comments…",
-        State::Failed => "Could not load the comments",
+        State::Failed if pane.chosen.is_some() => "Could not load the comments",
+        State::Failed => "Could not load the comments. {W} twice asks again.",
         State::Ready { .. } => "Nobody has commented on this song yet",
     }
 }

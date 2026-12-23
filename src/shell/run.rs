@@ -12974,12 +12974,21 @@ mod tests {
         let mut down = commented(Some(vec![vec![comment("Fan", "Hi")]])).await;
         play_on(&mut down, "unreachable");
         down.press('W').await;
-        let failed = "Could not load the comments";
+        let failed = "Could not load the comments. W twice asks again.";
         assert_eq!(said(&mut down).as_deref(), Some(failed));
         let mut cut = commented(Some(vec![vec![comment("Fan", "Hi")]])).await;
         play_on(&mut cut, "unreadable");
         cut.press('W').await;
         assert_eq!(said(&mut cut).as_deref(), Some(failed));
+        // Shut, the pane lets go of a song chosen from its page: W twice
+        // is on the song playing.
+        let mut chosen = commented(Some(vec![vec![comment("Fan", "Hi")]])).await;
+        let mut song = crate::domain::Track::sample("Down", "Singer", Duration::ZERO);
+        song.id = crate::domain::TrackId::from("unreachable");
+        chosen.app.comments.choose(song);
+        chosen.press('W').await;
+        let failed = "Could not load the comments";
+        assert_eq!(said(&mut chosen).as_deref(), Some(failed));
 
         let mut asked = commented(Some(vec![vec![comment("Fan", "Hi")]])).await;
         let read = asked.app.update(Action::ToggleComments);
@@ -12999,6 +13008,22 @@ mod tests {
         radio.press('W').await;
         assert_eq!(said(&mut radio).as_deref(), Some(nothing));
         assert!(comments_read(&radio).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn comments_that_could_not_be_read_are_asked_for_again_when_the_pane_opens_again() {
+        let mut down = commented(Some(vec![vec![comment("Fan", "Hi")]])).await;
+        play_on(&mut down, "unreachable");
+        down.press('W').await;
+        assert_eq!(comments_read(&down), ["comments on unreachable"]);
+        // Not while it stays open: a service that is down would be asked in
+        // a loop.
+        down.started().await;
+        key(&mut down, KeyCode::Char('j')).await;
+        assert_eq!(comments_read(&down), ["comments on unreachable"]);
+        down.press('W').await;
+        down.press('W').await;
+        assert_eq!(comments_read(&down), ["comments on unreachable"; 2]);
     }
 
     #[tokio::test(start_paused = true)]
