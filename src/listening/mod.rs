@@ -597,7 +597,11 @@ impl Listening {
         if self.waiting.is_some() {
             self.catch_up(here);
         }
-        self.publish(here);
+        // Until the shell has carried that out, `here` is what played before
+        // it, and no change of the listener's.
+        if !self.orders.iter().any(Order::moves_playback) {
+            self.publish(here);
+        }
         if loaded {
             self.realign(NUDGE, here);
         }

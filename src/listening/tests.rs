@@ -733,7 +733,7 @@ fn a_song_heard_of_with_no_account_in_is_looked_for_once_one_is() {
 #[test]
 fn the_session_s_next_song_waits_for_the_one_here_to_play_out() {
     let mut now = here("a", 198, &["b"]);
-    let (mut listening, _sent) = joined(false, Some(state("a", "deezer", true, 198_000)), &now);
+    let (mut listening, mut sent) = joined(false, Some(state("a", "deezer", true, 198_000)), &now);
     orders(&mut listening);
     listening.carried_out(&now);
     let next = serde_json::json!({"type": "state", "by": "them", "seq": 1, "state": state("b", "deezer", true, 0)});
@@ -746,6 +746,8 @@ fn the_session_s_next_song_waits_for_the_one_here_to_play_out() {
         orders(&mut listening),
         ["play Song b at 0s true (0 ahead) then Song b"]
     );
+    let told = shared(&mut sent);
+    assert!(told.is_empty(), "the others stay on b: {told:?}");
 }
 
 #[test]
