@@ -3769,11 +3769,9 @@ impl App {
 
     /// The page of the card the cursor rests on, read once it rested
     /// there a moment, as Sonora reads the page of the link its pointer
-    /// rests on: Enter then opens it at once. A folder of files opens its
-    /// pages at once anyway.
+    /// rests on: Enter then opens it at once.
     fn look_ahead(&mut self, now: tokio::time::Instant) -> Option<Action> {
-        let local = self.config.provider.kind == crate::config::ProviderKind::Local;
-        let peek = self.resting_on().filter(|_| !local);
+        let peek = self.resting_on();
         let session = self.session.as_deref();
         let read = self
             .ahead

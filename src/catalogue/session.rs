@@ -2401,9 +2401,11 @@ impl Session {
 
     /// Whether pages of `kind` are cheap enough to read while the cursor
     /// only rests on a card of one: a service whose page fans out into a
-    /// request a row, or that bans a burst, turns them down.
+    /// request a row, or that bans a burst, turns them down. A folder of
+    /// files opens its pages at once anyway, and one held would go on
+    /// listing a file deleted since.
     pub fn reads_ahead(&self, kind: music::MediaKind) -> bool {
-        self.api.reads_ahead(kind)
+        !self.deletes_files() && self.api.reads_ahead(kind)
     }
 
     /// Whether `peek`'s page is read ahead, or on its way.

@@ -6992,10 +6992,24 @@ mod tests {
         looped.press('l').await;
         rested(&mut looped).await;
         assert_eq!(read(&looped), ["playlist pc"]);
-        looped.app.config.provider.kind = crate::config::ProviderKind::Local;
-        looped.press('4').await;
-        rested(&mut looped).await;
-        assert_eq!(read(&looped), ["playlist pc"]);
+
+        // What counts is the service signed in to, not the one picked in
+        // Settings and not switched to yet.
+        let files = crate::catalogue::Shelf {
+            files: true,
+            ..pinned(&[])
+        };
+        let mut each = Vec::new();
+        for (shelf, picked) in [
+            (files, crate::config::ProviderKind::Spotify),
+            (pinned(&[]), crate::config::ProviderKind::Local),
+        ] {
+            let mut looped = Looped::signed_in(shelf, Section::Albums).await;
+            looped.app.config.provider.kind = picked;
+            rested(&mut looped).await;
+            each.push(read(&looped));
+        }
+        assert_eq!(each, [vec![], vec!["album al1".to_owned()]]);
     }
 
     #[tokio::test(start_paused = true)]
