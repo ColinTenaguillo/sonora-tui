@@ -642,6 +642,12 @@ pub struct ServerConfig {
     /// `https://music.example.org`, scheme optional.
     pub server: String,
     pub username: String,
+    /// Whether each of the two was emptied in Settings since the last
+    /// sign-in, to be asked for at the next one. Never in the file.
+    #[serde(skip)]
+    pub server_emptied: bool,
+    #[serde(skip)]
+    pub username_emptied: bool,
 }
 
 impl ServerConfig {
@@ -649,6 +655,17 @@ impl ServerConfig {
     /// is this server.
     pub fn is_at(&self, location: &str) -> bool {
         !self.server.trim().is_empty() && same_address(&self.server, location)
+    }
+
+    /// Whether the sign-in a provider keeps, `username`'s at `location`, is
+    /// to the account named here. What was never filled in goes with
+    /// whichever is kept: a sign-in by Quick Connect, or made in the Sonora
+    /// app, writes no name in the config.
+    pub fn is_account(&self, location: &str, username: &str) -> bool {
+        let any = |named: &str, emptied: bool| named.trim().is_empty() && !emptied;
+        let same_user = self.username.trim().eq_ignore_ascii_case(username);
+        (any(&self.server, self.server_emptied) || self.is_at(location))
+            && (any(&self.username, self.username_emptied) || same_user)
     }
 }
 

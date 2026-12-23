@@ -201,7 +201,7 @@ Each signs in from the same screen, its own way:
 | `deezer` | Paste the `Cookie` header (or just the `arl` cookie) of a signed-in deezer.com tab; on a family plan, pick your profile. |
 | `soundcloud` | Paste the `Cookie` header of a signed-in soundcloud.com tab. Label releases need Google's Widevine module: see below. When SoundCloud doubts the app, it asks you to show it you are not a robot in a window of its own: pass the check there and what it stopped goes through; close it and that is given up. |
 | `youtube` | `g` to continue as a guest, or paste the `Cookie` header of a signed-in music.youtube.com tab; with several accounts on it, pick one, and switch to another later on the YouTube channel row of Settings. |
-| `subsonic` | Server and user asked on the login screen the first time, then kept in the config; the password is typed at sign-in, and the session is kept until the server's address changes, `http://` to `https://` included. Changed in Settings or in the config, an empty password signs in there with the one kept. The songs played from the old address then show no cover in the history until they are played again from the library. |
+| `subsonic` | Server and user asked on the login screen the first time, then kept in the config; the password is typed at sign-in, and the session is kept until the user or the server's address changes, `http://` to `https://` included. At an address changed in Settings or in the config, an empty password signs in with the one kept. The songs played from the old address then show no cover in the history until they are played again from the library. |
 | `jellyfin` | The same as `subsonic`; an account with no password signs in with an empty one, and an empty user signs in by Quick Connect. |
 | `plex` | A page on plex.tv opens in the browser: approve the sign-in there. With several servers or music libraries on the account, pick one. With a proxy set, the page is shown rather than opened: see [Proxy](#proxy). |
 | `local` | Nothing: the first run asks for a folder, and the folders in the config are read at each start. |
@@ -326,7 +326,9 @@ instead: the server gives a code, its Quick Connect page opens in the
 browser, and approving the code there from an account already signed in
 opens the session. The server has to have Quick Connect turned on. Once a
 user is kept, the sign-in screen asks for its password instead; empty the
-Jellyfin user row in Settings to be offered Quick Connect again.
+Jellyfin user row in Settings and press Enter on the Service row to be
+offered Quick Connect again. A user signed in as an e-mail address is kept
+under the name the server gives it.
 
 ### Local files
 

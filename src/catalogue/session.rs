@@ -391,6 +391,12 @@ impl Session {
         crate::config::ProviderKind::of_slug(self.kind())
     }
 
+    /// The server and the user signed in to, as the sign-in is kept, on a
+    /// server of the listener's own.
+    pub fn connection(&self) -> Option<music::Connection> {
+        self.provider.connection()
+    }
+
     /// The lyrics the service keeps itself, where it has any.
     pub fn lyrics(&self) -> Option<Arc<dyn music::LyricsProvider>> {
         self.lyrics.clone()

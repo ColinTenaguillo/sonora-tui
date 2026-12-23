@@ -418,11 +418,25 @@ pub fn set_text(config: &mut crate::config::Config, setting: Setting, text: &str
         Setting::Discord => config.discord.application_id = text.to_owned(),
         Setting::Proxy => config.network.proxy = text.to_owned(),
         Setting::SessionServer => config.sessions.server = text.to_owned(),
-        Setting::ServerAddress(server) => config.server_mut(server).server = text.to_owned(),
-        Setting::ServerUser(server) => config.server_mut(server).username = text.to_owned(),
+        Setting::ServerAddress(server) => {
+            let named = config.server_mut(server);
+            named.server_emptied |= overwrite(&mut named.server, text);
+        }
+        Setting::ServerUser(server) => {
+            let named = config.server_mut(server);
+            named.username_emptied |= overwrite(&mut named.username, text);
+        }
         Setting::LocalFolders if !text.is_empty() => config.local.folders.push(text.to_owned()),
         _ => {}
     }
+}
+
+/// Writes `text` in place of what `held` holds, and says whether that took
+/// something out and put nothing in.
+fn overwrite(held: &mut String, text: &str) -> bool {
+    let emptied = text.is_empty() && !held.is_empty();
+    *held = text.to_owned();
+    emptied
 }
 
 /// A pair that is empty on both sides -- Last.fm's key and secret,

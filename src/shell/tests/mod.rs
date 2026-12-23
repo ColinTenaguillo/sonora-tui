@@ -239,6 +239,39 @@ fn press(app: &mut App, code: KeyCode) {
     }
 }
 
+/// Press a key and carry out what it leads to, down to the last action.
+fn press_through(app: &mut App, code: KeyCode) {
+    let mut next = key(app, code);
+    while let Some(action) = next {
+        next = app.update(action);
+    }
+}
+
+/// `j` or `k` as far as the row of `setting`.
+fn go_to_setting(app: &mut App, setting: settings::Setting) {
+    let row = settings::Setting::ALL.iter().position(|s| *s == setting);
+    let row = row.expect("a row of Settings");
+    while app.settings.selected < row {
+        press(app, KeyCode::Char('j'));
+    }
+    while app.settings.selected > row {
+        press(app, KeyCode::Char('k'));
+    }
+}
+
+/// `text` typed on the row of `setting` in place of what it held.
+fn retype(app: &mut App, setting: settings::Setting, text: &str) {
+    go_to_setting(app, setting);
+    press(app, KeyCode::Enter);
+    while (app.setting_edit.as_ref()).is_some_and(|edit| !edit.typed.is_empty()) {
+        press(app, KeyCode::Backspace);
+    }
+    for c in text.chars() {
+        press(app, KeyCode::Char(c));
+    }
+    press_through(app, KeyCode::Enter);
+}
+
 /// `app` with the keys `binds` gives its actions, all of them read: what is
 /// said of them is at most that another action has none now.
 fn bound(mut app: App, binds: &[(&str, &str)]) -> App {
