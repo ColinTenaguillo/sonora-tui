@@ -1464,11 +1464,89 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn defaults_round_trip_through_toml() {
-        let c = Config::default();
-        let text = toml::to_string_pretty(&c).unwrap();
-        let back: Config = toml::from_str(&text).unwrap();
-        assert_eq!(back.audio.quality, c.audio.quality);
+    fn every_setting_read_from_the_file_is_written_back_to_it() {
+        // Each is away from its default. A new one goes here too: the test
+        // fails until it does, but for one written only once it is set, an
+        // Option or a list skipped while empty. The two an older version
+        // kept, `ui.list_view` and `local.keep_tag_dates`, are read and never
+        // written.
+        let text = r##"
+            [audio]
+            quality = "LOSSLESS"
+            volume = 0.5
+            normalisation = true
+            gapless = false
+            equalizer = "rock"
+            limiter = true
+            output = "hw:1"
+            match_rate = true
+
+            [ui]
+            nerd_font = false
+            halfblocks = true
+            notifications = true
+            theme = "catppuccin"
+            colors = { accent = "#ff0000" }
+
+            [playback]
+            autoplay = false
+            explicit = false
+            ai = false
+            sponsorblock = true
+
+            [provider]
+            kind = "subsonic"
+
+            [subsonic]
+            server = "https://nd.example.org"
+            username = "alice"
+
+            [jellyfin]
+            server = "https://jf.example.org"
+            username = "bob"
+
+            [scrobble]
+            lastfm = { key = "k", secret = "s" }
+            librefm = true
+            listenbrainz = "t"
+            listenbrainz_server = "https://lb.example.org"
+            maloja = { url = "https://m.example.org", key = "k" }
+            tealfm = { handle = "alice.bsky.social", password = "p" }
+            skip_providers = ["tidal", "youtube"]
+            percent = 80
+            four_minutes = false
+
+            [local]
+            folders = ["~/Music"]
+
+            [discord]
+            application_id = "1"
+            name = "artist"
+            show_paused = true
+            hide_details = true
+            badge = "service"
+            service_button = false
+            app_button = false
+            show_album = false
+            local_artwork = false
+
+            [network]
+            proxy = "socks5h://127.0.0.1:1080"
+            no_proxy = "localhost"
+
+            [sessions]
+            server = "wss://sessions.example.org"
+
+            [keys]
+            down = "J"
+        "##;
+        let all: toml::Table = text.parse().unwrap();
+        let read: Config = toml::from_str(text).unwrap();
+        assert_eq!(read.table(), all);
+        // Changed in the app, over a file that has none of them. One at its
+        // default above would be no change, and missing here.
+        let written = saved_over("", |config| *config = read);
+        assert_eq!(written.parse::<toml::Table>().unwrap(), all);
     }
 
     #[test]
