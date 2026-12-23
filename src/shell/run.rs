@@ -10091,6 +10091,56 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_folder_deleted_inside_another_leaves_what_it_held_in_the_folder_around_it() {
+        let playlist = |id: &str| music::OutlineEntry::Playlist(music::ItemId::provider(id));
+        let folder = |id: &str, name: &str, entries| {
+            let (id, name) = (music::ItemId::provider(id), name.into());
+            music::OutlineEntry::Folder(music::PlaylistFolder { id, name, entries })
+        };
+        let calm = folder("f2", "Calm", vec![playlist("p4")]);
+        let around = folder("f1", "Moods", vec![calm, playlist("p2")]);
+        let shelf = crate::catalogue::Shelf {
+            outline: Some(vec![playlist("p1"), around].into()),
+            ..moods()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Playlists).await;
+        // Into Moods, where Calm comes first.
+        looped.press('h').await;
+        looped.press_code(KeyCode::Enter).await;
+        keys(&mut looped, &['D', 'y'].map(KeyCode::Char)).await;
+        assert_eq!(looped.edits(), ["move p4 into f1", "delete folder f2"]);
+        let drawn = self::screen(&mut looped);
+        assert!(!drawn.contains("Calm"), "{drawn}");
+        assert!(drawn.contains("Rain") && drawn.contains("Dusk"), "{drawn}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_folder_deleted_leaves_alone_a_playlist_just_moved_out_of_it() {
+        use crate::shell::folderedit::FolderEdit;
+        let mut looped = Looped::signed_in(moods(), Section::Playlists).await;
+        let moved = FolderEdit::Create {
+            name: "Calm".into(),
+            parent: None,
+            filing: Some(crate::library::outline::Entry::Playlist("p2".into())),
+        };
+        looped.carry_out(Action::EditFolders(moved)).await;
+        // The service goes on listing Rain in Moods, as Apple Music's does
+        // for minutes.
+        let delete = FolderEdit::Delete {
+            id: "f1".into(),
+            name: "Moods".into(),
+        };
+        looped.carry_out(Action::EditFolders(delete)).await;
+        let written = [
+            "create folder Calm at the top",
+            "move p2 into Calm",
+            "move p4 to the top",
+            "delete folder f1",
+        ];
+        assert_eq!(looped.edits(), written);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_folder_made_shows_at_once_though_the_service_does_not_list_it_yet() {
         let _plain = crate::shell::icons::Fixed::at(false);
         let mut looped = Looped::signed_in(moods(), Section::Playlists).await;
