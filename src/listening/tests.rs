@@ -641,6 +641,54 @@ fn a_cover_only_this_app_can_fetch_is_not_shared() {
 }
 
 #[test]
+fn a_member_s_cover_is_shown_only_from_a_public_web_address() {
+    // What the shell is given to show once a member plays a song, with one
+    // to come, both with `cover`.
+    let shown = |cover: &str, now: &Here| -> Vec<Option<String>> {
+        let mut playing = state("a", "deezer", true, 0);
+        playing["track"]["cover"] = cover.into();
+        playing["upcoming"][0]["cover"] = cover.into();
+        let (mut listening, _sent) = joined(false, Some(playing), now);
+        let mut tracks = Vec::new();
+        for order in listening.orders() {
+            let upcoming = match order {
+                Order::Play {
+                    track, upcoming, ..
+                } => {
+                    tracks.push(*track);
+                    upcoming
+                }
+                Order::Upcoming(upcoming) => upcoming,
+                _ => Vec::new(),
+            };
+            tracks.extend(upcoming.into_iter().map(|(track, _)| track));
+        }
+        let covers = tracks.into_iter().map(|track| track.cover);
+        covers.map(|c| c.as_deref().map(str::to_owned)).collect()
+    };
+    // Another song plays here, or already the member's.
+    let (another, same) = (here("x", 0, &[]), here("a", 0, &[]));
+    for unshown in [
+        "file:///dev/zero",
+        r"file://\\host\share\a.jpg",
+        "http://192.168.1.1/a",
+    ] {
+        assert_eq!(shown(unshown, &another), [None, None], "{unshown}");
+        assert_eq!(shown(unshown, &same), [None], "{unshown}, what is to come");
+    }
+    let public = "https://covers.example/a.jpg";
+    let kept = || Some(public.to_owned());
+    assert_eq!(shown(public, &another), [kept(), kept()]);
+    assert_eq!(shown(public, &same), [kept()]);
+    // A service whose own covers are not anyone's to fetch shows no member's.
+    let private = Here {
+        public_art: false,
+        ..another
+    };
+    assert_eq!(shown(public, &private), [None, None]);
+}
+
+#[test]
 fn the_host_moving_the_session_on_keeps_what_was_queued_by_hand_marked() {
     let now = here("a", 199, &["b", "c"]);
     let mut playing = state("a", "deezer", true, 199_000);

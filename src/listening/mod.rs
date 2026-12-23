@@ -687,7 +687,7 @@ impl Listening {
         if let (Some(wanted), Some(playing)) = (&wanted, &state.track) {
             self.tell_clean(wanted, playing);
         }
-        let state = without_private_covers(state, here.public_art);
+        let state = with_public_covers(state, here.public_art);
         self.apply(state, here);
     }
 
@@ -1302,18 +1302,19 @@ fn outgoing(track: &Track, public_art: bool) -> Track {
     }
 }
 
-/// `state` with no other member's covers where this service keeps its own
-/// private: they carry that member's address.
-fn without_private_covers(mut state: Shared, public_art: bool) -> Shared {
-    if public_art {
-        return state;
-    }
-    let bare = |mut carried: Carried| {
-        carried.track.cover = None;
+/// `state` with only the covers this app may fetch on another member's word:
+/// none where this service keeps its own private, as they carry that
+/// member's address, and https ones elsewhere. A `file://` one would be read
+/// from this disk, and a plain http one asked of any host on this network,
+/// where https goes only to one with a certificate for its name.
+fn with_public_covers(mut state: Shared, public_art: bool) -> Shared {
+    let public = |mut carried: Carried| {
+        let cover = carried.track.cover.take();
+        carried.track.cover = cover.filter(|url| public_art && url.starts_with("https://"));
         carried
     };
-    state.track = state.track.map(bare);
-    state.upcoming = state.upcoming.into_iter().map(bare).collect();
+    state.track = state.track.map(public);
+    state.upcoming = state.upcoming.into_iter().map(public).collect();
     state
 }
 
