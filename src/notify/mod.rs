@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 /// How long a cover may take to come: one task shows every notification, and
 /// the client has no limit of its own.
@@ -46,17 +46,13 @@ pub fn spawn() -> UnboundedSender<Notice> {
         let http = crate::config::http();
         // Named once: naming it looks on disk for an older app's folders.
         let runtime = crate::config::paths::runtime_dir();
-        while let Some(mut notice) = receiver.recv().await {
-            // Only the latest matters: a burst of skips is one notification.
-            while let Ok(newer) = receiver.try_recv() {
-                notice = newer;
-            }
-            let picture = match &notice.cover {
-                Some(cover) if takes_pictures() => {
-                    picture_of(&http, runtime.as_deref(), cover).await
-                }
-                _ => None,
+        while let Some(notice) = receiver.recv().await {
+            let (http, runtime) = (&http, runtime.as_deref());
+            let picture = |cover: Option<String>| async move {
+                let cover = cover.filter(|_| takes_pictures())?;
+                picture_of(http, runtime, &cover).await
             };
+            let (notice, picture) = latest(notice, &mut receiver, picture).await;
             // The system's call blocks, on a bus or on the window server.
             let shown = tokio::task::spawn_blocking(move || show(&notice, picture.as_deref()));
             if let Ok(Err(error)) = shown.await {
@@ -65,6 +61,25 @@ pub fn spawn() -> UnboundedSender<Notice> {
         }
     });
     sender
+}
+
+/// The last of `notice` and those sent after it, with its cover. Only the
+/// latest matters: a burst of skips is one notification, and a track
+/// skipped while its cover was on its way has gone.
+async fn latest<P: std::future::Future<Output = Option<PathBuf>>>(
+    mut notice: Notice,
+    receiver: &mut UnboundedReceiver<Notice>,
+    picture: impl Fn(Option<String>) -> P,
+) -> (Notice, Option<PathBuf>) {
+    loop {
+        while let Ok(newer) = receiver.try_recv() {
+            notice = newer;
+        }
+        let picture = picture(notice.cover.clone()).await;
+        if receiver.is_empty() {
+            return (notice, picture);
+        }
+    }
 }
 
 /// The cover as a file the system can read, or nothing when it cannot be
@@ -367,6 +382,24 @@ mod tests {
             picture_of(&http, None, &cover),
         );
         assert_eq!(given_up.await, Ok(None));
+    }
+
+    #[tokio::test]
+    async fn a_track_skipped_while_its_cover_was_on_its_way_is_not_announced() {
+        let (sender, mut receiver) = unbounded_channel();
+        let covered = |cover: &str| Notice {
+            cover: Some(cover.into()),
+            ..notice("Someone", "Album")
+        };
+        // The next track starts while the cover of the first one comes.
+        let picture = |cover: Option<String>| {
+            if cover.as_deref() == Some("skipped") {
+                let _ = sender.send(covered("playing"));
+            }
+            std::future::ready(cover.map(PathBuf::from))
+        };
+        let shown = latest(covered("skipped"), &mut receiver, picture).await;
+        assert_eq!(shown, (covered("playing"), Some("playing".into())));
     }
 
     #[cfg(target_os = "macos")]
