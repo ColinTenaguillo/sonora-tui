@@ -839,15 +839,19 @@ pub(super) fn track(t: music::Track) -> Track {
     }
 }
 
+/// An artist by name, with the page `id` opens where there is one.
+fn credit(name: &str, id: Option<&str>) -> music::ArtistRef {
+    music::ArtistRef {
+        name: name.to_owned(),
+        id: id.map(music::ItemId::provider),
+        ..Default::default()
+    }
+}
+
 /// The track as sonora's marks of AI music read it: the service's id, the
 /// album, the year it came out, TIDAL's own mark and every credit, artist,
 /// channel or name alone, as the listing gave them.
 fn asked(track: &Track) -> music::Track {
-    let credit = |name: &str, id: Option<&str>| music::ArtistRef {
-        name: name.to_owned(),
-        id: id.map(music::ItemId::provider),
-        ..Default::default()
-    };
     let artists = track.artists.iter().map(|a| credit(&a.name, Some(&a.id)));
     let channels = track.channels.iter().map(|id| credit("", Some(id)));
     let names = track.credited.iter().map(|name| credit(name, None));
@@ -864,11 +868,40 @@ fn asked(track: &Track) -> music::Track {
     asked
 }
 
+/// The artists of `track` as a service lists them: each credited once, in
+/// order, with the page or the channel of those that have one. The members
+/// of a Session draw this list and scrobble it. A history from before every
+/// name was kept has only those with a page.
+fn credited_artists(track: &Track) -> Arc<[music::ArtistRef]> {
+    let pages = track.artists.iter();
+    if track.credited.is_empty() {
+        return pages.map(|a| credit(&a.name, Some(&a.id))).collect();
+    }
+    let mut pages: Vec<_> = pages.collect();
+    let names = track.credited.iter().map(|name| {
+        let at = pages.iter().position(|page| page.name == *name);
+        let page = at.map(|at| pages.remove(at));
+        credit(name, page.map(|page| &*page.id))
+    });
+    let mut artists: Vec<_> = names.collect();
+    // A channel is kept apart from its name. Where there are as many as
+    // names without a page, they are those names', in the same order.
+    let pageless: Vec<_> = artists.iter_mut().filter(|a| a.id.is_none()).collect();
+    if pageless.len() == track.channels.len() {
+        for (artist, id) in pageless.into_iter().zip(&track.channels) {
+            artist.id = Some(music::ItemId::provider(id));
+            artist.channel = true;
+        }
+    }
+    artists.into()
+}
+
 /// The track as a Sonora Session hands it to the others: what lets them
 /// find it on their own service and show it, but for a cover on a server
 /// of the listener's own.
 pub fn shared_track(track: &Track) -> music::Track {
     let mut shared = asked(track);
+    shared.artist_refs = credited_artists(track);
     shared.name = track.title.clone();
     shared.artists = track.artist.as_str().into();
     shared.album = track.album.as_str().into();
@@ -3860,6 +3893,47 @@ mod tests {
         song.credited = vec!["Main".into(), "Guest".into()];
         let song = music::SongRef::of(&super::shared_track(&song)).unwrap();
         assert_eq!(song.artist(), "Main");
+    }
+
+    #[test]
+    fn a_song_is_handed_on_with_each_artist_credited_once() {
+        use crate::domain::{Credit, Track};
+        let page = |id: &str, name: &str| Credit {
+            id: id.into(),
+            name: name.into(),
+        };
+        let handed = |song: &Track| -> Vec<String> {
+            let artists = super::shared_track(song).artist_refs;
+            let each = artists.iter();
+            each.map(|a| match (&a.id, a.channel) {
+                (Some(id), true) => format!("{} on {id}", a.name),
+                (Some(id), false) => format!("{} at {id}", a.name),
+                (None, _) => a.name.clone(),
+            })
+            .collect()
+        };
+        // Guest has a page, and Main is the channel the song is on.
+        let mut song = Track::sample("Song", "Main, Guest", std::time::Duration::ZERO);
+        song.artists = vec![page("g", "Guest")];
+        song.credited = vec!["Main".into(), "Guest".into()];
+        song.channels = vec!["UC-1".into()];
+        assert_eq!(handed(&song), ["Main on UC-1", "Guest at g"]);
+        let received = super::session_track(super::shared_track(&song));
+        assert_eq!(received.credited, song.credited, "what a scrobbler lists");
+        assert_eq!(received.artists, song.artists, "the pages a opens");
+        assert_eq!(received.channels, song.channels, "what AI music is told by");
+        // Whose channel it is cannot be told of two.
+        song.credited.push("Other".into());
+        assert_eq!(handed(&song), ["Main", "Guest at g", "Other"]);
+        // A history from before every name was kept has the pages alone.
+        song.artists.insert(0, page("m", "Main"));
+        song.credited.clear();
+        assert_eq!(handed(&song), ["Main at m", "Guest at g"]);
+        // Two of one name are two artists.
+        song.artists = vec![page("n1", "Nova"), page("n2", "Nova")];
+        song.credited = vec!["Nova".into(), "Nova".into()];
+        song.channels.clear();
+        assert_eq!(handed(&song), ["Nova at n1", "Nova at n2"]);
     }
 
     #[test]
