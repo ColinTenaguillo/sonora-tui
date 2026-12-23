@@ -349,7 +349,7 @@ pub fn pill_block_height(cards: &[Card], width: u16) -> u16 {
 /// The columns a pill takes: its title, plus a space either side inside
 /// the rounded ends.
 fn pill_width(title: &str) -> u16 {
-    title.chars().count() as u16 + 4
+    wide(title) as u16 + 4
 }
 
 /// Draw pills across as many lines as the area allows, wrapping at its
@@ -2223,6 +2223,18 @@ mod tests {
         // "Café" at three and leave half a character behind.
         assert_eq!(truncate("Café", 4), "Café", "four characters, eight bytes");
         assert_eq!(truncate("Café Society", 5), "Café…");
+    }
+
+    #[test]
+    fn a_pill_is_as_wide_as_its_japanese_title() {
+        // Five letters of two columns each: counted as one, they took the
+        // end of the title and the pill's own off it.
+        let card = Card::new("日本の音楽 end", "");
+        let buf = crate::shell::geometry::draw(60, 1, |f, area, p| {
+            render_pills_wrapped(f, area, p, &[&card], None)
+        });
+        let row = crate::shell::geometry::row(&buf, 0);
+        assert!(row.contains(" end \u{2590}"), "{row:?}");
     }
 
     #[test]
