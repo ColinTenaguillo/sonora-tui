@@ -215,13 +215,7 @@ fn find_progress(
     super::geometry::longest_run_coloured(buf, &[palette.text, palette.track])
 }
 
-/// The play and pause marks.
-///
-/// Two LEFT half blocks for the pause, not a right and a left: each sits
-/// against the left edge of its own cell, so the gap between them is what
-/// reads as a pause. `▐▌` puts them either side of the cell join and they
-/// meet in the middle as one solid block, which says nothing. It is the pair
-/// spotify-player settled on for the same reason.
+/// The play mark.
 ///
 /// A terminal has one glyph size — there is no way to draw the play button
 /// larger than its neighbours, as the web client does — so the emphasis is
@@ -243,8 +237,6 @@ pub(super) const PLAY: &str = "▶";
 /// when it was not. The same fault the play triangle had.
 #[cfg(test)]
 pub(super) const SHUFFLE: &str = "⇄";
-#[cfg(test)]
-pub(super) const PAUSE: &str = "▌▌";
 
 /// The rows a bar actually draws into, once its top and bottom margins are
 /// taken off.
@@ -495,12 +487,6 @@ fn render_transport(
     // Play is the one the eye should land on, so it is the brightest and
     // heaviest of the three, as the web client draws it much larger. A
     // terminal has one glyph size, so weight and colour carry that instead.
-    // The pause pair is two half blocks rather than U+23F8, which most fonts
-    // draw thin enough to disappear next to the triangle.
-    // Two LEFT half blocks, not a right and a left: each sits against the
-    // left edge of its own cell, so the gap between them is what reads as a
-    // pause. `▐▌` put them either side of the join and they met in the
-    // middle as one solid block, which says nothing.
     //
     // Padded to a common width so the row does not shift sideways at every
     // press — the widths come from the glyphs rather than being counted by
@@ -537,10 +523,9 @@ fn render_transport(
         // it is the room the skip marks took between them.
         Span::styled(format!("       {play}       "), palette.play_button()),
         // Repeat-one is marked apart from repeat-all: the same glyph in the
-        // same colour for two different modes says nothing. The superscript
-        // is a second cell, so the other modes are padded to match — left
-        // to differ, turning repeat on widened the row and pushed the
-        // controls out of the pane.
+        // same colour for two different modes says nothing. It is one cell
+        // as well: a second, a superscript beside the arrow, widened the row
+        // and pushed the controls out of the pane.
         //
         // The space after it is part of the control: kitty draws a
         // nerd-font glyph over two cells only when a space follows it, and
@@ -834,14 +819,25 @@ mod tests {
         // its neighbours — visibly smaller lit than unlit.
         //
         // These blocks are the ones a monospace font is expected to carry.
-        // Anything past them is a fallback waiting to happen.
-        for (what, glyph) in [("play", PLAY), ("pause", PAUSE), ("shuffle", SHUFFLE)] {
+        // Anything past them is a fallback waiting to happen. Three marks are
+        // past them on purpose, each one cell wide so that no press moves the
+        // row: `ǁ` for the pause, `⟳` and `①` for the two repeats.
+        use crate::shell::icons;
+        let _plain = icons::Fixed::at(false);
+        let on_purpose = [0x01C1, 0x27F3, 0x2460];
+        for (what, glyph) in [
+            ("play", icons::play()),
+            ("pause", icons::pause()),
+            ("shuffle", icons::shuffle()),
+            ("repeat", icons::repeat()),
+            ("repeat-one", icons::repeat_one()),
+        ] {
             for c in glyph.chars() {
                 let cp = c as u32;
                 let known = (0x2190..=0x21FF).contains(&cp)  // arrows
-                    || (0x2580..=0x259F).contains(&cp)       // block elements
                     || (0x25A0..=0x25FF).contains(&cp)       // geometric shapes
-                    || (0x2600..=0x26FF).contains(&cp); // misc symbols
+                    || (0x2600..=0x26FF).contains(&cp)       // misc symbols
+                    || on_purpose.contains(&cp);
                 assert!(
                     known,
                     "{what} is U+{cp:04X}, outside the blocks a terminal font carries"
@@ -1080,7 +1076,7 @@ mod tests {
 
     #[test]
     fn the_row_is_the_same_width_in_every_repeat_mode() {
-        // The repeat-one mark is a second cell wide, so turning repeat on
+        // The repeat-one mark was a second cell wide, so turning repeat on
         // grew the row and pushed the controls either side of it out of
         // place — or off the pane entirely on a narrow terminal.
         use crate::playback::Repeat;
@@ -1201,7 +1197,7 @@ mod tests {
 
     #[test]
     fn the_transport_row_does_not_shift_when_paused() {
-        // The play glyph is one cell and a pause pair is two, so the row
+        // The play glyph is one cell and the pause was two, so the row
         // jumped sideways every time it was pressed.
         use crate::shell::geometry;
         let draw = |playing: bool| {

@@ -137,13 +137,8 @@ pub fn pin() -> &'static str {
     pick("↥", "\u{f08d}")
 }
 
-// The transport controls.
-//
-// The plain set has a fault a nerd font does not: the pause is two half
-// blocks, `▌▌`, because no single-character pause glyph is in a terminal
-// font -- so play and pause are different widths and the row has to be
-// padded to a common one to stop it shifting at every press. A nerd font
-// has both as one character, and the padding does nothing.
+// The transport controls: one cell each in both sets, or the row would shift
+// as one takes the place of another.
 
 pub fn play() -> &'static str {
     pick("▶", "\u{f04b}")
