@@ -8289,7 +8289,7 @@ impl App {
     }
 
     fn go_to(&mut self, section: sidebar::Section) -> Option<Action> {
-        if self.sidebar.section() == section && self.open.is_none() && self.opened_page.is_none() {
+        if self.showing() == Showing::Section(section) {
             // Already there and nothing over it: pressing the number
             // again should not fill the history with the same place.
             return None;

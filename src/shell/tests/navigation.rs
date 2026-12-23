@@ -564,6 +564,30 @@ fn pressing_the_number_of_the_section_already_showing_does_nothing() {
 }
 
 #[test]
+fn the_number_of_the_section_under_a_list_or_a_search_comes_back_to_it() {
+    // The queue over the home page is not the home page: 1 did nothing
+    // there, where every other number left.
+    let mut stuck = Vec::new();
+    for opened in ['Q', 'H', 'Z', 's'] {
+        let mut app = home_with_a_track_row();
+        match opened {
+            's' => search_over(&mut app, some_results(), searchview::Tab::Top),
+            list => press(&mut app, KeyCode::Char(list)),
+        }
+        let left = app.showing();
+        assert!(!drawn(&mut app).contains("New Tracks"), "{left:?}");
+        press(&mut app, KeyCode::Char('1'));
+        if !drawn(&mut app).contains("New Tracks") {
+            stuck.push(left);
+            continue;
+        }
+        press(&mut app, KeyCode::Char('['));
+        assert_eq!(app.showing(), left, "what back returns to");
+    }
+    assert!(stuck.is_empty(), "1 left {stuck:?} up");
+}
+
+#[test]
 fn escape_steps_back_like_the_bracket_and_never_quits() {
     // Escape and `[` are the same step. Escape is the key people reach
     // for to leave where they are, and leaving should mean one thing
