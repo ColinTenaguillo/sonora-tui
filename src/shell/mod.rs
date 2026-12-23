@@ -6230,11 +6230,12 @@ impl App {
         self.read_section_opened()
     }
 
-    /// Radio, Editors' picks and New releases are read as they are gone
-    /// to; a session opened over one reads it once it is ready, or once the module a
-    /// protected service needs is looked for, or it stays empty.
+    /// Explore, Radio, Editors' picks and New releases are read as they are
+    /// gone to; a session opened over one reads it once it is ready, or once
+    /// the module a protected service needs is looked for, or it stays empty.
     fn read_section_opened(&mut self) -> Option<Action> {
         match self.sidebar.section() {
+            sidebar::Section::Explore if self.explore.rows.is_empty() => Some(Action::LoadExplore),
             sidebar::Section::Radio => Some(Action::LoadStations),
             sidebar::Section::Releases if self.releases_unread() => {
                 self.read_releases(SIX_MONTHS, None)

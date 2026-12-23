@@ -411,6 +411,18 @@ fn a_session_opened_over_editors_picks_reads_them_once_it_is_ready() {
     assert!(matches!(read, Some(Action::LoadPicks)), "{read:?}");
 }
 
+#[test]
+fn a_session_opened_over_explore_reads_it_once_it_is_ready() {
+    // The page an expired session was reading is dropped as it lands: the
+    // one signed in to next has to read its own.
+    let mut app = signed_in(sidebar::Section::Explore);
+    let read = app.update(Action::SessionReady);
+    assert!(matches!(read, Some(Action::LoadExplore)), "{read:?}");
+    app.update(Action::ExploreLoaded(Box::new(explore_rows())));
+    let again = app.update(Action::SessionReady);
+    assert!(again.is_none(), "already read: {again:?}");
+}
+
 /// A page of editors' picks with one record, "Lead".
 /// The editors' picks read by the session signed in now, as the loop
 /// sends them.

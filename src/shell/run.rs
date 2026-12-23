@@ -92,7 +92,7 @@ async fn read_playlists_again(
     // The hearts too: a new playlist of the account's own is among its
     // favourites on TIDAL, and the grid draws it from this list, which was
     // still the one from sign-in.
-    let _ = tx.send(Action::FavouriteIdsLoaded(client.favourite_ids().await));
+    load_favourite_ids(std::sync::Arc::clone(client), tx.clone()).await;
 }
 
 /// `answer` as one of `client`'s, dropped where that is no longer the
@@ -1250,12 +1250,15 @@ fn told(app: &App, action: &Action) -> String {
         Action::Key(key) if secret && matches!(key.code, KeyCode::Char(_)) => "Key(\u{2022})",
         // Up to the first text in quotes: what follows is what was typed,
         // or who the user's channels, a Session's members, the makers of
-        // the playlists and an account that was not linked are.
+        // the playlists and an account that was not linked are. A request's
+        // answer can be the playlists, and is told again by itself once it
+        // is taken.
         Action::Answer(_)
         | Action::SettingTyped(..)
         | Action::Typed(..)
         | Action::ChannelsListed(_)
         | Action::SessionHeard { .. }
+        | Action::FromSession { .. }
         | Action::ScrobblersLinked(..)
         | Action::PlaylistsLoaded(_) => whole.split('"').next().unwrap_or_default(),
         _ => &whole,
@@ -1871,11 +1874,12 @@ fn toggle_follow(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Actio
                 let _ = tx.send(Action::Error(e.to_string()));
                 return;
             }
-            let _ = tx.send(Action::FollowChanged {
+            let changed = Action::FollowChanged {
                 what: what.clone(),
                 name,
                 following: wanted,
-            });
+            };
+            let _ = tx.send(from_session(&client, changed));
             reload_followed(&client, &tx, what).await;
         });
     }
@@ -1889,20 +1893,13 @@ async fn reload_followed(
     tx: &tokio::sync::mpsc::UnboundedSender<Action>,
     what: Favourable,
 ) {
+    let (session, t) = (std::sync::Arc::clone(client), tx.clone());
     match what {
-        Favourable::Artist(_) => {
-            if let Ok(a) = client.artists().await {
-                let _ = tx.send(Action::ArtistsLoaded(a));
-            }
-        }
-        Favourable::Album(_) => {
-            if let Ok(a) = client.albums().await {
-                let _ = tx.send(Action::AlbumsLoaded(a));
-            }
-        }
+        Favourable::Artist(_) => load_artists(session, t).await,
+        Favourable::Album(_) => load_albums(session, t).await,
         Favourable::Playlist(_) => read_playlists(client, tx).await,
     }
-    let _ = tx.send(Action::FavouriteIdsLoaded(client.favourite_ids().await));
+    load_favourite_ids(std::sync::Arc::clone(client), tx.clone()).await;
 }
 
 fn relink_scrobblers(
@@ -2436,10 +2433,11 @@ fn toggle_favourite(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Ac
                 // cannot mark whatever is selected by the
                 // time it lands.
                 Ok(()) => {
-                    let _ = tx.send(Action::FavouriteChanged {
+                    let changed = Action::FavouriteChanged {
                         id,
                         favourite: wanted,
-                    });
+                    };
+                    let _ = tx.send(from_session(&client, changed));
                 }
                 Err(e) => {
                     let _ = tx.send(Action::Error(e.to_string()));
@@ -2700,7 +2698,7 @@ fn load_home(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) 
             match client.home().await {
                 Ok(home) => {
                     tracing::info!("loaded home: {} rows", home.rows.len());
-                    let _ = t.send(Action::HomeLoaded(Box::new(home)));
+                    let _ = t.send(from_session(&client, Action::HomeLoaded(Box::new(home))));
                 }
                 Err(e) => {
                     tracing::warn!("could not load the home page: {e}");
@@ -2749,7 +2747,8 @@ fn load_explore(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action
             match client.explore().await {
                 Ok(home) => {
                     tracing::info!("loaded explore: {} rows", home.rows.len());
-                    let _ = t.send(Action::ExploreLoaded(Box::new(home)));
+                    let home = Action::ExploreLoaded(Box::new(home));
+                    let _ = t.send(from_session(&client, home));
                 }
                 Err(e) => {
                     tracing::warn!("could not load explore: {e}");
@@ -3282,11 +3281,12 @@ async fn load_tracks(
                 tracks.len(),
                 favourites.as_ref().map(Vec::len)
             );
-            let _ = t.send(Action::TracksLoaded {
+            let read = Action::TracksLoaded {
                 tracks,
                 favourites,
                 asked,
-            });
+            };
+            let _ = t.send(from_session(&client, read));
         }
         Err(crate::catalogue::Error::Unauthorized) => {
             let _ = t.send(from_session(&client, Action::SessionExpired));
@@ -3309,7 +3309,7 @@ async fn read_playlists(
     match client.playlists().await {
         Ok(playlists) => {
             tracing::info!("loaded {} playlists", playlists.len());
-            let _ = t.send(Action::PlaylistsLoaded(playlists));
+            let _ = t.send(from_session(client, Action::PlaylistsLoaded(playlists)));
         }
         Err(e) => tracing::warn!("could not load playlists: {e}"),
     }
@@ -3517,7 +3517,7 @@ async fn load_albums(
     match client.albums().await {
         Ok(albums) => {
             tracing::info!("loaded {} albums", albums.len());
-            let _ = t.send(Action::AlbumsLoaded(albums));
+            let _ = t.send(from_session(&client, Action::AlbumsLoaded(albums)));
         }
         Err(e) => tracing::warn!("could not load albums: {e}"),
     }
@@ -3530,7 +3530,7 @@ async fn load_artists(
     match client.artists().await {
         Ok(artists) => {
             tracing::info!("loaded {} artists", artists.len());
-            let _ = t.send(Action::ArtistsLoaded(artists));
+            let _ = t.send(from_session(&client, Action::ArtistsLoaded(artists)));
         }
         Err(e) => tracing::warn!("could not load artists: {e}"),
     }
@@ -3621,7 +3621,7 @@ async fn load_favourite_ids(
         count(&ids.playlists),
         count(&ids.artists)
     );
-    let _ = t.send(Action::FavouriteIdsLoaded(ids));
+    let _ = t.send(from_session(&client, Action::FavouriteIdsLoaded(ids)));
 }
 
 async fn load_home_rows(
@@ -3633,7 +3633,7 @@ async fn load_home_rows(
     match client.home().await {
         Ok(home) => {
             tracing::info!("loaded home: {} rows", home.rows.len());
-            let _ = t.send(Action::HomeLoaded(Box::new(home)));
+            let _ = t.send(from_session(&client, Action::HomeLoaded(Box::new(home))));
         }
         Err(e) => tracing::warn!("could not load the home page: {e}"),
     }
@@ -5527,14 +5527,12 @@ mod tests {
         let refused = crate::catalogue::Error::Other("refused".into());
         super::finish_edit(&client, &tx, Err(refused)).await;
         assert!(matches!(rx.try_recv(), Ok(Action::Error(said)) if said == "refused"));
-        assert!(matches!(
-            rx.try_recv(),
-            Ok(Action::PlaylistsLoaded(lists)) if lists.len() == 1
-        ));
+        let mut read = || said_by(&client, rx.try_recv().expect("read again"));
+        assert!(matches!(read(), Action::PlaylistsLoaded(lists) if lists.len() == 1));
         // And the hearts, the playlists' among them.
         assert!(matches!(
-            rx.try_recv(),
-            Ok(Action::FavouriteIdsLoaded(ids)) if ids.playlists == Some(vec!["mine".into()])
+            read(),
+            Action::FavouriteIdsLoaded(ids) if ids.playlists == Some(vec!["mine".into()])
         ));
     }
 
@@ -6619,6 +6617,111 @@ mod tests {
         let said = looped.app.status.as_deref();
         assert_eq!(said, Some(crate::catalogue::NO_PINS));
         assert!(looped.shelf.edits.lock().expect("edits").is_empty());
+    }
+
+    /// An account that keeps one of everything, each named after `who`.
+    fn account(who: &str) -> crate::catalogue::Shelf {
+        let id = || music::ItemId::provider(who);
+        let name = |what: &str| format!("{who}'s {what}");
+        let album = music::Album {
+            id: id(),
+            name: name("album"),
+            ..Default::default()
+        };
+        let artist = music::SavedArtist {
+            id: id(),
+            name: name("artist"),
+            ..Default::default()
+        };
+        crate::catalogue::Shelf {
+            playlists: vec![music::Playlist {
+                id: id(),
+                name: name("mix"),
+                ..Default::default()
+            }],
+            saved_tracks: Some(vec![music::Track {
+                id: Some(who.into()),
+                name: name("song"),
+                ..Default::default()
+            }]),
+            saved_albums: Some(vec![album.clone()].into()),
+            saved_artists: vec![artist].into(),
+            feed: vec![music::GenreSection {
+                title: name("picks"),
+                items: vec![music::GenreItem::Album(album)],
+                more: None,
+            }],
+            genres: vec![music::Genre {
+                id: id(),
+                name: name("genre"),
+                cover: None,
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lists_read_late_for_an_account_since_left_do_not_replace_the_ones_of_the_next() {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(account("Lena"), Section::Music).await;
+        looped
+            .answered_late(account("Milo"), Action::LoadFavourites)
+            .await;
+        let sections = [
+            (Section::Music, "picks"),
+            (Section::Tracks, "song"),
+            (Section::Playlists, "mix"),
+            (Section::Albums, "album"),
+            (Section::Profiles, "artist"),
+        ];
+        let shown = sections.map(|(section, what)| {
+            looped.app.sidebar.select(section);
+            let drawn = screen(&mut looped);
+            let shows = |who: &str| drawn.contains(&format!("{who}'s {what}"));
+            (what, shows("Lena"), shows("Milo"))
+        });
+        assert_eq!(shown, sections.map(|(_, what)| (what, true, false)));
+        let artist = "Lena's artist";
+        assert_eq!(looped.hearts(&[artist]), [hearted(artist, true)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_favourite_changed_on_an_account_since_left_leaves_the_hearts_of_the_next_one() {
+        // Two accounts of one service know an album by the same id.
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(account("Lena"), Section::Albums).await;
+        let (album, song) = ("Lena's album", "Lena's song");
+        let mut after = Vec::new();
+        for (section, change, name) in [
+            (Section::Albums, Action::ToggleFollow, album),
+            (Section::Tracks, Action::ToggleFavourite, song),
+        ] {
+            looped.app.sidebar.select(section);
+            looped.answered_late(account("Milo"), change).await;
+            after.push((looped.hearts(&[name]), looped.app.status.take()));
+        }
+        let untouched = |name| (vec![hearted(name, true)], None);
+        assert_eq!(after, [untouched(album), untouched(song)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_home_or_explore_page_of_a_service_since_left_is_not_drawn_on_the_next() {
+        let mut looped = Looped::signed_in(account("Lena"), Section::Music).await;
+        looped
+            .answered_late(account("Milo"), Action::LoadHome)
+            .await;
+        let home = screen(&mut looped);
+        assert!(home.contains("Lena's picks"), "{home}");
+        assert!(!home.contains("Milo's picks"), "{home}");
+        // Explore is only read while it holds nothing: filled with another
+        // service's page, it is never asked of this one.
+        looped
+            .answered_late(account("Milo"), Action::LoadExplore)
+            .await;
+        looped.press('2').await;
+        let explore = screen(&mut looped);
+        assert!(explore.contains("Lena's genre"), "{explore}");
+        assert!(!explore.contains("Milo's genre"), "{explore}");
     }
 
     #[tokio::test(start_paused = true)]
@@ -8914,11 +9017,11 @@ mod tests {
                     Action::Error(e) => format!("error: {e}"),
                     Action::FromSession { answer, .. } => match *answer {
                         Action::SessionExpired => "expired".into(),
+                        Action::PlaylistsLoaded(_) => "playlists".into(),
+                        Action::FavouriteIdsLoaded(_) => "hearts".into(),
                         other => format!("{other:?}"),
                     },
-                    Action::PlaylistsLoaded(_) => "playlists".into(),
                     Action::OutlineLoaded { .. } => "folders".into(),
-                    Action::FavouriteIdsLoaded(_) => "hearts".into(),
                     other => format!("{other:?}"),
                 });
             }
@@ -9176,10 +9279,10 @@ mod tests {
         let session = crate::catalogue::Session::sample_with(shelf.into());
         let before = session.ask();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        super::load_tracks(session, tx).await;
-        let read = rx.try_recv();
+        super::load_tracks(session.clone(), tx).await;
+        let read = said_by(&session, rx.try_recv().expect("read"));
         assert!(
-            matches!(read, Ok(Action::TracksLoaded { asked, .. }) if asked > before),
+            matches!(read, Action::TracksLoaded { asked, .. } if asked > before),
             "{read:?}"
         );
     }
@@ -9194,12 +9297,13 @@ mod tests {
             ..Default::default()
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        super::load_collection(crate::catalogue::Session::sample_with(shelf.into()), tx);
+        let session = crate::catalogue::Session::sample_with(shelf.into());
+        super::load_collection(session.clone(), tx);
         // The tasks hold the only senders: the channel closes once all
         // of them are done.
         let mut read = Vec::new();
         while let Some(action) = rx.recv().await {
-            let named = format!("{action:?}");
+            let named = format!("{:?}", said_by(&session, action));
             read.push(named[..named.find([' ', '(']).unwrap_or(named.len())].to_owned());
         }
         read.sort();
@@ -11174,7 +11278,10 @@ mod tests {
         // The playlists are read first: the service may have taken out
         // the tracks named before the one it refused.
         let told: Vec<Action> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
-        let read = |told: &Action| matches!(told, Action::FavouriteIdsLoaded(_));
+        let read = |told: &Action| {
+            matches!(told, Action::FromSession { answer, .. }
+                if matches!(**answer, Action::FavouriteIdsLoaded(_)))
+        };
         assert!(told.iter().any(read), "{told:?}");
         assert!(matches!(
             told.last(),
@@ -11551,20 +11658,27 @@ mod tests {
         let members = r#"{"type":"members","members":[{"id":"a","name":"Jo","host":true}]}"#;
         let members = serde_json::from_str(members).expect("what the server says");
         let heard = crate::listening::Heard::Reply(Box::new(members));
-        let mut mine = crate::library::Playlist::sample("Mix", 12);
-        mine.creator = "Jo".into();
+        // Spotify names a Blend after the two who share it.
+        let mut blend = crate::library::Playlist::sample("Jo + Kim", 12);
+        blend.creator = "Jo".into();
+        let client = crate::catalogue::Session::sample();
+        let playlists = super::from_session(&client, Action::PlaylistsLoaded(vec![blend]));
         let refused = vec!["cannot resolve the handle jo@example.org".into()];
         let lists = [
             ("ChannelsListed", Action::ChannelsListed(channels)),
             ("Members", Action::SessionHeard { link: 0, heard }),
-            ("PlaylistsLoaded", Action::PlaylistsLoaded(vec![mine])),
+            ("PlaylistsLoaded", playlists),
             (
                 "ScrobblersLinked",
                 Action::ScrobblersLinked(vec![], refused),
             ),
         ];
         for (what, action) in lists {
-            let log = logged(&mut App::default(), [action]);
+            let mut app = App {
+                session: Some(client.clone()),
+                ..App::default()
+            };
+            let log = logged(&mut app, [action]);
             assert!(log.contains(what), "{log}");
             assert!(!log.contains("Jo") && !log.contains("jo@"), "{log}");
         }
