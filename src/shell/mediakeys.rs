@@ -15,7 +15,7 @@
 
 use std::time::Duration;
 
-use crate::domain::Track;
+use crate::domain::{Track, TrackId};
 
 /// What the OS shows about the track, and what it needs to decide whether
 /// "next" is even offered.
@@ -43,6 +43,12 @@ impl State {
             || self.can_next != other.can_next
             || self.can_previous != other.can_previous
             || self.track != other.track
+    }
+
+    /// The track playing and where its cover is, when it has one.
+    pub fn cover(&self) -> Option<(TrackId, String)> {
+        let track = self.track.as_ref()?;
+        Some((track.id.clone(), track.cover.clone()?))
     }
 }
 

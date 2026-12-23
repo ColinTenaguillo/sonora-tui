@@ -14,7 +14,7 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 /// How long a cover may take to come: one task shows every notification, and
 /// the client has no limit of its own.
-const COVER_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const COVER_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The track that just started.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,19 +94,20 @@ async fn picture_of(
     }
     let answer = http.get(cover).timeout(COVER_WAIT).send().await.ok()?;
     let bytes = answer.bytes().await.ok()?;
-    write_first(picture_paths(runtime, &bytes), &bytes).await
+    write_first(picture_paths(runtime, "cover", &bytes), &bytes).await
 }
 
-/// Writes the picture at the first of `paths` that takes it, making its
-/// folder: a runtime folder another user's session left in the environment
-/// refuses, and the temporary one is there to fall back on. A folder that
-/// cannot be made fails the write that follows, which says why.
-async fn write_first(paths: Vec<PathBuf>, bytes: &[u8]) -> Option<PathBuf> {
+/// Writes the picture at the first of `paths` that takes it, for its owner
+/// alone to read, making its folder: a runtime folder another user's session
+/// left in the environment refuses, and the temporary one is there to fall
+/// back on. A folder that cannot be made fails the write that follows, which
+/// says why.
+pub(crate) async fn write_first(paths: Vec<PathBuf>, bytes: &[u8]) -> Option<PathBuf> {
     for path in paths {
         if let Some(folder) = path.parent() {
             let _ = tokio::fs::create_dir_all(folder).await;
         }
-        match tokio::fs::write(&path, bytes).await {
+        match crate::config::write_owner_only(&path, bytes) {
             Ok(()) => return Some(path),
             Err(error) => tracing::debug!("cover not written to {}: {error}", path.display()),
         }
@@ -120,17 +121,18 @@ async fn write_first(paths: Vec<PathBuf>, bytes: &[u8]) -> Option<PathBuf> {
 /// Windows, where it is the user's own; a file of its own elsewhere, as
 /// before, since /tmp is shared by every user and a folder made in it
 /// belongs to whoever made it first, beyond the reach of the guards most
-/// Linux systems give /tmp's own files. Named for this process, so two of them do not write over
-/// each other, with the extension its bytes call for, which Windows reads
-/// the format from; nothing for bytes that are no picture.
-fn picture_paths(runtime: Option<&Path>, bytes: &[u8]) -> Vec<PathBuf> {
+/// Linux systems give /tmp's own files. Called `name`, and for this process,
+/// so two of them do not write over each other, with the extension its bytes
+/// call for, which Windows reads the format from; nothing for bytes that are
+/// no picture.
+pub(crate) fn picture_paths(runtime: Option<&Path>, name: &str, bytes: &[u8]) -> Vec<PathBuf> {
     let Some(extension) = image::guess_format(bytes)
         .ok()
         .and_then(|format| format.extensions_str().first())
     else {
         return Vec::new();
     };
-    let name = format!("cover-{}.{extension}", std::process::id());
+    let name = format!("{name}-{}.{extension}", std::process::id());
     let app = env!("CARGO_PKG_NAME");
     let temp = std::env::temp_dir();
     let fallback = match cfg!(any(target_os = "macos", windows)) {
@@ -325,7 +327,7 @@ mod tests {
         let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
         let jpeg = [0xff, 0xd8, 0xff, 0xe0];
         let named = |bytes: &[u8]| {
-            let paths = picture_paths(None, bytes);
+            let paths = picture_paths(None, "cover", bytes);
             paths.first().and_then(|path| {
                 path.extension()
                     .map(|extension| extension.to_string_lossy().into_owned())
@@ -349,10 +351,10 @@ mod tests {
             false => temp.join(format!("sonora-tui-{name}")),
         };
         assert_eq!(
-            picture_paths(Some(runtime), &png),
+            picture_paths(Some(runtime), "cover", &png),
             [runtime.join(&name), fallback.clone()]
         );
-        assert_eq!(picture_paths(None, &png), [fallback]);
+        assert_eq!(picture_paths(None, "cover", &png), [fallback]);
     }
 
     #[tokio::test]
@@ -369,6 +371,12 @@ mod tests {
         let paths = vec![blocked.join("cover.png"), next.clone()];
         assert_eq!(write_first(paths, b"picture").await, Some(next.clone()));
         assert_eq!(std::fs::read(&next).ok().as_deref(), Some(&b"picture"[..]));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&next).expect("there").permissions();
+            assert_eq!(mode.mode() & 0o777, 0o600, "for its owner alone");
+        }
         assert_eq!(write_first(vec![blocked.join("x.png")], b"p").await, None);
         let _ = std::fs::remove_dir_all(&scratch);
     }

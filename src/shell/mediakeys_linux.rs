@@ -5,8 +5,11 @@
 //! widget. The commands become the same [`Action`] the keyboard sends, so
 //! there is one path through the app however a command arrives.
 
+use std::hash::{BuildHasher as _, RandomState};
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use futures::future::OptionFuture;
 use mpris_server::zbus::fdo;
 use mpris_server::{
     LoopStatus, Metadata, PlaybackRate, PlaybackStatus, PlayerInterface, Property, RootInterface,
@@ -15,6 +18,7 @@ use mpris_server::{
 
 use super::mediakeys::{jumped, State, StateReceiver};
 use super::Action;
+use crate::notify::{picture_paths, write_first, COVER_WAIT};
 
 /// The name this appears under on D-Bus. The prefix is fixed by the spec,
 /// and a bus name takes no hyphen.
@@ -23,11 +27,40 @@ const BUS_NAME: &str = "sonora_tui";
 struct Player {
     actions: tokio::sync::mpsc::UnboundedSender<Action>,
     state: StateReceiver,
+    /// The last cover fetched.
+    art: tokio::sync::watch::Receiver<Art>,
+}
+
+/// A cover, after the address it was fetched from.
+type Art = Option<(String, Picture)>;
+
+/// The file a cover is in, which goes with this.
+struct Picture(PathBuf);
+
+impl Drop for Picture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 impl Player {
     fn now(&self) -> State {
         self.state.borrow().clone()
+    }
+
+    /// Where the desktop finds `cover`: always a file. The address of one on
+    /// a Subsonic or Plex server signs in to the account, and every program
+    /// on the session bus can read what is told here. A public one goes the
+    /// same way, since a track that waits in the bar, not loaded yet, does
+    /// not say that its cover is private. Nothing for one yet to be fetched.
+    fn art_url(&self, cover: &str) -> Option<String> {
+        if cover.starts_with("file://") {
+            return Some(cover.to_owned());
+        }
+        let art = self.art.borrow();
+        let (_, picture) = art.as_ref().filter(|(of, _)| of == cover)?;
+        let file = reqwest::Url::from_file_path(&picture.0);
+        file.ok().map(String::from)
     }
 
     /// Hand a command to the app the way a keystroke would.
@@ -144,9 +177,7 @@ impl PlayerInterface for Player {
         metadata.set_artist(Some(vec![track.artist]));
         metadata.set_album(Some(track.album));
         metadata.set_length(Time::from_micros(track.duration.as_micros() as i64).into());
-        if let Some(cover) = track.cover {
-            metadata.set_art_url(Some(cover));
-        }
+        metadata.set_art_url(track.cover.and_then(|cover| self.art_url(&cover)));
         // The spec wants an object path; the id is what makes it unique.
         if let Ok(id) = TrackId::try_from(format!("/dev/sonora_tui/track/{}", track.id.0.clone())) {
             metadata.set_trackid(Some(id));
@@ -214,11 +245,17 @@ impl PlayerInterface for Player {
 /// headless box -- simply has no media keys, and the app is still usable.
 pub fn spawn(actions: tokio::sync::mpsc::UnboundedSender<Action>, state: StateReceiver) {
     tokio::spawn(async move {
-        let mut watch = state.clone();
+        let watch = state.clone();
         // Before the name is on the bus: what changes while it is being
         // registered is told once it is.
-        let mut told = (watch.borrow().clone(), Instant::now());
-        let server = match Server::new(BUS_NAME, Player { actions, state }).await {
+        let told = (watch.borrow().clone(), Instant::now());
+        let (fetched, art) = tokio::sync::watch::channel(None);
+        let player = Player {
+            actions,
+            state,
+            art,
+        };
+        let server = match Server::new(BUS_NAME, player).await {
             Ok(server) => server,
             Err(e) => {
                 tracing::info!("no media-key integration: {e}");
@@ -226,12 +263,67 @@ pub fn spawn(actions: tokio::sync::mpsc::UnboundedSender<Action>, state: StateRe
             }
         };
         tracing::info!("registered with the desktop as {BUS_NAME}");
-
-        while watch.changed().await.is_ok() {
-            let now = watch.borrow().clone();
-            announce(&server, &mut told, now).await;
-        }
+        tell(server, watch, told, fetched).await;
     });
+}
+
+/// Keep the desktop told what plays, and with its cover, for as long as the
+/// app runs.
+async fn tell(
+    server: Server<Player>,
+    mut watch: StateReceiver,
+    mut told: (State, Instant),
+    fetched: tokio::sync::watch::Sender<Art>,
+) {
+    let http = crate::config::http();
+    // Named once: naming it looks on disk for an older app's folders.
+    let runtime = crate::config::paths::runtime_dir();
+    let mut wanted = None;
+    let mut fetching = OptionFuture::default();
+    loop {
+        let now = watch.borrow_and_update().clone();
+        let cover = now.cover();
+        if cover != wanted {
+            // One on disk already, or that the last track had too, is there.
+            let missing = cover
+                .clone()
+                .filter(|(_, url)| server.imp().art_url(url).is_none());
+            fetching = missing
+                .map(|(_, url)| Box::pin(fetch(&http, runtime.as_deref(), url)))
+                .into();
+            wanted = cover;
+        }
+        announce(&server, &mut told, now).await;
+        tokio::select! {
+            changed = watch.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+            Some(art) = &mut fetching => {
+                fetching = None.into();
+                if art.is_some() {
+                    fetched.send_replace(art);
+                    if let Ok(metadata) = server.imp().metadata().await {
+                        let _ = server.properties_changed([Property::Metadata(metadata)]).await;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The cover at `url` in a file, or nothing when it cannot be had. Given up
+/// midway, for a track skipped, it leaves no file: nothing waits between the
+/// writing of one and the [`Picture`] that removes it.
+async fn fetch(http: &reqwest::Client, runtime: Option<&Path>, url: String) -> Art {
+    let read = tokio::time::timeout(COVER_WAIT, super::artwork::cover_bytes(http, &url));
+    let bytes = read.await.ok()??;
+    // A name of its own, since desktops keep a picture by where it is, and
+    // one drawn at random, that says nothing of the address.
+    let name = format!("mpris-{:016x}", RandomState::new().hash_one(()));
+    let file = write_first(picture_paths(runtime, &name, &bytes), &bytes).await?;
+    Some((url, Picture(file)))
 }
 
 /// Tell the desktop what `now` has that it was not `told`, with when it was.
