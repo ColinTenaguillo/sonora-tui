@@ -2497,6 +2497,10 @@ pub struct App {
     pub linking: Vec<&'static str>,
     /// Why others were refused, until it is said.
     pub link_refusals: Vec<String>,
+    /// The output being opened, by its id, to give up once another is
+    /// chosen: a device may take ten seconds, and the music would move to
+    /// it once it opened, over the one chosen since.
+    pub output_task: Option<(Option<String>, tokio::task::AbortHandle)>,
     /// The listen in progress: the track playing, as a service files it,
     /// and as the service it came from heard it start.
     pub listen: Option<crate::scrobble::Listen>,
@@ -3310,6 +3314,7 @@ impl App {
             link_task: kept.link_task,
             linking: kept.linking,
             link_refusals: kept.link_refusals,
+            output_task: kept.output_task,
             held: kept.held,
             settings: kept.settings,
             outputs: kept.outputs,
