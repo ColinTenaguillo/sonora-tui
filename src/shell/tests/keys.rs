@@ -1,3 +1,4 @@
+use super::picks::ctrl;
 use super::*;
 
 #[test]
@@ -365,6 +366,65 @@ fn ctrl_d_and_ctrl_u_move_half_a_screen_at_a_time() {
         "the queue moved too: {}",
         app.queue_list.selected
     );
+}
+
+#[test]
+fn a_letter_held_with_ctrl_is_not_the_letter() {
+    // Ctrl-C opened the album of the track lit, Ctrl-Z shuffled, and
+    // Ctrl-X took a track out of the queue.
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.tracks = some_tracks(&["One", "Two"]);
+    app.queue = crate::playback::Queue::new(app.tracks.clone(), 0);
+    let mut asked = vec![ctrl(&mut app, 'c'), ctrl(&mut app, 'z')];
+    press(&mut app, KeyCode::Char('Q'));
+    asked.push(ctrl(&mut app, 'x'));
+    assert!(asked.iter().all(Option::is_none), "{asked:?}");
+}
+
+#[test]
+fn a_letter_held_with_ctrl_is_typed_in_neither_the_filter_nor_a_password() {
+    let mut filtering = signed_in(sidebar::Section::Tracks);
+    for c in "/so".chars() {
+        press(&mut filtering, KeyCode::Char(c));
+    }
+    ctrl(&mut filtering, 'u');
+    ctrl(&mut filtering, 'w');
+
+    // Drawn as dots, where one letter too many cannot be told.
+    let mut app = App {
+        login: login::LoginState::Password {
+            server: "music.test".into(),
+            username: "me".into(),
+            typed: login::Secret::default(),
+            keeps: false,
+        },
+        ..App::default()
+    };
+    ctrl(&mut app, 'w');
+    let Some(Action::Connect(sent)) = key(&mut app, KeyCode::Enter) else {
+        panic!("Enter signs in");
+    };
+    assert_eq!((filtering.filter_text(), &*sent.0), ("so", ""));
+}
+
+#[test]
+fn ctrl_with_alt_types_only_on_windows_where_it_is_altgr() {
+    // Many keyboards have no other way to an @ or a bracket. On any other
+    // system the terminal sends what AltGr typed alone: Ctrl with Alt is
+    // the two held, and the key is no character.
+    let typed = if cfg!(windows) { "@" } else { "" };
+    let held = KeyModifiers::CONTROL | KeyModifiers::ALT;
+    let at = KeyEvent::new(KeyCode::Char('@'), held);
+    let mut app = signed_in(sidebar::Section::Tracks);
+    press(&mut app, KeyCode::Char('/'));
+    app.on_key(at);
+    assert_eq!(app.filter_text(), typed);
+    // A new smart playlist, whose name is typed first.
+    let vocabulary = music::RuleVocabulary::NAVIDROME;
+    app.smart_form = Some(smartedit::SmartForm::new(vocabulary));
+    app.on_key(at);
+    let screen = drawn(&mut app);
+    assert!(screen.contains(&format!("Name      {typed}_")), "{screen}");
 }
 
 #[test]

@@ -14,7 +14,7 @@ fn picked(app: &mut App) -> Vec<String> {
         .collect()
 }
 
-fn ctrl(app: &mut App, letter: char) -> Option<Action> {
+pub(super) fn ctrl(app: &mut App, letter: char) -> Option<Action> {
     app.on_key(KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL))
 }
 

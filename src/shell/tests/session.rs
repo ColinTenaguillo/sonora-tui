@@ -2063,6 +2063,27 @@ fn the_box_that_takes_the_keys_is_the_one_on_top() {
     }
 }
 
+#[test]
+fn no_box_takes_a_letter_held_with_ctrl_for_the_letter() {
+    // Typed where a box takes text, and elsewhere a way down, out or yes.
+    let mut all = boxes();
+    all.push(("the help", |app| app.showing_help = true));
+    let mut took = Vec::new();
+    for (name, open) in all {
+        let mut app = signed_in(sidebar::Section::Tracks);
+        open(&mut app);
+        let before = drawn(&mut app);
+        for c in "wjqy".chars() {
+            let asked = super::picks::ctrl(&mut app, c);
+            if asked.is_some() || drawn(&mut app) != before {
+                took.push(format!("Ctrl-{c} in {name}"));
+                break;
+            }
+        }
+    }
+    assert!(took.is_empty(), "{took:#?}");
+}
+
 #[cfg(not(windows))]
 #[test]
 fn no_picture_is_sent_to_the_terminal_behind_the_release_question() {

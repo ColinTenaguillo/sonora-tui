@@ -53,6 +53,15 @@ fn d_names_the_file_under_the_cursor_and_deletes_it_only_after_a_y() {
 }
 
 #[test]
+fn ctrl_y_is_not_the_y_that_deletes_a_file() {
+    let mut app = on_files(1);
+    press(&mut app, KeyCode::Char('d'));
+    let sent = super::picks::ctrl(&mut app, 'y');
+    assert!(sent.is_none(), "{sent:?}");
+    assert!(app.prompt.is_none(), "kept, as by anything but a y");
+}
+
+#[test]
 fn d_on_a_service_whose_tracks_are_no_files_says_so_and_asks_nothing() {
     let mut app = signed_in(sidebar::Section::Tracks);
     app.tracks = vec![file("a", "Alpha")];
