@@ -120,8 +120,9 @@ pub enum Source {
     /// The album, playlist or mix the current track was started from.
     /// Replaced wholesale when another is started.
     Context,
-    /// Filled in by autoplay when everything else ran out. Always last, and
-    /// dropped the moment there is anything real to play.
+    /// Filled in by autoplay when everything else ran out. Behind what was
+    /// asked for and is still to come, and dropped the moment there is
+    /// anything real to play.
     Autoplay,
 }
 
@@ -217,10 +218,10 @@ pub struct Queue {
     /// convenience, not a listening log, and an unbounded one would grow
     /// for the life of the process.
     history: std::collections::VecDeque<Track>,
-    /// The last track whose radio had nothing to add, so autoplay does not
-    /// ask the same question on every tick. A new context forgets it: what
-    /// is new depends on the queue and the history, and both have moved.
-    dead_end: Option<TrackId>,
+    /// The tracks whose radio had nothing to add, so autoplay does not ask
+    /// the same question on every tick. A new context forgets them: what is
+    /// new depends on the queue and the history, and both have moved.
+    dead_ends: std::collections::HashSet<TrackId>,
 }
 
 /// How many played tracks to remember.
@@ -245,7 +246,7 @@ impl Queue {
             origin: None,
             whole: Vec::new(),
             history: std::collections::VecDeque::new(),
-            dead_end: None,
+            dead_ends: std::collections::HashSet::new(),
         };
         q.at = q.position_of_track(q.at);
         q
@@ -313,7 +314,7 @@ impl Queue {
         self.at = at.min(self.list.len().saturating_sub(1));
         self.context = named;
         self.origin = origin.map(|origin| origin.from);
-        self.dead_end = None;
+        self.dead_ends.clear();
         tracing::debug!(
             tracks = self.list.len(),
             kept = kept_len,
@@ -332,8 +333,8 @@ impl Queue {
         self.play_next_all(vec![track]);
     }
 
-    /// Put a track at the end of what the user asked for, before the
-    /// context carries on. "Play last" in every other player.
+    /// Put a track at the end of what was asked for, the context included,
+    /// ahead of what autoplay found. "Play last" in every other player.
     pub fn play_last(&mut self, track: Track) {
         self.play_last_all(vec![track]);
     }
@@ -354,9 +355,25 @@ impl Queue {
     /// Put several tracks last, in their order, and say where the first
     /// went.
     pub fn play_last_all(&mut self, tracks: Vec<Track>) -> usize {
-        let at = self.list.len();
-        self.insert_by_hand(at, self.order.len(), tracks);
+        let place = self.end_of_asked_for();
+        // In the list, which is the order once shuffle is off, behind the
+        // one playing as well: autoplay may have found that one.
+        let playing = self.order.get(self.at).copied();
+        let ahead =
+            |(i, entry): (usize, &Entry)| Some(i) == playing || entry.source != Source::Autoplay;
+        let last = self.list.iter().enumerate().rposition(ahead);
+        let at = last.map_or(0, |i| i + 1);
+        self.insert_by_hand(at, place, tracks);
         at
+    }
+
+    /// The gap in play order right after the last track to come that was
+    /// asked for, or after the one playing where there is none: where
+    /// autoplay's begin.
+    fn end_of_asked_for(&self) -> usize {
+        let first = (self.at + 1).min(self.order.len());
+        let last = (first..self.order.len()).rfind(|row| asked_for_at(self, *row));
+        last.map_or(first, |row| row + 1)
     }
 
     /// Put `tracks` in the list at `at`, and in play order at `place`, past
@@ -413,17 +430,17 @@ impl Queue {
 
     /// Autoplay found nothing to add after `seed`.
     pub fn mark_dead_end(&mut self, seed: TrackId) {
-        self.dead_end = Some(seed);
+        self.dead_ends.insert(seed);
     }
 
-    /// Autoplay may find something after the last seed after all.
-    pub fn forget_dead_end(&mut self) {
-        self.dead_end = None;
+    /// Autoplay may find something after the seeds it had after all.
+    pub fn forget_dead_ends(&mut self) {
+        self.dead_ends.clear();
     }
 
     /// Whether autoplay already found nothing to add after `id`.
     pub fn leads_nowhere(&self, id: &TrackId) -> bool {
-        self.dead_end.as_ref() == Some(id)
+        self.dead_ends.contains(id)
     }
 
     /// Add the rest of the context that is playing: the row was cut to a
@@ -881,14 +898,8 @@ impl Queue {
         rows.retain(|row| to_come.contains(row));
         rows.sort_unstable();
         rows.dedup();
-        let asked_for = |row: &usize| self.source_at(*row) != Some(Source::Autoplay);
-        let gap = match rows.iter().any(asked_for) {
-            true => gap.min(
-                to_come
-                    .clone()
-                    .rfind(asked_for)
-                    .map_or(first, |row| row + 1),
-            ),
+        let gap = match rows.iter().any(|row| asked_for_at(self, *row)) {
+            true => gap.min(self.end_of_asked_for()),
             false => gap,
         };
         let landed = music::order::move_items(&mut self.order, &rows, gap.max(first))?;
@@ -2426,6 +2437,37 @@ mod tests {
         // Ahead of one that was asked for, it is the album's.
         assert_eq!(q.move_rows(&[3], 2), Some(2));
         assert_eq!(rows(&q), ["0", "2", "B", "1", "A~"]);
+    }
+
+    #[test]
+    fn a_track_queued_last_goes_ahead_of_what_autoplay_found() {
+        let radio = || vec![named("A", 50), named("B", 51)];
+        let mut q = Queue::new(tracks(2), 0);
+        q.append_autoplay(radio());
+        q.play_last(named("Hand", 9));
+        q.play_last(named("Then", 10));
+        assert_eq!(rows(&q), ["0", "1", "Hand+", "Then+", "A~", "B~"]);
+        // The album over, it is what plays next.
+        let mut q = Queue::new(tracks(2), 0);
+        q.append_autoplay(radio());
+        q.jump_to(2);
+        q.play_last(named("Hand", 9));
+        assert_eq!(rows(&q), ["0", "1", "A~", "Hand+", "B~"]);
+        assert_eq!(q.current().map(|t| t.title.as_str()), Some("A"));
+
+        // Shuffled in among the album, one of autoplay's plays with some of
+        // the album to come: the track goes after that, and is still to
+        // come out of shuffle, where the album is behind.
+        let mut q = Queue::new(tracks(3), 0);
+        q.append_autoplay(radio());
+        q.set_shuffled(true, &mut |_| 0);
+        q.jump_to(2);
+        assert_eq!(rows(&q), ["0", "2", "A~", "B~", "1"]);
+        q.play_last(named("Hand", 9));
+        assert_eq!(rows(&q), ["0", "2", "A~", "B~", "1", "Hand+"]);
+        q.set_shuffled(false, &mut |_| 0);
+        assert_eq!(rows(&q), ["0", "1", "2", "A~", "Hand+", "B~"]);
+        assert_eq!(q.current().map(|t| t.title.as_str()), Some("A"));
     }
 
     #[test]

@@ -251,7 +251,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "E",
-        what: "play last: add the selected track, those picked, the album or the playlist to the end of the queue",
+        what: "play last: add the selected track, those picked, the album or the playlist to the end of the queue, ahead of what autoplay found",
     },
     Binding {
         keys: "z",

@@ -3698,6 +3698,41 @@ fn autoplay_asks_for_more_once_few_songs_that_can_play_are_left() {
 }
 
 #[test]
+fn autoplay_follows_what_shift_e_queued_where_its_own_last_song_led_nowhere() {
+    let seed = |app: &mut App| match app.update(at(1)) {
+        Some(Action::Autoplay { seed }) => Some(seed.0),
+        _ => None,
+    };
+    // What the radio of the song queued brings, new or known, and what is
+    // asked about then.
+    for (found, then) in [("New", Some("New")), ("One", None)] {
+        let mut app = signed_in(sidebar::Section::Tracks);
+        app.config.playback.autoplay = true;
+        app.tracks = titled(&["Hand"]);
+        app.queue = crate::playback::Queue::new(titled(&["One"]), 0);
+        let radio = titled(&["Radio 1", "Radio 2", "Radio 3"]);
+        app.queue.append_autoplay(radio);
+        app.queue.jump_to(1);
+        app.now_playing.track = app.queue.current().cloned();
+        app.now_playing.playing = true;
+        press(&mut app, KeyCode::Char('E'));
+        assert_eq!(seed(&mut app), None, "three are still to come");
+
+        // Hand heard, on Radio 2 with only Radio 3 to come.
+        app.queue.jump_to(3);
+        let last = seed(&mut app).expect("the queue is nearly out");
+        assert_eq!(last, "Radio 3");
+        app.update(Action::AutoplayFailed(crate::domain::TrackId(last)));
+        assert_eq!(seed(&mut app).as_deref(), Some("Hand"));
+        app.update(Action::QueueRadio {
+            seed: crate::domain::TrackId("Hand".into()),
+            tracks: titled(&[found]),
+        });
+        assert_eq!(seed(&mut app).as_deref(), then);
+    }
+}
+
+#[test]
 fn a_radio_of_songs_the_service_will_not_stream_landing_on_a_queue_run_out_leaves_it_on_the_last_track(
 ) {
     let mut app = queue_with_pulled(&["One"], &[], 0);
