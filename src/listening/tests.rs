@@ -424,6 +424,28 @@ fn a_dropped_connection_is_tried_again_later_each_time_then_given_up() {
     );
 }
 
+#[tokio::test]
+async fn a_connection_dropped_with_no_account_in_is_made_again_on_the_service_left() {
+    let now = here("a", 30, &["b"]);
+    let (mut listening, _sent) = joined(false, Some(state("a", "deezer", true, 30_000)), &now);
+    listening.orders();
+    let out = Here::default();
+    let tidal = Here {
+        provider: "tidal",
+        ..Here::default()
+    };
+    for (here, on) in [(&out, "deezer"), (&tidal, "tidal")] {
+        let Some(Request::Join { provider, .. }) = listening.rejoin(here) else {
+            panic!("a join");
+        };
+        assert_eq!(provider.as_deref(), Some(on));
+    }
+    listening.retry = Some(Instant::now());
+    listening.tick(&out);
+    let asked = listening.orders();
+    assert!(matches!(asked[0], Order::Hear(_)), "{asked:?}");
+}
+
 #[test]
 fn a_start_or_join_turned_down_says_why_and_anything_else_only_goes_to_the_log() {
     let now = here("a", 30, &[]);
@@ -532,6 +554,67 @@ fn a_member_signed_in_to_another_service_stays_where_each_plays_their_own() {
     listening.room.as_mut().expect("in it").needs.clear();
     listening.signed_in(&tidal);
     assert!(listening.room().is_none());
+}
+
+#[test]
+fn a_session_waits_while_no_account_is_in_and_goes_on_with_the_next_service() {
+    let now = here("a", 30, &["b"]);
+    let (mut listening, mut sent) = joined(false, Some(state("a", "deezer", true, 30_000)), &now);
+    listening.orders();
+    listening.carried_out(&now);
+    // Leaving a service empties the player.
+    listening.playback(&Here::default());
+    assert!(shared(&mut sent).is_empty(), "nobody stopped the music");
+    let tidal = Here {
+        provider: "tidal",
+        public_art: true,
+        ..Here::default()
+    };
+    listening.signed_in(&tidal);
+    let (wanted, _) = finds(&mut listening);
+    let songs: Vec<&str> = wanted.iter().map(|w| w.song().name.as_str()).collect();
+    assert_eq!(songs, ["Song a", "Song b"]);
+}
+
+#[test]
+fn a_host_with_no_account_in_still_moves_the_session_on_through_its_own_queue() {
+    // A sign-in that expired leaves what plays playing to its end.
+    let now = here("a", 199, &["b", "c"]);
+    let (mut listening, mut sent) = joined(true, Some(state("a", "deezer", true, 199_000)), &now);
+    listening.orders();
+    listening.carried_out(&now);
+    let mut ended = here("b", 0, &["c"]);
+    ended.provider = "";
+    ended.ends = 1;
+    listening.playback(&ended);
+    assert_eq!(shared(&mut sent), ["Song b true then "]);
+    assert!(orders(&mut listening).is_empty());
+    // Leaving a service empties the player, and the song is over all the same.
+    let (mut listening, mut sent) = joined(true, Some(state("a", "deezer", true, 200_000)), &now);
+    listening.tick(&Here::default());
+    assert_eq!(shared(&mut sent), ["Song b true then "]);
+}
+
+#[test]
+fn a_song_heard_of_with_no_account_in_is_looked_for_once_one_is() {
+    let now = here("a", 30, &["b"]);
+    let (mut listening, _sent) = joined(false, Some(state("a", "deezer", true, 30_000)), &now);
+    listening.orders();
+    listening.carried_out(&now);
+    // A sign-in that expired leaves what plays playing.
+    let mut out = now.clone();
+    out.provider = "";
+    listening.heard(says("them", 1, state("c", "deezer", true, 0)), &out);
+    assert!(orders(&mut listening).is_empty());
+    // The answer to a lookup nobody could make asks for no other.
+    listening.found(Vec::new(), "", &out);
+    assert!(orders(&mut listening).is_empty());
+    listening.signed_in(&now);
+    let told = orders(&mut listening);
+    assert!(
+        matches!(told.as_slice(), [play] if play.starts_with("play Song c")),
+        "{told:?}"
+    );
 }
 
 #[test]
