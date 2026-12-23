@@ -1058,7 +1058,7 @@ impl App {
                 let in_tracks = state.in_tracks(tab);
                 if in_tracks {
                     let rows = searchview::track_rows(&state.results, tab);
-                    tracklist::visible(&rows, &state.tracks, &self.favourites.tracks)
+                    tracklist::visible(rows, &state.tracks, &self.favourites.tracks)
                         .get(state.tracks.selected)
                         .map(|t| (*t).clone())
                 } else {
@@ -1128,7 +1128,7 @@ impl App {
                     // selection on another track than the one a sort lit.
                     let rows = searchview::track_rows(&state.results, tab);
                     (
-                        tracklist::visible(&rows, &state.tracks, &self.favourites.tracks)
+                        tracklist::visible(rows, &state.tracks, &self.favourites.tracks)
                             .into_iter()
                             .cloned()
                             .collect(),
@@ -1238,11 +1238,11 @@ impl App {
                 state.tracks.step(down, len, visible);
             }
             searchview::Tab::Albums | searchview::Tab::Artists | searchview::Tab::Playlists => {
-                let len = searchview::cards(&state.results, tab).len();
-                let grid = match tab {
-                    searchview::Tab::Albums => &mut state.albums,
-                    searchview::Tab::Artists => &mut state.artists,
-                    _ => &mut state.playlists,
+                let found = &state.results;
+                let (grid, len) = match tab {
+                    searchview::Tab::Albums => (&mut state.albums, found.albums.len()),
+                    searchview::Tab::Artists => (&mut state.artists, found.artists.len()),
+                    _ => (&mut state.playlists, found.playlists.len()),
                 };
                 // A grid moves a whole row on j/k and one card on h/l, the
                 // same as the collection grids it is borrowed from.

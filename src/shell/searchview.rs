@@ -110,10 +110,10 @@ impl TopSection {
 /// Top results carries tracks as well as cards: its track section is the
 /// part the selection runs through, so Enter there plays a result rather
 /// than needing a second kind of selection.
-pub fn track_rows(results: &Results, tab: Tab) -> Vec<Track> {
+pub fn track_rows(results: &Results, tab: Tab) -> &[Track] {
     match tab {
-        Tab::Top | Tab::Tracks => results.tracks.clone(),
-        _ => Vec::new(),
+        Tab::Top | Tab::Tracks => &results.tracks,
+        _ => &[],
     }
 }
 
@@ -255,7 +255,7 @@ pub fn render<F>(
         }
         // The app's own track list, without the heading and filter box it
         // draws for the Tracks section — this view has its own.
-        let refs = tracklist::visible(&tracks, view.tracks, view.favourites);
+        let refs = tracklist::visible(tracks, view.tracks, view.favourites);
         tracklist::render(
             frame,
             body,
@@ -410,7 +410,7 @@ fn render_top_tracks<F>(
         false,
     );
     let tracks = track_rows(view.results, Tab::Top);
-    let refs = tracklist::visible(&tracks, view.tracks, view.favourites);
+    let refs = tracklist::visible(tracks, view.tracks, view.favourites);
     tracklist::render(
         frame,
         Rect {
@@ -1212,6 +1212,18 @@ mod tests {
         let r = results();
         assert_eq!(track_rows(&r, Tab::Top).len(), 8);
         assert!(cards(&r, Tab::Top).is_empty());
+    }
+
+    #[test]
+    fn the_tracks_found_are_read_where_they_are() {
+        // Asked for on every frame and key: a local library answers with
+        // every track that matches, thousands of them for a short word.
+        let r = results();
+        for tab in [Tab::Top, Tab::Tracks] {
+            let rows = track_rows(&r, tab);
+            assert_eq!((rows.as_ptr(), rows.len()), (r.tracks.as_ptr(), 8));
+        }
+        assert!(track_rows(&r, Tab::Albums).is_empty());
     }
 
     #[test]
