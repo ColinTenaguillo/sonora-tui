@@ -224,35 +224,32 @@ mod tests {
         let _fixed = Fixed::at(false);
         // Every plain icon is a glyph a terminal draws without a patched
         // font: an app that opens full of empty boxes looks broken.
-        for icon in [
-            music(),
-            explore(),
-            playlists(),
-            albums(),
-            tracks(),
-            profiles(),
-            settings(),
-            favourite(),
-        ] {
-            let c = icon.chars().next().expect("an icon is not empty");
-            assert!(
-                (c as u32) < 0xE000 || (c as u32) > 0xF8FF,
-                "{icon:?} is in the private use area, so it needs a nerd font"
-            );
+        for icon in every_icon() {
+            let c = icon.chars().next().expect("an icon is not empty") as u32;
+            assert!(!is_nerd_glyph(c), "U+{c:04X} needs a nerd font");
         }
     }
 
-    /// The seven sidebar entries, in the order they are drawn.
+    /// Every entry of the sidebar, in the order they are drawn.
     fn sidebar_icons() -> Vec<&'static str> {
-        vec![
-            music(),
-            explore(),
-            playlists(),
-            albums(),
-            tracks(),
-            profiles(),
-            settings(),
-        ]
+        crate::domain::Section::ALL.map(|s| s.icon()).to_vec()
+    }
+
+    /// Those, and the marks drawn beside a track or a card.
+    fn icons_beside_a_track() -> Vec<&'static str> {
+        let mut all = sidebar_icons();
+        all.extend([explicit(), playing(), favourite(), picked(), pin()]);
+        all
+    }
+
+    /// Those, and the player's controls: all there are. One this list went
+    /// without would be held to none of the rules below.
+    fn every_icon() -> Vec<&'static str> {
+        let mut all = icons_beside_a_track();
+        all.extend([play(), pause(), shuffle(), repeat(), repeat_one()]);
+        let defined = include_str!("icons.rs").matches("\n    pick(").count();
+        assert_eq!(all.len(), defined, "an icon is missing from this list");
+        all
     }
 
     #[test]
@@ -263,8 +260,7 @@ mod tests {
         // the thing it had borrowed from.
         for on in [false, true] {
             let _fixed = Fixed::at(on);
-            let mut all = sidebar_icons();
-            all.extend([explicit(), playing(), favourite()]);
+            let all = icons_beside_a_track();
             for (i, a) in all.iter().enumerate() {
                 for b in all.iter().skip(i + 1) {
                     assert_ne!(a, b, "two things on screen draw {a:?} (nerd font: {on})");
@@ -306,21 +302,27 @@ mod tests {
         const CHECKED: &[u32] = &[
             0xf015,  // md/fa home
             0xf002,  // search
-            0xf0e7,  // mixes
+            0xf0674, // md-creation
             0xf0cb9, // md-playlist_music_outline
             0xf0025, // md-album
             0xf001,  // fa-music
             0xf007,  // profiles
+            0xf0439, // md-radio
+            0xf0f3,  // fa-bell
             0xf013,  // settings
             0xf004,  // favourite
             0xf0b0c, // md-alpha_e_box
             0xf0f74, // md-music_note_outline
+            0xf00c,  // fa-check
+            0xf08d,  // fa-thumb-tack
+            0xf04b,  // fa-play
+            0xf04c,  // fa-pause
+            0xf074,  // fa-random
+            0xf01e,  // fa-repeat
+            0xf0e2,  // fa-undo
         ];
         let _fixed = Fixed::at(true);
-        for icon in sidebar_icons()
-            .into_iter()
-            .chain([explicit(), playing(), favourite()])
-        {
+        for icon in every_icon() {
             let c = icon.chars().next().expect("an icon is not empty") as u32;
             assert!(
                 CHECKED.contains(&c),
@@ -348,25 +350,9 @@ mod tests {
     #[test]
     fn turning_it_on_changes_every_icon() {
         let fixed = Fixed::at(false);
-        let plain: Vec<&str> = vec![
-            music(),
-            explore(),
-            tracks(),
-            settings(),
-            favourite(),
-            explicit(),
-            playing(),
-        ];
+        let plain = every_icon();
         fixed.set(true);
-        let nerd: Vec<&str> = vec![
-            music(),
-            explore(),
-            tracks(),
-            settings(),
-            favourite(),
-            explicit(),
-            playing(),
-        ];
+        let nerd = every_icon();
 
         assert_ne!(plain, nerd, "the setting changed nothing");
         for icon in &nerd {
