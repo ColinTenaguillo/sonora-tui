@@ -3,7 +3,7 @@
 
 use crate::domain::{Credit, Track};
 
-pub mod outline;
+pub(crate) mod outline;
 mod releases;
 mod song;
 pub use outline::{Filed, Folder};
