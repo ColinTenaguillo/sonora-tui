@@ -47,10 +47,13 @@ fn notice(
         .alignment(ratatui::layout::Alignment::Center)
         .wrap(ratatui::widgets::Wrap { trim: true });
     let height = (lines.line_count(area.width) as u16).min(area.height);
+    // Higher up where a short pane has no room for them all a third of the
+    // way down: what is under it is the bar's.
+    let above = (area.height / 3).min(area.height - height);
     frame.render_widget(
         lines,
         ratatui::layout::Rect {
-            y: area.y + area.height / 3,
+            y: area.y + above,
             height,
             ..area
         },
@@ -370,6 +373,9 @@ fn empty_notice(app: &App, section: sidebar::Section, reading: Option<&Reading>)
             why.clone(),
             app.keymap.fill("{u} tries again."),
         ],
+        Some(Reading::Read) if section == sidebar::Section::Releases => {
+            vec![releases_said(&app.releases, &app.keymap)]
+        }
         Some(Reading::Read) => {
             let none = format!("{} has nothing to show here yet.", app.service_name());
             vec![none]
@@ -418,6 +424,9 @@ fn draw_grid(
     // sidebar's section only says which renderer draws them.
     let opened = app.opened_grid();
     let cards = app.grid_cards(section);
+    if cards.is_empty() {
+        draw_empty_grid(frame, app, section, area);
+    }
     // Cloned rather than borrowed: `artwork` is taken out below and
     // a live borrow of `app` here would hold across it.
     let state = app.grid_state(section).clone();
@@ -457,14 +466,28 @@ fn draw_grid(
         cover_drawer(&mut art),
     );
     app.artwork = art;
-    if let Some(said) = app.open_folder().filter(|_| cards.is_empty()) {
-        let said = match app.folder_path(said) {
-            Some(_) => "This folder is empty",
-            None => "This folder is no longer in your library",
-        };
-        let palette = app.palette;
-        notice(frame, area, &palette, vec![said.into()]);
-    }
+}
+
+/// Why a grid has no card, under its heading and filter box: the folder
+/// open has none or is gone, or how far the reading of the section has got.
+fn draw_empty_grid(
+    frame: &mut ratatui::Frame,
+    app: &App,
+    section: sidebar::Section,
+    area: ratatui::layout::Rect,
+) {
+    let lines = match app.open_folder().map(|id| app.folder_path(id)) {
+        Some(Some(_)) => vec!["This folder is empty".into()],
+        Some(None) => vec!["This folder is no longer in your library".into()],
+        None => empty_notice(app, section, app.readings.get(&section)),
+    };
+    let top = grid::header_rows_with(grid::Chrome::Full, &[]);
+    let body = ratatui::layout::Rect {
+        y: area.y + top,
+        height: area.height.saturating_sub(top),
+        ..area
+    };
+    notice(frame, body, &app.palette, lines);
 }
 
 /// The rows of the records `listed`, those pinned marked.

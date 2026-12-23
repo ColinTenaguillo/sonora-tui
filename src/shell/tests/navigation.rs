@@ -40,7 +40,7 @@ fn a_section_emptied_by_an_open_view_is_fetched_again_on_the_way_in() {
 }
 
 #[test]
-fn a_section_being_read_or_read_as_empty_is_not_asked_for_again() {
+fn a_section_being_read_or_read_as_empty_is_asked_for_again_by_u_alone() {
     use sidebar::Section::{Albums, Explore, Music, Playlists, Profiles, Radio, Tracks};
     let session = sample_session();
     let no_tracks = Action::TracksLoaded {
@@ -76,10 +76,10 @@ fn a_section_being_read_or_read_as_empty_is_not_asked_for_again() {
     for (section, load, empty) in lists {
         let mut app = signed_in(section);
         app.session = Some(session.clone());
+        let named = |asked: Option<Action>| asked.map(|a| format!("{a:?}")).unwrap_or_default();
         let come_back = |app: &mut App| {
             app.update(Action::GoToSection(sidebar::Section::Settings));
-            let asked = app.update(Action::GoToSection(section));
-            asked.map(|asked| format!("{asked:?}")).unwrap_or_default()
+            named(app.update(Action::GoToSection(section)))
         };
         let first = come_back(&mut app);
         let on_its_way = come_back(&mut app);
@@ -89,8 +89,15 @@ fn a_section_being_read_or_read_as_empty_is_not_asked_for_again() {
         });
         let failed = come_back(&mut app);
         app.update(empty);
-        let asked = [first, on_its_way, failed, come_back(&mut app)];
-        assert_eq!(asked, [load, "", load, ""]);
+        let empty = come_back(&mut app);
+        let by_u = named(key(&mut app, KeyCode::Char('u')));
+        // A home read as empty is drawn from the library.
+        let again = match section {
+            Music => "LoadFavourites",
+            _ => load,
+        };
+        let asked = [first, on_its_way, failed, empty, by_u];
+        assert_eq!(asked, [load, "", load, "", again]);
     }
 }
 
@@ -518,6 +525,86 @@ fn new_releases_the_home_page_could_not_read_say_why_on_their_entry_only() {
     app.update(refused(asked));
     let said = app.status.clone().unwrap_or_default();
     assert!(said.contains("the service is down"), "{said}");
+}
+
+#[test]
+fn new_releases_say_on_their_page_that_they_load_why_they_cannot_or_that_there_are_none() {
+    let mut app = signed_in(sidebar::Section::Releases);
+    let from =
+        crate::catalogue::Session::sample_with(std::sync::Arc::new(crate::catalogue::Shelf {
+            releases: Some(Default::default()),
+            ..Default::default()
+        }));
+    app.session = Some(std::sync::Arc::clone(&from));
+    let answer = |asked: Option<Action>, read| match asked {
+        Some(Action::LoadReleases { asked, months, .. }) => Action::ReleasesLoaded {
+            from: std::sync::Arc::clone(&from),
+            asked,
+            months,
+            today: jiff::ZonedDateTime::now().date(),
+            read,
+        },
+        other => panic!("{other:?}"),
+    };
+    let heard = |id: &str, trouble: Option<&str>| crate::library::Heard {
+        artist: crate::library::Artist {
+            id: id.into(),
+            name: id.into(),
+            picture: None,
+        },
+        releases: Vec::new(),
+        older: false,
+        trouble: trouble.map(Into::into),
+    };
+    let followed = |what| Action::FollowChanged {
+        what,
+        name: "It".into(),
+        following: true,
+    };
+    // The page alone: the status line says as much, for a few seconds.
+    let says = |app: &mut App, wanted: &[&str]| {
+        app.status = None;
+        let page = drawn(app);
+        assert!(wanted.iter().all(|said| page.contains(said)), "{page}");
+    };
+    let could_not = "Could not load New releases:";
+    let asked = app.update(Action::SessionReady);
+    says(&mut app, &["Loading"]);
+    app.update(answer(asked, Err("offline".into())));
+    says(&mut app, &[could_not, "offline", "u tries again."]);
+    // An album starred is none of theirs.
+    let starred = app.update(followed(Favourable::Album("so-what".into())));
+    assert!(starred.is_none(), "{starred:?}");
+    // Read with every artist refused, they are as good as not read.
+    let asked = key(&mut app, KeyCode::Char('u'));
+    says(&mut app, &["Loading"]);
+    app.update(answer(asked, Ok(vec![heard("nina", Some("down"))])));
+    says(&mut app, &[could_not, "down", "u tries again."]);
+    // With one of them answered for, they are read: none came out since,
+    // until `u` looks again.
+    let asked = key(&mut app, KeyCode::Char('u'));
+    let down = "no answer from https://api.example/v1?token=s3cret";
+    let one_of_two = vec![heard("nina", None), heard("tom", Some(down))];
+    app.update(answer(asked, Ok(one_of_two)));
+    says(&mut app, &["nothing from the artists you follow since"]);
+    let page = drawn(&mut app);
+    assert!(!page.contains("s3cret"), "{page}");
+    let asked = key(&mut app, KeyCode::Char('u'));
+    says(&mut app, &["Loading"]);
+    app.update(answer(asked, Ok(vec![heard("nina", None)])));
+    says(&mut app, &["nothing from the artists you follow since"]);
+    // An artist followed as they are on screen: read again with them.
+    let asked = app.update(followed(Favourable::Artist("tom".into())));
+    says(&mut app, &["Loading"]);
+    app.update(answer(asked, Ok(Vec::new())));
+    says(&mut app, &["follow artists to see their new releases here"]);
+    // Or in a search over them: as it closes.
+    app.update(Action::BeginSearch);
+    app.update(followed(Favourable::Artist("ella".into())));
+    let asked = app.update(Action::CloseSearch);
+    says(&mut app, &["Loading"]);
+    app.update(answer(asked, Ok(vec![heard("ella", None)])));
+    says(&mut app, &["nothing from the artists you follow since"]);
 }
 
 #[test]
@@ -1332,10 +1419,24 @@ fn u_reads_the_home_page_or_explore_again_and_keeps_the_selection_on_it() {
         Some("Decades album")
     );
 
-    // Anywhere else it means nothing, nor signed out, where there is
-    // nothing to read it with.
-    let mut app = signed_in(sidebar::Section::Albums);
+    // On a list it means nothing until there is nothing in it, as in
+    // Tracks once its last file is deleted.
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.update(Action::TracksLoaded {
+        tracks: some_tracks(&["Get Lucky"]),
+        favourites: None,
+        asked: 1,
+    });
     assert!(key(&mut app, KeyCode::Char('u')).is_none());
+    app.tracks.clear();
+    let asked = key(&mut app, KeyCode::Char('u'));
+    assert!(
+        matches!(asked, Some(Action::LoadList(sidebar::Section::Tracks))),
+        "{asked:?}"
+    );
+    assert!(key(&mut app, KeyCode::Char('u')).is_none(), "on its way");
+
+    // Nor signed out, where there is nothing to read it with.
     let mut app = signed_in(sidebar::Section::Music);
     app.session = None;
     assert!(key(&mut app, KeyCode::Char('u')).is_none());

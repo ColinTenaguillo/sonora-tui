@@ -3409,9 +3409,9 @@ async fn read_playlists(
     read_outline(client, t).await;
 }
 
-/// The playlists alone. A failure costs that list, not the session: it is
-/// logged rather than throwing the user back to the login screen, as only
-/// a refused sign-in does, and what was read before stays.
+/// The playlists alone. A failure costs that list, not the session: its
+/// page says so rather than throwing the user back to the login screen, as
+/// only a refused sign-in does, and what was read before stays.
 async fn list_playlists(
     client: &std::sync::Arc<crate::catalogue::Session>,
     t: &tokio::sync::mpsc::UnboundedSender<Action>,
@@ -6927,17 +6927,15 @@ mod tests {
             matches!(again, Some(Action::LoadReleases { asked: 2, .. })),
             "{again:?}"
         );
-        // An artist followed while it is under way: its answer, without
-        // them, is not taken, and New releases reads again.
-        looped.app.update(Action::FollowChanged {
+        // An artist followed while it is under way: New releases reads
+        // again at once, and its answer, without them, is not taken.
+        let again = looped.app.update(Action::FollowChanged {
             what: crate::catalogue::Favourable::Artist("ada".into()),
             name: "Ada".into(),
             following: true,
         });
         looped.app.update(answer(2, Ok(Vec::new())));
         assert!(!looped.app.releases.read());
-        go(&mut looped, '6');
-        let again = go(&mut looped, '7');
         assert!(
             matches!(again, Some(Action::LoadReleases { asked: 3, .. })),
             "{again:?}"
@@ -7972,6 +7970,71 @@ mod tests {
         assert_eq!(looped.app.status, None);
         let drawn = self::screen(&mut looped);
         assert!(!drawn.contains("talk.test"), "{drawn}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_list_that_could_not_be_read_says_why_on_its_page_and_u_reads_it_again() {
+        let says = |looped: &mut Looped, section: Section, why: &str| {
+            let drawn = screen(looped);
+            let could_not = format!("Could not load {}:", section.label());
+            for said in [&*could_not, why, "u tries again."] {
+                assert!(drawn.contains(said), "{said}:\n{drawn}");
+            }
+        };
+        let no_service = "a sample session has no service behind it";
+        let refused = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            saved_albums: None,
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(refused, Section::Albums).await;
+        says(&mut looped, Section::Albums, no_service);
+
+        // Each on a service that answers for none.
+        looped.app = App {
+            session: Some(crate::catalogue::Session::sample()),
+            ..App::default()
+        };
+        looped.app.sidebar.set_offered(&[Section::Radio]);
+        for (section, why) in [
+            (Section::Playlists, no_service),
+            (Section::Albums, no_service),
+            (Section::Profiles, no_service),
+            (Section::Radio, "this service keeps no radio stations"),
+        ] {
+            looped.carry_out(Action::GoToSection(section)).await;
+            says(&mut looped, section, why);
+            let pressed = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE);
+            let asked = looped.app.on_key(pressed).expect("read again");
+            let drawn = screen(&mut looped);
+            assert!(
+                drawn.contains("Loading") && !drawn.contains("Could not load"),
+                "{drawn}"
+            );
+            looped.carry_out(asked).await;
+            says(&mut looped, section, why);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_an_account_since_left_could_not_read_is_not_told_on_the_next() {
+        let empty = || crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            saved_albums: Some(Vec::new().into()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(empty(), Section::Music).await;
+        let refused = crate::catalogue::Shelf {
+            feed: vec![shelf_of("down", &[], None)],
+            saved_albums: None,
+            ..empty()
+        };
+        looped.answered_late(refused, Action::LoadFavourites).await;
+        for section in [Section::Music, Section::Albums] {
+            looped.app.sidebar.select(section);
+            let drawn = screen(&mut looped);
+            assert!(drawn.contains("has nothing to show here yet."), "{drawn}");
+        }
     }
 
     /// The station `id` says it plays `title`, or nothing.
