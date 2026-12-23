@@ -7932,10 +7932,11 @@ impl App {
     /// What to line up behind the track playing: the next in the queue,
     /// once the one playing is all here, so it starts at once and a
     /// gapless engine joins the two. None with the sleep timer set to the
-    /// end of the track, as the music stops there.
+    /// end of the track, or signed out, as the music stops there.
     fn wanted_next(&self) -> Option<crate::domain::TrackId> {
         let playing = self.now_playing.track.as_ref()?;
-        if self.fetched.as_ref() != Some(&playing.id) || self.sleep == Some(Sleep::EndOfTrack) {
+        let stops = self.sleep == Some(Sleep::EndOfTrack) || self.session.is_none();
+        if self.fetched.as_ref() != Some(&playing.id) || stops {
             return None;
         }
         let next = self.queue.upcoming()?;
