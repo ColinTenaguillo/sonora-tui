@@ -9,6 +9,9 @@ fn no_view_paints_under_the_now_playing_bar() {
     //
     // Height 40 down to 12: tall enough for everything, short enough
     // that the arithmetic is tight.
+    //
+    // Home, Explore and Editors' picks say only that they are loading here:
+    // the test below fills them.
     for height in [12u16, 16, 20, 28, 40] {
         for section in sidebar::Section::ALL {
             let mut app = signed_in(section);
@@ -112,6 +115,51 @@ fn no_view_paints_under_the_now_playing_bar() {
             }),
         });
         assert_clear_of_the_bar(&mut app, height, "artist page");
+    }
+}
+
+#[test]
+fn no_page_of_rows_paints_under_the_now_playing_bar_whatever_the_height() {
+    // The pane's edge cuts the last row, at another line of it for each
+    // height. A row drawn past the edge shows only at the heights that put
+    // text of it on the bar: its heading, a link, a card's title or artist.
+    let row = |i| home::Row {
+        more: None,
+        heading: format!("Row {i}"),
+        kind: match i {
+            1 => crate::browse::RowKind::Links,
+            _ => crate::browse::RowKind::Carousel,
+        },
+        cards: (0..6)
+            .map(|c| carousel::Card::new(format!("R{i} C{c}"), "An Artist"))
+            .collect(),
+        state: carousel::CarouselState::default(),
+    };
+    let rows = || (0..6).map(row).collect();
+    let mut music = signed_in(sidebar::Section::Music);
+    music.home.rows = rows();
+    let mut explore = signed_in(sidebar::Section::Explore);
+    explore.explore.rows = rows();
+    let mut picks = signed_in(sidebar::Section::Picks);
+    picks.picks.rows = rows();
+    // Opened from a card, with its name above the rows.
+    let mut opened = signed_in(sidebar::Section::Explore);
+    opened.opened_page = Some(home::HomeState {
+        heading: Some("Rock".into()),
+        rows: rows(),
+        ..Default::default()
+    });
+    for (what, mut app) in [
+        ("Home", music),
+        ("Explore", explore),
+        ("Editors' picks", picks),
+        ("an opened page", opened),
+    ] {
+        let page = drawn(&mut app);
+        assert!(page.contains("R0 C0"), "{what} without its rows:\n{page}");
+        for height in 12..=40 {
+            assert_clear_of_the_bar(&mut app, height, what);
+        }
     }
 }
 
