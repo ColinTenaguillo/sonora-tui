@@ -2395,7 +2395,8 @@ pub struct App {
     /// picks a playlist reads whole.
     pub outline: Vec<crate::library::Filed>,
     /// The request reading a folder's playlists for `z`, until they are
-    /// played or the listener starts a list of their own, which wins.
+    /// played or the listener starts a list of their own or a track of the
+    /// queue, which wins.
     pub gathering: Option<RequestId>,
     /// Each change to the folders the service took, with when it is let
     /// go, played over every reading until the reading shows it.
