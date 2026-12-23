@@ -1772,11 +1772,13 @@ fn forget_track(
         .map(|(at, _)| at)
         .collect();
     // From the end, so each place found is still where it was.
-    for at in places.into_iter().rev() {
-        app.queue.remove(at);
+    for at in places.iter().rev() {
+        app.queue.remove(*at);
     }
-    let last = app.queue.len().saturating_sub(1);
-    app.queue_list.selected = app.queue_list.selected.min(last);
+    // The cursor stays on its song, or goes to the one after those gone.
+    let row = app.queue_list.selected;
+    let above = places.iter().filter(|at| **at < row).count();
+    app.follow_queue_cursor(None, row - above);
     app.queue.forget(id);
     let played = app.queue.history().count().saturating_sub(1);
     app.history_list.selected = app.history_list.selected.min(played);
@@ -2442,6 +2444,7 @@ fn queue_list(
 ) {
     // The listener's own start wins over a folder still being read.
     app.gathering = None;
+    let lit = app.queue.uid_at(app.queue_list.selected);
     let (queue, rng) = (&mut app.queue, &mut crate::playback::clock_rng());
     // A new context rather than a new queue: what the
     // user put next by hand outlives the album it was
@@ -2452,6 +2455,7 @@ fn queue_list(
         true => queue.start_context_shuffled(list, at, named, origin, rng),
         false => queue.start_context(list, at, named, origin),
     }
+    app.follow_queue_cursor(lit, app.queue.position());
 }
 
 /// Reads the tracks another app of the service added to what is to come:
@@ -9748,8 +9752,13 @@ mod tests {
             }))
         };
         let road = || Some(Collection::Playlist("pl-1".into()));
+        // The queue is open on a song that goes, past the end of the new one.
+        let j = KeyCode::Char('j');
+        keys(&mut looped, &[KeyCode::Char('Q'), j, j, j, j]).await;
+        assert_eq!(highlighted(&mut looped), "5 Song c");
         looped.carry_out(start("f", road())).await;
         assert_eq!(played(&looped), ["f at 7s"]);
+        assert_eq!(highlighted(&mut looped), "▸ Song f", "the one playing");
         // Then the one it added, as one queued by hand.
         assert_eq!(titles(&looped), ["Song e", "Song f", "Song e"]);
         assert_eq!(looped.app.queue.context_name(), Some("Road"));
@@ -9908,6 +9917,52 @@ mod tests {
         looped.carry_out(late(two)).await;
         assert_eq!((held(&looped), looped.app.queue.len()), (1, 1));
         assert!(!looped.app.now_playing.playing);
+    }
+
+    /// The open queue's highlighted row: its number, or the mark of the one
+    /// playing, and its title.
+    fn highlighted(looped: &mut Looped) -> String {
+        let drawn = screen(looped);
+        let mut rows = drawn.lines().filter_map(|line| line.split_once('▐'));
+        let row = rows.find(|(_, row)| row.contains("Song"));
+        let (_, row) = row.unwrap_or_else(|| panic!("no row highlighted\n{drawn}"));
+        row.split_whitespace().take(3).collect::<Vec<_>>().join(" ")
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_open_queue_keeps_its_cursor_on_its_song_as_another_app_reorders_what_is_to_come() {
+        use music::connect::{Command, QueuedTrack};
+        let mut looped = beside_soloist(true).await;
+        let j = KeyCode::Char('j');
+        keys(&mut looped, &[KeyCode::Enter, KeyCode::Char('Q'), j, j, j]).await;
+        assert_eq!(highlighted(&mut looped), "4 Song d");
+        // Song d goes ahead of Song b, behind one the other app adds.
+        let mut upcoming = looped.app.sharing.told().upcoming.clone();
+        upcoming.reverse();
+        upcoming.insert(0, QueuedTrack::new("e".into(), true));
+        let asked = crate::playback::PlaybackEvent::Commanded(Command::SetQueue { upcoming });
+        looped.carry_out(Action::Playback(asked)).await;
+        assert_eq!(highlighted(&mut looped), "3 Song d");
+        key(&mut looped, KeyCode::Char('x')).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Removed Song d from the queue"), "{drawn}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_open_queue_keeps_its_cursor_on_its_song_as_the_file_of_one_above_it_is_deleted() {
+        // Song 2 is queued twice. With one of those lit, the cursor goes to
+        // the song after them.
+        let cases = [(4, "5 Song 4", "3 Song 4"), (2, "3 Song 2", "2 Song 3")];
+        for (down, before, after) in cases {
+            let mut looped = playing(&["1", "2", "3", "4"]).await;
+            let (e, j) = (KeyCode::Char('e'), KeyCode::Char('j'));
+            keys(&mut looped, &[j, e, KeyCode::Char('Q')]).await;
+            keys(&mut looped, &vec![j; down]).await;
+            assert_eq!(highlighted(&mut looped), before);
+            let (id, title) = ("2".into(), "Song 2".into());
+            looped.carry_out(Action::FileDeleted { id, title }).await;
+            assert_eq!(highlighted(&mut looped), after);
+        }
     }
 
     #[tokio::test(start_paused = true)]

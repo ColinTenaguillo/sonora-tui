@@ -428,6 +428,27 @@ fn a_folder_shuffled_leaves_out_what_the_service_will_not_stream_and_says_when_t
 }
 
 #[test]
+fn the_open_queue_s_cursor_goes_to_the_song_a_shuffled_folder_starts_on() {
+    let mut app = in_moods();
+    app.queue = crate::playback::Queue::new(some_tracks(&["One", "Two", "Three"]), 0);
+    let asked = key(&mut app, KeyCode::Char('z')).expect("asked");
+    let Action::ShuffleFolder { request, .. } = asked else {
+        panic!("{asked:?}");
+    };
+    app.update(asked);
+    press(&mut app, KeyCode::Char('Q'));
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('j'));
+    app.update(Action::FolderGathered {
+        request,
+        name: "Moods".into(),
+        tracks: some_tracks(&["Four", "Five"]),
+    });
+    let first = app.queue.current().expect("playing").title.clone();
+    assert_eq!(super::playback::highlighted(&mut app), format!("1 {first}"));
+}
+
+#[test]
 fn a_folder_with_nothing_the_library_lists_says_so_and_asks_for_nothing() {
     let mut app = signed_in(sidebar::Section::Playlists);
     app.update(read_folders(

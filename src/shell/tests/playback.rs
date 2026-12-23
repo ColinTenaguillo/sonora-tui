@@ -3638,6 +3638,58 @@ fn a_radio_landing_once_the_music_started_again_waits_behind_the_track_playing()
     );
 }
 
+#[test]
+fn the_open_queue_keeps_its_cursor_on_its_song_as_autoplay_takes_out_the_ones_heard() {
+    // The third song of a radio plays as the next radio lands: the two
+    // heard go, from above it.
+    let cases = [
+        (Some(KeyCode::Down), "6 R4", "4 R4"),
+        (None, "5 R3", "3 R3"),
+        // On one of those that go: then it is on the song playing.
+        (Some(KeyCode::Up), "4 R2", "3 R3"),
+    ];
+    for (moved, before, after) in cases {
+        let mut app = signed_in(sidebar::Section::Tracks);
+        app.queue = crate::playback::Queue::new(titled(&["One", "Two"]), 1);
+        let radio = titled(&["R1", "R2", "R3", "R4", "R5"]);
+        app.queue.append_autoplay(radio);
+        app.queue.jump_to(4);
+        press(&mut app, KeyCode::Char('Q'));
+        moved.into_iter().for_each(|step| press(&mut app, step));
+        assert_eq!(highlighted(&mut app), before);
+        app.update(Action::QueueRadio {
+            seed: crate::domain::TrackId("R5".into()),
+            tracks: titled(&["N1", "N2"]),
+        });
+        assert_eq!(highlighted(&mut app), after);
+        // Which is the one `x` takes out.
+        let row: usize = after[..1].parse().expect("its number");
+        let out = key(&mut app, KeyCode::Char('x'));
+        assert!(
+            matches!(&out, Some(Action::RemoveQueued(rows)) if *rows == [row - 1]),
+            "{out:?}"
+        );
+    }
+}
+
+#[test]
+fn the_open_queue_keeps_its_cursor_on_its_song_as_shuffle_moves_the_rows() {
+    use music::connect::Command;
+    let mut app = signed_in(sidebar::Section::Tracks);
+    let songs = titled(&["One", "Two", "Three", "Four"]);
+    app.queue = crate::playback::Queue::new(songs, 2);
+    press(&mut app, KeyCode::Char('Q'));
+    assert_eq!(highlighted(&mut app), "3 Three");
+    // The song playing comes first under shuffle.
+    press(&mut app, KeyCode::Char('z'));
+    assert_eq!(highlighted(&mut app), "1 Three");
+    // Out of it as another app of the service asks.
+    let asked = crate::playback::PlaybackEvent::Commanded(Command::Shuffle(false));
+    let asked = app.update(Action::Playback(asked)).expect("a toggle");
+    app.update(asked);
+    assert_eq!(highlighted(&mut app), "3 Three");
+}
+
 /// A queue of `titles` resting on `at`, the ones named in `pulled` songs
 /// the service will not stream, the one at `at` playing.
 fn queue_with_pulled(titles: &[&str], pulled: &[&str], at: usize) -> App {
