@@ -1,9 +1,9 @@
 //! The spinner on a message that waits: a dot sliding back and forth
 //! between two faint ones, `●··`, `·●·`, `··●`, `·●·`, as lazygit draws
 //! its own beside "Pushing". The frame comes from the clock rather than
-//! from state: the screen is redrawn on every tick, so a message that
-//! stands long enough to be read moves every eighth of a second, and a
-//! test sees one of the frames.
+//! from state: the screen is redrawn on every tick, about ten times a
+//! second at the least, so a message that stands long enough to be read
+//! moves every eighth of a second, and a test sees one of the frames.
 
 use std::borrow::Cow;
 use std::sync::OnceLock;
