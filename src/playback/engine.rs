@@ -184,8 +184,11 @@ fn lock(segue: &SharedSegue) -> std::sync::MutexGuard<'_, Segue> {
 #[derive(Debug, Clone)]
 pub enum PlaybackEvent {
     /// Emitted once a stream is decoding, carrying what was actually
-    /// delivered — never the requested quality.
+    /// delivered — never the requested quality. Named, as the shell may have
+    /// moved on to another track since; one that names none is of the track
+    /// playing.
     Started {
+        id: Option<TrackId>,
         bit_depth: Option<u8>,
         sample_rate: u32,
         delivered: crate::domain::Quality,
@@ -219,7 +222,8 @@ pub enum PlaybackEvent {
         id: TrackId,
         title: Option<String>,
     },
-    Finished,
+    /// The track played out, named as a start is.
+    Finished(Option<TrackId>),
     /// A track that could not be fetched or opened. The shell takes back
     /// the bar it filled when the track was chosen.
     Failed {
@@ -606,8 +610,9 @@ impl Starts {
         // A stream nobody described still started, rather than the track
         // left looking stopped.
         let found = self.signals.remove(&id).unwrap_or(Meta::UNDESCRIBED);
-        self.announced = Some(id);
+        let id = self.announced.insert(id);
         PlaybackEvent::Started {
+            id: Some(shell_id(id)),
             bit_depth: found.bit_depth,
             sample_rate: found.sample_rate,
             delivered: found.delivered,
@@ -673,9 +678,9 @@ fn translate(event: music::PlaybackEvent, starts: &mut Starts) -> Option<Playbac
         }
         Engine::Position { at, .. } => Some(PlaybackEvent::Position(at)),
         Engine::Downloaded { id: Some(id) } => Some(PlaybackEvent::Downloaded(shell_id(&id))),
-        Engine::Ended { .. } => {
+        Engine::Ended { id } => {
             starts.announced = None;
-            Some(PlaybackEvent::Finished)
+            Some(PlaybackEvent::Finished(id.as_ref().map(shell_id)))
         }
         Engine::Unavailable {
             id: Some(id),
@@ -871,6 +876,7 @@ mod tests {
                 bit_depth,
                 sample_rate,
                 delivered,
+                ..
             }) => {
                 assert_eq!(
                     (bit_depth, sample_rate, delivered),
@@ -989,6 +995,7 @@ mod tests {
                 bit_depth,
                 sample_rate,
                 delivered,
+                ..
             }) => (bit_depth, sample_rate, delivered),
             other => panic!("expected Started, got {other:?}"),
         }
@@ -1097,6 +1104,20 @@ mod tests {
     }
 
     #[test]
+    fn a_track_keeps_the_name_the_shell_gave_it_on_the_way_through_the_engine() {
+        // Named otherwise, its end is taken for another track's, and the
+        // queue stops after each song.
+        for id in [
+            music::TrackId::Provider("655911".into()),
+            music::TrackId::Local("/music/A song.flac".into()),
+            music::TrackId::Station("http://jazz.test/live".into()),
+        ] {
+            let asked = shell_id(&id);
+            assert_eq!(shell_id(&engine_id(&asked)), asked);
+        }
+    }
+
+    #[test]
     fn a_track_played_again_after_another_failed_to_load_starts_again() {
         let playing = |id: &str| music::PlaybackEvent::Playing {
             id: Some(id.into()),
@@ -1112,7 +1133,7 @@ mod tests {
         assert!(
             matches!(
                 translate(playing("1"), &mut starts),
-                Some(PlaybackEvent::Started { .. })
+                Some(PlaybackEvent::Started { id: Some(id), .. }) if id == TrackId::from("1")
             ),
             "the engine loaded it afresh: a new listen, the position back at nought"
         );
@@ -1250,7 +1271,7 @@ mod tests {
                 },
                 &mut starts
             ),
-            Some(PlaybackEvent::Finished)
+            Some(PlaybackEvent::Finished(Some(id))) if id == TrackId::from("1")
         ));
         assert_eq!(starts.announced, None);
     }

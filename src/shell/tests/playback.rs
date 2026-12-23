@@ -181,6 +181,7 @@ fn a_new_stream_starts_the_progress_bar_at_the_beginning() {
     app.now_playing.position = std::time::Duration::from_secs(400);
 
     app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+        id: None,
         bit_depth: None,
         sample_rate: 44_100,
         delivered: crate::domain::Quality::High,
@@ -200,6 +201,7 @@ fn the_quality_badge_shows_the_delivered_bit_depth() {
     // badge silently drops to "44.1kHz" and stops confirming hi-res.
     let mut app = App::default();
     app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+        id: None,
         bit_depth: Some(24),
         sample_rate: 44_100,
         delivered: crate::domain::Quality::HiResLossless,
@@ -218,6 +220,7 @@ fn the_badge_follows_the_track_playing_into_its_new_stream_and_the_listen_goes_o
         Duration::from_secs(200),
     ));
     app.update(Action::Playback(PlaybackEvent::Started {
+        id: None,
         bit_depth: Some(24),
         sample_rate: 96_000,
         delivered: crate::domain::Quality::HiResLossless,
@@ -259,6 +262,7 @@ fn the_badge_follows_the_track_playing_into_its_new_stream_and_the_listen_goes_o
 fn the_quality_badge_omits_bit_depth_when_unknown() {
     let mut app = App::default();
     app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+        id: None,
         bit_depth: None,
         sample_rate: 44_100,
         delivered: crate::domain::Quality::High,
@@ -354,6 +358,7 @@ fn no_sample_rate_means_no_badge() {
     // A local file reports none, and "0.0kHz" is not a quality.
     let mut app = App::default();
     app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+        id: None,
         bit_depth: None,
         sample_rate: 0,
         delivered: crate::domain::Quality::Lossless,
@@ -372,6 +377,7 @@ fn the_quality_badge_keeps_the_half_rates_exact() {
     ] {
         let mut app = App::default();
         app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+            id: None,
             bit_depth: None,
             sample_rate: rate,
             delivered: crate::domain::Quality::Low,
@@ -548,6 +554,11 @@ fn the_history_does_not_grow_without_end() {
     );
 }
 
+/// The engine says the track playing has played out.
+fn finished() -> Action {
+    Action::Playback(crate::playback::PlaybackEvent::Finished(None))
+}
+
 #[test]
 fn a_finished_track_asks_for_the_next_one() {
     // The whole point: an album used to stop after the track that was
@@ -555,7 +566,7 @@ fn a_finished_track_asks_for_the_next_one() {
     let mut app = signed_in(sidebar::Section::Tracks);
     app.queue = crate::playback::Queue::new(some_tracks(&["One", "Two", "Three"]), 0);
 
-    let next = app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    let next = app.update(finished());
     assert!(
         matches!(next, Some(Action::PlayQueued)),
         "the queue moves on and asks for the track"
@@ -571,7 +582,7 @@ fn the_last_track_of_a_queue_stops_rather_than_looping() {
     app.queue = crate::playback::Queue::new(some_tracks(&["Only"]), 0);
     app.now_playing.playing = true;
 
-    let next = app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    let next = app.update(finished());
     assert!(next.is_none(), "nothing follows the last track");
     assert!(!app.now_playing.playing, "and the player stops");
 }
@@ -2456,7 +2467,7 @@ fn the_queue_moves_past_a_blocked_track_when_the_one_before_ends() {
         .start_context(vec![a.clone(), b.clone(), c], 0, None);
     app.now_playing.track = Some(a);
 
-    let next = app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    let next = app.update(finished());
     assert!(matches!(next, Some(Action::PlayQueued)), "got {next:?}");
     assert_eq!(
         app.queue.current().map(|t| t.title.as_str()),
@@ -2476,7 +2487,7 @@ fn the_queue_moves_past_a_blocked_track_when_the_one_before_ends() {
     d.id = crate::domain::TrackId::from(4);
     d.explicit = true;
     app.queue.start_context(vec![b, d], 0, None);
-    let next = app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    let next = app.update(finished());
     assert!(next.is_none(), "got {next:?}");
     assert!(!app.now_playing.playing);
 }
@@ -2620,6 +2631,7 @@ fn l_opens_the_lyrics_and_asks_for_the_playing_tracks_words_once() {
     });
     // The same track starting again is not searched again.
     let again = app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+        id: None,
         bit_depth: None,
         sample_rate: 44_100,
         delivered: crate::domain::Quality::Lossless,
@@ -2688,6 +2700,7 @@ fn words_a_source_could_not_be_asked_for_are_asked_again_when_the_pane_opens_aga
 
     // Not on every event: a source that is down would be asked in a loop.
     let again = app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+        id: None,
         bit_depth: None,
         sample_rate: 44_100,
         delivered: crate::domain::Quality::Lossless,
@@ -2731,6 +2744,7 @@ fn the_scrobblers_show_the_track_from_where_it_plays_and_nothing_once_it_stops()
         app.now_playing.track = Some(track(title));
         app.unloaded = false;
         app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+            id: None,
             bit_depth: None,
             sample_rate: 44_100,
             delivered: crate::domain::Quality::Lossless,
@@ -2749,7 +2763,7 @@ fn the_scrobblers_show_the_track_from_where_it_plays_and_nothing_once_it_stops()
     app.update(Action::SeekForward);
     assert_eq!(shown(&mut app).as_deref(), Some("Song at 50s"), "moved");
     hear(&mut app, 50, 200);
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    app.update(finished());
     let over = shown(&mut app);
     assert_eq!(over.as_deref(), Some("nothing"), "over, nothing after it");
 
@@ -2803,12 +2817,13 @@ fn a_track_whose_stream_broke_is_left_for_the_next_as_a_skip_is() {
         .start_context(vec![track("Broke"), track("Next")], 0, None);
     app.now_playing.track = Some(track("Broke"));
     app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+        id: None,
         bit_depth: None,
         sample_rate: 44_100,
         delivered: crate::domain::Quality::Lossless,
     }));
     hear(&mut app, 0, 60);
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    app.update(finished());
     let left = heard(&app).into_iter().find_map(|heard| match heard {
         Heard::Streamed(s) => Some(s.stopped),
         _ => None,
@@ -2825,6 +2840,7 @@ fn a_track_that_played_long_enough_becomes_a_listen_in_the_outbox() {
         track.id = crate::domain::TrackId::from(title);
         app.now_playing.track = Some(track);
         app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+            id: None,
             bit_depth: None,
             sample_rate: 44_100,
             delivered: crate::domain::Quality::Lossless,
@@ -2849,7 +2865,7 @@ fn a_track_that_played_long_enough_becomes_a_listen_in_the_outbox() {
 
     // Played to the end: a listen.
     hear(&mut app, 0, 199);
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    app.update(finished());
     assert_eq!(app.scrobble_outbox.finished.len(), 1);
     assert_eq!(app.scrobble_outbox.finished[0].play.title, "Second");
     assert!(app.listen.is_none(), "and nothing is in progress");
@@ -2885,6 +2901,7 @@ fn a_listen_counts_by_the_share_of_the_track_the_config_asks_for() {
             }));
         }
         app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+            id: None,
             bit_depth: None,
             sample_rate: 44_100,
             delivered: crate::domain::Quality::Lossless,
@@ -2904,12 +2921,12 @@ fn a_listen_counts_by_the_share_of_the_track_the_config_asks_for() {
     // played out, it was heard through.
     opened(&mut app, "Listed long", 210, Some(160));
     hear(&mut app, 0, 160);
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    app.update(finished());
     // What a stream said is of that load: played again with no word, the
     // listed length stands.
     start(&mut app, "Listed long", 210);
     hear(&mut app, 0, 160);
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    app.update(finished());
     // Said once it had started, it is that listen's alone.
     start(&mut app, "Said late", 210);
     app.update(Action::Playback(crate::playback::PlaybackEvent::Length {
@@ -2917,30 +2934,30 @@ fn a_listen_counts_by_the_share_of_the_track_the_config_asks_for() {
         duration: secs(160),
     }));
     hear(&mut app, 0, 160);
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    app.update(finished());
     start(&mut app, "Said late", 210);
     hear(&mut app, 0, 160);
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    app.update(finished());
     // A stream that says it is of no length says nothing.
     opened(&mut app, "Said naught", 200, Some(0));
     hear(&mut app, 0, 200);
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    app.update(finished());
     // A stream that broke at two minutes ends as one played out does,
     // and was not heard through. Where the audio stopped is no measure
     // of what there was to hear.
     opened(&mut app, "Cut short", 200, Some(200));
     hear(&mut app, 0, 120);
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    app.update(finished());
     // Nor is it when the stream says nothing: the listed length stands,
     // as it does in Sonora.
     start(&mut app, "Listed long, said nothing", 210);
     hear(&mut app, 0, 160);
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    app.update(finished());
     // Jumped to its end: it ends, and was not heard.
     start(&mut app, "Jumped to the end", 200);
     hear(&mut app, 0, 10);
     hear(&mut app, 199, 199);
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    app.update(finished());
     start(&mut app, "Last", 200);
     let filed: Vec<_> = app
         .scrobble_outbox
@@ -2963,6 +2980,7 @@ fn a_listen_earned_before_the_engine_refuses_the_next_track_is_still_filed() {
         std::time::Duration::from_secs(200),
     ));
     app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+        id: None,
         bit_depth: None,
         sample_rate: 44_100,
         delivered: crate::domain::Quality::Lossless,
@@ -2993,6 +3011,7 @@ fn a_listen_earned_before_the_next_track_fails_or_the_service_is_left_is_still_f
             std::time::Duration::from_secs(200),
         ));
         app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+            id: None,
             bit_depth: None,
             sample_rate: 44_100,
             delivered: crate::domain::Quality::Lossless,
@@ -3050,13 +3069,14 @@ fn a_file_with_no_tags_played_to_the_end_counts_on_its_server_and_nowhere_else()
     let id = untagged.id.clone();
     app.now_playing.track = Some(untagged);
     app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+        id: None,
         bit_depth: None,
         sample_rate: 44_100,
         delivered: crate::domain::Quality::Lossless,
     }));
     assert_eq!(shown(&mut app), None, "no scrobbler");
     hear(&mut app, 0, 199);
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    app.update(finished());
     assert!(matches!(
         heard(&app).as_slice(),
         [
@@ -3071,6 +3091,7 @@ fn a_file_with_no_tags_played_to_the_end_counts_on_its_server_and_nowhere_else()
     // Under half of it is no listen there either.
     app.scrobble_outbox.heard.clear();
     app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+        id: None,
         bit_depth: None,
         sample_rate: 44_100,
         delivered: crate::domain::Quality::Lossless,
@@ -3102,13 +3123,14 @@ fn a_service_switched_off_in_settings_still_hears_its_plays_and_the_scrobblers_n
             std::time::Duration::from_secs(200),
         ));
         app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+            id: None,
             bit_depth: None,
             sample_rate: 44_100,
             delivered: crate::domain::Quality::Lossless,
         }));
         let shown = shown(app);
         hear(app, 0, 199);
-        app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+        app.update(finished());
         shown
     };
     assert_eq!(play_through(&mut app), None, "nothing shown");
@@ -3127,6 +3149,7 @@ fn a_service_switched_off_in_settings_still_hears_its_plays_and_the_scrobblers_n
 
     // Switched off while a track plays, the scrobblers stop showing it.
     app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+        id: None,
         bit_depth: None,
         sample_rate: 44_100,
         delivered: crate::domain::Quality::Lossless,
@@ -3146,6 +3169,7 @@ fn a_track_ends_on_the_session_it_started_on_after_an_expiry_or_a_sign_in() {
             std::time::Duration::from_secs(200),
         ));
         app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+            id: None,
             bit_depth: None,
             sample_rate: 44_100,
             delivered: crate::domain::Quality::Lossless,
@@ -3169,7 +3193,7 @@ fn a_track_ends_on_the_session_it_started_on_after_an_expiry_or_a_sign_in() {
     app.update(Action::SessionExpired);
     assert!(app.listen.is_some(), "still playing");
     hear(&mut app, 151, 200);
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    app.update(finished());
     assert!(ended_on(&app, 200).is_some_and(|to| std::sync::Arc::ptr_eq(&to, &first)));
     assert_eq!(app.scrobble_outbox.finished.len(), 1, "and scrobbled");
 
@@ -3193,6 +3217,7 @@ fn a_track_whose_length_comes_after_its_start_counts_when_played_through() {
     // A YouTube Music quick pick comes with no duration; the stream has one.
     app.now_playing.track = Some(crate::domain::Track::sample("Pick", "Someone", secs(0)));
     app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+        id: None,
         bit_depth: None,
         sample_rate: 44_100,
         delivered: crate::domain::Quality::Lossless,
@@ -3209,7 +3234,7 @@ fn a_track_whose_length_comes_after_its_start_counts_when_played_through() {
         "the services are shown how long it is, which teal.fm keeps its status for"
     );
     hear(&mut app, 0, 199);
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    app.update(finished());
     assert!(
         matches!(
             heard(&app).as_slice(),
@@ -3228,6 +3253,7 @@ fn a_track_whose_length_comes_after_its_start_counts_when_played_through() {
     // own: the listen in progress keeps the one it had.
     let started = || {
         Action::Playback(crate::playback::PlaybackEvent::Started {
+            id: None,
             bit_depth: None,
             sample_rate: 44_100,
             delivered: crate::domain::Quality::Lossless,
@@ -3262,6 +3288,7 @@ fn a_track_of_no_known_length_that_runs_out_played_out_where_it_got() {
     };
     let started = || {
         Action::Playback(crate::playback::PlaybackEvent::Started {
+            id: None,
             bit_depth: None,
             sample_rate: 44_100,
             delivered: crate::domain::Quality::Lossless,
@@ -3286,7 +3313,7 @@ fn a_track_of_no_known_length_that_runs_out_played_out_where_it_got() {
         app.update(started());
         hear(&mut app, 0, 150);
         app.scrobble_outbox.heard.clear();
-        app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+        app.update(finished());
         let ran_out = (Some(music::Cause::Finished), Some(secs(150)));
         assert_eq!(left(&app), ran_out);
     }
@@ -3311,6 +3338,7 @@ fn an_engine_started_again_under_a_track_keeps_its_listen_and_a_replay_counts_ag
     app.now_playing.track = Some(track);
     let started = |app: &mut App| {
         app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+            id: None,
             bit_depth: None,
             sample_rate: 44_100,
             delivered: crate::domain::Quality::Lossless,
@@ -3338,7 +3366,7 @@ fn an_engine_started_again_under_a_track_keeps_its_listen_and_a_replay_counts_ag
 
     // Played to the end, then again as repeat-one plays it: two listens.
     hear(&mut app, 181, 200);
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    app.update(finished());
     started(&mut app);
     assert!(matches!(
         heard(&app).as_slice(),
@@ -3369,6 +3397,7 @@ fn a_track_playing_on_tells_its_server_where_it_has_got_to_every_ten_seconds() {
     let id = track.id.clone();
     app.now_playing.track = Some(track);
     app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+        id: None,
         bit_depth: None,
         sample_rate: 44_100,
         delivered: crate::domain::Quality::Lossless,
@@ -3423,6 +3452,7 @@ fn each_track_left_hands_its_service_how_long_it_played_and_why_it_began_and_end
         track.id = crate::domain::TrackId::from(title);
         app.now_playing.track = Some(track);
         app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+            id: None,
             bit_depth: None,
             sample_rate: 44_100,
             delivered: crate::domain::Quality::Lossless,
@@ -3453,7 +3483,6 @@ fn each_track_left_hands_its_service_how_long_it_played_and_why_it_began_and_end
     // Ended by the engine far from its end, its stream broken, with
     // nothing after it or with the sleep timer set to its end: left as a
     // stop is, and the next, started later, is the listener's own.
-    let finished = || Action::Playback(crate::playback::PlaybackEvent::Finished);
     start(&mut app, "Four");
     reach(&mut app, 1, 3);
     app.update(finished());
@@ -3521,6 +3550,7 @@ fn a_track_left_is_handed_over_with_the_album_it_was_queued_from() {
     app.queue.start_context(tracks, 0, Some(origin));
     app.now_playing.track = app.queue.current().cloned();
     app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+        id: None,
         bit_depth: None,
         sample_rate: 44_100,
         delivered: crate::domain::Quality::Lossless,
@@ -3528,7 +3558,7 @@ fn a_track_left_is_handed_over_with_the_album_it_was_queued_from() {
     hear(&mut app, 0, 5);
     // The queue is on the next one before the listen ends.
     app.queue.next();
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    app.update(finished());
     let streamed = heard(&app).into_iter().find_map(|heard| match heard {
         Heard::Streamed(streamed) => Some(streamed.from),
         _ => None,
@@ -3609,7 +3639,7 @@ fn sleep_at_the_end_of_the_track_pauses_there_and_preloads_nothing() {
         .is_some_and(|a| matches!(a, Action::Unline)),
         "what was lined up behind a track the music stops after is taken back"
     );
-    let next = app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    let next = app.update(finished());
     assert!(next.is_none(), "the engine stopped there: got {next:?}");
     assert!(app.sleep.is_none());
     assert!(!app.now_playing.playing);
@@ -3626,7 +3656,7 @@ fn sleep_at_the_end_of_the_track_pauses_there_and_preloads_nothing() {
     app.now_playing.track = app.queue.current().cloned();
     app.now_playing.playing = true;
     app.sleep = Some(Sleep::EndOfTrack);
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    app.update(finished());
     let shown = app.now_playing.track.as_ref().map(|t| t.title.as_str());
     assert_eq!(shown, Some("Three"));
 }
@@ -3646,7 +3676,7 @@ fn at_the_end_of_the_queue_the_last_track_waits_and_play_starts_it_again() {
         app.now_playing.track = app.queue.current().cloned();
         app.now_playing.playing = true;
         app.sleep = asleep.then_some(Sleep::EndOfTrack);
-        app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+        app.update(finished());
         let screen = drawn(&mut app);
         assert!(screen.contains(icons::pause()), "paused: {screen}");
         assert_eq!(app.queue.current().map(|t| &*t.title), Some("One"));
@@ -3680,8 +3710,9 @@ fn a_radio_landing_once_the_music_started_again_waits_behind_the_track_playing()
     app.queue = crate::playback::Queue::new(tracks.clone(), 0);
     app.now_playing.track = app.queue.current().cloned();
     app.now_playing.playing = true;
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    app.update(finished());
     app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+        id: None,
         bit_depth: None,
         sample_rate: 44_100,
         delivered: crate::domain::Quality::Lossless,
@@ -3876,7 +3907,7 @@ fn a_radio_of_songs_the_service_will_not_stream_landing_on_a_queue_run_out_leave
 ) {
     let mut app = queue_with_pulled(&["One"], &[], 0);
     app.config.playback.autoplay = true;
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    app.update(finished());
     let mut radio = some_tracks(&["Pulled"]);
     radio[0].id = crate::domain::TrackId::from(9);
     radio[0].unavailable = true;
@@ -4448,6 +4479,7 @@ fn a_track_still_starting_jumps_nowhere_from_the_position_of_the_one_before() {
         "the last one's position still"
     );
     app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+        id: None,
         bit_depth: None,
         sample_rate: 44_100,
         delivered: crate::domain::Quality::Lossless,

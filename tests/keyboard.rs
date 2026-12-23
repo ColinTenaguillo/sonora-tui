@@ -1183,7 +1183,7 @@ fn autoplay_off_or_repeating_asks_for_nothing() {
     app.now_playing.playing = true;
     assert!(tick(&mut app).is_none());
     let next = app.update(sonora_tui::shell::Action::Playback(
-        sonora_tui::playback::PlaybackEvent::Finished,
+        sonora_tui::playback::PlaybackEvent::Finished(None),
     ));
     assert!(next.is_none(), "nothing follows, got {next:?}");
     assert!(!app.now_playing.playing, "and the bar stops");
@@ -1205,7 +1205,7 @@ fn a_dry_queue_starts_the_radio_when_it_lands() {
     app.queue = sonora_tui::playback::Queue::new(vec![radio_track(1, "One")], 0);
     app.now_playing.playing = true;
     let asked = app.update(sonora_tui::shell::Action::Playback(
-        sonora_tui::playback::PlaybackEvent::Finished,
+        sonora_tui::playback::PlaybackEvent::Finished(None),
     ));
     assert!(
         matches!(

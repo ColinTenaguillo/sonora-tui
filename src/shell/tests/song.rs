@@ -1896,6 +1896,7 @@ fn a_song_chosen_and_not_yet_started_stands_where_it_is_to_start() {
     assert!(waveform_rows(&mut app, 4)[3].starts_with(" 0:30"));
     assert_eq!(app.starting, Some(secs(30)));
     let started = crate::playback::PlaybackEvent::Started {
+        id: None,
         bit_depth: None,
         sample_rate: 44_100,
         delivered: crate::domain::Quality::Lossless,
