@@ -1569,7 +1569,7 @@ impl Session {
             Target::Album(id) => (MediaKind::Album, id.as_str()),
             Target::Artist(id) => (MediaKind::Artist, id.as_str()),
             Target::Playlist(id) => (MediaKind::Playlist, id.as_str()),
-            Target::Page(_) | Target::Section(_) => {
+            Target::Page(_) => {
                 return Err(Error::Other("a page has no link to share".to_owned()));
             }
             Target::Folder(_) => {

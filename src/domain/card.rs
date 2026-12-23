@@ -1,8 +1,6 @@
 //! A card: what a row of a provider's home page, feed or search holds, and
 //! what the shell draws as a cover with lines of text under it.
 
-use super::Section;
-
 /// What activating a card does. A card without one is a label — a mix or a
 /// module the API gave us no identifier for — and enter does nothing on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,10 +21,6 @@ pub enum Target {
     /// A station of the service's own, by its id, as Apple Music keeps
     /// them: its songs, read as a radio is.
     Station(String),
-    /// One of this app's own views: what a `DEEP_LINK` shortcut such as
-    /// "My Tracks" points at. The feed gives it a `tidal://` url for an
-    /// id, and read as a mix it asked the API for a mix called that.
-    Section(Section),
 }
 
 /// One card: a cover plus its lines of text.

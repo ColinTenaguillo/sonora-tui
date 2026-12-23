@@ -15,10 +15,9 @@ fn liked_in(
         carousel::Target::Album(id) => albums.contains(id),
         carousel::Target::Playlist(uuid) => playlists.contains(uuid),
         carousel::Target::Track(track) => tracks.contains(&track.id),
-        carousel::Target::Page(_)
-        | carousel::Target::Section(_)
-        | carousel::Target::Folder(_)
-        | carousel::Target::Station(_) => false,
+        carousel::Target::Page(_) | carousel::Target::Folder(_) | carousel::Target::Station(_) => {
+            false
+        }
     }
 }
 

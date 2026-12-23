@@ -1,5 +1,4 @@
-//! The entries of the navigation column, as data: a provider's deep link
-//! names one, and the shell draws it.
+//! The entries of the navigation column, as data: the shell draws them.
 
 /// Every navigable entry, in display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
