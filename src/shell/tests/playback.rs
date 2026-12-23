@@ -1746,8 +1746,23 @@ fn a_sorted_or_filtered_playlist_is_not_reordered() {
     app.tracklist.sort = Some(crate::shell::tracklist::Column::Title);
     assert!(key(&mut app, KeyCode::Char('>')).is_none());
     assert_eq!(order(&app), "ABC");
-    let said = app.status.clone().unwrap_or_default();
-    assert!(said.contains("own order"), "{said}");
+    assert!(said(&app).contains("own order"), "{}", said(&app));
+
+    // The second row that shows is Charlie, and the playlist's second is
+    // Bravo, out of sight: it is the one either key would have moved.
+    let mut app = with_own_playlist_open();
+    let (slash, letter) = (KeyCode::Char('/'), KeyCode::Char('l'));
+    for code in [slash, letter, KeyCode::Enter, KeyCode::Down] {
+        press(&mut app, code);
+    }
+    assert_eq!(highlighted(&mut app), "2 Charlie");
+    for direction in ['<', '>'] {
+        app.status = None;
+        let asked = key(&mut app, KeyCode::Char(direction));
+        assert!(asked.is_none(), "{direction}: {asked:?}");
+        assert_eq!(order(&app), "ABC", "{direction}");
+        assert!(said(&app).contains("own order"), "{direction}");
+    }
 }
 
 #[test]
