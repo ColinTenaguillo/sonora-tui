@@ -9247,7 +9247,15 @@ impl App {
     /// A key into the rules' editor. What it cannot take is said, and the
     /// editor stays up to put it right.
     fn on_smart_form_key(&mut self, code: KeyCode) -> Option<Action> {
-        let edit = match self.smart_form.as_mut()?.on_key(code) {
+        let form = self.smart_form.as_mut()?;
+        let before = form.shape();
+        let outcome = form.on_key(code);
+        // Lower than it was, the box may leave a cover: a cell the diff
+        // skips, with the old border on it.
+        if form.shape() != before {
+            self.repaint = self.repaint.max(Repaint::Redraw);
+        }
+        let edit = match outcome {
             smartedit::Outcome::Kept => return None,
             smartedit::Outcome::Refused(why) => {
                 self.say(why);

@@ -605,6 +605,17 @@ pub(super) fn typing_end(text: &str, room: usize) -> String {
     format!("…{}", end.unwrap_or_default())
 }
 
+/// What a box says of itself, in lines of `inside` columns: the last three
+/// of a long reason, as the rows need the room and an error ends with what
+/// went wrong, after the path or the address it went wrong at. Of a word
+/// longer than a line, its end too.
+pub(super) fn note_lines(said: &str, inside: usize, palette: &Palette) -> Vec<Line<'static>> {
+    let word = |word: &str| vec![Span::styled(typing_end(word, inside), palette.subtitle())];
+    let words = said.split(char::is_whitespace).map(word);
+    let mut lines = super::layout::wrapped(words.collect(), 1, inside as u16);
+    lines.split_off(lines.len().saturating_sub(3))
+}
+
 /// The pick list's shape: each row is two lines, a cover beside them.
 const ROW: u16 = 2;
 const COVER_COLS: u16 = 5;
@@ -1410,6 +1421,20 @@ mod tests {
         assert_eq!(file_name("AC/DC: Live?"), "AC_DC_ Live_");
         assert_eq!(file_name(r#"a\b*c"d<e>f|g"#), "a_b_c_d_e_f_g");
         assert_eq!(file_name("Road trip"), "Road trip");
+    }
+
+    #[test]
+    fn a_reason_too_long_for_its_three_lines_keeps_its_end_where_what_went_wrong_is() {
+        for path in ["/a long folder", "/a-long-folder"].map(|p| p.repeat(20)) {
+            let said = format!("cannot save the tags in {path}: permission denied");
+            let lines = note_lines(&said, 60, &Palette::default());
+            assert_eq!(lines.len(), 3, "{lines:?}");
+            assert!(lines.iter().all(|line| line.width() <= 60), "{lines:?}");
+            let last = lines[2].to_string();
+            assert!(last.ends_with("permission denied"), "{last}");
+        }
+        // The rules' editor keeps a line for a note with nothing to say.
+        assert_eq!(note_lines("", 60, &Palette::default()).len(), 1);
     }
 
     #[test]
