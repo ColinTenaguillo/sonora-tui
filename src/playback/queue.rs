@@ -129,7 +129,9 @@ pub enum Source {
 /// One track queued: a track queued twice is two of these.
 #[derive(Debug, Clone)]
 struct Entry {
-    track: Track,
+    /// Boxed, as a track is some 400 bytes and taking one out moves every
+    /// entry behind it.
+    track: Box<Track>,
     source: Source,
     /// What tells this one from every other queued since the app started,
     /// another copy of its track included, wherever it moves to.
@@ -140,6 +142,7 @@ impl Entry {
     fn new(track: Track, source: Source) -> Self {
         static QUEUED: AtomicU64 = AtomicU64::new(0);
         let uid = QUEUED.fetch_add(1, Ordering::Relaxed);
+        let track = Box::new(track);
         Self { track, source, uid }
     }
 
@@ -439,7 +442,7 @@ impl Queue {
         let mut known: std::collections::HashSet<TrackId> = self
             .history
             .iter()
-            .chain(self.list.iter().map(|entry| &entry.track))
+            .chain(self.list.iter().map(|entry| &*entry.track))
             .map(|t| t.id.clone())
             .collect();
         for track in tracks {
@@ -563,7 +566,7 @@ impl Queue {
     }
 
     fn track(&self, at: usize) -> Option<&Track> {
-        self.list.get(at).map(|entry| &entry.track)
+        self.list.get(at).map(|entry| &*entry.track)
     }
 
     fn to_come(&self) -> impl Iterator<Item = &usize> {
@@ -747,7 +750,7 @@ impl Queue {
 
     /// Every track queued or played, each copy of it.
     pub fn copies(&mut self) -> impl Iterator<Item = &mut Track> {
-        let queued = self.list.iter_mut().map(|entry| &mut entry.track);
+        let queued = self.list.iter_mut().map(|entry| &mut *entry.track);
         queued.chain(&mut self.history)
     }
 
@@ -1000,7 +1003,7 @@ impl Queue {
         self.order
             .iter()
             .filter_map(|i| self.list.get(*i))
-            .map(|entry| (&entry.track, entry.source))
+            .map(|entry| (&*entry.track, entry.source))
             .collect()
     }
 
@@ -1028,7 +1031,7 @@ impl Queue {
 
     /// The track playing now.
     pub fn current(&self) -> Option<&Track> {
-        self.playing().map(|entry| &entry.track)
+        self.playing().map(|entry| &*entry.track)
     }
 
     /// Step forward, honouring repeat. `None` means the queue is finished.
@@ -1962,6 +1965,15 @@ mod tests {
             after, expected,
             "the one at that position, not at that index"
         );
+    }
+
+    #[test]
+    fn an_entry_is_small_enough_to_move_as_tracks_are_taken_out_one_by_one() {
+        // `take` and `put_back` move every entry behind the one they touch:
+        // emptying a shuffled queue of ten thousand moves twenty-five
+        // million, some ten gigabytes were the track itself in each.
+        let size = std::mem::size_of::<Entry>();
+        assert!(size <= 48, "{size} bytes");
     }
 
     /// The titles in play order, and the one playing.
