@@ -846,6 +846,7 @@ fn every_way_of_opening_a_view_leaves_the_same_state_behind() {
         app.artist.bio_open = true;
         app.tracklist.offset = 9;
         app.tracklist.filter = "leftover".into();
+        app.tracks = some_tracks(&["Left behind"]);
 
         let before = app.back.len();
         app.update(action.clone());
@@ -861,14 +862,19 @@ fn every_way_of_opening_a_view_leaves_the_same_state_behind() {
         assert!(app.artist.page.is_none(), "{what}: an artist page survived");
         assert_eq!(app.artist.scroll, 0, "{what}: the artist scroll survived");
         assert!(!app.artist.bio_open, "{what}: an open bio survived");
-        // The track list and its tracks are not asserted here: the level
-        // takes them on its way out, so they are already empty whatever
-        // `open_view` does with them. The artist fields are the ones it
-        // is really answerable for -- nothing else clears those.
+        assert!(
+            app.tracks.is_empty(),
+            "{what}: the section's tracks survived"
+        );
+        // The track list is not asserted here: the level takes it on its
+        // way out, so it is already empty whatever `open_view` does with
+        // it. The artist fields and the tracks are the ones it is really
+        // answerable for -- nothing else clears those.
 
         // And it can be left again, which is what the history is for.
         assert!(app.go_back(), "{what}: back found nothing to return to");
         assert!(app.open.is_none(), "{what}: back did not close it");
+        assert_eq!(app.tracks.len(), 1, "{what}: the section lost its tracks");
     }
 }
 

@@ -1299,9 +1299,8 @@ fn waiting_on_a_favourites(opened: char) -> App {
 
 #[test]
 fn a_wait_stepped_out_of_onto_the_tracks_reads_them_again() {
-    // Opening the wait cleared the favourites drawn under it, as any view
-    // opened over them does, and back reads them again: stepping out of
-    // the wait left the section empty until it was left.
+    // Back from any view opened over the favourites reads them again, for
+    // a song starred in it, and stepping out of the wait is a step back.
     type Reply = fn(RequestId) -> Action;
     let replies: [(char, Reply); 2] = [
         ('c', |request| Action::OpenFailed {
@@ -1326,8 +1325,8 @@ fn a_wait_stepped_out_of_onto_the_tracks_reads_them_again() {
 
 #[test]
 fn back_onto_a_page_opened_from_the_tracks_does_not_read_them_under_it() {
-    // The pane is the page's: the tracks read there are dropped, and read
-    // once more on the way out of it.
+    // The pane is the page's: the tracks under it are read again on the
+    // way out of it, once.
     let mut app = signed_in(sidebar::Section::Tracks);
     app.update(Action::TracksLoaded {
         tracks: some_tracks(&["Get Lucky"]),
@@ -1365,7 +1364,9 @@ fn a_wait_with_nothing_under_it_is_closed_where_it_stands() {
     assert!(app.open.is_none(), "the wait is closed");
     assert_ne!(app.showing(), Showing::Loading);
     assert_eq!(app.forward.len(), 1, "and what was ahead is kept");
-    // Cleared as the wait opened, the favourites are read again.
+    // The favourites are back in the pane, and read again.
+    let screen = drawn(&mut app);
+    assert!(screen.contains("Daft Punk"), "{screen}");
     assert!(
         matches!(read, Some(Action::LoadList(sidebar::Section::Tracks))),
         "{read:?}"

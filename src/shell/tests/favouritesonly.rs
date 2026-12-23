@@ -401,8 +401,8 @@ fn left_and_come_back_to(kept_to_favourites: bool) -> [(usize, usize); 2] {
     press(&mut app, KeyCode::Char('k'));
     let left = (app.tracklist.selected, app.tracklist.offset);
 
-    // Into its album and back: the pane is empty until Tracks are read,
-    // and a favourite changed there is answered meanwhile.
+    // Into its album and back, a favourite changed there answered before
+    // Tracks are read again.
     press(&mut app, KeyCode::Char('c'));
     press(&mut app, KeyCode::Esc);
     heart(&mut app, 1, false);
@@ -419,6 +419,26 @@ fn tracks_come_back_to_is_where_it_was_left_whatever_the_favourites_read_meanwhi
     let [left, back] = left_and_come_back_to(true);
     assert_eq!(left.0, 55);
     assert_eq!(back, left);
+}
+
+#[test]
+fn a_playlist_read_again_on_the_next_session_keeps_its_row_though_tracks_are_read_first() {
+    let mut app = a_playlist();
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('j'));
+    app.update(Action::SessionExpired);
+    let ready = app.update(Action::SessionOpened(sample_session()));
+    app.update(ready.expect("the session is ready"));
+    app.update(Action::TracksLoaded {
+        tracks: Vec::new(),
+        favourites: None,
+        asked: crate::catalogue::Session::last_asked() + 1,
+    });
+    app.update(Action::CollectionLoaded {
+        request: open_request(&app),
+        tracks: tracks(),
+    });
+    assert_eq!(lit(&app).as_deref(), Some("Gamma"));
 }
 
 #[test]

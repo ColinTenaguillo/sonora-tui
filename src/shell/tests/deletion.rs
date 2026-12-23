@@ -90,7 +90,7 @@ fn a_deleted_file_leaves_the_list_on_screen_and_the_views_gone_back_from() {
         tracks: app.tracks.clone(),
     });
     app.push_level();
-    app.tracks = vec![file("b", "Beta"), file("c", "Gamma")];
+    app.cover_section(vec![file("b", "Beta"), file("c", "Gamma")]);
     app.tracklist.selected = 0;
     if let Some(open) = app.open.as_mut() {
         open.detail = "2 tracks".into();
@@ -133,6 +133,28 @@ fn a_deleted_file_leaves_the_list_on_screen_and_the_views_gone_back_from() {
     app.update(Action::GoForward);
     assert_eq!(banner(&app).as_deref(), Some("9 tracks"));
     assert!(!listed(&mut app).contains("Beta"), "{}", listed(&mut app));
+}
+
+#[test]
+fn a_file_deleted_from_an_album_is_gone_from_the_tracks_under_it() {
+    // Put aside while the album is up, they are among the lists it leaves.
+    let mut app = on_files(2);
+    press(&mut app, KeyCode::Char('c'));
+    assert!(app.open.is_some(), "the album is up");
+    app.update(Action::FileDeleted {
+        id: file("b", "Beta").id,
+        title: "Beta".into(),
+    });
+    press(&mut app, KeyCode::Esc);
+    // The status line names it.
+    app.status = None;
+    let screen = drawn(&mut app);
+    assert!(
+        screen.contains("Alpha") && screen.contains("Gamma"),
+        "{screen}"
+    );
+    assert!(!screen.contains("Beta"), "{screen}");
+    assert_eq!(app.tracklist.selected, 1, "the cursor is on Gamma still");
 }
 
 #[test]

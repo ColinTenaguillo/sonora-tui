@@ -918,6 +918,8 @@ fn an_opened_collection_still_carries_its_tracks_onto_the_history() {
         plays: None,
         service: None,
     }];
+    // The Tracks section's own, none read yet, are put aside meanwhile.
+    app.section_tracks = Some(Vec::new());
 
     press(&mut app, KeyCode::Char('5'));
     assert!(app.tracks.is_empty(), "the album's tracks left with it");

@@ -2306,7 +2306,12 @@ pub struct App {
     pub session: Option<std::sync::Arc<crate::catalogue::Session>>,
     pub sidebar: sidebar::SidebarState,
     pub tracklist: tracklist::TrackListState,
+    /// What the pane lists: an opened view's tracks, or the Tracks
+    /// section's own with none opened.
     pub tracks: Vec<crate::domain::Track>,
+    /// The Tracks section's own, put aside while an opened view has the
+    /// pane.
+    pub section_tracks: Option<Vec<crate::domain::Track>>,
     /// What plays after this track. Playing from a list queues the whole
     /// list, so an album goes on rather than stopping after one track.
     pub queue: crate::playback::Queue,
@@ -4568,18 +4573,13 @@ impl App {
         if self.list.is_some() {
             self.repaint = Repaint::Wipe;
         }
-        // Read before anything is taken: the fields below are moved out as
-        // the struct is built, so asking afterwards always says "nothing
-        // was open".
-        let over_a_section = self.open.is_some() || self.artist.page.is_some();
-        // An opened collection's tracks go with it, but the Tracks
-        // section's own favourites do not: they are the section's
-        // contents, fetched once at startup and read again in place, and
-        // taking them left the view empty with nothing to fetch them again
-        // -- the same reason Explore's own rows stay behind.
-        let tracks = match over_a_section {
-            true => LevelTracks::Collection(std::mem::take(&mut self.tracks)),
-            false => LevelTracks::Section(self.lit().or_else(|| self.awaited.take())),
+        // An opened view's tracks go with it, but the Tracks section's own
+        // do not: they are the section's contents, read again in place, and
+        // taking them left it empty until they were -- the same reason
+        // Explore's own rows stay behind.
+        let tracks = match self.uncover_section() {
+            Some(tracks) => LevelTracks::Collection(tracks),
+            None => LevelTracks::Section(self.lit().or_else(|| self.awaited.take())),
         };
         Level {
             section: self.sidebar.section(),
@@ -4634,16 +4634,35 @@ impl App {
             // Another view of the playlist may have had rows taken out of
             // it since, which this one's list still holds.
             LevelTracks::Collection(tracks) => {
-                self.tracks = match self.open.as_ref() {
+                let tracks = match self.open.as_ref() {
                     Some(open) => self.not_taken_out(open, tracks),
                     None => tracks,
                 };
+                self.cover_section(tracks);
             }
-            // Emptied by a collection opened over it, the section is read
-            // again: the track that was lit is lit again once it is.
+            // Gone with an expired session, they are read again: the track
+            // that was lit is lit again once they are.
             LevelTracks::Section(lit) if self.tracks.is_empty() => self.awaited = lit,
             LevelTracks::Section(lit) => self.find_again(lit),
         }
+    }
+
+    /// The pane given to an opened view, which lists `tracks`: the Tracks
+    /// section's own are put aside until it is left.
+    fn cover_section(&mut self, tracks: Vec<crate::domain::Track>) {
+        self.section_tracks = Some(std::mem::replace(&mut self.tracks, tracks));
+    }
+
+    /// The Tracks section's own back in the pane in place of an opened
+    /// view's, which are handed back; none where no view has it. They are
+    /// read again as the section is gone to, for a track starred in that
+    /// view, unless they are being read.
+    fn uncover_section(&mut self) -> Option<Vec<crate::domain::Track>> {
+        let own = self.section_tracks.take()?;
+        if self.readings.get(&sidebar::Section::Tracks) == Some(&Reading::Read) {
+            self.readings.remove(&sidebar::Section::Tracks);
+        }
+        Some(std::mem::replace(&mut self.tracks, own))
     }
 
     /// Step back one view, returning whether there was one to step to.
@@ -4736,7 +4755,7 @@ impl App {
         // The opened view is what the user is now looking at, so it gets
         // the keys. Leaving focus on the view behind it made the new one
         // impossible to move around in.
-        self.tracks.clear();
+        self.cover_section(Vec::new());
         self.tracklist = tracklist::TrackListState::default();
     }
 
@@ -4852,7 +4871,7 @@ impl App {
         if let Some(open) = self.open.take() {
             self.sidebar.select(open.came_from);
         }
-        self.tracks.clear();
+        self.uncover_section();
         self.tracklist = tracklist::TrackListState::default();
         // An opened row's cards go with it, or the next view drawn would
         // show the last row's contents.
@@ -6248,6 +6267,8 @@ impl App {
         self.login =
             login::LoginState::Failed("your session expired — press Enter to sign in again".into());
         self.tracks.clear();
+        // Emptied, not dropped: the view they are put aside for stays open.
+        self.section_tracks.iter_mut().for_each(Vec::clear);
         self.favourites.forget();
         // A removal or a move on its way went out on the session that ended,
         // and its answer may never come: `x`, `<` and `>` would wait on that
@@ -6410,23 +6431,19 @@ impl App {
         if self.favourites.tracks.older(asked) {
             return None;
         }
-        // The section's tracks only fill the Tracks view. Writing them in
-        // while an album is open would replace its contents with
-        // something else entirely.
         // The favourites are remembered whether or not they are on screen:
         // nothing else says which tracks are one.
         if let Some(favourites) = favourites {
             self.favourites.tracks.read(favourites, asked);
         }
-        // Dropped under an open view, or cleared by one opened since, they
-        // are read again as the section is gone to: only a list seen to
-        // land empty is known to be.
-        self.readings.remove(&sidebar::Section::Tracks);
-        if self.open.is_none() {
-            if tracks.is_empty() {
-                self.readings
-                    .insert(sidebar::Section::Tracks, Reading::Read);
-            }
+        self.readings
+            .insert(sidebar::Section::Tracks, Reading::Read);
+        // The section's tracks only fill the Tracks view. Writing them in
+        // while an album is open would replace its contents with
+        // something else entirely.
+        if let Some(own) = &mut self.section_tracks {
+            *own = tracks;
+        } else {
             let awaited = self.awaited.take();
             self.take_tracks_read_again(tracks, awaited);
         }
@@ -6488,9 +6505,9 @@ impl App {
     /// was taken out, and the selection keeps its row, which the next track
     /// has moved up into -- the one before it when that was the last.
     /// Into an empty pane, the one to follow is `awaited`: the track lit in
-    /// the Tracks section when a view over it emptied the pane, which only
-    /// the section's own reading lights again. The list they take the
-    /// place of is handed back.
+    /// the Tracks section before its list went with an expired session,
+    /// which only the section's own reading lights again. The list they
+    /// take the place of is handed back.
     fn take_tracks_read_again(
         &mut self,
         tracks: Vec<crate::domain::Track>,
@@ -8415,9 +8432,8 @@ impl App {
 
     /// Leave the wait for the view under it, for good: back does not
     /// return to a wait nothing will fill. What back would read again is
-    /// asked for, as opening the wait cleared the favourites under it.
-    /// With nothing under it, past the history's length, the wait is
-    /// closed where it stands and what is ahead is kept.
+    /// asked for. With nothing under it, past the history's length, the
+    /// wait is closed where it stands and what is ahead is kept.
     fn step_out_of_the_wait(&mut self) -> Option<Action> {
         if self.go_back() {
             self.forward.pop();
@@ -8550,8 +8566,8 @@ impl App {
         // One step back, to whatever was on screen when this view
         // was opened — the view below it when they are nested, and
         // the sidebar's section at the bottom of the stack. Its own
-        // selection comes back with it, and what the opened view had
-        // cleared of it is read again.
+        // selection comes back with it, and what back reads again is
+        // asked for.
         if !self.go_back() {
             self.clear_open();
         }
@@ -8744,8 +8760,8 @@ impl App {
     fn load_if_needed(&mut self) -> Option<Action> {
         let section = self.sidebar.section();
         match section {
-            // Under a view opened over them the pane is that view's: read
-            // there, they would be dropped.
+            // Under a view opened over them they wait: they are read again
+            // once it is left.
             sidebar::Section::Tracks if self.open.is_some() => None,
             sidebar::Section::Releases => self.releases_opened(),
             // Every time: an output plugged in since the last visit is there.
@@ -8760,8 +8776,9 @@ impl App {
             sidebar::Section::Music => self.home.rows.is_empty(),
             sidebar::Section::Explore => self.explore.rows.is_empty(),
             // Those read before stay up over a reading that failed, which
-            // is made again all the same.
-            sidebar::Section::Picks => true,
+            // is made again all the same, as is that of the tracks once a
+            // view was opened over them.
+            sidebar::Section::Picks | sidebar::Section::Tracks => true,
             _ => self.lists_none(section),
         }
     }
@@ -8784,9 +8801,9 @@ impl App {
     fn unread(&self, section: sidebar::Section) -> bool {
         match self.readings.get(&section) {
             Some(Reading::Asked) => false,
-            // Read before the service listed what is hearted there, which
-            // it can do a while after.
-            Some(Reading::Read) => self.hearted(section),
+            // Read as empty before the service listed what is hearted
+            // there, which it can do a while after.
+            Some(Reading::Read) => self.lists_none(section) && self.hearted(section),
             Some(Reading::Failed(_)) | None => true,
         }
     }
@@ -10608,6 +10625,8 @@ impl App {
             (sidebar::Section::Music | sidebar::Section::Explore | sidebar::Section::Picks, _) => {
                 self.ask(section)
             }
+            // The tracks read before stay up over a reading that failed.
+            (sidebar::Section::Tracks, Some(Reading::Failed(_))) => self.ask(section),
             (_, reading) if self.lists_none(section) && reading != Some(&Reading::Asked) => {
                 self.readings.remove(&section);
                 self.load_if_needed()?
@@ -11576,6 +11595,15 @@ impl App {
     ) {
         let hearts: &Kept = &self.favourites.tracks;
         found(&mut self.search, &mut self.artist, hearts, lists);
+        if let Some(tracks) = &mut self.section_tracks {
+            // Its cursor is found again by its track as the view is left.
+            lists(HeldList {
+                tracks,
+                cursor: &mut tracklist::TrackListState::default(),
+                hearts,
+                banner: None,
+            });
+        }
         let held = [&mut self.home, &mut self.explore].into_iter();
         held.chain(&mut self.opened_page).for_each(&mut *pages);
         for level in self.back.iter_mut().chain(&mut self.forward) {
