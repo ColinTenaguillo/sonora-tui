@@ -560,6 +560,9 @@ fn a_jellyfin_server_is_asked_for_like_a_subsonic_one_and_kept_apart_from_it() {
     );
 }
 
+/// What the password box says where an empty one keeps the one held.
+const KEEP: &str = "Leave it empty to keep the password you signed in with.";
+
 fn jellyfin_holding(at: &'static str, configured: &str) -> App {
     let mut app = App::default();
     app.config.provider.kind = crate::config::ProviderKind::Jellyfin;
@@ -589,6 +592,31 @@ fn a_sign_in_kept_for_the_configured_server_is_resumed_without_a_password() {
 }
 
 #[test]
+fn a_sign_in_kept_over_http_is_not_resumed_for_the_https_address_the_config_names() {
+    // It would go on being sent in clear, with https in Settings.
+    let mut app = jellyfin_holding("http://jf.example.org", "https://jf.example.org");
+    app.update(Action::BeginLogin);
+    assert!(drawn(&mut app).contains(KEEP), "{}", drawn(&mut app));
+    assert!(!app.resumes_kept_sign_in());
+
+    // One the config names without a scheme is the address sonora made of
+    // it, whichever it is, and the case of a scheme means nothing.
+    for (at, configured) in [
+        ("http://jf.example.org", "jf.example.org"),
+        ("https://jf.example.org", "HTTPS://jf.example.org/"),
+    ] {
+        let mut app = jellyfin_holding(at, configured);
+        app.update(Action::BeginLogin);
+        assert!(
+            matches!(app.login, login::LoginState::Busy(_)),
+            "{configured}: {:?}",
+            app.login
+        );
+        assert!(app.resumes_kept_sign_in(), "{configured}");
+    }
+}
+
+#[test]
 fn a_kept_sign_in_that_cannot_be_resumed_asks_for_the_password() {
     let mut app = jellyfin_holding("https://jf.example.org", "https://jf.example.org");
     app.update(Action::BeginLogin);
@@ -602,7 +630,6 @@ fn a_kept_sign_in_that_cannot_be_resumed_asks_for_the_password() {
 
 #[test]
 fn a_server_moved_in_settings_offers_to_keep_the_password_it_was_signed_in_with() {
-    const KEEP: &str = "Leave it empty to keep the password you signed in with.";
     // Sonora fills an empty password with the one it keeps for the user.
     let mut app = jellyfin_holding("https://old.example.org", "https://new.example.org");
     app.update(Action::BeginLogin);
