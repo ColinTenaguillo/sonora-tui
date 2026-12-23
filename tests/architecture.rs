@@ -328,6 +328,19 @@ fn no_unwrap_outside_tests_and_main() {
 }
 
 #[test]
+fn the_flake_takes_git_crates_from_the_lockfile() {
+    // Cargo.lock names the commit of each. A hash copied into the flake is
+    // that of one commit, and once a pin has moved past it Nix refuses to
+    // build at all.
+    let flake = std::fs::read_to_string("flake.nix").expect("flake.nix is read");
+    assert!(
+        flake.contains("allowBuiltinFetchGit = true;") && !flake.contains("outputHashes"),
+        "flake.nix copies the hashes of the git crates by hand, and they go \
+         stale at the next sonora pin"
+    );
+}
+
+#[test]
 fn run_loop_tests_start_on_a_paused_clock() {
     // `carry_out` waits 100 ms of quiet after every action: on the real clock
     // that is idle time, and it made the lib suite, and every mutant, five
