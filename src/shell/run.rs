@@ -1414,13 +1414,7 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         Action::ToggleFavourite => toggle_favourite(app, action_tx),
         Action::ActivateSelection => activate_selection(app, Duration::ZERO, cmd_tx),
         Action::StartFrom(at) => activate_selection(app, *at, cmd_tx),
-        // The queue decided which track; this fetches it. Same path
-        // as starting one by hand, so a queued track and a chosen
-        // one cannot drift apart.
-        Action::PlayQueued => {
-            let next = app.queue.current().cloned();
-            start_track(app, next, cmd_tx);
-        }
+        Action::PlayQueued => play_queued(app, cmd_tx),
         Action::Autoplay { seed } => autoplay(app, seed, action_tx),
         Action::RunSearch(query) => run_search(app, query, action_tx),
         Action::LoadHome => load_home(app, action_tx),
@@ -1771,17 +1765,29 @@ fn remove_queued(
         return;
     };
     match app.move_to_playable(true, |q| followed || q.next().is_some()) {
-        true => start_track(app, app.queue.current().cloned(), cmd_tx),
+        true => play_queued(app, cmd_tx),
         false => stop_playing(app, cmd_tx),
     }
     app.say_taken_out();
 }
 
-/// The track after a paused one whose file went, waiting in the bar with
-/// nothing loaded, as the end-of-track sleep timer leaves the next: the
-/// pause holds, and play loads it.
+/// The queue decided which track; this fetches it. Same path as starting
+/// one by hand, so a queued track and a chosen one cannot drift apart.
+/// Signed out there is nothing to fetch it with: it waits in the bar, and
+/// the one an expired session left playing stops.
+fn play_queued(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>) {
+    match app.session {
+        Some(_) => start_track(app, app.queue.current().cloned(), cmd_tx),
+        None => hold_next(app, cmd_tx),
+    }
+}
+
+/// The queue's current track waiting in the bar with nothing loaded, as
+/// the end-of-track sleep timer leaves the next: after a paused one whose
+/// file went, or signed out. Play loads it.
 fn hold_next(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>) {
     stop_playing(app, cmd_tx);
+    app.left = None;
     app.now_playing.track = app.queue.current().cloned();
     app.now_playing.place(std::time::Duration::ZERO);
     app.now_playing.quality = None;
@@ -1832,9 +1838,7 @@ fn forget_track(
     }
     let follows = follows && app.move_to_playable(true, |_| true);
     match (playing, follows) {
-        (true, true) if app.now_playing.playing => {
-            start_track(app, app.queue.current().cloned(), cmd_tx);
-        }
+        (true, true) if app.now_playing.playing => play_queued(app, cmd_tx),
         (true, true) => hold_next(app, cmd_tx),
         (true, false) => stop_playing(app, cmd_tx),
         (false, _) => {}
@@ -1865,7 +1869,7 @@ fn jump_in_queue(app: &mut App, at: usize, cmd_tx: &std::sync::mpsc::Sender<crat
         return;
     }
     app.queue_list.selected = at;
-    start_track(app, Some(track), cmd_tx);
+    play_queued(app, cmd_tx);
 }
 
 fn toggle_follow(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
@@ -5244,6 +5248,56 @@ mod tests {
             looped.bar().contains(crate::shell::icons::play()),
             "playing"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_ending_once_the_session_expired_leaves_the_next_one_waiting_for_play() {
+        // The engine went on to Song 2 by itself, under Song 1's name in the
+        // bar and in a second listen of it.
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = playing(&["1", "2"]).await;
+        looped.started().await;
+        looped.carry_out(Action::SessionExpired).await;
+        assert_eq!(looped.line_up(), ["unline"]);
+        let ended = crate::playback::PlaybackEvent::Finished;
+        looped.carry_out(Action::Playback(ended)).await;
+        looped.sign_in_again().await;
+        assert!(told(&looped).is_empty(), "nothing plays unasked");
+        let bar = looped.bar();
+        assert!(bar.contains("Song 2"), "{bar}");
+        assert!(bar.contains(crate::shell::icons::pause()), "paused: {bar}");
+        looped.press(' ').await;
+        assert_eq!(told(&looped), ["play 2"]);
+        // Begun by the listener, not by the end of Song 1.
+        looped.started().await;
+        let began = looped.app.listen.as_ref().map(|listen| listen.began);
+        assert_eq!(began, Some(music::Cause::Listener));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_song_gone_to_once_the_session_expired_waits_for_play_and_the_last_one_stops() {
+        // By the desktop's next key, by another app of the service and by
+        // `x` in the queue: it moved on under a song that played on.
+        let ways = [
+            Action::QueueNext,
+            Action::JumpInQueue(1),
+            Action::RemoveQueued(vec![0]),
+        ];
+        for gone_on in ways {
+            let how = format!("{gone_on:?}");
+            let mut looped = playing(&["1", "2", "3"]).await;
+            looped.started().await;
+            looped.carry_out(Action::SessionExpired).await;
+            looped.carry_out(gone_on).await;
+            let stop = |cmd| matches!(cmd, crate::playback::Cmd::Stop);
+            assert!(looped.commands.try_iter().any(stop), "{how}");
+            looped.sign_in_again().await;
+            let bar = looped.bar();
+            assert!(bar.contains("Song 2"), "{how}: {bar}");
+            assert!(told(&looped).is_empty(), "{how}: nothing plays unasked");
+            looped.press(' ').await;
+            assert_eq!(told(&looped), ["play 2"], "{how}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
