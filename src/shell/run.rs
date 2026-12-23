@@ -767,6 +767,20 @@ fn ticker() -> tokio::time::Interval {
     ticker
 }
 
+/// The next tick of `ticker`. The one after it is put off while nothing
+/// plays: the spectrum is still then, and the app at rest has nothing to
+/// draw thirty times a second.
+async fn tick(ticker: &mut tokio::time::Interval, app: &App) {
+    // Less than the 125 ms each frame of a waiting message's spinner is up,
+    // or some would never be drawn. Two of these outlast the 180 ms the
+    // cursor rests on a card before its page is read ahead.
+    const IDLE: Duration = Duration::from_millis(100);
+    ticker.tick().await;
+    if !app.now_playing.playing {
+        ticker.reset_after(IDLE);
+    }
+}
+
 /// Everything the loop waits on for its next action.
 struct Inputs {
     events: EventStream,
@@ -781,7 +795,7 @@ impl Inputs {
     /// changes no state.
     async fn next(&mut self, app: &mut App) -> Option<Action> {
         tokio::select! {
-            _ = self.ticker.tick() => Some(Action::Tick),
+            _ = tick(&mut self.ticker, app) => Some(Action::Tick),
             Some(action) = self.action_rx.recv() => Some(action),
             Some(event) = self.playback_rx.recv() => Some(Action::Playback(event)),
             Some(loaded) = self.art_rx.recv() => cover_loaded(app, loaded),
@@ -3829,6 +3843,31 @@ mod tests {
         let mut out = Vec::new();
         write_clipboard(&mut out, &mut app);
         assert!(out.is_empty(), "sent again: {out:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_clock_ticks_thirty_times_a_second_while_something_plays_and_ten_when_nothing_does()
+    {
+        async fn thirty_ticks(playing: bool) -> Duration {
+            let mut app = App::default();
+            app.now_playing.playing = playing;
+            let mut ticker = super::ticker();
+            // The first comes at once.
+            super::tick(&mut ticker, &app).await;
+            let start = tokio::time::Instant::now();
+            for _ in 0..30 {
+                super::tick(&mut ticker, &app).await;
+            }
+            start.elapsed()
+        }
+        let second = Duration::from_secs(1);
+        let playing = thirty_ticks(true).await;
+        assert!(playing <= second, "{playing:?}");
+        // A paused app was redrawn as often as one that plays.
+        let idle = thirty_ticks(false).await;
+        assert!(idle >= second * 3, "{idle:?}");
+        let spinner = Duration::from_millis(125);
+        assert!(idle < spinner * 30, "a frame of it goes undrawn: {idle:?}");
     }
 
     #[test]
