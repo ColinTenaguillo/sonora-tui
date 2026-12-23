@@ -880,7 +880,7 @@ What does not go through it:
 | How often each song was played, for its page | `plays.json` alongside the config | same | same |
 | What has been played (`H`) | `~/.cache/sonora-tui/history.json`, mode `0600` | `~/Library/Caches/sonora-tui/history.json`, mode `0600` | `%LOCALAPPDATA%\sonora-tui\cache\history.json`, under your profile's own access rules |
 | Local-files index, Widevine module | under the cache directory | same | same |
-| Log | `~/.cache/sonora-tui/sonora-tui.log` | `~/Library/Caches/sonora-tui/sonora-tui.log` | `%LOCALAPPDATA%\sonora-tui\cache\sonora-tui.log` |
+| Log | `~/.cache/sonora-tui/sonora-tui.log`, mode `0600` | `~/Library/Caches/sonora-tui/sonora-tui.log`, mode `0600` | `%LOCALAPPDATA%\sonora-tui\cache\sonora-tui.log`, under your profile's own access rules |
 
 The sessions are kept by sonora's own credential store, where the Sonora
 desktop app keeps its: signed in to a service in one, you are signed in to
@@ -894,6 +894,13 @@ under the new name on the first start.
 holds how you left the views, so leaving one a way or another never
 rewrites `config.toml`. A `list_view` or `keep_tag_dates` an earlier version wrote into
 `config.toml` moves into `state.json` on the first start.
+
+On Linux and macOS, the config, the history and the log are given mode
+`0600` again at each start, so one made in an editor, or left by an older
+version, does not stay readable by the machine's other accounts. The log is
+added to and never emptied: if you ran a version up to v0.39.0 with
+`RUST_LOG=debug`, delete it, as it has what you typed into the sign-in boxes
+and Settings, passwords included.
 
 ## Known limits
 

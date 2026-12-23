@@ -568,7 +568,7 @@ async fn resumed(provider: std::sync::Arc<dyn crate::catalogue::Provider>) -> Ac
 /// What the last run played, so the history is not blank on every
 /// start: a track heard yesterday is one the user may want to name.
 fn restore_history(app: &mut App) {
-    app.history_file = crate::config::paths::cache_dir().map(|d| d.join("history.json"));
+    app.history_file = crate::config::paths::history_file();
     if let Some(path) = &app.history_file {
         app.queue
             .restore_history(crate::playback::load_history(path));

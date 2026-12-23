@@ -16,6 +16,9 @@ const DEFAULT_FILTER: &str = "sonora_tui=info,music=warn,storage=warn,webview=wa
     deezer=warn,soundcloud=warn,youtube=warn,jellyfin=warn,plex=warn,subsonic=warn,local=warn,\
     logic=warn,scrobble=warn,lyrics=warn,lyric_sources=warn,artwork=warn,widevine=warn";
 
+/// The log's name, in the cache folder.
+pub const FILE: &str = "sonora-tui.log";
+
 /// The subscriber that writes the log to `file`, to be installed by `main`.
 pub fn to<M>(file: M) -> impl Subscriber + Send + Sync
 where

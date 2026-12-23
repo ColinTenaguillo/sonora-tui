@@ -70,6 +70,11 @@ pub mod paths {
         project().map(|p| p.cache_dir().to_path_buf())
     }
 
+    /// What was played, in the cache: it fills again as songs are heard.
+    pub fn history_file() -> Option<PathBuf> {
+        cache_dir().map(|dir| dir.join("history.json"))
+    }
+
     /// The user's own folder for files that last as long as the session,
     /// where the system keeps one: `$XDG_RUNTIME_DIR` on Linux, none on
     /// macOS and Windows.
@@ -893,6 +898,20 @@ pub(crate) fn write_owner_only(
     options.open(path)?.write_all(contents.as_ref())
 }
 
+/// Makes what can hold a secret readable by its owner alone: the config, the
+/// history and the log. One left by an older version, or made in an editor,
+/// stays open to the machine's other accounts until it is written anew, and
+/// the log never is. Called by `main`, once a start, rather than wherever
+/// the config is read: one that is a link into a read-only place keeps its
+/// mode, and a line in the log says so.
+pub fn make_owner_only() {
+    let log = paths::cache_dir().map(|dir| dir.join(log::FILE));
+    let kept = [paths::config_file(), paths::history_file(), log];
+    for file in kept.into_iter().flatten() {
+        music::credentials::secure(&file);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -956,6 +975,34 @@ mod tests {
             .mode();
         assert_eq!(mode & 0o777, 0o600, "{mode:o}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_config_a_history_and_a_log_left_readable_by_others_are_their_owner_s_alone_once_started() {
+        use std::os::unix::fs::PermissionsExt;
+        let cache = paths::cache_dir().expect("a cache");
+        let files = [
+            paths::config_file().expect("a config"),
+            cache.join("history.json"),
+            cache.join("sonora-tui.log"),
+        ];
+        for file in &files {
+            // They are written over: never the user's own.
+            assert!(file.starts_with(std::env::temp_dir()), "{file:?}");
+            std::fs::create_dir_all(file.parent().expect("a folder")).expect("made");
+            std::fs::write(file, "kept").expect("written");
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644))
+                .expect("readable by all");
+        }
+        make_owner_only();
+        let left = files.map(|file| {
+            let mode = std::fs::metadata(&file).expect("there").permissions();
+            let text = std::fs::read_to_string(&file).expect("read");
+            let _ = std::fs::remove_file(&file);
+            format!("{:o} {text}", mode.mode() & 0o777)
+        });
+        assert_eq!(left, ["600 kept", "600 kept", "600 kept"]);
     }
 
     #[test]
