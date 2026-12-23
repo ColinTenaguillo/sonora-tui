@@ -13029,6 +13029,34 @@ mod tests {
         assert!(status.contains("blue-ish"), "the colour is named: {status}");
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_maloja_server_out_of_reach_is_said_without_the_key_its_address_carries() {
+        crate::config::install_tls_provider();
+        let (maloja, url) = server().await;
+        let mut app = App {
+            session: Some(crate::catalogue::Session::sample()),
+            ..App::default()
+        };
+        app.config.scrobble.maloja = Some(crate::config::MalojaConfig {
+            url,
+            key: "s3cret".into(),
+        });
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let row = crate::shell::settings::Setting::MalojaKey;
+        super::relink_scrobblers(&mut app, &row, &tx);
+        // It hangs up on the question.
+        drop(asked(&maloja).await);
+        app.update(rx.recv().await.expect("why it is not linked"));
+        // Wide enough for the whole line, which ends on the address.
+        let app = &mut app;
+        let buf = crate::shell::geometry::draw(300, 30, |f, _, _| crate::shell::draw(f, app));
+        let drawn = crate::shell::geometry::text(&buf);
+        for said in ["cannot reach the maloja server", "/test?<redacted>"] {
+            assert!(drawn.contains(said), "{said}: {drawn}");
+        }
+        assert!(!drawn.contains("s3cret"), "{drawn}");
+    }
+
     #[test]
     fn the_app_starts_on_the_keys_and_colours_the_config_names() {
         use crossterm::event::KeyCode;
