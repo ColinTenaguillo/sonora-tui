@@ -1668,14 +1668,15 @@ fn a_follow_made_on_a_session_is_not_laid_over_the_next_ones_hearts() {
             following: true,
         });
         app.update(ended);
+        let followed = |app: &App| app.is_favourite(&Favourable::Artist("42".into()));
+        assert!(!followed(&app), "after {named}, before any listing");
+        // Asked for since, or it would be dropped as the last session's.
         app.update(Action::FavouriteIdsLoaded(crate::library::FavouriteIds {
             artists: Some(Vec::new()),
+            asked: sample_session().ask(),
             ..Default::default()
         }));
-        assert!(
-            !app.is_favourite(&Favourable::Artist("42".into())),
-            "after {named}"
-        );
+        assert!(!followed(&app), "after {named}, once listed");
     }
 }
 
