@@ -445,6 +445,29 @@ fn the_selection_stops_at_both_ends_of_a_tab() {
 }
 
 #[test]
+fn the_selection_stops_on_the_last_card_of_each_grid() {
+    // As many as there are of its kind: past them it would be on no card.
+    for (tab, last) in [
+        (searchview::Tab::Albums, "Album 6"),
+        (searchview::Tab::Artists, "Artist 4"),
+        (searchview::Tab::Playlists, "Playlist 2"),
+    ] {
+        let mut results = some_results();
+        results.albums.truncate(7);
+        results.artists.truncate(5);
+        results.playlists.truncate(3);
+        let mut app = signed_in(sidebar::Section::Music);
+        search_over(&mut app, results, tab);
+        for _ in 0..20 {
+            press(&mut app, KeyCode::Char('l'));
+        }
+        let buf = geometry::draw(100, 40, |f, _, _| draw(f, &mut app));
+        let lit = geometry::text_on(&buf, app.palette.selection);
+        assert!(lit.contains(last), "{last}: {lit}");
+    }
+}
+
+#[test]
 fn each_tab_keeps_its_own_place() {
     // Every tab is a different view with its own state, so coming back
     // to one finds it where it was left rather than at the top.
