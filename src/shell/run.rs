@@ -2470,17 +2470,16 @@ fn activate_selection(
     }
     // Playing from a list queues the whole list, so what
     // follows this track is already decided.
-    let (list, at, named) = app.selected_list();
+    let (list, at) = app.selected_list();
     let origin = app.selected_origin(&list);
     tracing::debug!(
         list = list.len(),
         at,
-        named = ?named,
         showing = ?app.showing(),
         "activate: the list under the selection"
     );
     if !list.is_empty() {
-        queue_list(app, list, at, named, origin);
+        queue_list(app, list, at, origin);
     }
     let selected = app.selected_track();
     start_track_from(app, selected, from, cmd_tx);
@@ -2491,7 +2490,6 @@ fn queue_list(
     app: &mut App,
     list: Vec<crate::domain::Track>,
     at: usize,
-    named: Option<String>,
     origin: Option<crate::playback::Origin>,
 ) {
     // The listener's own start wins over a folder still being read.
@@ -2504,8 +2502,8 @@ fn queue_list(
     // goes. Repeat is the player's mode, not the
     // queue's contents, so it is left alone.
     match queue.shuffled() {
-        true => queue.start_context_shuffled(list, at, named, origin, rng),
-        false => queue.start_context(list, at, named, origin),
+        true => queue.start_context_shuffled(list, at, origin, rng),
+        false => queue.start_context(list, at, origin),
     }
     app.follow_queue_cursor(lit, app.queue.position());
 }
@@ -2609,13 +2607,11 @@ fn taken_over(
     if app.refused(track) {
         return back_to_ours(app, cmd_tx);
     }
-    let origin = started.origin.clone();
-    let named = origin.as_ref().and_then(|from| app.name_of(from, track));
-    let origin = origin.map(|from| crate::playback::Origin {
+    let origin = started.origin.clone().map(|from| crate::playback::Origin {
         from: crate::catalogue::Context::Collection(from),
         whole: true,
     });
-    queue_list(app, started.tracks.clone(), started.at, named, origin);
+    queue_list(app, started.tracks.clone(), started.at, origin);
     let at = (state.live_position(), state.playing);
     load_track(app, Some(track.clone()), at, cmd_tx);
 }
@@ -5404,7 +5400,7 @@ mod tests {
         };
         let songs = [(1, false), (2, true), (3, false), (4, true), (5, false)];
         let songs = songs.map(|(id, unavailable)| song(id, unavailable));
-        app.queue.start_context(songs.to_vec(), 0, None, None);
+        app.queue.start_context(songs.to_vec(), 0, None);
         let first = app.queue.current().cloned();
         super::start_track(&mut app, first, &cmd_tx);
         let played = |app: &App| app.now_playing.track.as_ref().map(|t| t.title.clone());
@@ -5575,7 +5571,7 @@ mod tests {
         // Taken out of the queue while it plays, with nothing after it.
         let mut three = crate::domain::Track::sample("Song", "Someone", Duration::from_secs(200));
         three.id = crate::domain::TrackId::from(3);
-        app.queue.start_context(vec![three], 0, None, None);
+        app.queue.start_context(vec![three], 0, None);
         play(&mut app, 3);
         step(&mut app, started()).await;
         step(&mut app, at(20)).await;
@@ -10299,7 +10295,6 @@ mod tests {
         assert_eq!(highlighted(&mut looped), "▸ Song f", "the one playing");
         // Then the one it added, as one queued by hand.
         assert_eq!(titles(&looped), ["Song e", "Song f", "Song e"]);
-        assert_eq!(looped.app.queue.context_name(), Some("Road"));
         let told = looped.app.queue.shared(|_| true);
         assert_eq!(told.within, road());
         // One that playlist no longer lists plays alone, but for that.
@@ -10363,7 +10358,8 @@ mod tests {
         looped.carry_out(start("b", Some(Collection::Saved))).await;
         assert_eq!(titles(&looped), ["Song a", "Song b", "Song c", "Song d"]);
         assert_eq!(looped.app.queue.position(), 1);
-        assert_eq!(looped.app.queue.context_name(), Some("Tracks"));
+        let told = looped.app.queue.shared(|_| true);
+        assert_eq!(told.within, Some(Collection::Saved));
 
         // Told that nothing follows, the player says a skip is a start.
         looped.app.sleep = Some(crate::shell::Sleep::EndOfTrack);

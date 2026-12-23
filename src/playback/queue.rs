@@ -201,11 +201,6 @@ pub struct Queue {
     order: Vec<usize>,
     shuffled: bool,
     pub repeat: Repeat,
-    /// What the context is called: the album, playlist or mix the current
-    /// tracks came from. The web says "Next up from: Discovery" rather
-    /// than a bare heading, which is the difference between knowing what
-    /// is coming and knowing why.
-    context: Option<String>,
     /// The album or playlist the context was started from, told to the
     /// service as its tracks play: Apple Music files a play under its
     /// playlist, and Spotify's other apps show what it plays from.
@@ -245,7 +240,6 @@ impl Queue {
             list: queued(tracks, Source::Context),
             shuffled: false,
             repeat: Repeat::Off,
-            context: None,
             origin: None,
             whole: Vec::new(),
             history: std::collections::VecDeque::new(),
@@ -263,14 +257,8 @@ impl Queue {
     /// user asked for by name stays, right after the track the new context
     /// starts on, because they asked for the track rather than for the
     /// album it came from.
-    pub fn start_context(
-        &mut self,
-        tracks: Vec<Track>,
-        start: usize,
-        named: Option<String>,
-        origin: Option<Origin>,
-    ) {
-        self.begin(tracks, start, named, origin, |_| {});
+    pub fn start_context(&mut self, tracks: Vec<Track>, start: usize, origin: Option<Origin>) {
+        self.begin(tracks, start, origin, |_| {});
     }
 
     /// The same with shuffle on. The track at `start` plays first all the
@@ -279,24 +267,18 @@ impl Queue {
         &mut self,
         tracks: Vec<Track>,
         start: usize,
-        named: Option<String>,
         origin: Option<Origin>,
         rng: &mut impl FnMut(usize) -> usize,
     ) {
-        self.begin(tracks, start, named, origin, |q| q.set_shuffled(true, rng));
+        self.begin(tracks, start, origin, |q| q.set_shuffled(true, rng));
     }
 
     /// `tracks` started as a new list, shuffle on, the first to play as
     /// random as the rest: a context started and then shuffled keeps the
     /// track it was started from first. Shuffle off gives them back in the
     /// order they came.
-    pub fn start_shuffled(
-        &mut self,
-        tracks: Vec<Track>,
-        named: Option<String>,
-        rng: &mut impl FnMut(usize) -> usize,
-    ) {
-        self.begin(tracks, 0, named, None, |q| {
+    pub fn start_shuffled(&mut self, tracks: Vec<Track>, rng: &mut impl FnMut(usize) -> usize) {
+        self.begin(tracks, 0, None, |q| {
             shuffle(&mut q.order, rng);
             q.shuffled = true;
         });
@@ -308,7 +290,6 @@ impl Queue {
         &mut self,
         tracks: Vec<Track>,
         start: usize,
-        named: Option<String>,
         origin: Option<Origin>,
         lay_out: impl FnOnce(&mut Self),
     ) {
@@ -335,7 +316,6 @@ impl Queue {
         self.order = (0..self.list.len()).collect();
         self.shuffled = false;
         self.at = start.min(self.list.len().saturating_sub(1));
-        self.context = named;
         self.origin = origin.map(|origin| origin.from);
         self.dead_ends.clear();
         lay_out(self);
@@ -344,7 +324,6 @@ impl Queue {
             tracks = self.list.len(),
             kept,
             at = self.at,
-            context = ?self.context,
             origin = ?self.origin,
             "queue: context started"
         );
@@ -539,11 +518,6 @@ impl Queue {
             .count();
         self.drop_tracks(|i, _| gone.contains(&i));
         (row - above).min(self.order.len().saturating_sub(1))
-    }
-
-    /// What the context is called, for the heading over it.
-    pub fn context_name(&self) -> Option<&str> {
-        self.context.as_deref()
     }
 
     /// What `id` was queued from, while it is the track playing and came
@@ -1286,7 +1260,7 @@ mod tests {
             from: road.clone(),
             whole: false,
         });
-        q.start_context(tracks(2), 0, Some("Road".into()), from);
+        q.start_context(tracks(2), 0, from);
         assert_eq!(of(&q, 0), Some(road.clone()));
         assert_eq!(of(&q, 1), None, "not playing");
         q.play_next(named("By hand", 99));
@@ -1298,7 +1272,7 @@ mod tests {
         q.next();
         assert_eq!(of(&q, 50), None, "autoplay");
 
-        q.start_context(tracks(1), 0, Some("An album".into()), None);
+        q.start_context(tracks(1), 0, None);
         assert_eq!(of(&q, 0), None, "another context");
     }
 
@@ -1361,7 +1335,7 @@ mod tests {
         q.remember(&named("Track 0", 0));
         assert_eq!(uids(&q), with_copy);
         // A list started over is of other plays.
-        q.start_context(tracks(3), 1, None, None);
+        q.start_context(tracks(3), 1, None);
         assert!(uids(&q).iter().all(|uid| !with_copy.contains(uid)));
     }
 
@@ -1375,11 +1349,11 @@ mod tests {
         let within = |q: &Queue| q.shared(|_| true).within;
         let mut q = Queue::default();
         // A filter left some of it out: the player would go on to those.
-        q.start_context(tracks(3), 0, None, of(false));
+        q.start_context(tracks(3), 0, of(false));
         assert_eq!(within(&q), None);
-        q.start_context(tracks(1), 0, None, of(true));
+        q.start_context(tracks(1), 0, of(true));
         assert_eq!(within(&q), album());
-        q.start_context(tracks(3), 0, None, of(true));
+        q.start_context(tracks(3), 0, of(true));
         assert_eq!(within(&q), album());
         q.play_next(named("By hand", 99));
         q.next();
@@ -1447,7 +1421,7 @@ mod tests {
         // old album resume when the new one ended. A queue is what is
         // playing now, not everything ever played.
         let mut q = Queue::new(tracks(3), 0);
-        q.start_context(vec![named("New 0", 10), named("New 1", 11)], 0, None, None);
+        q.start_context(vec![named("New 0", 10), named("New 1", 11)], 0, None);
 
         let titles: Vec<&str> = q.entries().iter().map(|(t, _)| t.title.as_str()).collect();
         assert_eq!(titles, ["New 0", "New 1"], "only the album just started");
@@ -1461,7 +1435,7 @@ mod tests {
         // Apple Music and TIDAL both keep it, above the new context.
         let mut q = Queue::new(tracks(3), 0);
         q.play_next(named("By hand", 99));
-        q.start_context(tracks(2), 0, None, None);
+        q.start_context(tracks(2), 0, None);
 
         let entries = q.entries();
         assert_eq!(
@@ -1484,7 +1458,7 @@ mod tests {
         assert_eq!(q.current().map(|t| t.title.as_str()), Some("By hand"));
         q.remember(&named("By hand", 99));
 
-        q.start_context(tracks(2), 0, None, None);
+        q.start_context(tracks(2), 0, None);
         let titles: Vec<&str> = q.entries().iter().map(|(t, _)| t.title.as_str()).collect();
         assert!(!titles.contains(&"By hand"), "played, so gone: {titles:?}");
     }
@@ -1496,7 +1470,7 @@ mod tests {
         let mut q = Queue::new(tracks(3), 0);
         q.play_next(named("By hand", 99));
         let told = q.shared(|_| true).queue.upcoming[0].uid.clone();
-        q.start_context(list(), 1, None, None);
+        q.start_context(list(), 1, None);
         assert_eq!(rows(&q), ["X", "Y", "By hand+", "Z"]);
         assert_eq!(playing(&q), "Y");
         assert_eq!(q.row_of(&told), Some(2), "the same play of it");
@@ -1504,7 +1478,7 @@ mod tests {
         // As much with the list shuffled from its first track on.
         let mut q = Queue::new(tracks(3), 0);
         q.play_next(named("By hand", 99));
-        q.start_shuffled(list(), None, &mut |_| 0);
+        q.start_shuffled(list(), &mut |_| 0);
         assert_eq!(rows(&q), ["Y", "By hand+", "Z", "X"]);
         assert_eq!(playing(&q), "Y");
         q.set_shuffled(false, &mut |_| 0);
@@ -1517,7 +1491,7 @@ mod tests {
         q.play_next_all(vec![named("A", 50), named("B", 51)]);
         assert_eq!(q.move_rows(&[2], 1), Some(1));
         assert_eq!(rows(&q)[..3], ["0", "B+", "A+"]);
-        q.start_context(list(), 0, None, None);
+        q.start_context(list(), 0, None);
         assert_eq!(rows(&q), ["X", "B+", "A+", "Y", "Z"]);
     }
 
@@ -1528,7 +1502,7 @@ mod tests {
         let filling = filling.elapsed();
         q.play_next(named("By hand", 99_999));
         let starting = std::time::Instant::now();
-        q.start_context(tracks(1), 0, None, None);
+        q.start_context(tracks(1), 0, None);
         let starting = starting.elapsed();
         assert_eq!(rows(&q), ["0", "By hand+"]);
         // Gone through once, the old queue goes about as fast as it filled;
@@ -1658,18 +1632,6 @@ mod tests {
             let mark = if i == q.position() { ">" } else { " " };
             eprintln!("{mark} {:?}  {}", s, t.title);
         }
-    }
-
-    #[test]
-    fn the_context_carries_the_name_it_was_started_from() {
-        // "Next up from Discovery" rather than a bare heading: the web says
-        // which album is coming, and that is the difference between knowing
-        // what plays next and knowing why.
-        let mut q = Queue::new(tracks(2), 0);
-        assert_eq!(q.context_name(), None, "nothing was named yet");
-
-        q.start_context(tracks(3), 0, Some("Discovery".into()), None);
-        assert_eq!(q.context_name(), Some("Discovery"));
     }
 
     #[test]
@@ -1993,7 +1955,7 @@ mod tests {
         // That radio was picked to follow a track nobody is listening to.
         let mut q = Queue::new(tracks(2), 0);
         q.append_autoplay(vec![named("Radio", 50)]);
-        q.start_context(tracks(2), 0, None, None);
+        q.start_context(tracks(2), 0, None);
 
         let titles: Vec<&str> = q.entries().iter().map(|(t, _)| t.title.as_str()).collect();
         assert!(!titles.contains(&"Radio"), "the old radio went: {titles:?}");
@@ -2481,7 +2443,7 @@ mod tests {
                     0 => {
                         let n = (rng() % 6) as usize;
                         let start = (rng() % 6) as usize;
-                        q.start_context(fresh(n, &mut next_id), start, None, None);
+                        q.start_context(fresh(n, &mut next_id), start, None);
                     }
                     1 => q.play_next(fresh(1, &mut next_id).remove(0)),
                     2 => q.play_last(fresh(1, &mut next_id).remove(0)),
@@ -2496,7 +2458,7 @@ mod tests {
                     4 => {
                         let tracks = fresh((rng() % 6) as usize, &mut next_id);
                         let mut r = |n: usize| (rng() % n as u64) as usize;
-                        q.start_shuffled(tracks, None, &mut r);
+                        q.start_shuffled(tracks, &mut r);
                     }
                     5 => {
                         if let Some(t) = q.advance().cloned() {
@@ -2527,7 +2489,7 @@ mod tests {
                         let tracks = fresh((rng() % 6) as usize, &mut next_id);
                         let start = (rng() % 6) as usize;
                         let mut r = |n: usize| (rng() % n as u64) as usize;
-                        q.start_context_shuffled(tracks, start, None, None, &mut r);
+                        q.start_context_shuffled(tracks, start, None, &mut r);
                     }
                     _ => {
                         q.repeat = q.repeat.cycle();

@@ -1376,7 +1376,6 @@ fn a_radio_of_nothing_new_is_a_dead_end_too() {
         vec![radio_track(1, "One", None), radio_track(4, "Four", None)],
         0,
         None,
-        None,
     );
     app.queue.next();
     assert!(
@@ -1396,7 +1395,6 @@ fn a_radio_for_an_end_the_queue_no_longer_has_is_dropped() {
     app.queue.start_context(
         vec![radio_track(5, "Five", None), radio_track(6, "Six", None)],
         0,
-        None,
         None,
     );
     app.update(sonora_tui::shell::Action::QueueRadio {

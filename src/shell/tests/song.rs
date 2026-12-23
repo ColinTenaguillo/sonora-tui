@@ -386,9 +386,9 @@ fn enter_plays_the_song_or_its_album_from_the_row_the_cursor_is_on_and_opens_a_c
     let mut app = on_its_page();
     let request = open_request(&app);
     let queued = |app: &App| {
-        let (list, at, title) = app.selected_list();
+        let (list, at) = app.selected_list();
         let titles: Vec<String> = list.iter().map(|t| t.title.clone()).collect();
-        (titles.join(" "), at, title)
+        (titles.join(" "), at)
     };
     // On the song itself, enter plays it, and it alone.
     let enter = key(&mut app, KeyCode::Enter);
@@ -396,17 +396,16 @@ fn enter_plays_the_song_or_its_album_from_the_row_the_cursor_is_on_and_opens_a_c
         matches!(enter, Some(Action::ActivateSelection)),
         "{enter:?}"
     );
-    assert_eq!(queued(&app), ("Gamma".into(), 0, Some("Gamma".into())));
-    // On a song of its album, the album from there, under its name; and
-    // the song's keys are that row's.
+    assert_eq!(queued(&app), ("Gamma".into(), 0));
+    // On a song of its album, the album from there; and the song's keys
+    // are that row's.
     down(&mut app, 3);
     let enter = key(&mut app, KeyCode::Enter);
     assert!(
         matches!(enter, Some(Action::ActivateSelection)),
         "{enter:?}"
     );
-    let album = Some("Kind of Blue".to_owned());
-    assert_eq!(queued(&app), ("Cut 1 Gamma Cut 3".into(), 2, album));
+    assert_eq!(queued(&app), ("Cut 1 Gamma Cut 3".into(), 2));
     assert_eq!(
         app.selected_track().map(|t| t.title).as_deref(),
         Some("Cut 3")
@@ -667,10 +666,9 @@ fn enter_on_a_song_like_it_plays_them_from_there_as_its_radio() {
         matches!(enter, Some(Action::ActivateSelection)),
         "{enter:?}"
     );
-    let (list, at, title) = app.selected_list();
+    let (list, at) = app.selected_list();
     let titles: Vec<&str> = list.iter().map(|t| t.title.as_str()).collect();
-    assert_eq!(titles, ["Delta", "Epsilon", "Zeta"]);
-    assert_eq!((at, title.as_deref()), (1, Some("Gamma Radio")));
+    assert_eq!((titles, at), (vec!["Delta", "Epsilon", "Zeta"], 1));
     // And the song's keys are that row's.
     assert_eq!(
         app.selected_track().map(|t| t.title).as_deref(),
