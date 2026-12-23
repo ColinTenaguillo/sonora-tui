@@ -96,11 +96,6 @@ fn fold_letter(out: &mut String, c: char) {
     }
 }
 
-/// Whether `needle` finds something in `fields`.
-pub fn matches(needle: &str, fields: &[&str]) -> bool {
-    rank(needle, fields).is_some()
-}
-
 /// How well `needle` finds something in `fields`: `Some(0)` when every
 /// word of it is somewhere in them, `Some(1)` when every word is only a
 /// subsequence -- "kdl" for Kendrick Lamar -- and `None` when a word is
@@ -153,10 +148,10 @@ fn is_subsequence(word: &str, hay: &str) -> bool {
 
 /// Keep, in order of rank then of `items`, those an item's fields match.
 ///
-/// One sort for the three filter boxes, so a subsequence hit sits below a
-/// real one everywhere. Every list goes through here on every frame, so the
-/// needle is folded once for all of `items`, and none is read for an empty
-/// one, which keeps them all.
+/// One sort for the filter boxes and the lists `P` and `f` search, so a
+/// subsequence hit sits below a real one everywhere. Every list goes
+/// through here on every frame, so the needle is folded once for all of
+/// `items`, and none is read for an empty one, which keeps them all.
 pub fn ranked<'a, T>(
     items: impl Iterator<Item = (usize, &'a T)>,
     needle: &str,
@@ -178,6 +173,11 @@ pub fn ranked<'a, T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whether `needle` finds something in `fields`.
+    fn matches(needle: &str, fields: &[&str]) -> bool {
+        rank(needle, fields).is_some()
+    }
 
     #[test]
     fn accents_and_case_do_not_matter_either_way() {

@@ -13,7 +13,7 @@ use super::playlistedit::{browse, typed, Browse, Outcome, Typed};
 use super::theme::Palette;
 use crate::library::outline::Entry;
 
-/// "No folder" and "New folder", over the folders.
+/// "No folder" and "New folder", over the folders until a search is typed.
 const FIXED: usize = 2;
 
 #[derive(Debug, Clone)]
@@ -52,25 +52,39 @@ impl Pick {
         }
     }
 
-    /// The folders the search leaves: all of them for none.
+    /// How many rows stand over the folders. A search leaves none, as in
+    /// Sonora: Enter takes the first folder it found. With no folder there
+    /// is nothing to search, and they stay.
+    fn fixed(&self) -> usize {
+        match self.folders.is_empty() || self.filter.trim().is_empty() {
+            true => FIXED,
+            false => 0,
+        }
+    }
+
+    /// The folders the search leaves, the closest first: all of them for
+    /// none.
     fn shown(&self) -> Vec<&(String, String)> {
-        let found = |path: &str| super::fuzzy::matches(&self.filter, &[path]);
-        let all = self.filter.trim().is_empty();
-        self.folders
-            .iter()
-            .filter(|(_, p)| all || found(p))
+        let folders = self.folders.iter().enumerate();
+        super::fuzzy::ranked(folders, &self.filter, |(_, path)| vec![path.as_str()])
+            .into_iter()
+            .map(|(_, folder)| folder)
             .collect()
     }
 
     /// Enter on the row selected: a move, unless to where it is already.
+    /// Nothing for a search that finds no folder.
     fn picked(&mut self) -> Outcome {
-        let folder = match self.selected {
-            0 => None,
-            1 => {
+        let folder = match self.selected.checked_sub(self.fixed()) {
+            Some(at) => match self.shown().get(at) {
+                Some(&folder) => Some(folder.clone()),
+                None => return Outcome::Kept,
+            },
+            None if self.selected == 0 => None,
+            None => {
                 self.naming = Some(String::new());
                 return Outcome::Kept;
             }
-            n => self.shown().get(n - FIXED).map(|&folder| folder.clone()),
         };
         if folder.as_ref().map(|(id, _)| id) == self.current.as_ref() {
             return Outcome::Closed;
@@ -87,7 +101,7 @@ impl Pick {
 
 pub fn on_key(pick: &mut Pick, key: KeyCode) -> Outcome {
     let Some(name) = &mut pick.naming else {
-        let rows = FIXED + pick.shown().len();
+        let rows = pick.fixed() + pick.shown().len();
         let (selected, filter, typing) = (&mut pick.selected, &mut pick.filter, &mut pick.typing);
         return match browse(key, rows, selected, filter, typing) {
             Browse::Kept => Outcome::Kept,
@@ -120,8 +134,10 @@ pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, pick: &Pick) {
     let folders = shown
         .iter()
         .map(|(id, path)| format!("{path}{}", ticked(Some(id))));
-    let mut rows: Vec<String> = fixed.into_iter().chain(folders).collect();
-    if shown.is_empty() && !pick.filter.trim().is_empty() {
+    let fixed = fixed.into_iter().take(pick.fixed());
+    let mut rows: Vec<String> = fixed.chain(folders).collect();
+    let none = rows.is_empty();
+    if none {
         rows.push("No matches".into());
     }
     let search = match (pick.typing, pick.filter.is_empty()) {
@@ -137,7 +153,8 @@ pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, pick: &Pick) {
         heading: &format!("Move \"{}\" to a folder", pick.title),
         search: (!pick.folders.is_empty()).then_some(search),
         rows,
-        selected: pick.selected,
+        // "No matches" is no row to pick, so it is not lit.
+        selected: pick.selected + usize::from(none),
         hint: match pick.typing {
             true => "type to search · ↑↓ move · Enter pick · Esc leave the box",
             false => "j/k move · Enter pick · / search · Esc close",

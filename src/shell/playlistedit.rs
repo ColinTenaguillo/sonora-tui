@@ -12,7 +12,8 @@
 //! owner's alone. The service says which is which.
 //!
 //! The pick list is the one TIDAL's app shows: a search box, a "create"
-//! row, then each playlist with its cover, its name and its size.
+//! row, then each playlist with its cover, its name and its size. A search
+//! leaves only the playlists it finds, as in Sonora.
 
 use crossterm::event::KeyCode;
 use ratatui::layout::{Alignment, Rect};
@@ -55,8 +56,9 @@ impl Addable {
 /// The question up, and what has been typed or picked so far.
 #[derive(Debug, Clone)]
 pub enum Prompt {
-    /// Which playlist takes `what`. Row 0 creates one, named in place
-    /// once picked; the rest are those taking tracks that match `filter`.
+    /// Which playlist takes `what`: those taking tracks that match
+    /// `filter`. With none typed they come after a row that creates one,
+    /// named in place once picked.
     AddTo {
         what: Addable,
         title: String,
@@ -216,18 +218,27 @@ pub enum Outcome {
     },
 }
 
-/// The playlists the list shows for `filter`: all of them for none.
+/// The playlists the list shows for `filter`, the closest first: all of
+/// them for none.
 fn shown<'a>(takers: &'a [Playlist], filter: &str) -> Vec<&'a Playlist> {
-    takers
-        .iter()
-        .filter(|p| filter.trim().is_empty() || super::fuzzy::matches(filter, &[&p.title]))
-        .collect()
+    super::fuzzy::ranked(takers.iter().enumerate(), filter, |p| {
+        vec![p.title.as_str()]
+    })
+    .into_iter()
+    .map(|(_, playlist)| playlist)
+    .collect()
+}
+
+/// How many rows stand over the playlists: the one that creates one, which
+/// a search leaves out so that Enter takes the first playlist it found.
+fn fixed(filter: &str) -> usize {
+    usize::from(filter.trim().is_empty())
 }
 
 /// The playlist lit in `P`'s list stays lit as those listed go from
 /// `before` to `now`: another in its row would take what the next Enter
-/// adds. One no longer listed leaves lit the row that creates one: Enter
-/// there only asks for a name.
+/// adds. One no longer listed takes the search with it, which leaves lit
+/// the row that creates one: Enter there only asks for a name.
 pub fn keep_lit(prompt: &mut Prompt, before: &[Playlist], now: &[Playlist]) {
     let Prompt::AddTo {
         selected, filter, ..
@@ -235,12 +246,18 @@ pub fn keep_lit(prompt: &mut Prompt, before: &[Playlist], now: &[Playlist]) {
     else {
         return;
     };
-    let row = selected.checked_sub(1);
+    let fixed = fixed(filter);
+    let row = selected.checked_sub(fixed);
     let Some(lit) = row.and_then(|at| shown(before, filter).into_iter().nth(at)) else {
         return;
     };
-    let at = shown(now, filter).iter().position(|p| p.uuid == lit.uuid);
-    *selected = at.map_or(0, |at| at + 1);
+    match shown(now, filter).iter().position(|p| p.uuid == lit.uuid) {
+        Some(at) => *selected = at + fixed,
+        None => {
+            filter.clear();
+            *selected = 0;
+        }
+    }
 }
 
 /// One key into the prompt. `takers` is the playlists that take tracks,
@@ -354,21 +371,23 @@ fn on_list_key(
     filter: &mut String,
     typing: &mut bool,
 ) -> Outcome {
-    let rows = 1 + shown(takers, filter).len();
+    let fixed = fixed(filter);
+    let rows = fixed + shown(takers, filter).len();
     match browse(key, rows, selected, filter, typing) {
         Browse::Kept => Outcome::Kept,
         Browse::Closed => Outcome::Closed,
-        Browse::Picked if *selected == 0 => {
+        Browse::Picked if *selected < fixed => {
             *naming = Some(String::new());
             Outcome::Kept
         }
-        Browse::Picked => match shown(takers, filter).get(*selected - 1) {
+        Browse::Picked => match shown(takers, filter).get(*selected - fixed) {
             Some(p) => Outcome::Done(Edit::AddTo {
                 uuid: p.uuid.clone(),
                 title: p.title.clone(),
                 what: what.clone(),
             }),
-            None => Outcome::Closed,
+            // Nothing found: the search stays, to be typed again.
+            None => Outcome::Kept,
         },
     }
 }
@@ -863,9 +882,11 @@ fn render_list(
     mut artwork: Option<&mut Artwork>,
 ) {
     let listed = shown(takers, filter);
-    let rows = 1 + listed.len();
-    // As tall as the rows want, within the screen; the hint takes a line.
-    let wanted = HEAD + rows as u16 * ROW + 1 + 2;
+    let fixed = fixed(filter);
+    let rows = fixed + listed.len();
+    // As tall as the rows want, within the screen; the hint takes a line,
+    // and "No matches" a row.
+    let wanted = HEAD + rows.max(1) as u16 * ROW + 1 + 2;
     let modal = centred(area, WIDTH, wanted.min(area.height.saturating_sub(2)));
     if modal.width < 12 || modal.height < HEAD + ROW + 3 {
         return;
@@ -896,6 +917,9 @@ fn render_list(
         height: inner.height.saturating_sub(HEAD + 1),
         ..inner
     };
+    if rows == 0 {
+        frame.render_widget(Paragraph::new("No matches").style(palette.subtitle()), body);
+    }
     let fit = (body.height / ROW).max(1) as usize;
     let first = selected
         .saturating_sub(fit - 1)
@@ -918,29 +942,26 @@ fn render_list(
             true => Style::default().bg(palette.selection),
             false => Style::default(),
         };
-        let (name, detail) = match row {
-            0 => ("Create a playlist".to_string(), String::new()),
-            n => {
-                let p = listed[n - 1];
-                (
-                    p.title.clone(),
-                    super::carousel::collection_detail(p.track_count, p.duration),
-                )
-            }
+        // None on the create row.
+        let playlist = row.checked_sub(fixed).map(|at| listed[at]);
+        let (name, detail) = match playlist {
+            None => ("Create a playlist".to_string(), String::new()),
+            Some(p) => (
+                p.title.clone(),
+                super::carousel::collection_detail(p.track_count, p.duration),
+            ),
         };
-        let drawn = match row {
-            0 => false,
-            n => match (&listed[n - 1].cover, artwork.as_deref_mut()) {
-                (Some(url), Some(art)) => art.render_shaped(frame, cover, url, Shape::Square),
-                _ => false,
-            },
+        let url = playlist.and_then(|p| p.cover.as_ref());
+        let drawn = match (url, artwork.as_deref_mut()) {
+            (Some(url), Some(art)) => art.render_shaped(frame, cover, url, Shape::Square),
+            _ => false,
         };
         if !drawn {
             // A plus for the create row, a blank sleeve for a playlist
             // whose cover has not arrived.
-            let glyph = match row {
-                0 => " + ",
-                _ => "   ",
+            let glyph = match playlist {
+                None => " + ",
+                Some(_) => "   ",
             };
             frame.render_widget(
                 Paragraph::new(vec![
@@ -1069,12 +1090,12 @@ mod tests {
             on_key(&mut p, KeyCode::Char(c), &lists);
         }
         assert!(matches!(&p, Prompt::AddTo { filter, typing: true, .. } if filter == "also"));
-        // Down works from the box, and the one match is row 1.
+        // Down stops on the one match: no row creates one over it.
         on_key(&mut p, KeyCode::Down, &lists);
         on_key(&mut p, KeyCode::Down, &lists);
         assert!(
-            matches!(p, Prompt::AddTo { selected: 1, .. }),
-            "one match, so one row past create"
+            matches!(p, Prompt::AddTo { selected: 0, .. }),
+            "one match, so one row"
         );
         assert!(matches!(
             on_key(&mut p, KeyCode::Enter, &lists),

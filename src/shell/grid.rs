@@ -120,7 +120,7 @@ impl GridState {
 }
 
 /// The cards the filter box keeps: title or subtitle, matched as
-/// [`super::fuzzy::matches`] matches -- without case or accents, a word at
+/// [`super::fuzzy::rank`] matches -- without case or accents, a word at
 /// a time.
 pub fn filter<'a>(cards: &'a [Card], needle: &str) -> Vec<&'a Card> {
     filter_indices(cards, needle)
