@@ -108,9 +108,10 @@ pub struct Track {
     pub cover: Option<String>,
     /// The cover is on a server of the listener's own, whose address names
     /// the server and may sign in to it: drawn here, and given to no one
-    /// else. Marked as the track starts, as the history brings it back on
-    /// whatever service is signed in to by then. A history saved before
-    /// this was kept does not say, and all its songs count as marked.
+    /// else. Marked as the track is read from its service, as another may be
+    /// signed in to by the time it is told of: the queue and the history
+    /// outlive a session. A history saved before this was kept does not
+    /// say, and all its songs count as marked.
     #[serde(default = "unsaid_is_private")]
     pub private_art: bool,
     pub tags: Vec<String>,
