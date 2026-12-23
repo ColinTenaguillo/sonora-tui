@@ -694,6 +694,17 @@ impl Queue {
         self.history.truncate(HISTORY);
     }
 
+    /// What outlives the service its tracks came from: shuffle and repeat,
+    /// which are the player's, and the history.
+    pub fn emptied(self) -> Self {
+        Self {
+            shuffled: self.shuffled,
+            repeat: self.repeat,
+            history: self.history,
+            ..Self::default()
+        }
+    }
+
     /// Move the cursor to a position in play order and return what is
     /// there. What the queue view's enter does.
     pub fn jump_to(&mut self, at: usize) -> Option<&Track> {
