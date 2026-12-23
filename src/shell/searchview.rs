@@ -925,16 +925,22 @@ mod tests {
     }
 
     fn draw_top(width: u16, height: u16, scroll: usize) -> ratatui::buffer::Buffer {
+        draw_over(width, height, 0, scroll)
+    }
+
+    /// The same in a pane that ends `below` rows before the screen does, as
+    /// it does over the player bar.
+    fn draw_over(width: u16, height: u16, below: u16, scroll: usize) -> ratatui::buffer::Buffer {
         let r = results();
         let tracks = tracklist::TrackListState::default();
         let g = grid::GridState::default();
         let c = carousel::CarouselState::default();
         let favourites: std::collections::HashSet<crate::domain::TrackId> =
             std::collections::HashSet::new();
-        geometry::draw(width, height, move |f, area, p| {
+        geometry::draw(width, height + below, move |f, area, p| {
             render(
                 f,
-                area,
+                Rect { height, ..area },
                 p,
                 View {
                     query: "daft punk",
@@ -1057,29 +1063,47 @@ mod tests {
     #[test]
     fn no_section_heading_is_ever_left_without_its_content() {
         // A heading with nothing under it reads as a list that failed to
-        // load, which is worse than the section not being there.
-        for height in 8..40u16 {
-            let text = geometry::text(&draw_at(0, height));
-            if let Some(h) = section_at(&draw_at(0, height), "Tracks") {
-                let rows_under = (h.row + 1..height)
-                    .filter(|y| geometry::occupied(&draw_at(0, height), *y).is_some())
-                    .count();
-                assert!(
-                    rows_under >= 2,
-                    "at height {height} TRACKS has only {rows_under} rows under \
-                     it:\n{text}"
-                );
+        // load, which is worse than the section not being there. The least
+        // there is to see under each: for the tracks the names of the columns
+        // and a track, and for the others a row of the covers. From the foot
+        // of the page up, as each ends where the one below it starts.
+        let sections = [("Tracks", 2), ("Albums", 1), ("Artists", 1)];
+        for scroll in 0..3 {
+            let mut shown = std::collections::HashSet::new();
+            for height in HEADER_ROWS + 1..60 {
+                let buf = draw_scrolled(height, scroll);
+                let mut end = height;
+                for (name, least) in sections {
+                    let Some(heading) = section_at(&buf, name) else {
+                        continue;
+                    };
+                    shown.insert(name);
+                    let under = (heading.row + 1..end)
+                        .filter(|y| geometry::occupied(&buf, *y).is_some())
+                        .count();
+                    assert!(
+                        under >= least,
+                        "{under} rows under {name} at scroll {scroll}, height {height}:\n{}",
+                        geometry::text(&buf)
+                    );
+                    end = heading.row;
+                }
             }
+            assert_eq!(shown.len(), 3 - scroll, "at scroll {scroll}: {shown:?}");
         }
     }
 
     #[test]
     fn top_results_never_draws_past_its_pane() {
-        // The pane ends where the now-playing bar begins; anything drawn
-        // below is hidden under it.
-        for height in 8..40u16 {
-            let buf = draw_at(0, height);
-            assert_eq!(buf.area.height, height, "at height {height}");
+        // The pane ends where the now-playing bar begins: anything drawn
+        // below it is on the bar, or hidden under it.
+        for scroll in 0..3 {
+            for height in HEADER_ROWS..60 {
+                let buf = draw_over(100, height, 20, scroll);
+                let past = (height..height + 20).find(|y| geometry::occupied(&buf, *y).is_some());
+                let text = geometry::text(&buf);
+                assert_eq!(past, None, "scroll {scroll}, height {height}:\n{text}");
+            }
         }
     }
 
