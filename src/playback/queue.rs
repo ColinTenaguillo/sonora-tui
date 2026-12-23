@@ -343,7 +343,11 @@ impl Queue {
     /// rest of the queue and rebuilt its order once for each.
     pub fn play_next_all(&mut self, tracks: Vec<Track>) -> usize {
         let at = self.insert_point();
-        self.insert_by_hand(at, tracks);
+        let mut place = (self.at + 1).min(self.order.len());
+        while self.source_at(place) == Some(Source::User) {
+            place += 1;
+        }
+        self.insert_by_hand(at, place, tracks);
         at
     }
 
@@ -351,14 +355,19 @@ impl Queue {
     /// went.
     pub fn play_last_all(&mut self, tracks: Vec<Track>) -> usize {
         let at = self.list.len();
-        self.insert_by_hand(at, tracks);
+        self.insert_by_hand(at, self.order.len(), tracks);
         at
     }
 
-    fn insert_by_hand(&mut self, at: usize, tracks: Vec<Track>) {
-        let added = tracks.len();
+    /// Put `tracks` in the list at `at`, and in play order at `place`, past
+    /// what is playing: shuffled, everything else plays in the order it did.
+    fn insert_by_hand(&mut self, at: usize, place: usize, tracks: Vec<Track>) {
+        let added = at..at + tracks.len();
         self.list.splice(at..at, queued(tracks, Source::User));
-        self.reindex(at, added);
+        for i in self.order.iter_mut().filter(|i| **i >= at) {
+            *i += added.len();
+        }
+        self.order.splice(place..place, added);
     }
 
     /// Where a "play next" track goes: after the current one, and after any
@@ -374,23 +383,6 @@ impl Queue {
 
     fn source(&self, at: usize) -> Option<Source> {
         self.list.get(at).map(|entry| entry.source)
-    }
-
-    /// Rebuild `order` after `added` tracks went in at `at`, keeping the
-    /// cursor on the track that is playing.
-    ///
-    /// Shuffle is dropped on insert: a shuffled order is a permutation of
-    /// the old length, and there is no honest place to put a new index in
-    /// one. The alternative is silently playing the wrong track.
-    fn reindex(&mut self, at: usize, added: usize) {
-        let playing = self.order.get(self.at).copied();
-        self.order = (0..self.list.len()).collect();
-        self.shuffled = false;
-        if let Some(track) = playing {
-            // Everything at or past the insert shifted up.
-            let moved = if track >= at { track + added } else { track };
-            self.at = self.position_of_track(moved);
-        }
     }
 
     /// Add tracks autoplay found, behind everything else.
@@ -2216,6 +2208,27 @@ mod tests {
     }
 
     #[test]
+    fn a_track_queued_by_hand_goes_into_a_shuffled_order_and_leaves_the_rest_of_it_to_come() {
+        let mut q = Queue::new(tracks(6), 0);
+        q.set_shuffled(true, &mut fixed(vec![0, 1, 2, 3, 0]));
+        q.next();
+        q.next();
+        assert_eq!(rows(&q), ["0", "5", "3", "2", "1", "4"]);
+        q.play_next(named("Next", 90));
+        q.play_next(named("Then", 91));
+        q.play_last(named("Last", 92));
+        let shuffled = ["0", "5", "3", "Next+", "Then+", "2", "1", "4", "Last+"];
+        assert_eq!(rows(&q), shuffled);
+        assert!(q.shuffled());
+        assert_eq!(q.current().map(|t| t.title.as_str()), Some("Track 3"));
+        // Out of shuffle too, behind the track they were put behind.
+        q.set_shuffled(false, &mut fixed(vec![]));
+        let queued = ["0", "1", "2", "3", "Next+", "Then+", "4", "5", "Last+"];
+        assert_eq!(rows(&q), queued);
+        assert_eq!(q.current().map(|t| t.title.as_str()), Some("Track 3"));
+    }
+
+    #[test]
     fn an_empty_queue_does_nothing_rather_than_panicking() {
         let mut q = Queue::new(Vec::new(), 0);
         assert!(q.is_empty());
@@ -2517,6 +2530,10 @@ mod tests {
                     seen,
                     (0..q.list.len()).collect::<Vec<_>>(),
                     "round {round} step {step} op {op}: order is not a permutation"
+                );
+                assert!(
+                    q.shuffled || q.order.is_sorted(),
+                    "round {round} step {step} op {op}: out of shuffle, not the list's order"
                 );
                 assert!(
                     q.order.is_empty() || q.at < q.order.len(),

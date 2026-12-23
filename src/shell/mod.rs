@@ -5888,8 +5888,7 @@ impl App {
 
     /// The open queue's cursor back on its `track` once `count` tracks went
     /// in at `at`, and in sight. Its row now shows another track, and `x`
-    /// and enter act on the row; an insert also drops the shuffle, which
-    /// moves every row.
+    /// and enter act on the row.
     fn follow_queue_cursor(&mut self, track: Option<usize>, at: usize, count: usize) {
         let Some(track) = track else {
             return;
