@@ -101,12 +101,14 @@ fn app() -> anyhow::Result<()> {
     // File logging: a TUI cannot be debugged with println!.
     if let Some(dir) = sonora_tui::config::paths::cache_dir() {
         std::fs::create_dir_all(&dir)?;
-        let appender = tracing_appender::rolling::never(&dir, "sonora-tui.log");
+        let appender = tracing_appender::rolling::never(&dir, sonora_tui::config::log::FILE);
         use tracing_subscriber::util::SubscriberInitExt;
         sonora_tui::config::log::to(appender).init();
     }
 
-    // After the log is up, so what it does is written down.
+    // After the log is up, so what they do is written down, and the log's
+    // own file is there to be closed.
+    sonora_tui::config::make_owner_only();
     sonora_tui::catalogue::carry_tidal_sign_in_over();
 
     // On macOS a runtime is already running on this thread -- `main` handed
