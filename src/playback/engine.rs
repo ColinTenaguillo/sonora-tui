@@ -226,6 +226,12 @@ pub enum PlaybackEvent {
         id: TrackId,
         message: String,
     },
+    /// The same, of a track the service turned down for now, as too much was
+    /// asked of it: it would turn down the next one as well.
+    Throttled {
+        id: TrackId,
+        message: String,
+    },
     /// TIDAL rejected the session: the stored token is no good any more.
     SessionExpired,
     /// The audio device went away (a suspend, a headset unplugged) and
@@ -681,10 +687,10 @@ fn translate(event: music::PlaybackEvent, starts: &mut Starts) -> Option<Playbac
         Engine::Unavailable { id: Some(id), .. } => {
             Some(failed(&id, "track not available for playback".into()))
         }
-        Engine::Throttled { id: Some(id) } => Some(failed(
-            &id,
-            "the service is rate limiting playback; try again shortly".into(),
-        )),
+        Engine::Throttled { id: Some(id) } => Some(PlaybackEvent::Throttled {
+            id: shell_id(&id),
+            message: "the service is rate limiting playback; try again shortly".into(),
+        }),
         Engine::Gated => Some(PlaybackEvent::SessionExpired),
         // Only Spotify sends this, when its audio key is denied, as it is
         // to a Premium account Spotify moved to its newer sign-in flow. A
@@ -1202,7 +1208,7 @@ mod tests {
         ));
         assert!(matches!(
             tell(music::PlaybackEvent::Throttled { id: id() }),
-            Some(PlaybackEvent::Failed { id, message })
+            Some(PlaybackEvent::Throttled { id, message })
                 if id == TrackId::from("7") && message.contains("rate limiting")
         ));
         assert!(matches!(
