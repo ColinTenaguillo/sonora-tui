@@ -388,24 +388,33 @@ pub fn visible<'a>(
             kept.reverse();
         }
     } else if let Some(column) = state.sort {
-        let text = |s: &str| super::fuzzy::fold(s);
-        kept.sort_by(|(_, a), (_, b)| {
-            let order = match column {
-                Column::Title => text(&a.title).cmp(&text(&b.title)),
-                Column::Artist => text(&a.artist).cmp(&text(&b.artist)),
-                Column::Album => text(&a.album).cmp(&text(&b.album)),
-                Column::Added => a.added.cmp(&b.added),
-                Column::Plays => a.plays.cmp(&b.plays),
-                Column::Duration => a.duration.cmp(&b.duration),
-            };
-            if state.descends(column) {
-                order.reverse()
-            } else {
-                order
-            }
-        });
+        let descends = state.descends(column);
+        let fold = super::fuzzy::fold;
+        match column {
+            Column::Title => order_by(&mut kept, descends, |t| fold(&t.title)),
+            Column::Artist => order_by(&mut kept, descends, |t| fold(&t.artist)),
+            Column::Album => order_by(&mut kept, descends, |t| fold(&t.album)),
+            Column::Added => order_by(&mut kept, descends, |t| t.added.as_deref()),
+            Column::Plays => order_by(&mut kept, descends, |t| t.plays),
+            Column::Duration => order_by(&mut kept, descends, |t| t.duration),
+        }
     }
     kept.into_iter().map(|(_, t)| t).collect()
+}
+
+/// Put the rows `kept` in the order of their `key`, from the highest down
+/// when it `descends`; rows with the same one stay in the order they had. The
+/// key is made once a row, as in Sonora, rather than at every comparison: a
+/// list is sorted anew on every frame.
+fn order_by<'a, K: Ord>(
+    kept: &mut [(usize, &'a Track)],
+    descends: bool,
+    key: impl Fn(&'a Track) -> K,
+) {
+    match descends {
+        true => kept.sort_by_cached_key(|&(_, t)| std::cmp::Reverse(key(t))),
+        false => kept.sort_by_cached_key(|&(_, t)| key(t)),
+    }
 }
 
 /// Column widths for a given pane width.
@@ -2865,6 +2874,64 @@ mod tests {
             titles(&visible(&counted, &s, &Default::default())),
             ["Alpha", "Other", "Beta", "Gamma"]
         );
+    }
+
+    #[test]
+    fn a_sort_by_name_folds_each_row_once() {
+        // Folded in every comparison, a list of ten thousand tracks kept a
+        // core busy, sorted anew as it is on every frame.
+        let mut named: Vec<String> = (0..1000).map(|n| format!("Track {n:03}")).collect();
+        let shuffled = (0..1000).map(|i| &named[i * 919 % 1000]);
+        let all: Vec<Track> = shuffled
+            .map(|name| Track {
+                album: name.clone(),
+                ..Track::sample(name, name, Duration::from_secs(1))
+            })
+            .collect();
+        let folded = |sort, reversed| {
+            let state = TrackListState {
+                sort,
+                reversed,
+                ..Default::default()
+            };
+            crate::shell::fuzzy::FOLDED.set(0);
+            let shown = titles(&visible(&all, &state, &Default::default()));
+            (crate::shell::fuzzy::FOLDED.get(), shown)
+        };
+        let (unsorted, _) = folded(None, false);
+        for reversed in [false, true] {
+            for column in [Column::Title, Column::Artist, Column::Album] {
+                let (sorted, shown) = folded(Some(column), reversed);
+                assert!(shown == named, "{column:?}, reversed: {reversed}");
+                assert_eq!(sorted - unsorted, all.len(), "{column:?}");
+            }
+            named.reverse();
+        }
+    }
+
+    #[test]
+    fn rows_of_the_same_name_keep_the_order_of_the_list_both_ways() {
+        let row = |title, artist| Track::sample(title, artist, Duration::from_secs(1));
+        let all = [
+            row("Same", "A"),
+            row("Zed", "Z"),
+            row("same", "B"),
+            row("Sâme", "C"),
+        ];
+        let artists = |reversed| {
+            let state = TrackListState {
+                sort: Some(Column::Title),
+                reversed,
+                ..Default::default()
+            };
+            let shown = visible(&all, &state, &Default::default());
+            shown
+                .iter()
+                .map(|t| t.artist.as_str())
+                .collect::<Vec<&str>>()
+        };
+        assert_eq!(artists(false), ["A", "B", "C", "Z"]);
+        assert_eq!(artists(true), ["Z", "A", "B", "C"]);
     }
 
     #[test]
