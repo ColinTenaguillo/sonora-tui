@@ -93,8 +93,7 @@ fn a_pick_is_of_the_track_and_stays_with_it_through_a_sort_and_a_filter() {
     press(&mut app, KeyCode::Up);
     assert_eq!(highlighted(&mut app), "1 Alpha");
 
-    // Filtered out of sight it is picked still, and e queues what is
-    // highlighted and drawn, not it.
+    // Filtered out of sight it is picked still.
     press(&mut app, KeyCode::Char('/'));
     for letter in "alp".chars() {
         press(&mut app, KeyCode::Char(letter));
@@ -116,6 +115,40 @@ fn a_pick_is_of_the_track_and_stays_with_it_through_a_sort_and_a_filter() {
     let page = drawn(&mut app);
     assert_eq!(picked(&mut app), ["Twice"], "{page}");
     assert_eq!(cursor(&mut app), "Twice", "the third row, not the first");
+}
+
+#[test]
+fn v_and_x_act_on_the_row_lit_in_a_sorted_playlist_not_on_its_place_in_the_playlists_own_order() {
+    for pick in [false, true] {
+        let mut app = with_mine_holding(&["Bravo", "Alpha", "Charlie"]);
+        assert_eq!(highlighted(&mut app), "1 Bravo");
+        press(&mut app, KeyCode::Char('O'));
+        assert_eq!(highlighted(&mut app), "1 Alpha");
+        if pick {
+            press(&mut app, KeyCode::Char('v'));
+            assert_eq!(picked(&mut app), ["Alpha"]);
+        }
+        press(&mut app, KeyCode::Char('x'));
+        assert_eq!(said(&app), "Removed Alpha from Road · u to undo");
+        assert_eq!(titles(&app), ["Bravo", "Charlie"]);
+    }
+}
+
+#[test]
+fn e_queues_the_row_lit_under_a_filter_not_a_pick_the_filter_hides() {
+    let mut app = with_mine_holding(&["Bravo", "Alpha", "Charlie"]);
+    app.queue = crate::playback::Queue::new(some_tracks(&["Playing"]), 0);
+    press(&mut app, KeyCode::Char('v'));
+    assert_eq!(picked(&mut app), ["Bravo"]);
+    press(&mut app, KeyCode::Char('/'));
+    for letter in "alp".chars() {
+        press(&mut app, KeyCode::Char(letter));
+    }
+    press(&mut app, KeyCode::Enter);
+    assert!(picked(&mut app).is_empty(), "out of sight");
+    press(&mut app, KeyCode::Char('e'));
+    assert_eq!(said(&app), "Alpha — next");
+    assert_eq!(queued(&app), ["Playing", "Alpha"]);
 }
 
 #[test]
