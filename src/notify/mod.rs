@@ -204,6 +204,20 @@ fn for_terminal_notifier(text: &str) -> String {
     }
 }
 
+/// The body as the desktop takes it, by what it says it reads. One that
+/// reads markup, or that does not say, would take a `<` or a `&` in a name
+/// for its own: a name is shown as it is, and cannot carry a link.
+#[cfg_attr(any(target_os = "macos", windows), allow(dead_code))]
+fn for_desktop(body: &str, reads: Option<&[String]>) -> String {
+    match reads.is_none_or(|reads| reads.iter().any(|what| what == "body-markup")) {
+        true => body
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;"),
+        false => body.to_owned(),
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn through_applescript(notice: &Notice) -> Result<(), String> {
     let output = applescript(notice)
@@ -263,6 +277,8 @@ fn replacing_the_last(
     use std::sync::atomic::{AtomicU32, Ordering};
     static LAST: AtomicU32 = AtomicU32::new(0);
 
+    let reads = notify_rust::get_capabilities().ok();
+    notification.body = for_desktop(&notification.body, reads.as_deref());
     notification.hint(notify_rust::Hint::Transient(true));
     match LAST.load(Ordering::Relaxed) {
         0 => {}
@@ -368,6 +384,17 @@ mod tests {
         assert_eq!(for_terminal_notifier("\"Heroes\""), "\\\"Heroes\"");
         assert_eq!(for_terminal_notifier("Song [Live]"), "Song [Live]");
         assert_eq!(for_terminal_notifier(""), "");
+    }
+
+    #[test]
+    fn a_name_with_markup_in_it_is_escaped_for_a_desktop_that_reads_markup() {
+        let name = "<a href=\"x\">Simon & Garfunkel</a>";
+        let escaped = "&lt;a href=\"x\"&gt;Simon &amp; Garfunkel&lt;/a&gt;";
+        let reads = |what: &str| vec!["actions".to_owned(), what.to_owned()];
+        assert_eq!(for_desktop(name, Some(&reads("body-markup"))), escaped);
+        assert_eq!(for_desktop(name, Some(&reads("body"))), name);
+        assert_eq!(for_desktop(name, None), escaped, "it did not say");
+        assert_eq!(for_desktop("&lt;", None), "&amp;lt;");
     }
 
     #[tokio::test(start_paused = true)]
