@@ -68,8 +68,6 @@ pub struct Album {
     pub year: Option<String>,
     pub cover: Option<String>,
     pub track_count: u32,
-    /// Running time, which the web client shows beside the track count.
-    pub duration: Option<std::time::Duration>,
 }
 
 #[derive(Debug, Clone)]
@@ -145,8 +143,6 @@ pub struct ArtistPage {
     /// people's albums.
     pub appears_on: Vec<Album>,
     pub similar: Vec<Artist>,
-    /// The artist's radio, which the web client offers in its header.
-    pub radio: Option<String>,
 }
 
 impl ArtistPage {

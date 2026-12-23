@@ -75,10 +75,9 @@ fn an_artist() -> sonora_tui::library::ArtistPage {
         year: Some("2001".into()),
         cover: None,
         track_count: 10,
-        duration: None,
     };
-    // As the live page comes back: a radio, and the four or five top
-    // tracks TIDAL returns.
+    // As the live page comes back, with the four or five top tracks TIDAL
+    // returns.
     sonora_tui::library::ArtistPage {
         name: "Daft Punk".into(),
         albums: (0..12).map(|i| album(i, &format!("Album {i}"))).collect(),
@@ -100,7 +99,6 @@ fn an_artist() -> sonora_tui::library::ArtistPage {
                 ai: false,
                 unavailable: false,
                 year: None,
-                radio: None,
                 album_id: None,
                 artists: Vec::new(),
                 isrc: None,
@@ -113,7 +111,6 @@ fn an_artist() -> sonora_tui::library::ArtistPage {
                 service: None,
             })
             .collect(),
-        radio: Some("mix-daft".into()),
         ..Default::default()
     }
 }
@@ -197,7 +194,6 @@ fn a_and_c_open_the_artist_and_the_album_of_the_selected_track() {
         ai: false,
         unavailable: false,
         year: None,
-        radio: None,
         album_id: Some("9".into()),
         artists: vec![sonora_tui::domain::Credit {
             id: "2".into(),
@@ -237,7 +233,7 @@ fn a_and_c_look_up_the_track_when_its_row_has_no_ids() {
     // The row names an album and an artist and has the id of neither, so
     // the keys fetch the track, which has both.
     let mut app = app();
-    app.tracks = vec![radio_track(1, "An Upload", None)];
+    app.tracks = vec![radio_track(1, "An Upload")];
     while app.sidebar.section() != sonora_tui::shell::sidebar::Section::Tracks {
         app.sidebar.next();
     }
@@ -273,7 +269,6 @@ fn shift_q_shows_the_queue_and_any_key_closes_it() {
         ai: false,
         unavailable: false,
         year: None,
-        radio: None,
         album_id: None,
         artists: Vec::new(),
         isrc: None,
@@ -326,7 +321,6 @@ fn queued(app: &mut sonora_tui::shell::App, titles: &[&str]) {
             ai: false,
             unavailable: false,
             year: None,
-            radio: None,
             album_id: None,
             artists: Vec::new(),
             isrc: None,
@@ -803,7 +797,6 @@ fn see_all_on_top_tracks_opens_the_list() {
                 ai: false,
                 unavailable: false,
                 year: None,
-                radio: None,
                 album_id: None,
                 artists: Vec::new(),
                 isrc: None,
@@ -846,7 +839,6 @@ fn the_tracks_section_keeps_its_favourites_when_the_nav_is_used() {
         ai: false,
         unavailable: false,
         year: None,
-        radio: None,
         album_id: None,
         artists: Vec::new(),
         isrc: None,
@@ -915,7 +907,6 @@ fn an_opened_collection_still_carries_its_tracks_onto_the_history() {
         ai: false,
         unavailable: false,
         year: None,
-        radio: None,
         album_id: None,
         artists: Vec::new(),
         isrc: None,
@@ -1041,7 +1032,6 @@ fn a_blocked_track_refuses_to_play_and_says_why() {
         ai,
         unavailable: false,
         year: None,
-        radio: None,
         album_id: None,
         artists: Vec::new(),
         isrc: None,
@@ -1087,7 +1077,7 @@ fn a_blocked_track_refuses_to_play_and_says_why() {
     );
 }
 
-fn radio_track(id: u64, title: &str, radio: Option<&str>) -> sonora_tui::domain::Track {
+fn radio_track(id: u64, title: &str) -> sonora_tui::domain::Track {
     sonora_tui::domain::Track {
         id: sonora_tui::domain::TrackId::from(id),
         title: title.into(),
@@ -1102,7 +1092,6 @@ fn radio_track(id: u64, title: &str, radio: Option<&str>) -> sonora_tui::domain:
         ai: false,
         unavailable: false,
         year: None,
-        radio: radio.map(str::to_string),
         album_id: None,
         artists: Vec::new(),
         isrc: None,
@@ -1131,10 +1120,10 @@ fn autoplay_is_asked_for_ahead_once_and_seeded_from_the_end_of_the_queue() {
     app.config.playback.autoplay = true;
     app.queue = sonora_tui::playback::Queue::new(
         vec![
-            radio_track(1, "One", Some("mix-1")),
-            radio_track(2, "Two", Some("mix-2")),
-            radio_track(3, "Three", Some("mix-3")),
-            radio_track(4, "Four", Some("mix-4")),
+            radio_track(1, "One"),
+            radio_track(2, "Two"),
+            radio_track(3, "Three"),
+            radio_track(4, "Four"),
         ],
         0,
     );
@@ -1157,7 +1146,7 @@ fn autoplay_is_asked_for_ahead_once_and_seeded_from_the_end_of_the_queue() {
     // The reply appends and starts nothing: the music is still going.
     let landed = app.update(sonora_tui::shell::Action::QueueRadio {
         seed: sonora_tui::domain::TrackId::from(4),
-        tracks: vec![radio_track(10, "Radio", Some("mix-10"))],
+        tracks: vec![radio_track(10, "Radio")],
     });
     assert!(landed.is_none(), "nothing restarts, got {landed:?}");
     assert_eq!(app.queue.len(), 5, "the radio sits behind the album");
@@ -1187,7 +1176,7 @@ fn autoplay_is_asked_for_ahead_once_and_seeded_from_the_end_of_the_queue() {
 fn autoplay_off_or_repeating_asks_for_nothing() {
     let mut app = app();
     app.config.playback.autoplay = false;
-    app.queue = sonora_tui::playback::Queue::new(vec![radio_track(1, "One", Some("mix-1"))], 0);
+    app.queue = sonora_tui::playback::Queue::new(vec![radio_track(1, "One")], 0);
     app.now_playing.track = app.queue.current().cloned();
     app.now_playing.playing = true;
     assert!(tick(&mut app).is_none());
@@ -1211,7 +1200,7 @@ fn a_dry_queue_starts_the_radio_when_it_lands() {
     // ended. Nothing is playing to move on to it, so it is started.
     let mut app = app();
     app.config.playback.autoplay = true;
-    app.queue = sonora_tui::playback::Queue::new(vec![radio_track(1, "One", None)], 0);
+    app.queue = sonora_tui::playback::Queue::new(vec![radio_track(1, "One")], 0);
     app.now_playing.playing = true;
     let asked = app.update(sonora_tui::shell::Action::Playback(
         sonora_tui::playback::PlaybackEvent::Finished,
@@ -1226,10 +1215,7 @@ fn a_dry_queue_starts_the_radio_when_it_lands() {
 
     let landed = app.update(sonora_tui::shell::Action::QueueRadio {
         seed: sonora_tui::domain::TrackId::from(1),
-        tracks: vec![
-            radio_track(10, "Radio", None),
-            radio_track(11, "Radio 2", None),
-        ],
+        tracks: vec![radio_track(10, "Radio"), radio_track(11, "Radio 2")],
     });
     assert!(
         matches!(landed, Some(sonora_tui::shell::Action::PlayQueued)),
@@ -1245,7 +1231,7 @@ fn a_dry_queue_starts_the_radio_when_it_lands() {
 fn a_seed_that_led_nowhere_is_not_asked_about_again() {
     let mut app = app();
     app.config.playback.autoplay = true;
-    app.queue = sonora_tui::playback::Queue::new(vec![radio_track(1, "One", None)], 0);
+    app.queue = sonora_tui::playback::Queue::new(vec![radio_track(1, "One")], 0);
     assert!(tick(&mut app).is_some());
     app.update(sonora_tui::shell::Action::AutoplayFailed(
         sonora_tui::domain::TrackId::from(1),
@@ -1256,7 +1242,7 @@ fn a_seed_that_led_nowhere_is_not_asked_about_again() {
     );
 
     // A different end to the queue is a different question.
-    app.queue.play_last(radio_track(2, "Two", Some("mix-2")));
+    app.queue.play_last(radio_track(2, "Two"));
     assert!(tick(&mut app).is_some());
 }
 
@@ -1267,14 +1253,12 @@ fn a_radio_of_nothing_new_is_a_dead_end_too() {
     // question went out again at once, hundreds of times a minute.
     let mut app = app();
     app.config.playback.autoplay = true;
-    app.queue = sonora_tui::playback::Queue::new(
-        vec![radio_track(1, "One", None), radio_track(2, "Two", None)],
-        0,
-    );
+    app.queue =
+        sonora_tui::playback::Queue::new(vec![radio_track(1, "One"), radio_track(2, "Two")], 0);
     assert!(tick(&mut app).is_some());
     let landed = app.update(sonora_tui::shell::Action::QueueRadio {
         seed: sonora_tui::domain::TrackId::from(2),
-        tracks: vec![radio_track(2, "Two", None), radio_track(1, "One", None)],
+        tracks: vec![radio_track(2, "Two"), radio_track(1, "One")],
     });
     assert!(landed.is_none(), "got {landed:?}");
     assert_eq!(app.queue.len(), 2, "nothing new to add");
@@ -1283,12 +1267,12 @@ fn a_radio_of_nothing_new_is_a_dead_end_too() {
     // A track added while the question is out is a new end: the answer
     // for the old one marks nothing, adds nothing, and the new end is
     // asked about in turn.
-    app.queue.play_last(radio_track(3, "Three", None));
+    app.queue.play_last(radio_track(3, "Three"));
     assert!(tick(&mut app).is_some(), "a new end is a new question");
-    app.queue.play_last(radio_track(4, "Four", None));
+    app.queue.play_last(radio_track(4, "Four"));
     app.update(sonora_tui::shell::Action::QueueRadio {
         seed: sonora_tui::domain::TrackId::from(3),
-        tracks: vec![radio_track(1, "One", None)],
+        tracks: vec![radio_track(1, "One")],
     });
     app.queue.next();
     let asked = tick(&mut app);
@@ -1298,18 +1282,15 @@ fn a_radio_of_nothing_new_is_a_dead_end_too() {
     );
     app.update(sonora_tui::shell::Action::QueueRadio {
         seed: sonora_tui::domain::TrackId::from(4),
-        tracks: vec![radio_track(1, "One", None)],
+        tracks: vec![radio_track(1, "One")],
     });
     assert!(tick(&mut app).is_none());
 
     // What is new depends on the queue and the history, so playing the
     // album again, ending on the same track, asks again. Three and Four,
     // queued by hand, come first: on to Three, and two are left.
-    app.queue.start_context(
-        vec![radio_track(1, "One", None), radio_track(4, "Four", None)],
-        0,
-        None,
-    );
+    app.queue
+        .start_context(vec![radio_track(1, "One"), radio_track(4, "Four")], 0, None);
     app.queue.next();
     assert!(
         tick(&mut app).is_some(),
@@ -1323,16 +1304,13 @@ fn a_radio_for_an_end_the_queue_no_longer_has_is_dropped() {
     // for the old one's last track does not belong behind the new one.
     let mut app = app();
     app.config.playback.autoplay = true;
-    app.queue = sonora_tui::playback::Queue::new(vec![radio_track(1, "One", None)], 0);
+    app.queue = sonora_tui::playback::Queue::new(vec![radio_track(1, "One")], 0);
     assert!(tick(&mut app).is_some());
-    app.queue.start_context(
-        vec![radio_track(5, "Five", None), radio_track(6, "Six", None)],
-        0,
-        None,
-    );
+    app.queue
+        .start_context(vec![radio_track(5, "Five"), radio_track(6, "Six")], 0, None);
     app.update(sonora_tui::shell::Action::QueueRadio {
         seed: sonora_tui::domain::TrackId::from(1),
-        tracks: vec![radio_track(10, "Radio", None)],
+        tracks: vec![radio_track(10, "Radio")],
     });
     assert_eq!(app.queue.len(), 2, "nothing added behind the new album");
 }
@@ -1361,46 +1339,16 @@ fn r_starts_the_radio_of_the_selected_track() {
     // Every other key acts on the selection -- enter opens it, `A`
     // favourites it -- so this does too. A radio started from a track that
     // is not on screen reads as the app doing something of its own accord.
-    let track = |id: u64, title: &str, radio: &str| sonora_tui::domain::Track {
-        id: sonora_tui::domain::TrackId::from(id),
-        title: title.into(),
-        artist: "Someone".into(),
-        album: "An Album".into(),
-        duration: std::time::Duration::from_secs(200),
-        cover: None,
-        private_art: false,
-        tags: Vec::new(),
-        added: None,
-        explicit: false,
-        ai: false,
-        unavailable: false,
-        year: None,
-        radio: Some(radio.into()),
-        album_id: None,
-        artists: Vec::new(),
-        isrc: None,
-        track_number: None,
-        disc_number: None,
-        album_artist: String::new(),
-        credited: Vec::new(),
-        channels: Vec::new(),
-        plays: None,
-        service: None,
-    };
-
     let mut app = app();
     app.update(sonora_tui::shell::Action::TracksLoaded {
-        tracks: vec![
-            track(1, "First", "mix-first"),
-            track(2, "Second", "mix-second"),
-        ],
+        tracks: vec![radio_track(1, "First"), radio_track(2, "Second")],
         favourites: Some(Vec::new()),
         asked: 0,
     });
     press(&mut app, KeyCode::Char('5'));
 
     // Something else is playing: the key still follows the selection.
-    app.now_playing.track = Some(track(9, "Playing", "mix-playing"));
+    app.now_playing.track = Some(radio_track(9, "Playing"));
     assert_eq!(
         app.track_radio(),
         Some(sonora_tui::domain::TrackId::from(1)),
@@ -1441,32 +1389,7 @@ fn r_falls_back_to_what_is_playing_when_nothing_is_selected() {
         "nothing selected and nothing playing: the key does nothing"
     );
 
-    app.now_playing.track = Some(sonora_tui::domain::Track {
-        id: sonora_tui::domain::TrackId::from(9),
-        title: "Playing".into(),
-        artist: "Someone".into(),
-        album: "An Album".into(),
-        duration: std::time::Duration::from_secs(200),
-        cover: None,
-        private_art: false,
-        tags: Vec::new(),
-        added: None,
-        explicit: false,
-        ai: false,
-        unavailable: false,
-        year: None,
-        radio: Some("mix-playing".into()),
-        album_id: None,
-        artists: Vec::new(),
-        isrc: None,
-        track_number: None,
-        disc_number: None,
-        album_artist: String::new(),
-        credited: Vec::new(),
-        channels: Vec::new(),
-        plays: None,
-        service: None,
-    });
+    app.now_playing.track = Some(radio_track(9, "Playing"));
     assert_eq!(
         app.track_radio(),
         Some(sonora_tui::domain::TrackId::from(9)),
@@ -1599,7 +1522,6 @@ fn a_radio_opened_by_a_key_carries_artwork() {
         ai: false,
         unavailable: false,
         year: None,
-        radio: Some("mix-1".into()),
         album_id: None,
         artists: Vec::new(),
         isrc: None,

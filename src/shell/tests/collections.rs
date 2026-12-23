@@ -18,7 +18,6 @@ fn every_card_a_grid_counts_as_visible_is_drawn() {
                 year: None,
                 cover: None,
                 track_count: 0,
-                duration: None,
             })
             .collect(),
     ));
@@ -495,7 +494,6 @@ fn each_grid_keeps_its_own_place() {
             year: None,
             cover: None,
             track_count: 10,
-            duration: None,
         })
         .collect();
 

@@ -136,9 +136,6 @@ pub struct Track {
     /// been made in. A history saved before it was kept has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<u32>,
-    /// The radio that continues from this track, when the API named one.
-    /// What autoplay follows when the queue runs out.
-    pub radio: Option<String>,
     /// The album this track is on, so a key can open it. The name alone
     /// was carried for years and could only ever be printed.
     pub album_id: Option<String>,
@@ -227,7 +224,6 @@ impl Track {
             ai: false,
             unavailable: false,
             year: None,
-            radio: None,
             album_id: None,
             artists: Vec::new(),
             credited: Vec::new(),
@@ -251,10 +247,6 @@ impl Track {
     /// plays, as in Sonora.
     pub fn allowed(&self, allow_explicit: bool) -> bool {
         allow_explicit || !self.explicit
-    }
-
-    pub fn is_hires(&self) -> bool {
-        self.tags.iter().any(|t| t == "HIRES_LOSSLESS")
     }
 }
 

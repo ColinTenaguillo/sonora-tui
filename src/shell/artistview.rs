@@ -991,7 +991,6 @@ mod tests {
             year: Some("2001".into()),
             cover: None,
             track_count: 10,
-            duration: None,
         };
         ArtistPage {
             id: (0).to_string(),
@@ -1020,7 +1019,6 @@ mod tests {
                     picture: None,
                 })
                 .collect(),
-            radio: Some("mix-1".into()),
         }
     }
 
@@ -1215,7 +1213,6 @@ mod tests {
                 year: None,
                 cover: None,
                 track_count: 1,
-                duration: None,
             })
             .collect();
 
@@ -1586,7 +1583,6 @@ mod tests {
                     year: Some("2001".into()),
                     cover: None,
                     track_count: 10,
-                    duration: None,
                 })
                 .collect(),
             similar: (0..3)

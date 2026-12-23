@@ -226,7 +226,7 @@ pub fn album_row(a: &crate::library::Album) -> crate::domain::Track {
         id: crate::domain::TrackId::from(a.id.as_str()),
         album: a.year.clone().unwrap_or_default(),
         cover: a.cover.clone(),
-        ..crate::domain::Track::sample(&a.title, &a.artist, a.duration.unwrap_or_default())
+        ..crate::domain::Track::sample(&a.title, &a.artist, std::time::Duration::ZERO)
     }
 }
 
@@ -1642,7 +1642,6 @@ mod tests {
             year: Some("2001".into()),
             cover: None,
             track_count: 10,
-            duration: None,
         };
         let card = album_card(&album);
         assert!(!card.round, "an album is a square cover");
