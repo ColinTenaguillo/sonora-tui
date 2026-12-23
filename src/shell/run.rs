@@ -4728,6 +4728,26 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn taking_the_last_tracks_out_of_a_long_queue_leaves_the_rest_drawn() {
+        // The window stayed where the longer queue had it, past the end of
+        // what was left: a heading over nothing.
+        let ids: Vec<String> = (1..=30).map(|id| id.to_string()).collect();
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let mut looped = playing(&ids).await;
+        // Drawn, for the keys to know how many rows there are.
+        screen(&mut looped);
+        key(&mut looped, KeyCode::Char('Q')).await;
+        keys(&mut looped, &[KeyCode::Char('j'); 29]).await;
+        keys(&mut looped, &[KeyCode::Char('x'); 10]).await;
+        let drawn = screen(&mut looped);
+        let lit = drawn
+            .lines()
+            .find(|l| l.contains('\u{2590}') && l.contains("Song "));
+        assert!(lit.is_some_and(|l| l.contains("Song 20 ")), "{drawn}");
+        assert!(drawn.contains("Song 15 "), "and those above it:\n{drawn}");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn taking_out_the_last_track_while_it_plays_moves_on_as_next_does_rather_than_back() {
         let mut looped = playing(&["1", "2", "3", "4"]).await;
         let j = KeyCode::Char('j');
