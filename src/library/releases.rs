@@ -143,7 +143,6 @@ mod tests {
                 year: None,
                 cover: None,
                 track_count: 1,
-                duration: None,
             },
             day: day.parse().expect("a day"),
             kind: "Album",

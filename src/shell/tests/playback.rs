@@ -46,7 +46,6 @@ fn no_view_paints_under_the_now_playing_bar() {
                     year: None,
                     cover: None,
                     track_count: 10,
-                    duration: None,
                 })
                 .collect();
             app.artists = (0..20)
@@ -104,14 +103,12 @@ fn no_view_paints_under_the_now_playing_bar() {
                         year: None,
                         cover: None,
                         track_count: 10,
-                        duration: None,
                     })
                     .collect(),
                 similar: Vec::new(),
                 bio: None,
                 singles: Vec::new(),
                 appears_on: Vec::new(),
-                radio: None,
             }),
         });
         assert_clear_of_the_bar(&mut app, height, "artist page");
@@ -1308,7 +1305,6 @@ fn f_favourites_the_album_playlist_or_mix_under_the_cursor_or_whose_view_is_up()
         year: None,
         cover: None,
         track_count: 14,
-        duration: None,
     }];
     assert_eq!(
         app.selected_favourable(),

@@ -300,7 +300,6 @@ fn the_settings_keys_do_not_reach_the_view_behind_it() {
         year: None,
         cover: None,
         track_count: 1,
-        duration: None,
     }];
     app.album_grid.selected = 0;
 
@@ -2052,7 +2051,6 @@ fn with_a_black_cover(app: &mut App) {
         year: None,
         cover: Some("u".into()),
         track_count: 1,
-        duration: None,
     }];
 }
 

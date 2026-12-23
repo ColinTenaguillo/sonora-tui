@@ -817,7 +817,6 @@ pub(super) fn track(t: music::Track) -> Track {
         ai: t.meta.ai,
         unavailable: !t.playable,
         year: t.release_date.map(music::ReleaseDate::year),
-        radio: None,
         album_id: t.album_id.as_ref().map(ToString::to_string),
         artists,
         credited: t
@@ -946,7 +945,6 @@ fn album(a: music::Album) -> Album {
         year: (a.year != 0).then(|| a.year.to_string()),
         cover: a.cover,
         track_count: a.track_count,
-        duration: None,
     }
 }
 

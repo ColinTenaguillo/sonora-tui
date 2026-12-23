@@ -140,7 +140,6 @@ fn sample_app(section: Section) -> App {
         year: Some((*year).into()),
         cover: None,
         track_count: 10,
-        duration: None,
     })
     .collect();
 

@@ -610,7 +610,6 @@ mod tests {
                     year: Some("2001".into()),
                     cover: None,
                     track_count: 10,
-                    duration: None,
                 })
                 .collect(),
             artists: (0..6)
