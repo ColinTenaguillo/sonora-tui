@@ -1612,16 +1612,14 @@ fn answer(app: &App, text: &str) {
     }
 }
 
-/// The engine on the session's own factory, then the fetches every
-/// signed-in screen needs. Both after a fresh login and when a stored
-/// session is resumed: the second case is easy to forget, and forgetting
-/// it means the app opens already signed in and shows nothing at all.
-fn session_ready(app: &App, out: &Outlets) {
+/// The engine on the session's own factory, with the track an expired one
+/// left in the bar loaded again, then the fetches every signed-in screen
+/// needs. Both after a fresh login and when a stored session is resumed:
+/// the second case is easy to forget, and forgetting it means the app
+/// opens already signed in and shows nothing at all.
+fn session_ready(app: &mut App, out: &Outlets) {
+    restart_engine(app, &out.cmd_tx);
     if let Some(session) = &app.session {
-        let _ = out.cmd_tx.send(crate::playback::Cmd::Attach {
-            factory: session.playback(),
-            options: app.playback_options(),
-        });
         load_collection(std::sync::Arc::clone(session), out.action_tx.clone());
         if session.shares_queue() {
             update_soloist(out.action_tx.clone());
@@ -5305,6 +5303,41 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn signing_in_again_after_an_expiry_loads_the_song_in_the_bar_where_it_was() {
+        // The new session comes with an engine of its own, which held
+        // nothing while the bar said that Song 1 played on.
+        use crate::playback::{Cmd, PlaybackEvent};
+        let mut looped = playing(&["1", "2"]).await;
+        looped.started().await;
+        let half_a_minute = Duration::from_secs(30);
+        let reached = PlaybackEvent::Position(half_a_minute);
+        looped.carry_out(Action::Playback(reached)).await;
+        looped.carry_out(Action::SessionExpired).await;
+        let _ = told(&looped);
+        looped.sign_in_again().await;
+        let mut sent = looped.commands.try_iter();
+        assert!(sent.any(|cmd| matches!(cmd, Cmd::Attach { .. })));
+        let loaded = sent.find_map(|cmd| match cmd {
+            Cmd::Reload(id, at) => Some((id.to_string(), at)),
+            _ => None,
+        });
+        assert_eq!(loaded, Some(("1".to_owned(), half_a_minute)));
+        assert!(looped.bar().contains("Song 1"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_paused_as_the_session_expired_is_loaded_paused_and_play_resumes_it() {
+        let mut looped = playing(&["1", "2"]).await;
+        looped.press(' ').await;
+        looped.carry_out(Action::SessionExpired).await;
+        let _ = told(&looped);
+        looped.sign_in_again().await;
+        assert_eq!(told(&looped), ["load 1 paused"]);
+        looped.press(' ').await;
+        assert_eq!(told(&looped), ["resume"]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn the_track_repeated_waits_after_the_end_of_track_timer_with_nothing_lined_up() {
         let mut looped = playing(&["1", "2"]).await;
         while looped.app.queue.repeat != crate::playback::Repeat::One {
@@ -5826,6 +5859,13 @@ mod tests {
             super::side_effects(&mut self.app, &asked, &self.out);
             self.app.session = in_hand;
             self.carry_out(Action::Tick).await;
+        }
+
+        /// Signed in again to the same shelf once the session has expired.
+        async fn sign_in_again(&mut self) {
+            let shelf = std::sync::Arc::clone(&self.shelf);
+            let again = crate::catalogue::Session::sample_with(shelf);
+            self.carry_out(Action::SessionOpened(again)).await;
         }
 
         /// What the engine was told to line up or take back since last asked.
