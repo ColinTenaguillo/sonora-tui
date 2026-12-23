@@ -189,6 +189,21 @@ async fn written_tags_put_the_track_as_read_again_in_every_list_and_card_held_an
 }
 
 #[tokio::test]
+async fn explore_on_its_way_as_tags_are_written_is_asked_of_the_folders_read_again() {
+    // The answer owed to the session put aside is not taken.
+    let mut app = on_files(1);
+    app.update(Action::GoToSection(sidebar::Section::Explore));
+    let session = read_again(&app).await;
+    let next = app.update(Action::TagsWritten {
+        session,
+        track: Box::new(beta_live()),
+        albums: Vec::new(),
+    });
+    let asked = app.update(next.expect("the library read again"));
+    assert!(matches!(asked, Some(Action::LoadExplore)), "{asked:?}");
+}
+
+#[tokio::test]
 async fn in_a_list_in_the_order_of_its_titles_the_cursor_goes_with_the_track_its_tags_move() {
     let mut app = on_files(1);
     // Sorted as O sorts it, which keeps the sort for Tracks.

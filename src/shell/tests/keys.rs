@@ -1245,7 +1245,7 @@ fn every_hint_names_the_key_its_action_was_moved_to() {
     shows(signing_in(accounts), "↑/↓ to choose, Enter to pick");
 
     let mut app = signed_in(sidebar::Section::Explore);
-    app.explore_empty = true;
+    app.update(Action::ExploreLoaded(Box::default()));
     shows(app, "Search (0)");
 
     // In its pane, and beside the cover in Zen.
