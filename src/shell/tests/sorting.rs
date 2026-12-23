@@ -95,6 +95,27 @@ fn back_in_its_own_order_a_playlist_is_kept_in_it() {
 }
 
 #[test]
+fn o_on_a_list_its_filter_leaves_empty_keeps_the_sort_it_was_in() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.tracks = some_tracks(&["Beta", "Alpha"]);
+    app.state.keep_sort(SortKey::Songs, Some(by_title()));
+    drawn_at(&mut app, 140);
+    app.update(Action::Tick);
+    for code in ['/', 'z', 'z'].map(KeyCode::Char) {
+        act(&mut app, code);
+    }
+    act(&mut app, KeyCode::Enter);
+    let screen = drawn_at(&mut app, 140);
+    assert!(!screen.contains("Alpha"), "{screen}");
+    act(&mut app, KeyCode::Char('O'));
+    assert_eq!(app.state.sort_of(&SortKey::Songs), Some(&by_title()));
+    act(&mut app, KeyCode::Char('/'));
+    act(&mut app, KeyCode::Esc);
+    let screen = drawn_at(&mut app, 140);
+    assert!(screen.contains("TITLE ▲"), "{screen}");
+}
+
+#[test]
 fn every_album_opens_in_the_sort_the_last_was_left_in_and_an_artist_in_its_own() {
     // An album is a page, the artist's shape, but Sonora keeps one sort
     // for every album and another for every artist.
