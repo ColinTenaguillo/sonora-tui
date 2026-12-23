@@ -113,7 +113,8 @@ mod tests {
         "country_code":"FR","user_id":123456,"lane":"app"}"#;
 
     fn dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("sonora-tui-carried-{name}"));
+        let dir =
+            std::env::temp_dir().join(format!("sonora-tui-carried-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -163,6 +164,7 @@ mod tests {
             let mode = std::fs::metadata(&theirs).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600, "the owner's alone");
         }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -177,6 +179,7 @@ mod tests {
 
         assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "theirs");
         assert!(!ours.exists(), "ours goes all the same");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Dates the file `seconds` back.
@@ -206,6 +209,7 @@ mod tests {
         assert_eq!(kept["refresh_token"], "r", "nothing of the old one is left");
         assert!(!ours.exists());
         assert!(!dir.join("c.json.carried").exists(), "nor of the write");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

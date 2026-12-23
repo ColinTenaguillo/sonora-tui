@@ -159,7 +159,7 @@ fn the_settings_view_draws_what_the_config_holds() {
 fn a_changed_setting_is_written_to_the_file() {
     // There is no "apply", so a setting that only lived in memory would
     // be silently lost on quit.
-    let dir = std::env::temp_dir().join("sonora-tui-test-settings");
+    let dir = std::env::temp_dir().join(format!("sonora-tui-settings-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("config.toml");
     let _ = std::fs::remove_file(&path);
@@ -176,6 +176,7 @@ fn a_changed_setting_is_written_to_the_file() {
     app.update(Action::CarouselNext);
 
     let written = std::fs::read_to_string(&path).expect("the file was written");
+    let _ = std::fs::remove_dir_all(dir);
     let back: crate::config::Config = toml::from_str(&written).expect("valid TOML");
     assert_eq!(
         back.audio.quality(),
