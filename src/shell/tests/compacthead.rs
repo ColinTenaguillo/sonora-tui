@@ -357,6 +357,32 @@ fn the_sections_under_the_tracks_are_headed_by_the_compact_header_without_the_tr
 }
 
 #[test]
+fn a_window_made_shorter_under_a_pages_cards_scrolls_to_the_selected_section() {
+    // Only a key scrolled the page: Enter opened an album drawn nowhere.
+    let mut app = with_artist_open();
+    pane(&mut app, 100, 60);
+    for _ in 0..2 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    let rows = pane(&mut app, 100, 20);
+    assert!(row_of(&rows, "Album 0").is_some(), "{rows:#?}");
+}
+
+#[test]
+fn a_bio_opened_over_a_pages_cards_and_closed_leaves_the_page_where_it_was() {
+    // Down the whole pane, it leaves no section room to be scrolled to.
+    let mut app = a_page(PageKind::Artist, 2);
+    let mut after = |code| {
+        press(&mut app, KeyCode::Char(code));
+        pane(&mut app, 100, 60)
+    };
+    after('j');
+    let cards = after('j');
+    after('b');
+    assert_eq!(after('b'), cards);
+}
+
+#[test]
 fn slash_from_the_cards_under_a_pages_tracks_takes_the_selection_back_to_their_filter() {
     // It typed into a box drawn nowhere: the keys did nothing to be seen.
     let mut app = a_page(PageKind::Artist, 2);
@@ -437,7 +463,7 @@ fn an_album_without_a_cover_keeps_its_compact_header_past_its_tracks() {
     });
     let whole = pane(&mut app, 100, 30);
     assert!(row_of(&whole, "Tracks") > Some(4), "{whole:#?}");
-    walk(&mut app, KeyCode::Char('j'), 3);
+    walk(&mut app, KeyCode::Char('j'), 2);
     let rows = pane(&mut app, 100, 30);
     assert!(app.artist.scroll > 0, "the tracks are scrolled away");
     assert_eq!(row_of(&rows, "More by"), Some(4), "{rows:#?}");
