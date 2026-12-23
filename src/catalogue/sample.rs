@@ -697,10 +697,14 @@ impl MusicApi for Sample {
     async fn add_track_to_playlist(&self, playlist: &str, track: &str) -> Result<()> {
         self.note(format!("add {track} to {playlist}"))
     }
-    /// The track "slow" takes a moment to add, as a service far away.
+    /// The track "slow" takes a moment to add, as a service far away, and
+    /// "stuck" is refused.
     async fn add_tracks_to_playlist(&self, playlist: &str, tracks: &[String]) -> Result<()> {
         if tracks.iter().any(|track| track == "slow") {
             tokio::task::yield_now().await;
+        }
+        if tracks.iter().any(|track| track == "stuck") {
+            bail!("the service refused stuck");
         }
         self.note(format!("add {} to {playlist}", tracks.join(" ")))
     }

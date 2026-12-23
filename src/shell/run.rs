@@ -2053,9 +2053,21 @@ async fn create(
     let Some(ids) = ids else {
         return Ok(Edited::of(format!("created {name}"), uuid));
     };
-    add_all(client, &uuid, &ids)
-        .await
-        .map(|()| Edited::of(format!("added to {name}"), uuid))
+    let added = add_all(client, &uuid, &ids).await;
+    added.map_err(|error| partly(format!("{name} made, but not every track was added"), error))?;
+    Ok(Edited::of(format!("added to {name}"), uuid))
+}
+
+/// `error`, met once `done` was, which it says first: the refusal alone
+/// would read as if nothing had been made, and making it again would make
+/// two. A session the service no longer takes stays as it is, to sign out.
+fn partly(done: String, error: crate::catalogue::Error) -> crate::catalogue::Error {
+    match error {
+        crate::catalogue::Error::Other(why) => {
+            crate::catalogue::Error::Other(format!("{done}: {why}"))
+        }
+        expired => expired,
+    }
 }
 
 /// A new playlist of the file or folder at `path`, saying how many
@@ -3466,19 +3478,8 @@ async fn write_folders(
         FolderEdit::NewPlaylist { name, folder, into } => {
             let made = Entry::Playlist(client.create_playlist(name).await?);
             let filed = move_entry(client, &made, Some(folder.clone()), changes).await;
-            filed.map_err(|error| left_out(error, name, into))
+            filed.map_err(|error| partly(format!("{name} made, left out of {into}"), error))
         }
-    }
-}
-
-/// Why the playlist `name`, made, stayed out of the folder `into`, saying
-/// it was made: it shows at the top, and making it again would make two.
-fn left_out(error: crate::catalogue::Error, name: &str, into: &str) -> crate::catalogue::Error {
-    match error {
-        crate::catalogue::Error::Other(why) => {
-            crate::catalogue::Error::Other(format!("{name} made, left out of {into}: {why}"))
-        }
-        expired => expired,
     }
 }
 
@@ -3497,10 +3498,11 @@ async fn create_folder(
         name: name.to_owned(),
         parent: parent.clone(),
     });
-    match filing {
-        Some(entry) => move_entry(client, entry, Some(id), changes).await,
-        None => Ok(()),
-    }
+    let Some(entry) = filing else {
+        return Ok(());
+    };
+    let filed = move_entry(client, entry, Some(id), changes).await;
+    filed.map_err(|error| partly(format!("{name} made, but nothing was moved into it"), error))
 }
 
 async fn move_entry(
@@ -5978,6 +5980,34 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_playlist_made_whose_track_the_service_refuses_is_said_to_be_made() {
+        // The refusal alone was said, as if nothing had been made, and
+        // trying again made a second one.
+        let stuck = music::Track {
+            id: Some("stuck".into()),
+            playable: true,
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(vec![stuck]),
+            saved_albums: Some(Vec::new().into()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        // The first row of P's list makes a playlist, named in place.
+        typed(&mut looped, "P");
+        key(&mut looped, KeyCode::Enter).await;
+        typed(&mut looped, "Road");
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        let named = looped.app.on_key(enter).expect("named");
+        looped.carry_out_refused(named).await;
+        assert_eq!(looped.edits(), ["create Road"]);
+        let said = "Road made, but not every track was added: the service refused stuck";
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains(said), "{drawn}");
+    }
+
     /// An app signed in to a sample shelf, driven as the event loop drives
     /// it: an action carried out through `settle`, then whatever the tasks
     /// it spawned send back, in turn.
@@ -6057,6 +6087,18 @@ mod tests {
                     .flatten();
             }
             assert!(seen, "what was awaited never came");
+        }
+
+        /// `action` and what follows it, up to its refusal, which is said as
+        /// any error is and `carry_out` fails on, and what is read after.
+        async fn carry_out_refused(&mut self, action: Action) {
+            let mut next = Some(action);
+            while let Some(action) = next {
+                super::settle(&mut self.app, Some(action), &self.out, &mut self.fetched);
+                let quiet = Duration::from_millis(100);
+                let sent = tokio::time::timeout(quiet, self.rx.recv()).await;
+                next = sent.ok().flatten();
+            }
         }
 
         async fn press(&mut self, key: char) {
@@ -9139,19 +9181,8 @@ mod tests {
         looped.carry_out(Action::Edit(cover(None))).await;
         assert_eq!(origin(&looped), Some(Provider));
         // A replace that fails may have reached the service all the same.
-        // Its refusal is said as any error is, which `carry_out` fails on.
-        let mut next = Some(Action::Edit(cover(Some(dir.join("missing.png")))));
-        while let Some(action) = next {
-            super::settle(
-                &mut looped.app,
-                Some(action),
-                &looped.out,
-                &mut looped.fetched,
-            );
-            let quiet = Duration::from_millis(100);
-            let sent = tokio::time::timeout(quiet, looped.rx.recv()).await;
-            next = sent.ok().flatten();
-        }
+        let missing = cover(Some(dir.join("missing.png")));
+        looped.carry_out_refused(Action::Edit(missing)).await;
         assert!(looped.app.status.is_some(), "the refusal is said");
         assert_eq!(origin(&looped), Some(music::CoverOrigin::Unknown));
         let _ = std::fs::remove_dir_all(dir);
@@ -9542,6 +9573,21 @@ mod tests {
             "create expired",
         ];
         assert_eq!(looped.edits(), written);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_folder_made_that_cannot_take_what_was_to_go_in_it_is_said_to_be_made() {
+        let looped = Looped::signed_in(moods(), Section::Playlists).await;
+        let stuck = crate::library::outline::Entry::Playlist("stuck".into());
+        let filed = crate::shell::folderedit::FolderEdit::Create {
+            name: "Spare".into(),
+            parent: None,
+            filing: Some(stuck),
+        };
+        let sent = folder_write_sent(&looped, filed).await;
+        let refused = "error: Spare made, but nothing was moved into it: \
+                       the service refused to move stuck";
+        assert_eq!(sent, ["1 taken, ", refused, "folders"]);
     }
 
     #[tokio::test(start_paused = true)]
