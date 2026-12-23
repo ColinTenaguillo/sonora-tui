@@ -1581,6 +1581,21 @@ mod tests {
     }
 
     #[test]
+    fn starting_a_song_over_a_long_queue_does_not_search_it_once_per_track() {
+        let filling = std::time::Instant::now();
+        let mut q = Queue::new(tracks(40_000), 0);
+        let filling = filling.elapsed();
+        q.play_next(named("By hand", 99_999));
+        let starting = std::time::Instant::now();
+        q.start_context(tracks(1), 0, None, None);
+        let starting = starting.elapsed();
+        assert_eq!(rows(&q), ["0", "By hand+"]);
+        // Gone through once, the old queue goes about as fast as it filled;
+        // searched for each of its tracks, a hundred times slower.
+        assert!(starting < filling * 20, "{starting:?} against {filling:?}");
+    }
+
+    #[test]
     fn play_next_goes_after_the_current_track_and_keeps_its_order() {
         let mut q = Queue::new(tracks(3), 0);
         q.play_next(named("First asked", 90));
