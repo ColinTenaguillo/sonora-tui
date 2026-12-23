@@ -3274,8 +3274,8 @@ impl App {
     /// lists, the queue, the view -- and stand ready to sign in to the one
     /// the config now names. What is the app's rather than the service's
     /// stays: the config, the keys, the palette, the artwork cache, the
-    /// window size, shuffle and repeat, the history, the equaliser, Discord
-    /// and the scrobblers.
+    /// window size, shuffle and repeat, the history, the equaliser, the
+    /// outputs, Discord and the scrobblers.
     fn leave_service(&mut self) {
         if let Some(task) = self.login_task.take() {
             task.abort();
@@ -3312,6 +3312,7 @@ impl App {
             link_refusals: kept.link_refusals,
             held: kept.held,
             settings: kept.settings,
+            outputs: kept.outputs,
             sidebar: kept.sidebar,
             // The loop remembers the last request it sent and fetches an
             // open stamped after it. A counter back at zero would stamp
