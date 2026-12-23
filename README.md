@@ -436,7 +436,7 @@ Press `?` in the app for the full list.
 | `<` `>` | In a playlist of yours or one shared with you, in its own order: move the highlighted track up / down, or those picked with `v`, together. In the queue: the same, among what is still to come |
 | `n` / `p` | Next / previous in the queue |
 | `.` / `,` | Ten seconds forward / back in the track |
-| `e` / `E` | Queue the selected track, the tracks picked with `v`, or a whole album or playlist, next or after the rest |
+| `e` / `E` | Queue the selected track, the tracks picked with `v`, or a whole album or playlist, next or after the rest, ahead of what autoplay found |
 | `Q` | What is playing next — `j`/`k` to move, `x` to remove, enter to play, `i` to switch autoplay off or on |
 | `H` | What has been played. A song played on another service than the one in use stays listed, and `Y` still finds a link to it; the other keys that act on a track say where it was played instead, as its id there may be another song's here |
 | `z` | Shuffle the queue; in a folder, play the tracks of every playlist in it, however deep, shuffled |
@@ -493,12 +493,13 @@ apart the way the services' own clients keep them:
   because you asked for the track rather than the album it came from.
 - The **album, playlist or mix** you started. Replaced when you start
   another one.
-- **Autoplay** — similar tracks, filled in behind everything else as the
-  queue nears its end, and refilled as long as you keep listening. Seeded
-  from the last track queued. Dropped as soon as there is something real to
-  play, so a radio picked twenty minutes ago never resurfaces. On by
-  default; `autoplay = false` under `[playback]` in the config, or `i` in the
-  queue view, stops the music at the end of the queue.
+- **Autoplay** — similar tracks, filled in as the queue nears its end, and
+  refilled as long as you keep listening. Behind everything else, what you
+  queue later with `E` included. Seeded from the last track queued. Dropped
+  as soon as there is something real to play, so a radio picked twenty
+  minutes ago never resurfaces. On by default; `autoplay = false` under
+  `[playback]` in the config, or `i` in the queue view, stops the music at
+  the end of the queue.
 
 `x` in the queue takes a track out, played or still to come, and `u` puts
 back what it took, each where it was, while the status line still says so,

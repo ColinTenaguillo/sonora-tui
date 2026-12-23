@@ -620,6 +620,20 @@ fn shift_e_queues_the_highlighted_track_last_and_says_so() {
     assert_eq!(app.status.as_deref(), Some("Alpha — queued"));
 }
 
+#[test]
+fn shift_e_queues_a_track_ahead_of_the_radio_autoplay_found() {
+    use super::playback::titled;
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.tracks = titled(&["Hand"]);
+    app.queue = crate::playback::Queue::new(titled(&["Playing", "Last"]), 0);
+    app.queue.append_autoplay(titled(&["Radio 1", "Radio 2"]));
+    press(&mut app, KeyCode::Char('E'));
+    press(&mut app, KeyCode::Char('Q'));
+    let text = drawn(&mut app);
+    let titles = ["Playing", "Last", "Hand", "Radio 1", "Radio 2"];
+    assert!(lists(&text, &titles), "{text}");
+}
+
 /// The title on the queue's highlighted row, as drawn.
 fn cursor_title(app: &mut App) -> String {
     let text = drawn(app);

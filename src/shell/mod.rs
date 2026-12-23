@@ -3190,7 +3190,7 @@ impl App {
             }
             // A seed whose radio was all AI music may lead somewhere now.
             settings::Setting::Ai => {
-                self.queue.forget_dead_end();
+                self.queue.forget_dead_ends();
                 None
             }
             // Typed into or acted on with Enter: h and l did nothing.
@@ -3995,10 +3995,20 @@ impl App {
     /// and what a radio it asked for has to still end the queue on to be
     /// taken. Those after it that may not play are passed over, so they
     /// end nothing, and a radio that brings nothing else leaves it the end.
+    /// Where autoplay found it and it led nowhere, it is the last track
+    /// asked for, heard or not: `E` queues ahead of what autoplay found.
     fn queue_end(&self) -> Option<&crate::domain::Track> {
         let allowed = |t: &&crate::domain::Track| self.why_blocked(t).is_none();
         let last = self.queue.coming().filter(allowed).last();
-        last.or_else(|| self.queue.current())
+        let end = last.or_else(|| self.queue.current())?;
+        if !self.queue.leads_nowhere(&end.id) {
+            return Some(end);
+        }
+        let mut queued = self.queue.entries().into_iter();
+        let asked_for = queued.rfind(|(track, source)| {
+            *source != crate::playback::Source::Autoplay && allowed(track)
+        });
+        asked_for.map(|(track, _)| track).or(Some(end))
     }
 
     /// Why this track will not play, or `None` when it will.
