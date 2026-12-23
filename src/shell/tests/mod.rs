@@ -140,9 +140,6 @@ impl music::MusicProvider for HeldSignIn {
     fn stored(&self) -> bool {
         true
     }
-    fn location(&self) -> Option<String> {
-        Some(self.at.into())
-    }
     fn connection(&self) -> Option<music::Connection> {
         Some(music::Connection {
             server: self.at.into(),
