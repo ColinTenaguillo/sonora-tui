@@ -792,6 +792,7 @@ pub(super) fn track(t: music::Track) -> Track {
         disc_number: (t.disc_number > 0).then_some(t.disc_number),
         album_artist: t.album_artist.to_string(),
         plays: t.meta.playcount,
+        service: None,
     }
 }
 

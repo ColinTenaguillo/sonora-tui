@@ -1215,6 +1215,88 @@ fn the_history_is_a_list_the_keys_work_in() {
     assert!(app.list == Some(List::Queue) && app.list != Some(List::History));
 }
 
+/// The history open on Song 1, Song 2 and so on, one played on each of
+/// `services`, by its slug, or before the service was kept.
+fn on_history_of(services: &[Option<&str>]) -> App {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    let songs = services.iter().zip(1u64..).map(|(service, n)| {
+        let title = format!("Song {n}");
+        crate::domain::Track {
+            id: n.into(),
+            service: service.map(str::to_owned),
+            ..crate::domain::Track::sample(&title, "Someone", Duration::from_secs(200))
+        }
+    });
+    app.queue.restore_history(songs);
+    key(&mut app, KeyCode::Char('H'));
+    app
+}
+
+#[test]
+fn every_key_that_uses_the_id_of_a_song_played_on_another_service_says_where_it_was_played() {
+    // TIDAL and Deezer both number their songs: taken by its id, a song of
+    // the one is another on the other.
+    let by_id = "eEAPycawRdT".chars().map(KeyCode::Char);
+    for code in by_id.chain([KeyCode::Enter]) {
+        let mut app = on_history_of(&[Some("tidal")]);
+        let asked = key(&mut app, code);
+        assert!(asked.is_none(), "{code} asked for {asked:?}");
+        assert!(app.prompt.is_none(), "{code} asked to go on");
+        let screen = drawn(&mut app);
+        let said = "played on TIDAL: switch to it in Settings to play Song 1 again";
+        assert!(screen.contains(said), "{code}: {screen}");
+    }
+}
+
+#[test]
+fn a_song_of_the_history_played_here_or_before_the_service_was_kept_is_queued_and_shared_by_its_id()
+{
+    for service in [Some("sample"), None] {
+        let mut app = on_history_of(&[service]);
+        let asked = key(&mut app, KeyCode::Enter);
+        assert!(matches!(asked, Some(Action::QueueTrackNext)), "{asked:?}");
+        let Some(Action::Share { target, .. }) = key(&mut app, KeyCode::Char('y')) else {
+            panic!("no link asked for on {service:?}");
+        };
+        let crate::domain::Target::Track(song) = target else {
+            panic!("{target:?}");
+        };
+        assert_eq!(song.id.0, "1");
+    }
+}
+
+#[test]
+fn songs_picked_in_the_history_are_queued_unless_one_was_played_on_another_service() {
+    let mut app = on_history_of(&[Some("tidal"), Some("sample"), None]);
+    // The two played here, and the cursor back on the one that was not.
+    key(&mut app, KeyCode::Char('j'));
+    key(&mut app, KeyCode::Char('v'));
+    key(&mut app, KeyCode::Char('v'));
+    key(&mut app, KeyCode::Char('k'));
+    key(&mut app, KeyCode::Char('k'));
+    let asked = key(&mut app, KeyCode::Char('e'));
+    assert!(matches!(asked, Some(Action::QueueTrackNext)), "{asked:?}");
+    // That one picked too: none of them goes, and all stay picked.
+    key(&mut app, KeyCode::Char('v'));
+    for code in [
+        KeyCode::Enter,
+        KeyCode::Char('e'),
+        KeyCode::Char('E'),
+        KeyCode::Char('P'),
+    ] {
+        let asked = key(&mut app, code);
+        assert!(asked.is_none(), "{code} asked for {asked:?}");
+        assert!(app.prompt.is_none(), "{code} asked to go on");
+        let screen = drawn(&mut app);
+        let said = "played on TIDAL: switch to it in Settings to play Song 1 again";
+        assert!(screen.contains(said), "{code}: {screen}");
+        assert_eq!(app.picked().0, [0, 1, 2], "still picked after {code}");
+    }
+    // The other keys act on the row under the cursor, played here.
+    let asked = key(&mut app, KeyCode::Char('A'));
+    assert!(matches!(asked, Some(Action::ToggleFavourite)), "{asked:?}");
+}
+
 #[test]
 fn f_favourites_the_album_playlist_or_mix_under_the_cursor_or_whose_view_is_up() {
     // An album card in the Albums section.

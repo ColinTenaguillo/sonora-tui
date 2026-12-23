@@ -176,6 +176,13 @@ pub struct Track {
     /// the history, where it would only go stale.
     #[serde(skip)]
     pub plays: Option<u64>,
+    /// The service it was played on, by its slug: set as the track starts,
+    /// for the history, which outlives a change of service, where its ids
+    /// name nothing or another song. Two servers of one kind share a slug,
+    /// as they do in the play counts. A radio station, which plays on any
+    /// service, has none, nor has a history saved before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
 }
 
 fn unsaid_is_private() -> bool {
@@ -191,11 +198,13 @@ pub struct Credit {
 
 impl Track {
     /// `fresh` in this copy's place, as its file reads after its tags were
-    /// written. When it came into the list it is in stays this copy's.
+    /// written. When it came into the list it is in, and where it was played
+    /// in the history, stay this copy's.
     pub fn retag(&mut self, fresh: &Track) {
-        let added = self.added.take();
+        let (added, service) = (self.added.take(), self.service.take());
         *self = Track {
             added,
+            service,
             ..fresh.clone()
         };
     }
@@ -227,6 +236,7 @@ impl Track {
             disc_number: None,
             album_artist: String::new(),
             plays: None,
+            service: None,
         }
     }
 

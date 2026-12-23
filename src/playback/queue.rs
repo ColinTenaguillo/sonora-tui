@@ -679,10 +679,15 @@ impl Queue {
     /// Called as each one starts rather than as it ends: a track skipped
     /// half way through is still one the user heard and may want to name.
     /// The same track twice in a row is recorded once -- repeat-one would
-    /// otherwise fill the history with a single title. Its play count stays
+    /// otherwise fill the history with a single title -- and a row saved
+    /// with no service takes the one it plays on now. Its play count stays
     /// behind: it was one short as soon as the track played.
     pub fn remember(&mut self, track: &Track) {
-        if self.history.front().map(|t| &t.id) == Some(&track.id) {
+        let again = |last: &Track| {
+            last.id == track.id && (last.service.is_none() || last.service == track.service)
+        };
+        if let Some(last) = self.history.front_mut().filter(|last| again(last)) {
+            last.service.clone_from(&track.service);
             return;
         }
         let played = Track {
@@ -1726,6 +1731,23 @@ mod tests {
         q.remember(&t);
         q.remember(&t);
         assert_eq!(q.history().count(), 1);
+    }
+
+    #[test]
+    fn a_track_played_again_is_kept_with_its_service_and_apart_from_another_s_of_its_id() {
+        // The row of a version that kept no service, its song played twice
+        // more, then the song another service has under the same id.
+        let on = |service: Option<&str>| Track {
+            service: service.map(str::to_owned),
+            ..Track::sample("Song", "Band", std::time::Duration::from_secs(1))
+        };
+        let mut q = Queue::default();
+        q.restore_history([on(None)]);
+        for service in ["tidal", "tidal", "deezer"] {
+            q.remember(&on(Some(service)));
+        }
+        let kept: Vec<_> = q.history().map(|t| t.service.as_deref()).collect();
+        assert_eq!(kept, [Some("deezer"), Some("tidal")]);
     }
 
     #[test]

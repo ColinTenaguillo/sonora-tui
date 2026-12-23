@@ -9070,6 +9070,9 @@ impl App {
         if (self.history_list).on_step_key(code, len, self.over_list_visible()) {
             return Some(None);
         }
+        if self.played_elsewhere(code) {
+            return Some(None);
+        }
         match code {
             // Bringing a played track back means queuing it next; `n`
             // then reaches it: `e` under another name, so those picked go
@@ -9079,6 +9082,37 @@ impl App {
             KeyCode::Char('H') => Some(Some(Action::GoBack)),
             _ => None,
         }
+    }
+
+    /// Whether `code` would take by its id a song of the history played on
+    /// another service, whose ids name nothing here, or another song: where
+    /// it was played is said instead. One among those picked holds them all
+    /// back, still picked. `Y` asks by name, and goes through.
+    fn played_elsewhere(&mut self, code: KeyCode) -> bool {
+        let mut rows = match code {
+            KeyCode::Enter | KeyCode::Char('e' | 'E' | 'P') => self.picked().0,
+            KeyCode::Char('A' | 'y' | 'c' | 'a' | 'w' | 'R' | 'd' | 'T') => Vec::new(),
+            _ => return false,
+        };
+        if rows.is_empty() {
+            rows.push(self.history_list.selected);
+        }
+        let Some(here) = self.session.as_ref().map(|s| s.slug()) else {
+            return false;
+        };
+        let elsewhere = rows.iter().find_map(|row| {
+            let song = self.queue.history().nth(*row)?;
+            let service = song.service.as_deref().filter(|at| *at != here)?;
+            let (title, name) = (&song.title, crate::listening::service_name(service));
+            Some(format!(
+                "played on {name}: switch to it in Settings to play {title} again"
+            ))
+        });
+        let Some(why) = elsewhere else {
+            return false;
+        };
+        self.say(why);
+        true
     }
 
     /// Zen has nothing to move through: the keys that would move a
