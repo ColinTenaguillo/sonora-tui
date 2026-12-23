@@ -492,38 +492,65 @@ fn app_for(config: &crate::config::Config) -> App {
 /// Every branch below logs what it decided. Without that, a spurious
 /// sign-out is indistinguishable from a missing file, an unreadable one,
 /// or a token judged expired — which cost several rounds of guessing.
-async fn resume_session(app: &mut App, config: &crate::config::Config) {
+fn resume_session(
+    app: &mut App,
+    config: &crate::config::Config,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
     match crate::catalogue::provider_for(config) {
-        Ok(provider) => {
-            match provider.restore().await {
-                Ok(Some(session)) => {
-                    tracing::info!("resuming the stored {} session", provider.label());
-                    let session =
-                        crate::catalogue::Session::open(std::sync::Arc::clone(&provider), session);
-                    app.session_opened(std::sync::Arc::new(session));
-                }
-                Ok(None) => {
-                    tracing::info!(
-                        "no stored {} session; showing the login screen",
-                        provider.label()
-                    );
-                    app.login = app.login_prompt();
-                }
-                // Not forgotten: a launch on a bad network lands here with
-                // a perfectly good token on disk, and Enter tries it again.
-                Err(e) => {
-                    tracing::warn!(
-                        "the stored {} session could not be resumed: {e:#}",
-                        provider.label()
-                    );
-                    app.login = login::LoginState::Failed(format!("{e:#}"));
-                }
-            }
-            app.provider = Some(provider);
-        }
+        Ok(provider) => resume_kept(app, provider, action_tx),
         Err(e) => {
             tracing::error!("could not set up the provider: {e:#}");
             app.login = login::LoginState::Failed(format!("{e:#}"));
+        }
+    }
+}
+
+/// The sign-in `provider` keeps, resumed in its own task with the login
+/// screen up meanwhile: a server that is down may never answer, and Esc or
+/// Tab gives up on it. With none kept, that screen asks for one.
+fn resume_kept(
+    app: &mut App,
+    provider: std::sync::Arc<dyn crate::catalogue::Provider>,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    let name = provider.label();
+    app.provider = Some(std::sync::Arc::clone(&provider));
+    if !provider.stored() {
+        tracing::info!("no stored {name} session; showing the login screen");
+        app.login = app.login_prompt();
+        return;
+    }
+    app.login = login::LoginState::Busy(format!("Contacting {name}…"));
+    let tx = action_tx.clone();
+    let task = tokio::spawn(async move {
+        let _ = tx.send(resumed(provider).await);
+    });
+    app.login_task = Some(task.abort_handle());
+}
+
+/// What the loop is told of the sign-in `provider` keeps. Never another
+/// sign-in in its place, as Enter starts: that opens the browser, which
+/// starting the app must not.
+async fn resumed(provider: std::sync::Arc<dyn crate::catalogue::Provider>) -> Action {
+    let name = provider.label();
+    match provider.restore().await {
+        Ok(Some(session)) => {
+            tracing::info!("resuming the stored {name} session");
+            let session = crate::catalogue::Session::open(provider, session);
+            Action::SessionOpened(std::sync::Arc::new(session))
+        }
+        Ok(None) => {
+            tracing::info!(
+                "the stored {name} session is no longer taken; showing the login screen"
+            );
+            Action::AskPassword
+        }
+        // Not forgotten: a launch on a bad network lands here with a
+        // perfectly good token on disk, and Enter tries it again.
+        Err(e) => {
+            tracing::warn!("the stored {name} session could not be resumed: {e:#}");
+            Action::Error(format!("{e:#}"))
         }
     }
 }
@@ -792,17 +819,15 @@ pub async fn run(
     // Kept whether or not an account is linked yet: one linked later from
     // Settings takes what an earlier run left.
     app.scrobble_outbox.backlog = crate::scrobble::Backlog::kept();
-    resume_session(&mut app, &config).await;
-    // Once the session resumed: a check met there, before the first frame,
-    // would hold the screen and the keys until answered. Unserved, it ends
-    // the resume on the sign-in screen, where Enter tries the kept session
-    // again with the app running and the check served. Never behind a
-    // proxy, which the window would not go through.
+    let (action_tx, action_rx) = tokio::sync::mpsc::unbounded_channel::<Action>();
+    // Before the kept sign-in is resumed: a check the service asks for on
+    // the way fails at once while none is served. Never behind a proxy,
+    // which the window would not go through.
     if !app.behind_proxy() {
         super::signin_window::serve_checks();
     }
+    resume_session(&mut app, &config, &action_tx);
 
-    let (action_tx, action_rx) = tokio::sync::mpsc::unbounded_channel::<Action>();
     // Discord, when the config names an application to show the track as.
     let application_id = config.discord.application_id.trim();
     if !application_id.is_empty() {
@@ -810,7 +835,7 @@ pub async fn run(
     }
     // A folder of files has nothing stored to resume and nothing to ask:
     // it is read now, without waiting for Enter.
-    if config.provider.kind == crate::config::ProviderKind::Local && app.session.is_none() {
+    if config.provider.kind == crate::config::ProviderKind::Local {
         let _ = action_tx.send(Action::BeginLogin);
     }
     link_scrobblers(&mut app, &config, &action_tx);
@@ -829,12 +854,6 @@ pub async fn run(
     // the same actions the keyboard sends.
     let (media_tx, media_rx) = mediakeys::channel();
     spawn_media_keys(action_tx.clone(), media_rx);
-
-    // A resumed session needs the same engine and fetches a fresh login
-    // gets. Without this the app opens already signed in and shows nothing.
-    if app.session.is_some() {
-        let _ = action_tx.send(Action::SessionReady);
-    }
 
     let pictures = picker.protocol_type() != ratatui_image::picker::ProtocolType::Halfblocks;
     watch_attaches(pictures, action_tx.clone());
@@ -10579,7 +10598,8 @@ mod tests {
         }
     }
 
-    /// A service whose kept sign-in does not resume, for the reason given.
+    /// A service whose kept sign-in does not resume, for the reason given;
+    /// "stalled", the service never answers.
     struct Unresumed(&'static str);
 
     impl crate::catalogue::Provider for Unresumed {}
@@ -10599,6 +10619,9 @@ mod tests {
             true
         }
         async fn restore(&self) -> anyhow::Result<Option<music::ProviderSession>> {
+            if self.0 == "stalled" {
+                std::future::pending::<()>().await;
+            }
             anyhow::bail!(self.0)
         }
         async fn sign_in(
@@ -10630,6 +10653,105 @@ mod tests {
                 other => panic!("{why}: {other:?}"),
             }
         }
+    }
+
+    /// `app` as a launch leaves it on `provider`, and what comes back to its
+    /// loop: nothing more once the resume is over or given up.
+    fn launched(
+        app: &mut App,
+        provider: std::sync::Arc<dyn crate::catalogue::Provider>,
+    ) -> tokio::sync::mpsc::UnboundedReceiver<Action> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        super::resume_kept(app, provider, &tx);
+        rx
+    }
+
+    /// The next thing the loop is told, or `None` when nothing will tell it
+    /// anything; a wait that does not end fails the test.
+    async fn next(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Action>) -> Option<Action> {
+        let next = tokio::time::timeout(Duration::from_secs(1), rx.recv()).await;
+        next.expect("still under way")
+    }
+
+    fn drawn(app: &mut App) -> String {
+        let buf = crate::shell::geometry::draw(100, 30, |f, _, _| crate::shell::draw(f, app));
+        crate::shell::geometry::text(&buf)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_kept_sign_in_is_resumed_off_the_loop_and_escape_cancels_it() {
+        let mut app = App::default();
+        let stalled = std::sync::Arc::new(Unresumed("stalled"));
+        let mut rx = launched(&mut app, stalled);
+        let screen = drawn(&mut app);
+        assert!(screen.contains("Contacting YouTube Music…"), "{screen}");
+        assert!(screen.contains("Esc to cancel"), "{screen}");
+        let press = |app: &mut App, code| app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+        let cancel = press(&mut app, KeyCode::Esc).expect("a way out");
+        app.update(cancel);
+        assert!(next(&mut rx).await.is_none(), "given up");
+        let screen = drawn(&mut app);
+        assert!(screen.contains("Press Enter to begin"), "{screen}");
+        let quit = press(&mut app, KeyCode::Char('q'));
+        assert!(matches!(quit, Some(Action::Quit)), "{quit:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_kept_sign_in_resumed_at_launch_opens_its_session() {
+        let mut app = App::default();
+        let kept = crate::catalogue::Session::sample_kept(Default::default());
+        let mut rx = launched(&mut app, kept);
+        let opened = next(&mut rx).await.expect("the session");
+        assert!(matches!(opened, Action::SessionOpened(_)), "{opened:?}");
+        let ready = app.update(opened);
+        assert!(matches!(ready, Some(Action::SessionReady)), "{ready:?}");
+        assert!(app.session.is_some());
+        assert!(next(&mut rx).await.is_none(), "opened once");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_kept_sign_in_that_does_not_resume_leaves_the_screen_that_fits_it() {
+        use crate::catalogue::Provider;
+        use crate::config::ProviderKind;
+        use std::sync::Arc;
+        let at = "https://jf.example.org";
+        let refused = || Arc::new(crate::shell::tests::HeldSignIn { at }) as Arc<dyn Provider>;
+        let unreached = Arc::new(Unresumed("connection refused"));
+        let cases = [
+            // Why, where the service did not answer.
+            (
+                unreached as Arc<dyn Provider>,
+                ProviderKind::Youtube,
+                "connection refused",
+            ),
+            // The password, where the listener's server no longer takes
+            // what is kept; elsewhere the way in every sign-in starts by.
+            (refused(), ProviderKind::Jellyfin, "password:"),
+            (refused(), ProviderKind::Tidal, "Press Enter to begin"),
+        ];
+        for (provider, kind, asked) in cases {
+            let mut app = App::default();
+            app.config.provider.kind = kind;
+            app.config.jellyfin.server = at.into();
+            app.config.jellyfin.username = "colin".into();
+            let mut rx = launched(&mut app, provider);
+            let answer = next(&mut rx).await.expect("an answer");
+            app.update(answer);
+            let screen = drawn(&mut app);
+            assert!(screen.contains(asked), "{asked}: {screen}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_launch_with_no_sign_in_kept_asks_for_one_without_waiting() {
+        // A folder of music, which is asked for and never signed in to.
+        let mut app = App::default();
+        app.config.provider.kind = crate::config::ProviderKind::Local;
+        let folders = crate::catalogue::provider_for(&app.config).expect("a provider");
+        let mut rx = launched(&mut app, folders);
+        assert!(next(&mut rx).await.is_none(), "nothing under way");
+        let screen = drawn(&mut app);
+        assert!(screen.contains("~/Music"), "{screen}");
     }
 
     #[test]
