@@ -6184,6 +6184,12 @@ impl App {
         let left = self.back.iter_mut().chain(&mut self.forward);
         let left = left.filter_map(|level| level.search.as_mut());
         left.chain(&mut self.search).for_each(|s| s.pending = false);
+        // The sign-in screen is drawn over the box typed in, if there is one,
+        // and has the keyboard from here.
+        self.filtering = false;
+        if let Some(search) = self.search.as_mut() {
+            search.typing = false;
+        }
         None
     }
 
@@ -8737,14 +8743,15 @@ impl App {
         if let Some(taken) = self.on_pane_key(code) {
             return taken;
         }
-        // After the question and the panes, which are drawn over the list.
-        if let Some(taken) = self.on_list_key(code) {
-            return taken;
-        }
+        // Then as they are drawn over one another: the sign-in screen under
+        // the question and the panes, the list under it.
         if self.session.is_none() {
             if let Some(taken) = self.on_login_key(key.code, code) {
                 return taken;
             }
+        }
+        if let Some(taken) = self.on_list_key(code) {
+            return taken;
         }
         self.on_command_key(code)
     }
@@ -9445,10 +9452,19 @@ impl App {
             .or_else(|| self.on_comments_key(code))
     }
 
+    /// Zen draws a track's words itself, within the view, instead of a
+    /// pane over it.
+    fn words_within_zen(&self) -> bool {
+        self.showing() == Showing::Zen && self.now_playing.track.is_some()
+    }
+
     /// The lyrics pane takes the keys that move it and lets the rest
-    /// through: pausing and skipping are still wanted while reading.
+    /// through: pausing and skipping are still wanted while reading. The
+    /// words within Zen take none signed out: the sign-in screen is drawn
+    /// over them, and those keys are letters of a password.
     fn on_lyrics_key(&mut self, code: KeyCode) -> Option<Option<Action>> {
-        if !self.lyrics.open {
+        let under_sign_in = self.session.is_none() && self.words_within_zen();
+        if !self.lyrics.open || under_sign_in {
             return None;
         }
         match code {
@@ -9740,15 +9756,15 @@ impl App {
     /// of the view. Only where that box can be seen: typed into one out of
     /// sight (under the lyrics, over the queue, on a page's cards) the keys
     /// would show nothing, and the list behind would come back filtered by
-    /// them.
+    /// them. Signed out, the sign-in screen has the keyboard.
     fn slash_key(&mut self) -> Option<Action> {
-        if self.list_is_covered() {
+        if self.list_is_covered() || self.session.is_none() {
             return None;
         }
         if self.on_search() {
             return Some(Action::BeginSearch);
         }
-        self.filtering = self.session.is_some() && self.reach_filter_box();
+        self.filtering = self.reach_filter_box();
         None
     }
 

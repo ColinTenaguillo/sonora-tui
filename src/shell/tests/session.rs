@@ -507,6 +507,62 @@ fn session_expired_clears_the_session_and_tracks_and_shows_the_login_modal() {
 }
 
 #[test]
+fn enter_signs_in_again_when_the_session_expires_under_the_queue_the_history_or_zen() {
+    // The box that says to press Enter is drawn over them, and they took it.
+    for letter in ['Q', 'H', 'Z'] {
+        let mut app = signed_in(sidebar::Section::Tracks);
+        app.queue = crate::playback::Queue::new(some_tracks(&["One", "Two"]), 0);
+        press(&mut app, KeyCode::Char(letter));
+        app.update(Action::SessionExpired);
+        let screen = drawn(&mut app);
+        assert!(
+            screen.contains("your session expired"),
+            "{letter}:\n{screen}"
+        );
+        let enter = key(&mut app, KeyCode::Enter);
+        assert!(
+            matches!(enter, Some(Action::BeginLogin)),
+            "{letter}: {enter:?}"
+        );
+        let tab = key(&mut app, KeyCode::Tab);
+        assert!(
+            matches!(tab, Some(Action::NextService)),
+            "{letter}: {tab:?}"
+        );
+        // What the box does not name is still theirs: its letter closes each.
+        let closed = key(&mut app, KeyCode::Char(letter));
+        assert!(
+            matches!(closed, Some(Action::GoBack)),
+            "{letter}: {closed:?}"
+        );
+    }
+}
+
+#[test]
+fn enter_signs_in_again_when_the_session_expires_while_a_search_or_a_filter_is_typed() {
+    // The box typed in kept the keyboard under the sign-in screen.
+    for opens in ['s', '/'] {
+        let mut app = signed_in(sidebar::Section::Tracks);
+        app.tracks = some_tracks(&["One"]);
+        press(&mut app, KeyCode::Char(opens));
+        press(&mut app, KeyCode::Char('a'));
+        app.update(Action::SessionExpired);
+        let enter = key(&mut app, KeyCode::Enter);
+        assert!(
+            matches!(enter, Some(Action::BeginLogin)),
+            "{opens}: {enter:?}"
+        );
+        // Nor does `/` give it back to the box while signed out.
+        press(&mut app, KeyCode::Char('/'));
+        let enter = key(&mut app, KeyCode::Enter);
+        assert!(
+            matches!(enter, Some(Action::BeginLogin)),
+            "{opens}, then /: {enter:?}"
+        );
+    }
+}
+
+#[test]
 fn enter_on_a_subsonic_config_asks_for_the_password_and_nothing_else() {
     // The device flow is TIDAL's. With a Subsonic server named, Enter
     // opens the password prompt, and every key after that is a letter
