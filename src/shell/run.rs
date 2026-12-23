@@ -1880,7 +1880,7 @@ fn toggle_follow(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Actio
         let wanted = !app.is_favourite(&what);
         tokio::spawn(async move {
             if let Err(e) = client.set_favourite(&what, wanted).await {
-                let _ = tx.send(Action::Error(e.to_string()));
+                let _ = tx.send(refusal(&client, e));
                 return;
             }
             let changed = Action::FollowChanged {
@@ -2235,7 +2235,7 @@ fn read_rules(app: &App, uuid: &str, action_tx: &tokio::sync::mpsc::UnboundedSen
                     from: client,
                     playlist: Box::new(playlist),
                 },
-                Err(e) => Action::Error(e.to_string()),
+                Err(e) => refusal(&client, e),
             });
         });
     }
@@ -2332,8 +2332,19 @@ fn answered(
 ) -> Action {
     match done {
         Ok(()) => then,
-        Err(crate::catalogue::Error::Unauthorized) => from_session(client, Action::SessionExpired),
-        Err(e) => Action::Error(e.to_string()),
+        Err(e) => refusal(client, e),
+    }
+}
+
+/// What the loop is told of a request that failed: a session the service no
+/// longer takes signs out, and anything else is said.
+fn refusal(
+    client: &std::sync::Arc<crate::catalogue::Session>,
+    error: crate::catalogue::Error,
+) -> Action {
+    match error {
+        crate::catalogue::Error::Unauthorized => from_session(client, Action::SessionExpired),
+        error => Action::Error(error.to_string()),
     }
 }
 
@@ -2414,16 +2425,15 @@ fn reorder_playlist(
         let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
         let (uuid, seen, wanted) = (uuid.to_owned(), seen.to_vec(), wanted.to_vec());
         tokio::spawn(async move {
-            let refused = client
-                .reorder_playlist(&uuid, &seen, &wanted)
-                .await
-                .err()
-                .map(|e| e.to_string());
-            let _ = tx.send(Action::PlaylistReordered {
-                uuid,
-                wanted,
-                refused,
-            });
+            let answer = match client.reorder_playlist(&uuid, &seen, &wanted).await {
+                Err(crate::catalogue::Error::Unauthorized) => Action::SessionExpired,
+                moved => Action::PlaylistReordered {
+                    uuid,
+                    wanted,
+                    refused: moved.err().map(|e| e.to_string()),
+                },
+            };
+            let _ = tx.send(from_session(&client, answer));
         });
     }
 }
@@ -2449,7 +2459,7 @@ fn toggle_favourite(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Ac
                     let _ = tx.send(from_session(&client, changed));
                 }
                 Err(e) => {
-                    let _ = tx.send(Action::Error(e.to_string()));
+                    let _ = tx.send(refusal(&client, e));
                 }
             }
         });
@@ -2708,7 +2718,7 @@ fn load_home(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) 
                 }
                 Err(e) => {
                     tracing::warn!("could not load the home page: {e}");
-                    let _ = t.send(Action::Error(e.to_string()));
+                    let _ = t.send(refusal(&client, e));
                 }
             }
         });
@@ -2740,8 +2750,15 @@ fn load_picks(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>)
             if let Err(e) = &read {
                 tracing::warn!("could not load the editors' picks: {e}");
             }
-            let read = read.map_err(|e| e.to_string());
-            let _ = t.send(Action::PicksLoaded { from: client, read });
+            let _ = t.send(match read {
+                Err(crate::catalogue::Error::Unauthorized) => {
+                    from_session(&client, Action::SessionExpired)
+                }
+                read => Action::PicksLoaded {
+                    from: client,
+                    read: read.map_err(|e| e.to_string()),
+                },
+            });
         });
     }
 }
@@ -2758,7 +2775,7 @@ fn load_explore(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action
                 }
                 Err(e) => {
                     tracing::warn!("could not load explore: {e}");
-                    let _ = t.send(Action::Error(e.to_string()));
+                    let _ = t.send(refusal(&client, e));
                 }
             }
         });
@@ -2774,7 +2791,7 @@ fn load_stations(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Actio
                     from: client,
                     stations,
                 },
-                Err(e) => Action::Error(e.to_string()),
+                Err(e) => refusal(&client, e),
             });
         });
     }
@@ -2848,7 +2865,7 @@ fn edit_station(
                     said: edit.said(true),
                     stations,
                 },
-                Err(e) => Action::Error(e.to_string()),
+                Err(e) => refusal(&client, e),
             });
         });
     }
@@ -5754,6 +5771,111 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Action::Error(_))));
         let expired = said_by(&client, rx.try_recv().expect("signed out"));
         assert!(matches!(expired, Action::SessionExpired), "{expired:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn whatever_an_expired_session_is_refused_signs_out() {
+        // Each of these only said the refusal, and the app stayed signed in
+        // to a session the service takes no more.
+        let shelf = || {
+            starred(crate::catalogue::Shelf {
+                picks: Some(Default::default()),
+                ..stations(true)
+            })
+        };
+        let gone = crate::shell::StationEdit::Remove {
+            id: "1".into(),
+            name: "Jazz FM".into(),
+        };
+        let rules = Action::ReadRules {
+            uuid: "workout".into(),
+            title: "Workout".into(),
+        };
+        let asked = [
+            (shelf(), Section::Tracks, Action::ToggleFavourite),
+            (shelf(), Section::Albums, Action::ToggleFollow),
+            (shelf(), Section::Music, Action::LoadHome),
+            (shelf(), Section::Explore, Action::LoadExplore),
+            (shelf(), Section::Picks, Action::LoadPicks),
+            (shelf(), Section::Radio, Action::LoadStations),
+            (shelf(), Section::Radio, Action::EditStation(gone)),
+            (smart(true), Section::Playlists, rules),
+        ];
+        let mut still_signed_in = Vec::new();
+        for (shelf, section, asked) in asked {
+            let mut looped = Looped::signed_in(shelf, section).await;
+            looped.shelf.expired.store(true, Ordering::Relaxed);
+            let what = format!("{asked:?}");
+            // By hand, as `carry_out` panics on an error said.
+            super::settle(
+                &mut looped.app,
+                Some(asked),
+                &looped.out,
+                &mut looped.fetched,
+            );
+            let answer = tokio::time::timeout(Duration::from_secs(10), looped.rx.recv());
+            let answer = answer.await.expect("an answer");
+            super::settle(&mut looped.app, answer, &looped.out, &mut looped.fetched);
+            if !screen(&mut looped).contains("your session expired") {
+                still_signed_in.push(what);
+            }
+        }
+        assert!(still_signed_in.is_empty(), "after {still_signed_in:#?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_move_refused_for_an_expired_session_signs_out_and_the_next_one_is_sent() {
+        let mut looped = mine_holding(&["1", "2"]).await;
+        looped.shelf.expired.store(true, Ordering::Relaxed);
+        // The playlist left before the answer: open, it was read again, and
+        // that read was refused as well.
+        let down = KeyEvent::new(KeyCode::Char('>'), KeyModifiers::NONE);
+        let moved = looped.app.on_key(down);
+        super::settle(&mut looped.app, moved, &looped.out, &mut looped.fetched);
+        key(&mut looped, KeyCode::Esc).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("your session expired"), "{drawn}");
+        looped.sign_in_again().await;
+        key(&mut looped, KeyCode::Enter).await;
+        let moved = looped.app.on_key(down);
+        assert!(
+            matches!(moved, Some(Action::ReorderPlaylist { .. })),
+            "{moved:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_move_answered_once_the_session_has_expired_is_no_answer_to_the_next_one() {
+        // Taken for one, it sent the order again with the next move still out.
+        let mut looped = mine_holding(&["1", "2", "3"]).await;
+        let down = KeyEvent::new(KeyCode::Char('>'), KeyModifiers::NONE);
+        let moved = looped.app.on_key(down);
+        super::settle(&mut looped.app, moved, &looped.out, &mut looped.fetched);
+        let late = looped.rx.recv().await.expect("an answer");
+        looped.carry_out(Action::SessionExpired).await;
+        looped.sign_in_again().await;
+        assert!(looped.app.on_key(down).is_some(), "the next move");
+        let then = looped.app.update(late);
+        assert!(then.is_none(), "{then:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_playlist_changed_then_left_as_the_session_expires_is_read_again_on_the_way_back() {
+        // The service may never have heard of the change, which the view left
+        // went on showing, and the next move started from.
+        for change in ['>', 'x'] {
+            let mut looped = mine_holding(&["1", "2"]).await;
+            let pressed = KeyEvent::new(KeyCode::Char(change), KeyModifiers::NONE);
+            // Not carried out, so nothing ever answers it.
+            let _ = looped.app.on_key(pressed);
+            key(&mut looped, KeyCode::Char('w')).await;
+            looped.carry_out(Action::SessionExpired).await;
+            looped.sign_in_again().await;
+            key(&mut looped, KeyCode::Esc).await;
+            let drawn = screen(&mut looped);
+            let songs = drawn.find("Song 1").zip(drawn.find("Song 2"));
+            assert!(songs.is_some_and(|(a, b)| a < b), "{change}: {drawn}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
