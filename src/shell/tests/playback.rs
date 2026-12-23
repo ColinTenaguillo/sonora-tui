@@ -3750,6 +3750,31 @@ fn autoplay_asks_for_more_once_few_songs_that_can_play_are_left() {
 }
 
 #[test]
+fn autoplay_asks_once_signed_in_again_where_the_queue_ran_low_as_the_session_expired() {
+    // Signed out, nobody answered its ask, and the wait for that answer kept
+    // it from asking ever again. Refused just before, the last song was
+    // taken for one that leads nowhere.
+    let two = crate::domain::TrackId::from(2);
+    for refused in [false, true] {
+        let mut app = queue_with_pulled(&["One", "Two"], &[], 0);
+        app.config.playback.autoplay = true;
+        if refused {
+            assert!(matches!(app.update(at(1)), Some(Action::Autoplay { .. })));
+            app.update(Action::AutoplayFailed(two.clone()));
+        }
+        app.update(Action::SessionExpired);
+        let asked = app.update(at(2));
+        assert!(asked.is_none(), "signed out: {asked:?}");
+        app.update(Action::SessionOpened(sample_session()));
+        let asked = app.update(at(3));
+        assert!(
+            matches!(&asked, Some(Action::Autoplay { seed }) if *seed == two),
+            "refused before: {refused}: {asked:?}"
+        );
+    }
+}
+
+#[test]
 fn autoplay_follows_what_shift_e_queued_where_its_own_last_song_led_nowhere() {
     let seed = |app: &mut App| match app.update(at(1)) {
         Some(Action::Autoplay { seed }) => Some(seed.0),
