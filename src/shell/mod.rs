@@ -3600,6 +3600,7 @@ impl App {
         let heard = listen.heard_at(played);
         let streamed = crate::catalogue::Streamed {
             id: listen.id.clone(),
+            from: listen.from.clone(),
             started: listen.play.at,
             ended: std::time::SystemTime::now(),
             played: heard,
@@ -3648,13 +3649,13 @@ impl App {
         listen.last = at;
         listen.began = self.left.unwrap_or(music::Cause::Listener);
         listen.shuffle = self.queue.shuffled();
+        listen.from = self.queue.context_of(&id).cloned();
         let outbox = &mut self.scrobble_outbox;
         outbox.tell(
             &listen,
             Heard::Report(id.clone(), music::Report::Playing, at),
         );
-        let from = self.queue.context_of(&id).cloned();
-        outbox.tell(&listen, Heard::Began(id, from));
+        outbox.tell(&listen, Heard::Began(id, listen.from.clone()));
         self.listen = Some(listen);
         self.show_now_playing();
     }

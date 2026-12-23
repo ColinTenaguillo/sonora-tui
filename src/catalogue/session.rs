@@ -76,6 +76,8 @@ const COMMENT_PAGES: usize = 3;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Streamed {
     pub id: TrackId,
+    /// What it was queued from.
+    pub from: Option<Context>,
     pub started: SystemTime,
     pub ended: SystemTime,
     /// How long it actually played: pauses and the distance a seek jumped
@@ -2386,12 +2388,12 @@ impl Session {
     }
 
     /// One track's stretch of playback, for a service that counts plays
-    /// from what its players say they streamed. The collection it came
-    /// from goes unnamed: the queue keeps no id for it.
+    /// from what its players say they streamed, with the album or playlist
+    /// it was queued from.
     pub async fn streamed(&self, s: &Streamed) -> Result<()> {
         let stream = music::Stream {
             track_id: s.id.0.clone(),
-            context: None,
+            context: s.from.as_ref().and_then(Context::collection).cloned(),
             started: s.started,
             ended: s.ended,
             played: s.played,
