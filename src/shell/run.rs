@@ -76,7 +76,7 @@ async fn finish_edit(
             let expired = matches!(e, crate::catalogue::Error::Unauthorized);
             let _ = tx.send(Action::Error(e.to_string()));
             if expired {
-                let _ = tx.send(Action::SessionExpired);
+                let _ = tx.send(from_session(client, Action::SessionExpired));
             } else {
                 read_playlists_again(client, tx).await;
             }
@@ -93,6 +93,15 @@ async fn read_playlists_again(
     // favourites on TIDAL, and the grid draws it from this list, which was
     // still the one from sign-in.
     let _ = tx.send(Action::FavouriteIdsLoaded(client.favourite_ids().await));
+}
+
+/// `answer` as one of `client`'s, dropped where that is no longer the
+/// session signed in when it lands.
+fn from_session(client: &std::sync::Arc<crate::catalogue::Session>, answer: Action) -> Action {
+    Action::FromSession {
+        from: std::sync::Arc::clone(client),
+        answer: Box::new(answer),
+    }
 }
 
 fn open_collection(
@@ -126,7 +135,7 @@ fn open_collection(
 /// `request`: its tracks, or the page it is, or the error it failed with.
 /// A radio leaves out the songs made by AI where `skip_ai` asks for it.
 async fn opened(
-    client: &crate::catalogue::Session,
+    client: &std::sync::Arc<crate::catalogue::Session>,
     target: &Collection,
     title: &str,
     request: RequestId,
@@ -190,7 +199,7 @@ async fn opened(
         // Drawn from the folders already read: there is nothing to ask.
         Collection::Folder(_) => Ok(Vec::new()),
     };
-    replies.unwrap_or_else(|error| vec![failed(request, error)])
+    replies.unwrap_or_else(|error| vec![failed(client, request, error)])
 }
 
 /// What the loop is told of the radio built on `seed`: its tracks, and
@@ -214,9 +223,13 @@ fn tuned(
 /// What the loop is told of a fetch for the view waiting on `request`
 /// that failed: a session the service no longer takes signs out, and
 /// anything else is said, and ends that wait.
-fn failed(request: RequestId, error: crate::catalogue::Error) -> Action {
+fn failed(
+    client: &std::sync::Arc<crate::catalogue::Session>,
+    request: RequestId,
+    error: crate::catalogue::Error,
+) -> Action {
     match error {
-        crate::catalogue::Error::Unauthorized => Action::SessionExpired,
+        crate::catalogue::Error::Unauthorized => from_session(client, Action::SessionExpired),
         error => Action::OpenFailed {
             request,
             message: error.to_string(),
@@ -280,7 +293,7 @@ fn queue_collection(
         let tracks = tokio::time::timeout(QUEUE_FETCH_LIMIT, fetch)
             .await
             .unwrap_or_else(|_| Err(crate::catalogue::Error::Other("no answer in time".into())));
-        for action in queued(request, tracks) {
+        for action in queued(&client, request, tracks) {
             let _ = tx.send(action);
         }
     });
@@ -350,6 +363,7 @@ async fn tracks_of(
 /// to `request`; a session the service no longer takes signs out too, as
 /// a load does.
 fn queued(
+    client: &std::sync::Arc<crate::catalogue::Session>,
     request: RequestId,
     tracks: crate::catalogue::Result<Vec<crate::domain::Track>>,
 ) -> Vec<Action> {
@@ -357,7 +371,7 @@ fn queued(
     let tracks = tracks.map_err(|e| e.to_string());
     let answer = Action::CollectionQueued { request, tracks };
     if expired {
-        vec![answer, Action::SessionExpired]
+        vec![answer, from_session(client, Action::SessionExpired)]
     } else {
         vec![answer]
     }
@@ -2157,7 +2171,7 @@ fn share(
                 Some(artist) => client.universal_link(&target, &title, &artist).await,
                 None => client.share_link(&target).await,
             };
-            let _ = tx.send(shared(request, title, link));
+            let _ = tx.send(shared(&client, request, title, link));
         });
     }
 }
@@ -2176,7 +2190,8 @@ fn export(
         let (uuid, title, path) = (uuid.to_owned(), title.to_owned(), path.to_owned());
         tokio::spawn(async move {
             let done = client.export_playlist(&uuid, &path).await;
-            let _ = tx.send(answered(done, Action::PlaylistExported { title, path }));
+            let written = Action::PlaylistExported { title, path };
+            let _ = tx.send(answered(&client, done, written));
         });
     }
 }
@@ -2195,7 +2210,7 @@ fn delete_file(
         tokio::spawn(async move {
             let done = client.delete_track_file(&id).await;
             let deleted = done.is_ok();
-            let _ = tx.send(answered(done, Action::FileDeleted { id, title }));
+            let _ = tx.send(answered(&client, done, Action::FileDeleted { id, title }));
             if deleted {
                 read_playlists_again(&client, &tx).await;
             }
@@ -2304,19 +2319,28 @@ fn retag_queue(app: &mut App, session: &crate::catalogue::Session, fresh: &crate
 
 /// `then`, once `done` went through; an expired sign-in is told as one,
 /// as any request's is.
-fn answered(done: crate::catalogue::Result<()>, then: Action) -> Action {
+fn answered(
+    client: &std::sync::Arc<crate::catalogue::Session>,
+    done: crate::catalogue::Result<()>,
+    then: Action,
+) -> Action {
     match done {
         Ok(()) => then,
-        Err(crate::catalogue::Error::Unauthorized) => Action::SessionExpired,
+        Err(crate::catalogue::Error::Unauthorized) => from_session(client, Action::SessionExpired),
         Err(e) => Action::Error(e.to_string()),
     }
 }
 
 /// The answer to `request`, for the link to `title`; an expired sign-in
 /// is told as one, as any request's is.
-fn shared(request: RequestId, title: String, link: crate::catalogue::Result<String>) -> Action {
+fn shared(
+    client: &std::sync::Arc<crate::catalogue::Session>,
+    request: RequestId,
+    title: String,
+    link: crate::catalogue::Result<String>,
+) -> Action {
     match link {
-        Err(crate::catalogue::Error::Unauthorized) => Action::SessionExpired,
+        Err(crate::catalogue::Error::Unauthorized) => from_session(client, Action::SessionExpired),
         link => Action::Shared {
             request,
             link: link.map(|link| (title, link)).map_err(|e| e.to_string()),
@@ -2361,7 +2385,7 @@ async fn tell_removal(
             finish_edit(client, tx, Ok(done)).await;
         }
         Err(crate::catalogue::Error::Unauthorized) => {
-            let _ = tx.send(Action::SessionExpired);
+            let _ = tx.send(from_session(client, Action::SessionExpired));
         }
         Err(e) => {
             // The service stops at the first track it refuses, with those
@@ -2660,7 +2684,7 @@ async fn search_for(
             }
         }
         Err(crate::catalogue::Error::Unauthorized) => {
-            let _ = t.send(Action::SessionExpired);
+            let _ = t.send(from_session(&client, Action::SessionExpired));
         }
         Err(e) => {
             tracing::warn!("search {query:?} failed: {e}");
@@ -2783,7 +2807,7 @@ fn releases_read(
     read: crate::catalogue::Result<Vec<crate::library::Heard>>,
 ) -> Action {
     match read {
-        Err(crate::catalogue::Error::Unauthorized) => Action::SessionExpired,
+        Err(crate::catalogue::Error::Unauthorized) => from_session(client, Action::SessionExpired),
         read => Action::ReleasesLoaded {
             from: std::sync::Arc::clone(client),
             asked,
@@ -3265,7 +3289,7 @@ async fn load_tracks(
             });
         }
         Err(crate::catalogue::Error::Unauthorized) => {
-            let _ = t.send(Action::SessionExpired);
+            let _ = t.send(from_session(&client, Action::SessionExpired));
         }
         Err(e) => {
             tracing::warn!("could not load favourites: {e}");
@@ -3341,7 +3365,7 @@ fn edit_folders(
         if let Err(e) = &done {
             let _ = tx.send(Action::Error(e.to_string()));
             if matches!(e, crate::catalogue::Error::Unauthorized) {
-                let _ = tx.send(Action::SessionExpired);
+                let _ = tx.send(from_session(&client, Action::SessionExpired));
                 return;
             }
         }
@@ -3570,7 +3594,9 @@ fn pin_answered(
 ) -> Action {
     use crate::catalogue::Error::Unauthorized;
     match (answer, read) {
-        (Err(Unauthorized), _) | (_, Err(Unauthorized)) => Action::SessionExpired,
+        (Err(Unauthorized), _) | (_, Err(Unauthorized)) => {
+            from_session(client, Action::SessionExpired)
+        }
         (answer, read) => Action::Pinned {
             from: std::sync::Arc::clone(client),
             pinning,
@@ -3759,20 +3785,33 @@ mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::time::Duration;
 
+    /// What `told` says, which counts only while `client` is the session
+    /// signed in.
+    #[track_caller]
+    fn said_by(client: &std::sync::Arc<crate::catalogue::Session>, told: Action) -> Action {
+        match told {
+            Action::FromSession { from, answer } if std::sync::Arc::ptr_eq(&from, client) => {
+                *answer
+            }
+            other => panic!("counts on any session: {other:?}"),
+        }
+    }
+
     #[test]
     fn a_share_link_refused_for_an_expired_sign_in_ends_the_session() {
         use crate::catalogue::Error;
-        use crate::shell::RequestId;
-        let request = RequestId::default();
-        let expired = shared(request, "Album".into(), Err(Error::Unauthorized));
+        let client = crate::catalogue::Session::sample();
+        let request = crate::shell::RequestId::default();
+        let shared = |link| shared(&client, request, "Album".into(), link);
+        let expired = said_by(&client, shared(Err(Error::Unauthorized)));
         assert!(matches!(expired, Action::SessionExpired), "{expired:?}");
-        let had = shared(request, "Album".into(), Ok("https://music.test/a".into()));
+        let had = shared(Ok("https://music.test/a".into()));
         let wanted = Ok(("Album".to_string(), "https://music.test/a".to_string()));
         assert!(
             matches!(&had, Action::Shared { link, .. } if *link == wanted),
             "{had:?}"
         );
-        let refused = shared(request, "Album".into(), Err(Error::Other("no link".into())));
+        let refused = shared(Err(Error::Other("no link".into())));
         assert!(
             matches!(&refused, Action::Shared { link: Err(why), .. } if why.contains("no link"))
         );
@@ -4022,22 +4061,24 @@ mod tests {
         use crate::shell::RequestId;
         let one = crate::domain::Track::sample("One", "A", std::time::Duration::ZERO);
         let asked = RequestId(7);
+        let client = crate::catalogue::Session::sample();
+        let queued = |tracks| super::queued(&client, asked, tracks);
         assert!(matches!(
-            super::queued(asked, Ok(vec![one])).as_slice(),
+            queued(Ok(vec![one])).as_slice(),
             [Action::CollectionQueued { request, tracks: Ok(tracks) }] if *request == asked && tracks.len() == 1
         ));
-        // Answered all the same, then signed out.
-        let expired = Err(crate::catalogue::Error::Unauthorized);
+        // Answered all the same, whichever session is in hand by then, and
+        // then signed out.
+        let mut told = queued(Err(crate::catalogue::Error::Unauthorized));
+        let expired = said_by(&client, told.remove(1));
+        assert!(matches!(expired, Action::SessionExpired), "{expired:?}");
         assert!(matches!(
-            super::queued(asked, expired).as_slice(),
-            [
-                Action::CollectionQueued { request, tracks: Err(_) },
-                Action::SessionExpired
-            ] if *request == asked
+            told.as_slice(),
+            [Action::CollectionQueued { request, tracks: Err(_) }] if *request == asked
         ));
         let gone = Err(crate::catalogue::Error::Other("no such album".into()));
         assert!(matches!(
-            super::queued(asked, gone).as_slice(),
+            queued(gone).as_slice(),
             [Action::CollectionQueued { tracks: Err(said), .. }] if said == "no such album"
         ));
 
@@ -4235,13 +4276,13 @@ mod tests {
     #[test]
     fn a_failed_fetch_signs_out_when_the_session_is_refused_and_says_anything_else() {
         use crate::shell::RequestId;
-        assert!(matches!(
-            super::failed(RequestId(3), crate::catalogue::Error::Unauthorized),
-            Action::SessionExpired
-        ));
+        let client = crate::catalogue::Session::sample();
+        let failed = |error| super::failed(&client, RequestId(3), error);
+        let expired = said_by(&client, failed(crate::catalogue::Error::Unauthorized));
+        assert!(matches!(expired, Action::SessionExpired), "{expired:?}");
         let gone = crate::catalogue::Error::Other("no such album".into());
         assert!(matches!(
-            super::failed(RequestId(3), gone),
+            failed(gone),
             Action::OpenFailed { request: RequestId(3), message } if message == "no such album"
         ));
     }
@@ -4344,16 +4385,17 @@ mod tests {
     fn a_playlist_written_says_where_and_a_refusal_for_an_expired_sign_in_ends_the_session() {
         use crate::catalogue::Error;
         let path = std::path::PathBuf::from("/music/Mine.m3u8");
+        let client = crate::catalogue::Session::sample();
         let exported = |done| {
             let (title, path) = ("Mine".into(), path.clone());
-            super::answered(done, Action::PlaylistExported { title, path })
+            super::answered(&client, done, Action::PlaylistExported { title, path })
         };
         let written = exported(Ok(()));
         assert!(
             matches!(&written, Action::PlaylistExported { title, path: to } if title == "Mine" && *to == path),
             "{written:?}"
         );
-        let expired = exported(Err(Error::Unauthorized));
+        let expired = said_by(&client, exported(Err(Error::Unauthorized)));
         assert!(matches!(expired, Action::SessionExpired), "{expired:?}");
         let refused = exported(Err(Error::Other("cannot write".into())));
         assert!(matches!(&refused, Action::Error(why) if why == "cannot write"));
@@ -5464,7 +5506,8 @@ mod tests {
         let expired = crate::catalogue::Error::Unauthorized;
         super::finish_edit(&client, &tx, Err(expired)).await;
         assert!(matches!(rx.try_recv(), Ok(Action::Error(_))));
-        assert!(matches!(rx.try_recv(), Ok(Action::SessionExpired)));
+        let expired = said_by(&client, rx.try_recv().expect("signed out"));
+        assert!(matches!(expired, Action::SessionExpired), "{expired:?}");
     }
 
     #[tokio::test(start_paused = true)]
@@ -5624,6 +5667,16 @@ mod tests {
             let pressed = KeyEvent::new(key, KeyModifiers::NONE);
             let action = self.app.on_key(pressed).expect("the key is bound");
             self.carry_out(action).await;
+        }
+
+        /// `asked` on a session of `shelf` since left, and its answers, which
+        /// come once the one in hand is open.
+        async fn answered_late(&mut self, shelf: crate::catalogue::Shelf, asked: Action) {
+            let left = crate::catalogue::Session::sample_with(shelf.into());
+            let in_hand = self.app.session.replace(left);
+            super::side_effects(&mut self.app, &asked, &self.out);
+            self.app.session = in_hand;
+            self.carry_out(Action::Tick).await;
         }
 
         /// What the engine was told to line up or take back since last asked.
@@ -6843,6 +6896,7 @@ mod tests {
         };
         let updated = || Ok(music::PinOutcome::Updated);
         let refused = super::pin_answered(&client, pinning(), updated(), Err(Error::Unauthorized));
+        let refused = said_by(&client, refused);
         assert!(matches!(refused, Action::SessionExpired), "{refused:?}");
         let down = Err(Error::Other("the service is down".into()));
         let failed = super::pin_answered(&client, pinning(), updated(), down);
@@ -8858,7 +8912,10 @@ mod tests {
                         format!("{} taken, {}", changes.len(), said.unwrap_or_default())
                     }
                     Action::Error(e) => format!("error: {e}"),
-                    Action::SessionExpired => "expired".into(),
+                    Action::FromSession { answer, .. } => match *answer {
+                        Action::SessionExpired => "expired".into(),
+                        other => format!("{other:?}"),
+                    },
                     Action::PlaylistsLoaded(_) => "playlists".into(),
                     Action::OutlineLoaded { .. } => "folders".into(),
                     Action::FavouriteIdsLoaded(_) => "hearts".into(),
@@ -11005,8 +11062,9 @@ mod tests {
             answer(down),
             Action::ReleasesLoaded { read: Err(why), .. } if why == "down"
         ));
-        let expired = Err(crate::catalogue::Error::Unauthorized);
-        assert!(matches!(answer(expired), Action::SessionExpired));
+        let expired = answer(Err(crate::catalogue::Error::Unauthorized));
+        let expired = said_by(&client, expired);
+        assert!(matches!(expired, Action::SessionExpired), "{expired:?}");
     }
 
     /// "Mine" open from the grid, holding the songs of `ids`.
@@ -11124,7 +11182,8 @@ mod tests {
         ));
         let expired = Err(crate::catalogue::Error::Unauthorized);
         super::tell_removal(&client, &tx, "mine".into(), 1, expired).await;
-        assert!(matches!(rx.try_recv(), Ok(Action::SessionExpired)));
+        let expired = said_by(&client, rx.try_recv().expect("signed out"));
+        assert!(matches!(expired, Action::SessionExpired), "{expired:?}");
     }
 
     #[tokio::test(start_paused = true)]
@@ -11147,8 +11206,16 @@ mod tests {
     }
 
     /// A service whose kept sign-in does not resume, for the reason given;
-    /// "stalled", the service never answers.
-    struct Unresumed(&'static str);
+    /// "stalled", the service never answers. Signed out of, it keeps none.
+    struct Unresumed {
+        why: &'static str,
+        forgotten: std::sync::atomic::AtomicBool,
+    }
+
+    fn unresumed(why: &'static str) -> std::sync::Arc<Unresumed> {
+        let forgotten = false.into();
+        std::sync::Arc::new(Unresumed { why, forgotten })
+    }
 
     impl crate::catalogue::Provider for Unresumed {}
 
@@ -11164,13 +11231,13 @@ mod tests {
             vec![music::SignIn::Secret]
         }
         fn stored(&self) -> bool {
-            true
+            !self.forgotten.load(std::sync::atomic::Ordering::Relaxed)
         }
         async fn restore(&self) -> anyhow::Result<Option<music::ProviderSession>> {
-            if self.0 == "stalled" {
+            if self.why == "stalled" {
                 std::future::pending::<()>().await;
             }
-            anyhow::bail!(self.0)
+            anyhow::bail!(self.why)
         }
         async fn sign_in(
             &self,
@@ -11180,7 +11247,10 @@ mod tests {
         ) -> anyhow::Result<music::ProviderSession> {
             anyhow::bail!("asked for another")
         }
-        fn sign_out(&self) {}
+        fn sign_out(&self) {
+            let forgotten = &self.forgotten;
+            forgotten.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -11192,7 +11262,7 @@ mod tests {
         for (why, told) in cases {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             let mut app = App {
-                provider: Some(std::sync::Arc::new(Unresumed(why))),
+                provider: Some(unresumed(why)),
                 ..App::default()
             };
             super::start_sign_in(&mut app, music::SignIn::Secret, &tx);
@@ -11229,8 +11299,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_kept_sign_in_is_resumed_off_the_loop_and_escape_cancels_it() {
         let mut app = App::default();
-        let stalled = std::sync::Arc::new(Unresumed("stalled"));
-        let mut rx = launched(&mut app, stalled);
+        let mut rx = launched(&mut app, unresumed("stalled"));
         let screen = drawn(&mut app);
         assert!(screen.contains("Contacting YouTube Music…"), "{screen}");
         assert!(screen.contains("Esc to cancel"), "{screen}");
@@ -11264,7 +11333,7 @@ mod tests {
         use std::sync::Arc;
         let at = "https://jf.example.org";
         let refused = || Arc::new(crate::shell::tests::HeldSignIn { at }) as Arc<dyn Provider>;
-        let unreached = Arc::new(Unresumed("connection refused"));
+        let unreached = unresumed("connection refused");
         let cases = [
             // Why, where the service did not answer.
             (
@@ -11325,6 +11394,53 @@ mod tests {
             let screen = opens_on(server);
             assert!(screen.contains("Contacting Jellyfin"), "{server}: {screen}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refusal_of_a_session_since_left_leaves_the_next_one_signed_in_and_its_sign_in_kept()
+    {
+        use music::MusicProvider;
+        let refusing = || crate::catalogue::Shelf {
+            all_tracks: Some(Vec::new()),
+            stars_refused: true,
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(pinned(&[]), Section::Albums).await;
+        let service = unresumed("offline");
+        looped.app.provider = Some(service.clone());
+        for asked in [Action::LoadFavourites, Action::RunSearch("refused".into())] {
+            looped.answered_late(refusing(), asked).await;
+            let screen = drawn(&mut looped.app);
+            assert!(!screen.contains("your session expired"), "{screen}");
+            assert!(service.stored(), "the next service's is not forgotten");
+        }
+
+        // Its own refusal does both.
+        looped.app.session = Some(crate::catalogue::Session::sample_with(refusing().into()));
+        looped.carry_out(Action::LoadFavourites).await;
+        let screen = drawn(&mut looped.app);
+        assert!(screen.contains("your session expired"), "{screen}");
+        assert!(!service.stored());
+    }
+
+    #[test]
+    fn a_refusal_from_the_engine_of_a_session_over_leaves_the_next_sign_in_under_way() {
+        // Tab leaves an expired session's engine running, and the track it
+        // was loading can be refused after that.
+        use music::MusicProvider;
+        let service = unresumed("offline");
+        let mut app = App {
+            provider: Some(service.clone()),
+            ..App::default()
+        };
+        app.update(Action::BeginLogin);
+        let refused = crate::playback::PlaybackEvent::SessionExpired;
+        if let Some(follows) = app.update(Action::Playback(refused)) {
+            app.update(follows);
+        }
+        let screen = drawn(&mut app);
+        assert!(screen.contains("Contacting YouTube Music…"), "{screen}");
+        assert!(service.stored(), "the sign-in it resumes is not forgotten");
     }
 
     #[test]
