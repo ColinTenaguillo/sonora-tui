@@ -26,6 +26,7 @@ use crate::domain::TrackId;
 use crate::library::Playlist;
 
 use super::artwork::{Artwork, Shape};
+use super::carousel::wide;
 use super::folderedit::{Ask, FolderEdit};
 use super::layout::centred;
 use super::theme::Palette;
@@ -552,21 +553,22 @@ pub(super) fn typed(text: &mut String, key: KeyCode) -> Typed {
     }
 }
 
-/// What a field has room for beside its label: the box, less its borders,
-/// its padding, the ": " and the cursor.
-const FIELD: usize = WIDTH as usize - 2 - 2 - 2 - 1;
+/// The columns a box `width` wide leaves inside its borders and its
+/// padding, cut to `area` as a box is.
+pub(super) fn inside(area: Rect, width: u16) -> usize {
+    usize::from(width.min(area.width)).saturating_sub(2 + 2)
+}
 
 /// `text` in `room` columns: its end, where the typing is, when it is
-/// longer.
+/// wider.
 pub(super) fn typing_end(text: &str, room: usize) -> String {
-    let count = text.chars().count();
-    if count <= room {
+    if wide(text) <= room {
         return text.to_owned();
     }
-    let kept = room.saturating_sub(1);
-    std::iter::once('…')
-        .chain(text.chars().skip(count - kept))
-        .collect()
+    // One of the columns is the "…"'s.
+    let ends = text.char_indices().rev().map(|(at, _)| &text[at..]);
+    let end = ends.take_while(|end| wide(end) < room).last();
+    format!("…{}", end.unwrap_or_default())
 }
 
 /// The pick list's shape: each row is two lines, a cover beside them.
@@ -611,7 +613,7 @@ pub fn render(
     if let Prompt::Folder(Ask::Move(pick @ super::folderpick::Pick { naming: None, .. })) = prompt {
         return super::folderpick::render(frame, area, palette, pick);
     }
-    let lines = question(prompt, palette);
+    let lines = question(prompt, inside(area, WIDTH), palette);
     let modal = centred(area, WIDTH, lines.len() as u16 + 2);
     if modal.width < 4 || modal.height < 3 {
         return;
@@ -659,12 +661,14 @@ fn heading(prompt: &Prompt) -> &'static str {
     }
 }
 
-/// A field being typed in, under its label.
-fn field_line(label: &str, text: &str, palette: &Palette) -> Line<'static> {
+/// A field being typed in, after its label, in a box `inside` columns wide.
+fn field_line(label: &str, text: &str, inside: usize, palette: &Palette) -> Line<'static> {
     let bold = Style::default().add_modifier(Modifier::BOLD);
+    // The ": " and the cursor are beside it too.
+    let room = inside.saturating_sub(label.len() + 2 + 1);
     Line::from(vec![
         Span::raw(format!("{label}: ")),
-        Span::styled(typing_end(text, FIELD - label.len()), bold),
+        Span::styled(typing_end(text, room), bold),
         Span::styled("_", palette.subtitle()),
     ])
 }
@@ -696,7 +700,8 @@ fn folder_key(ask: &mut Ask, key: KeyCode) -> Outcome {
 }
 
 /// What a question about the folders asks, line by line.
-fn folder_question(ask: &Ask, palette: &Palette) -> Vec<Line<'static>> {
+fn folder_question(ask: &Ask, inside: usize, palette: &Palette) -> Vec<Line<'static>> {
+    let field = |label: &str, text: &str| field_line(label, text, inside, palette);
     match ask {
         Ask::New { name, within } => vec![
             Line::from(match within {
@@ -704,7 +709,7 @@ fn folder_question(ask: &Ask, palette: &Palette) -> Vec<Line<'static>> {
                 None => "New folder".into(),
             }),
             Line::from(""),
-            field_line("name", name, palette),
+            field("name", name),
             Line::from(""),
             Line::styled(
                 "Enter to create, Tab for a playlist, Esc to close.",
@@ -715,7 +720,7 @@ fn folder_question(ask: &Ask, palette: &Palette) -> Vec<Line<'static>> {
         Ask::Move(pick) => vec![
             Line::from(format!("Move \"{}\" to a new folder", pick.title)),
             Line::from(""),
-            field_line("name", pick.naming.as_deref().unwrap_or_default(), palette),
+            field("name", pick.naming.as_deref().unwrap_or_default()),
             Line::from(""),
             Line::styled(
                 "Enter to create and move, Esc to go back.",
@@ -725,7 +730,7 @@ fn folder_question(ask: &Ask, palette: &Palette) -> Vec<Line<'static>> {
         Ask::Rename { name, .. } => vec![
             Line::from("Rename the folder"),
             Line::from(""),
-            field_line("name", name, palette),
+            field("name", name),
             Line::from(""),
             Line::styled("Enter to rename, Esc to close.", palette.subtitle()),
         ],
@@ -739,10 +744,11 @@ fn folder_question(ask: &Ask, palette: &Palette) -> Vec<Line<'static>> {
     }
 }
 
-/// What a prompt other than the pick list asks, line by line.
-fn question(prompt: &Prompt, palette: &Palette) -> Vec<Line<'static>> {
+/// What a prompt other than the pick list asks, line by line, in a box
+/// `inside` columns wide.
+fn question(prompt: &Prompt, inside: usize, palette: &Palette) -> Vec<Line<'static>> {
     let bold = Style::default().add_modifier(Modifier::BOLD);
-    let field = |label: &str, text: &str| field_line(label, text, palette);
+    let field = |label: &str, text: &str| field_line(label, text, inside, palette);
     match prompt {
         Prompt::AddTo {
             what,
@@ -793,11 +799,11 @@ fn question(prompt: &Prompt, palette: &Palette) -> Vec<Line<'static>> {
             Line::from(""),
             Line::styled("y to delete, anything else to keep it.", palette.subtitle()),
         ],
-        Prompt::Folder(ask) => folder_question(ask, palette),
+        Prompt::Folder(ask) => folder_question(ask, inside, palette),
         Prompt::DeleteFile { title, file, .. } => vec![
             Line::from(format!("Delete \"{title}\" from the disk?")),
             Line::from(""),
-            Line::styled(typing_end(file, FIELD), bold),
+            Line::styled(typing_end(file, inside), bold),
             Line::from(""),
             Line::from("It cannot be brought back, and leaves every playlist."),
             Line::styled(
@@ -843,7 +849,7 @@ fn question(prompt: &Prompt, palette: &Palette) -> Vec<Line<'static>> {
         }
         Prompt::Cover {
             title, path, kept, ..
-        } => cover_question(title, path, *kept, palette),
+        } => cover_question(title, field("picture", path), *kept, palette),
         Prompt::AddTo { .. } => unreachable!("drawn by render_list"),
     }
 }
@@ -865,7 +871,7 @@ fn export_hint(replacing: bool) -> [&'static str; 2] {
 /// it cannot, has a line of its own: the box cuts a longer one.
 fn cover_question(
     title: &str,
-    path: &str,
+    picture: Line<'static>,
     kept: Option<&'static str>,
     palette: &Palette,
 ) -> Vec<Line<'static>> {
@@ -877,7 +883,7 @@ fn cover_question(
     let mut lines = vec![
         Line::from(format!("A cover for \"{title}\"")),
         Line::from(""),
-        field_line("picture", path, palette),
+        picture,
         Line::from(""),
     ];
     lines.extend(taking_off);
@@ -1421,5 +1427,40 @@ mod tests {
             text.contains(&format!("file or folder: …{end}_ │")),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_prompt_shows_the_end_of_a_wide_name_and_of_a_path_on_a_narrow_terminal() {
+        let draw = |width: u16, p: Prompt| {
+            let buf = crate::shell::geometry::draw(width, 30, |f, a, pal| {
+                render(f, a, pal, &p, &[], None)
+            });
+            crate::shell::geometry::text(&buf)
+        };
+        // Letters of two columns each, of which the box holds half as many.
+        let name = format!("{}end", "あ".repeat(40));
+        let text = draw(
+            90,
+            Prompt::Rename {
+                uuid: "a".into(),
+                name,
+            },
+        );
+        assert!(text.contains("name: …"), "{text}");
+        assert!(text.contains("end_"), "{text}");
+        // The box is as narrow as the terminal: a path ends beside the
+        // border there too, the one typed as the one a deletion names.
+        let file = format!("/{}end.flac", "folder/".repeat(8));
+        for width in [62, 61, 50, 30] {
+            let text = draw(width, Prompt::Import { path: file.clone() });
+            assert!(text.contains("end.flac_ │"), "{width}: {text}");
+            let delete = Prompt::DeleteFile {
+                id: TrackId("t1".into()),
+                title: "A Song".into(),
+                file: file.clone(),
+            };
+            let text = draw(width, delete);
+            assert!(text.contains("end.flac │"), "{width}: {text}");
+        }
     }
 }

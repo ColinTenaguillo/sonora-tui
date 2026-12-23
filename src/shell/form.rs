@@ -290,20 +290,15 @@ impl<T: Clone + PartialEq, A> Form<T, A> {
 const WIDTH: u16 = 64;
 /// The widest label and the space after it.
 const LABEL: usize = 15;
-/// What a value has room for: the box, less its borders, its padding, the
-/// marker, the label and the cursor.
-const VALUE: usize = WIDTH as usize - 2 - 2 - 2 - LABEL - 1;
 /// The rows around the fields: the borders, the heading and a blank line,
 /// and a blank line and the two of help.
 const AROUND: usize = 2 + 2 + 3;
 
 pub fn render<T, A>(frame: &mut Frame, area: Rect, palette: &Palette, form: &Form<T, A>) {
     let bold = Style::default().add_modifier(Modifier::BOLD);
+    let inside = super::playlistedit::inside(area, WIDTH);
     let mut lines = vec![
-        Line::styled(
-            super::playlistedit::typing_end(&form.heading, VALUE + LABEL),
-            bold,
-        ),
+        Line::styled(super::playlistedit::typing_end(&form.heading, inside), bold),
         Line::from(""),
     ];
     // On a terminal too short for every line, those that fit down to the
@@ -311,7 +306,7 @@ pub fn render<T, A>(frame: &mut Frame, area: Rect, palette: &Palette, form: &For
     let room = usize::from(area.height).saturating_sub(AROUND);
     let room = room.clamp(1, form.lines());
     let shown = (0..form.lines()).skip(form.at.saturating_sub(room - 1));
-    lines.extend(shown.take(room).map(|at| line(form, palette, at)));
+    lines.extend(shown.take(room).map(|at| line(form, palette, at, inside)));
     let [first, second] = form.kind.help;
     lines.extend([
         Line::from(""),
@@ -328,10 +323,12 @@ pub fn render<T, A>(frame: &mut Frame, area: Rect, palette: &Palette, form: &For
     );
 }
 
-/// The form's line `at`: a field with its label and value, the cursor
-/// after the lit one, or past the fields the box.
-fn line<'a, T, A>(form: &'a Form<T, A>, palette: &Palette, at: usize) -> Line<'a> {
+/// The form's line `at`, `inside` columns wide: a field with its label and
+/// value, the cursor after the lit one, or past the fields the box.
+fn line<'a, T, A>(form: &'a Form<T, A>, palette: &Palette, at: usize, inside: usize) -> Line<'a> {
     let bold = Style::default().add_modifier(Modifier::BOLD);
+    // What the marker, the label and the cursor leave a value.
+    let room = inside.saturating_sub(2 + LABEL + 1);
     let here = at == form.at;
     let mut spans = vec![Span::raw(if here { "› " } else { "  " })];
     match (form.kind.fields.get(at), form.values.get(at)) {
@@ -341,7 +338,7 @@ fn line<'a, T, A>(form: &'a Form<T, A>, palette: &Palette, at: usize) -> Line<'a
                 palette.subtitle(),
             ));
             spans.push(Span::styled(
-                super::playlistedit::typing_end(value, VALUE),
+                super::playlistedit::typing_end(value, room),
                 bold,
             ));
             if here {
@@ -648,5 +645,28 @@ mod tests {
         let screen = drawn(&form);
         assert!(screen.contains("and the rest_"), "{screen}");
         assert!(screen.contains("› Title          …"), "{screen}");
+    }
+
+    #[test]
+    fn a_long_title_in_japanese_or_on_a_narrow_terminal_shows_its_end_where_the_typing_is() {
+        let drawn = |width: u16, title: String| {
+            let id = crate::domain::TrackId("local:/music/c.flac".into());
+            let file = format!("/{}c.flac", "music/".repeat(12));
+            let tags = TrackTags { title, ..read() };
+            let form = TagForm::tags(id, "Charlie".into(), file, tags, false);
+            let buf =
+                crate::shell::geometry::draw(width, 30, |f, area, p| render(f, area, p, &form));
+            crate::shell::geometry::text(&buf)
+        };
+        // Each letter takes two columns.
+        let screen = drawn(80, format!("{}end", "音".repeat(30)));
+        assert!(screen.contains("› Title          …"), "{screen}");
+        assert!(screen.contains("end_"), "{screen}");
+        for width in [64, 63, 50, 36] {
+            let screen = drawn(width, format!("{}end", "and the ".repeat(6)));
+            assert!(screen.contains("end_ │"), "{width}: {screen}");
+            // The file's own name, which is at the end of its path.
+            assert!(screen.contains("/c.flac │"), "{width}: {screen}");
+        }
     }
 }

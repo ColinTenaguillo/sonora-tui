@@ -9,7 +9,7 @@ use ratatui::Frame;
 
 use super::folderedit::FolderEdit;
 use super::listbox::{self, ListBox};
-use super::playlistedit::{browse, typed, Browse, Outcome, Typed};
+use super::playlistedit::{browse, inside, typed, typing_end, Browse, Outcome, Typed};
 use super::theme::Palette;
 use crate::library::outline::Entry;
 
@@ -140,11 +140,14 @@ pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, pick: &Pick) {
     if none {
         rows.push("No matches".into());
     }
+    // The list widens with the search until it fills the screen, less what
+    // the label and the cursor take.
+    let room = inside(area, area.width).saturating_sub("Search: ".len() + 1);
     let search = match (pick.typing, pick.filter.is_empty()) {
         (false, true) => Line::styled("Search a folder, with /", palette.subtitle()),
         (typing, _) => Line::from(format!(
             "Search: {}{}",
-            pick.filter,
+            typing_end(&pick.filter, room),
             if typing { "█" } else { "" }
         )),
     };
