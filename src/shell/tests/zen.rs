@@ -304,6 +304,23 @@ fn the_lyrics_opened_in_zen_with_nothing_playing_say_so_until_esc_closes_them() 
 }
 
 #[test]
+fn what_is_typed_to_sign_in_again_over_the_words_in_zen_keeps_every_letter() {
+    // The words are under the sign-in screen with the rest of Zen, and took
+    // the j, the k and the L of a password or a cookie.
+    let mut app = reading(205);
+    app.update(Action::SessionExpired);
+    app.update(Action::PasteCookies);
+    for letter in ['a', 'j', 'k', 'L'] {
+        press(&mut app, KeyCode::Char(letter));
+    }
+    let sent = key(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(&sent, Some(Action::Answer(typed)) if typed == "ajkL"),
+        "{sent:?}"
+    );
+}
+
+#[test]
 fn a_title_cut_at_the_edge_of_its_half_stays_clear_of_the_words_beside_it() {
     let mut app = reading(205);
     let track = app.now_playing.track.as_mut().unwrap();

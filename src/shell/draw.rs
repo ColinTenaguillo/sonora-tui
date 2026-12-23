@@ -784,9 +784,7 @@ fn draw_panes(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layout::
         width: frame.area().width,
         ..main
     };
-    // Zen draws a track's words itself, within the view.
-    let within = app.showing() == Showing::Zen && app.now_playing.track.is_some();
-    if app.lyrics.open && !within {
+    if app.lyrics.open && !app.words_within_zen() {
         lyricsview::render(
             frame,
             across,
