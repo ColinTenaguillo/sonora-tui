@@ -669,6 +669,44 @@ fn the_open_queue_keeps_its_cursor_on_its_track_as_an_album_goes_in() {
     assert_eq!(cursor_title(&mut app), "One");
 }
 
+#[test]
+fn e_on_a_track_under_shuffle_keeps_the_shuffle_and_every_song_to_come() {
+    use super::playback::titled;
+    // `SHUFFLE` is the plain glyph spelled out.
+    let _plain = icons::Fixed::at(false);
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.tracks = titled(&["Single"]);
+    let songs: Vec<String> = (1..=8).map(|i| format!("Song {i}")).collect();
+    let songs = titled(&songs.iter().map(String::as_str).collect::<Vec<_>>());
+    app.queue.start_context(songs, 0, None, None);
+    app.queue.set_shuffled(true, &mut |n| n / 2);
+    press(&mut app, KeyCode::Char('n'));
+    let playing = app.queue.current().cloned().expect("a song");
+    let coming: Vec<String> = app.queue.coming().map(|t| t.title.clone()).collect();
+    assert_eq!(coming.len(), 6);
+    app.now_playing.track = Some(playing.clone());
+    press(&mut app, KeyCode::Char('e'));
+    press(&mut app, KeyCode::Char('Q'));
+
+    // Tall enough for every row.
+    let buf = geometry::draw(100, 60, |f, _, _| draw(f, &mut app));
+    let text = geometry::text(&buf);
+    let mut titles = vec![playing.title.as_str(), "Single"];
+    titles.extend(coming.iter().map(String::as_str));
+    assert!(lists(&text, &titles), "not {titles:?}:\n{text}");
+    let shuffle = geometry::find(&buf, nowplaying::SHUFFLE).expect("the shuffle button");
+    let lit = buf[(shuffle.start, shuffle.row)].fg;
+    assert_eq!(lit, app.palette.accent, "shuffle is on still:\n{text}");
+}
+
+/// Whether the list drawn in `text` shows `titles` in that order: below its
+/// column headings, as the status line names a title too.
+fn lists(text: &str, titles: &[&str]) -> bool {
+    let rows = text.split_once("TITLE").map_or("", |(_, rows)| rows);
+    let places: Vec<Option<usize>> = titles.iter().map(|title| rows.find(title)).collect();
+    places.is_sorted() && !places.contains(&None)
+}
+
 /// `code` on the album or playlist highlighted, carried out: the request
 /// its tracks are fetched under.
 fn ask_to_queue(app: &mut App, code: KeyCode) -> RequestId {
