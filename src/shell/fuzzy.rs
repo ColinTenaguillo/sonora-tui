@@ -23,11 +23,31 @@ thread_local! {
 /// the rest of Unicode buys nothing here.
 pub fn fold(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
+    fold_into(&mut out, s);
+    out
+}
+
+/// `s` folded onto the end of `out`.
+fn fold_into(out: &mut String, s: &str) {
     #[cfg(test)]
     {
         FOLDED.set(FOLDED.get() + 1);
     }
-    for c in s.chars().flat_map(char::to_lowercase) {
+    for c in s.chars() {
+        // What most names are made of. A list folds its rows on every frame,
+        // and a filter over them takes less than half the time when these are
+        // not looked up in the table.
+        if c.is_ascii_alphanumeric() || c == ' ' {
+            out.push(c.to_ascii_lowercase());
+        } else {
+            fold_letter(out, c);
+        }
+    }
+}
+
+/// One character of a name, folded onto the end of `out`.
+fn fold_letter(out: &mut String, c: char) {
+    for c in c.to_lowercase() {
         match c {
             'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => out.push('a'),
             'ç' | 'ć' | 'č' => out.push('c'),
@@ -55,7 +75,6 @@ pub fn fold(s: &str) -> String {
             _ => out.push(c),
         }
     }
-    out
 }
 
 /// Whether `needle` finds something in `fields`.
@@ -74,17 +93,24 @@ pub fn matches(needle: &str, fields: &[&str]) -> bool {
 /// which is the filter box before anything is typed.
 pub fn rank(needle: &str, fields: &[&str]) -> Option<u8> {
     let needle = fold(needle);
-    let mut words = needle.split_whitespace().peekable();
-    if words.peek().is_none() {
-        return Some(0);
+    let words: Vec<&str> = needle.split_whitespace().collect();
+    rank_words(&words, fields, &mut String::new())
+}
+
+/// [`rank`] for the `words` of a needle folded already. The fields are
+/// folded into `hay`, whose room the next item of a list takes over.
+fn rank_words(words: &[&str], fields: &[&str], hay: &mut String) -> Option<u8> {
+    hay.clear();
+    for field in fields {
+        fold_into(hay, field);
+        hay.push(' ');
     }
-    let hay = fields.iter().map(|f| fold(f)).collect::<Vec<_>>().join(" ");
     let mut worst = 0;
     for w in words {
         if hay.contains(w) {
             continue;
         }
-        if is_subsequence(w, &hay) {
+        if is_subsequence(w, hay) {
             worst = 1;
         } else {
             return None;
@@ -109,14 +135,22 @@ fn is_subsequence(word: &str, hay: &str) -> bool {
 /// Keep, in order of rank then of `items`, those an item's fields match.
 ///
 /// One sort for the three filter boxes, so a subsequence hit sits below a
-/// real one everywhere.
+/// real one everywhere. Every list goes through here on every frame, so the
+/// needle is folded once for all of `items`, and none is read for an empty
+/// one, which keeps them all.
 pub fn ranked<'a, T>(
     items: impl Iterator<Item = (usize, &'a T)>,
     needle: &str,
     fields: impl Fn(&T) -> Vec<&str>,
 ) -> Vec<(usize, &'a T)> {
+    let needle = fold(needle);
+    let words: Vec<&str> = needle.split_whitespace().collect();
+    if words.is_empty() {
+        return items.collect();
+    }
+    let mut hay = String::new();
     let mut kept: Vec<(u8, usize, &T)> = items
-        .filter_map(|(i, item)| rank(needle, &fields(item)).map(|r| (r, i, item)))
+        .filter_map(|(i, item)| rank_words(&words, &fields(item), &mut hay).map(|r| (r, i, item)))
         .collect();
     kept.sort_by_key(|(r, i, _)| (*r, *i));
     kept.into_iter().map(|(_, i, item)| (i, item)).collect()
@@ -190,6 +224,35 @@ mod tests {
         let kept = ranked(names.iter().enumerate(), "kdl", |n| vec![n]);
         let order: Vec<&str> = kept.iter().map(|(_, n)| **n).collect();
         assert_eq!(order, ["kdl", "Kadl", "Kendrick Lamar"]);
+    }
+
+    #[test]
+    fn the_typed_text_is_folded_once_for_the_whole_list() {
+        // It used to be folded anew for each row, on every frame.
+        let names: Vec<String> = (0..100)
+            .map(|i| match i % 2 {
+                0 => format!("Kendrick Lamar {i}"),
+                _ => format!("Kid Cudi {i}"),
+            })
+            .collect();
+        FOLDED.set(0);
+        let kept = ranked(names.iter().enumerate(), "kdl", |n| vec![n]);
+        assert_eq!(FOLDED.get(), names.len() + 1);
+        let kept: Vec<usize> = kept.into_iter().map(|(i, _)| i).collect();
+        let kendricks: Vec<usize> = (0..100).step_by(2).collect();
+        assert_eq!(kept, kendricks, "in the order they came");
+    }
+
+    #[test]
+    fn with_nothing_typed_no_row_is_read() {
+        let names = ["b", "a", "c"];
+        let read = std::cell::Cell::new(0);
+        let kept = ranked(names.iter().enumerate(), "  ", |n| {
+            read.set(read.get() + 1);
+            vec![n]
+        });
+        assert_eq!(read.get(), 0);
+        assert_eq!(kept, [(0, &"b"), (1, &"a"), (2, &"c")]);
     }
 
     #[test]
