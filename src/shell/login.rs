@@ -428,14 +428,19 @@ mod tests {
 
     #[test]
     fn waiting_shows_the_code_and_the_link() {
-        // Both are needed: the link to open, the code to confirm.
+        // Both are needed: the link to open, the code to confirm. TIDAL's
+        // link has the code in it; Jellyfin's is its server's address, and
+        // the box is the only place to read the code.
         let text = rendered(&LoginState::Waiting {
-            code: "VFOXP".into(),
-            url: "https://link.tidal.com/VFOXP".into(),
+            code: "482913".into(),
+            url: "jellyfin.example.org".into(),
         });
-        assert!(text.contains("VFOXP"), "user code must be visible:\n{text}");
         assert!(
-            text.contains("link.tidal.com"),
+            text.contains("code: 482913"),
+            "user code must be visible:\n{text}"
+        );
+        assert!(
+            text.contains("jellyfin.example.org"),
             "link must be visible:\n{text}"
         );
     }

@@ -989,7 +989,7 @@ fn an_error_from_elsewhere_leaves_the_password_being_typed_and_the_code_to_confi
     prompted(&mut app, code);
     app.update(late());
     let text = drawn(&mut app);
-    assert!(text.contains("ABCDE"), "{text}");
+    assert!(text.contains("code: ABCDE"), "{text}");
 }
 
 #[test]
