@@ -769,7 +769,8 @@ everyone's queue. Each member listens on the service they are signed in
 to: a song from another service, or from a friend's own Plex, Jellyfin
 or Subsonic server, is looked for on yours, by its ISRC or its title,
 artists and length, and one yours lacks holds playback here until the
-Session moves on. Local files are not shared.
+Session moves on. Local files are not shared: changing Service to them
+leaves the Session, and ends it for everyone when you host it.
 
 Sessions go through Sonora's own server. To use one of your own, name it
 in Settings or in the config; `SONORA_SESSION_SERVER` in the environment

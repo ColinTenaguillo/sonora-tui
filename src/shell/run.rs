@@ -11004,6 +11004,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn changing_to_local_files_leaves_the_session_or_the_one_on_its_way() {
+        for joined in [true, false] {
+            let mut server = SessionServer::start().await;
+            let mut looped = beside_soloist(false).await;
+            looped.app.config.sessions.server = server.url.clone();
+            looped.key(KeyCode::Char('U')).await;
+            looped.key(KeyCode::Enter).await;
+            let link = looped.app.session_link;
+            let answer = session_joined(false, None);
+            if joined {
+                looped.hears(&server, answer.clone()).await;
+                server.asked(2).await;
+            }
+            looped.app.config.provider.kind = crate::config::ProviderKind::Local;
+            let folders = crate::catalogue::provider_for(&looped.app.config).expect("the folders");
+            looped.app.session = Some(crate::catalogue::Session::sample_on(folders));
+            looped.app.update(Action::SessionReady);
+            // An answer that was already here changes nothing.
+            let answer = serde_json::from_value(answer).expect("a reply");
+            let heard = crate::listening::Heard::Reply(answer);
+            looped.app.update(Action::SessionHeard { link, heard });
+            looped.carry_out(Action::Tick).await;
+            let shown = looped.screen();
+            assert!(shown.contains("Start a Session"), "{joined}: {shown}");
+            if joined {
+                assert_eq!(server.asked(1).await, [r#"Some("leave")"#]);
+                assert_eq!(looped.app.status.as_deref(), Some("You left the Session"));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn a_member_whose_song_plays_out_waits_for_the_host_to_say_what_comes_next() {
         let mut server = SessionServer::start().await;
         let state = serde_json::json!({
