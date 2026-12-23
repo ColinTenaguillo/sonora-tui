@@ -803,6 +803,7 @@ fn draw_panes(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layout::
             frame,
             across,
             &palette,
+            &app.keymap,
             &mut app.comments,
             crate::catalogue::unix_now(),
         );
