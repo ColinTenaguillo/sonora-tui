@@ -141,19 +141,10 @@ fn h_does_not_shut_a_see_all_that_is_still_arriving() {
     // thing under test, and a view assembled here would not have caught
     // this.
     let mut app = home_with_a_long_row();
-    if let Some(action) = app.on_key(crossterm::event::KeyEvent::from(KeyCode::Char('o'))) {
-        app.update(action);
-    }
-    assert!(app.open.is_some(), "the see-all opened");
-
-    // The waiting state a fetched see-all sits in: no cards yet.
-    app.open_cards.clear();
-    app.awaiting = true;
-
-    let acted = app.on_key(crossterm::event::KeyEvent::from(KeyCode::Char('h')));
-    assert!(
-        !matches!(acted, Some(Action::CloseCollection)),
-        "h left the view alone while it was loading, got {acted:?}"
-    );
-    assert!(app.open.is_some(), "and it is still open");
+    // The row holds its first cards: the service is asked for the rest.
+    app.home.rows[0].more = Some(crate::browse::More::Shelf("new".into()));
+    press(&mut app, KeyCode::Char('o'));
+    assert_eq!(app.showing(), Showing::Loading);
+    press(&mut app, KeyCode::Char('h'));
+    assert!(app.open.is_some(), "still open");
 }

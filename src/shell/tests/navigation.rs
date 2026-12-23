@@ -227,19 +227,33 @@ fn the_filter_finds_a_name_typed_without_its_accents() {
 }
 
 #[test]
-fn h_does_not_close_an_opened_album() {
-    // It used to: the one place `h` meant something other than a
-    // direction. Opening an album from the home page and reaching for
-    // the left of a row put the user back on the page they came from,
-    // so the key now means "left" everywhere and escape is what closes.
-    let mut app = with_albums(3);
-    app.update(Action::ActivateSelection);
-    let acted = key(&mut app, KeyCode::Char('h'));
-    assert!(
-        !matches!(acted, Some(Action::CloseCollection)),
-        "h is a direction, not a way out, got {acted:?}"
-    );
-    assert!(app.open.is_some(), "the album is still open");
+fn h_and_left_neither_close_an_opened_playlist_nor_move_the_sidebar() {
+    // `h` used to close what was open, the one place it meant something
+    // other than a direction. Opening an album from the home page and
+    // reaching for the left of a row put the user back on the page they
+    // came from, so the key now means "left" everywhere and escape is
+    // what closes.
+    let mut app = signed_in(sidebar::Section::Playlists);
+    app.playlists = vec![owned_playlist("road", "Road", true)];
+    press(&mut app, KeyCode::Enter);
+    let go_left = |app: &mut App| {
+        for code in [KeyCode::Char('h'), KeyCode::Left] {
+            press(app, code);
+            let open = app.open.as_ref().map(|open| open.title.as_str());
+            assert_eq!(open, Some("Road"), "{code:?}");
+            let section = app.sidebar.section();
+            assert_eq!(section, sidebar::Section::Playlists, "{code:?}");
+        }
+    };
+    // While its tracks are on their way, and once they are listed.
+    go_left(&mut app);
+    app.update(Action::CollectionLoaded {
+        request: open_request(&app),
+        tracks: some_tracks(&["One", "Two"]),
+    });
+    go_left(&mut app);
+    let screen = drawn(&mut app);
+    assert!(screen.contains("Two"), "{screen}");
 }
 
 #[test]

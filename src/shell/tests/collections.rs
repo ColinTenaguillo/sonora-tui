@@ -620,25 +620,6 @@ fn closing_returns_to_the_grid_it_was_opened_from() {
 }
 
 #[test]
-fn h_in_an_open_album_does_not_reach_the_sidebar() {
-    // It no longer closes the album either -- `h` is a direction
-    // everywhere -- but the thing this has always guarded is that it
-    // does not fall through to the nav behind the view.
-    let mut app = with_albums(3);
-    app.update(Action::ActivateSelection);
-
-    let action = key(&mut app, KeyCode::Char('h'));
-    assert!(
-        !matches!(
-            action,
-            Some(Action::SidebarPrevious | Action::GoToSection(_))
-        ),
-        "the keyboard stays in the album, got {action:?}"
-    );
-    assert!(app.open.is_some(), "which is still open");
-}
-
-#[test]
 fn opening_an_album_gives_it_the_keyboard() {
     // Without this the opened view could not be moved around in: focus
     // stayed on the grid behind it, so j and k drove a list nobody could
