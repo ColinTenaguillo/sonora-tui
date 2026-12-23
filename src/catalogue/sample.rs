@@ -37,13 +37,15 @@ pub(super) struct Sample {
 /// {name}", "add {track} to {playlist}" -- each track a call sends, apart
 /// by spaces -- "rename {playlist} to {name}", "delete {playlist}",
 /// "{playlist} public: {bool}", "{track} saved: {bool}", "album {album}
-/// saved: {bool}" or "{artist} followed: {bool}"; and what its server
+/// saved: {bool}", "playlist {playlist} saved: {bool}" or
+/// "{artist} followed: {bool}"; and what its server
 /// heard of the tracks played, in order, as "{track} {Playing, Paused or
 /// Stopped} at {seconds}s", "{track} played", "{track} began" or "{track}
 /// streamed {seconds}s, {cause} to {cause}", the last two followed by
 /// " from {id}" where they name what the track was queued from. A star or
 /// a follow is kept as well, as a service keeps it, so a reading after it
-/// shows it. The rest fails as it does without one.
+/// shows it; a playlist saved or unsaved is not. The rest fails as it does
+/// without one.
 #[doc(hidden)]
 #[derive(Default)]
 pub struct Shelf {
@@ -701,11 +703,11 @@ impl MusicApi for Sample {
     async fn delete_playlist(&self, id: &str) -> Result<()> {
         self.note(format!("delete {id}"))
     }
-    async fn remove_playlist_from_library(&self, _: &str) -> Result<()> {
-        nothing!()
+    async fn remove_playlist_from_library(&self, id: &str) -> Result<()> {
+        self.note(format!("playlist {id} saved: false"))
     }
-    async fn add_playlist_to_library(&self, _: &str) -> Result<()> {
-        nothing!()
+    async fn add_playlist_to_library(&self, id: &str) -> Result<()> {
+        self.note(format!("playlist {id} saved: true"))
     }
     async fn add_track_to_playlist(&self, playlist: &str, track: &str) -> Result<()> {
         self.note(format!("add {track} to {playlist}"))
