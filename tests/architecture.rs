@@ -218,24 +218,24 @@ fn without_tests(text: &str) -> String {
     out
 }
 
+/// Every component, by the name of its folder: all those under `src/` but
+/// the shell, so that a new one is held to the rules without being listed.
+fn components() -> Vec<String> {
+    let entries = std::fs::read_dir("src").expect("src is listed").flatten();
+    let names: Vec<String> = entries
+        .filter(|entry| entry.path().is_dir() && entry.file_name() != "shell")
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect();
+    assert!(!names.is_empty(), "no component under src");
+    names
+}
+
 #[test]
 fn components_never_import_the_shell() {
     // Dependencies point inward. The shell knows the components; a component
     // that knows the shell has inverted the arrow.
-    for dir in [
-        "src/browse",
-        "src/catalogue",
-        "src/library",
-        "src/playback",
-        "src/notify",
-        "src/presence",
-        "src/scrobble",
-        "src/search",
-        "src/state",
-        "src/domain",
-        "src/listening",
-    ] {
-        for (path, text) in sources_in(dir) {
+    for name in components() {
+        for (path, text) in sources_in(&format!("src/{name}")) {
             let body = without_tests(&text);
             assert!(
                 !body.contains("crate::shell") && !body.contains("use super::super::shell"),
@@ -262,13 +262,7 @@ fn the_domain_depends_on_nothing_of_ours() {
     // domain/ is the core everything points at; it points at nothing.
     for (path, text) in sources_in("src/domain") {
         let body = without_tests(&text);
-        for forbidden in [
-            "crate::playback",
-            "crate::library",
-            "crate::shell",
-            "ratatui",
-            "reqwest",
-        ] {
+        for forbidden in ["crate::", "ratatui", "reqwest"] {
             assert!(
                 !body.contains(forbidden),
                 "{path} references {forbidden}; the domain must stay dependency-free"
@@ -284,8 +278,14 @@ fn component_internals_stay_crate_private() {
     // that claim was decorative: every submodule was `pub mod`, and an example
     // was importing one from outside the crate — the exact coupling the
     // facade exists to prevent.
-    for facade in ["src/catalogue/mod.rs", "src/playback/mod.rs"] {
-        let Ok(text) = std::fs::read_to_string(facade) else {
+    for name in components() {
+        // `main` and `tests/stderr.rs` reach into config for its paths and
+        // its log, and domain is the core the others share, not a facade.
+        if name == "config" || name == "domain" {
+            continue;
+        }
+        let facade = format!("src/{name}/mod.rs");
+        let Ok(text) = std::fs::read_to_string(&facade) else {
             panic!("{facade} is missing — did a module move?");
         };
         for (n, line) in without_tests(&text).lines().enumerate() {
@@ -306,28 +306,18 @@ fn component_internals_stay_crate_private() {
 #[test]
 fn no_unwrap_outside_tests_and_main() {
     // A panic in raw mode wrecks the user's shell.
-    for dir in [
-        "src/catalogue",
-        "src/library",
-        "src/playback",
-        "src/notify",
-        "src/presence",
-        "src/scrobble",
-        "src/domain",
-        "src/shell",
-        "src/config",
-        "src/listening",
-    ] {
-        for (path, text) in sources_in(dir) {
-            let body = without_tests(&text);
-            for (n, line) in body.lines().enumerate() {
-                let code = line.split("//").next().unwrap_or("");
-                assert!(
-                    !code.contains(".unwrap()"),
-                    "{path}:{} uses .unwrap(); return a Result instead",
-                    n + 1
-                );
-            }
+    for (path, text) in sources_in("src") {
+        if Path::new(&path).ends_with("main.rs") {
+            continue;
+        }
+        let body = without_tests(&text);
+        for (n, line) in body.lines().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            assert!(
+                !code.contains(".unwrap()"),
+                "{path}:{} uses .unwrap(); return a Result instead",
+                n + 1
+            );
         }
     }
 }

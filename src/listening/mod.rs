@@ -9,10 +9,10 @@
 //! plays here as a [`Here`], and answers with [`Order`]s for the shell to
 //! carry out.
 
-pub mod link;
-pub mod matches;
-pub mod server;
-pub mod wire;
+pub(crate) mod link;
+pub(crate) mod matches;
+pub(crate) mod server;
+pub(crate) mod wire;
 
 use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
