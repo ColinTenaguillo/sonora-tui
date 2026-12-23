@@ -87,6 +87,15 @@ pub struct Here {
     pub failed: Option<TrackId>,
 }
 
+impl Here {
+    /// Whether an account is in. While none is, nothing can be found or
+    /// played here, and a player emptied by leaving a service is not the
+    /// listener stopping the music for everyone.
+    fn signed_in(&self) -> bool {
+        !self.provider.is_empty()
+    }
+}
+
 /// What the shell is asked to do.
 #[derive(Debug)]
 pub enum Order {
@@ -346,6 +355,19 @@ impl Listening {
         }
     }
 
+    /// The join that puts this app back in its session: on the service
+    /// here, or while no account is in, on the one the others know it by.
+    fn rejoin(&self, here: &Here) -> Option<Request> {
+        let room = self.room.as_ref()?;
+        let you = room.members.iter().find(|m| room.is_you(m));
+        let left = you.and_then(|you| you.provider.as_deref());
+        let provider = match here.signed_in() {
+            true => here.provider,
+            false => left.unwrap_or(&room.provider),
+        };
+        Some(self.join_request(room.code.clone(), provider))
+    }
+
     /// Waits a moment for the session left last to have told the server,
     /// so quitting the app leaves it rather than drops out of it.
     pub async fn closed(&mut self) {
@@ -549,8 +571,7 @@ impl Listening {
     pub fn tick(&mut self, here: &Here) {
         if self.retry.is_some_and(|at| at <= Instant::now()) {
             self.retry = None;
-            if let Some(code) = self.room.as_ref().map(|room| room.code.clone()) {
-                let request = self.join_request(code, here.provider);
+            if let Some(request) = self.rejoin(here) {
                 self.connect(request);
             }
         }
@@ -637,7 +658,7 @@ impl Listening {
     /// `provider`.
     pub fn found(&mut self, found: Vec<(Wanted, Found)>, provider: &str, here: &Here) {
         self.finding = false;
-        if here.provider != provider || self.room.is_none() {
+        if !here.signed_in() || here.provider != provider || self.room.is_none() {
             return;
         }
         let mut fresh = false;
@@ -664,6 +685,9 @@ impl Listening {
     /// other services are looked for here first, and the state waits for
     /// the one playing.
     fn catch_up(&mut self, here: &Here) {
+        if !here.signed_in() {
+            return;
+        }
         let Some(session) = self.room.as_ref().map(|room| room.provider.clone()) else {
             return;
         };
@@ -977,6 +1001,9 @@ impl Listening {
 
     /// Shares what plays here now.
     fn share_here(&mut self, here: &Here) {
+        if !here.signed_in() {
+            return;
+        }
         let mut state = self.snapshot(here);
         // Nothing plays while the track loads here, so the others load it
         // paused and play once this app says it does.
@@ -1231,7 +1258,12 @@ impl Listening {
             .as_ref()
             .filter(|t| shareable(t))
             .map(&mut carried);
-        let upcoming = here.upcoming.iter().filter(|(t, _)| shareable(t));
+        // With no account in, what is still queued here would go under no
+        // service's name, and nobody could play it.
+        let upcoming = here
+            .upcoming
+            .iter()
+            .filter(|(t, _)| here.signed_in() && shareable(t));
         let upcoming = upcoming
             .map(|(track, queued)| (carried(track), *queued))
             .collect();
