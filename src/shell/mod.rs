@@ -7364,7 +7364,8 @@ impl App {
             _ => None,
         };
         if let Some(out) = taken_out.filter(|out| out.stage != Stage::Answered) {
-            tracks.retain(|track| !out.rows.contains(&track.id));
+            let gone: std::collections::HashSet<_> = out.rows.iter().collect();
+            tracks.retain(|track| !gone.contains(&track.id));
         }
         tracks
     }
@@ -10244,12 +10245,12 @@ impl App {
     /// playlist -- which would fail the call it went in with.
     fn picked_to_add(&mut self) -> Option<(playlistedit::Addable, String)> {
         let (picked, listed) = self.picked();
-        let mut ids: Vec<crate::domain::TrackId> = Vec::new();
-        for id in picked.iter().filter_map(|row| Some(&listed.get(*row)?.id)) {
-            if !id.0.is_empty() && !ids.contains(id) {
-                ids.push(id.clone());
-            }
-        }
+        let mut seen = std::collections::HashSet::new();
+        let ids: Vec<crate::domain::TrackId> = (picked.iter())
+            .filter_map(|row| Some(&listed.get(*row)?.id))
+            .filter(|id| !id.0.is_empty() && seen.insert(*id))
+            .cloned()
+            .collect();
         let title = match ids.len() {
             0 => return None,
             1 => "1 track".to_owned(),
