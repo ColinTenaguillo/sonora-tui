@@ -173,18 +173,6 @@ impl Tier {
             Quality::High | Quality::Low => Tier::Low,
         }
     }
-
-    /// Classify from the decoder's numbers alone, for callers with no label.
-    ///
-    /// Only reaches the right answer when a bit depth is present, which is
-    /// why the badge uses `of_quality` instead.
-    pub fn of(bit_depth: Option<u8>, sample_rate: u32) -> Self {
-        match bit_depth {
-            Some(bits) if bits > 16 || sample_rate > 48_000 => Tier::Max,
-            Some(_) => Tier::High,
-            None => Tier::Low,
-        }
-    }
 }
 
 /// How much of the window's width the progress control takes.
@@ -1605,8 +1593,6 @@ mod tests {
             Tier::High,
             "lossless with no reported depth is still lossless"
         );
-        // And the old depth-only rule is exactly what got it wrong.
-        assert_eq!(Tier::of(None, 44_100), Tier::Low);
     }
 
     #[test]
@@ -1637,46 +1623,13 @@ mod tests {
     }
 
     #[test]
-    fn the_tiers_match_what_tidal_shows_for_the_same_stream() {
-        // Checked against the web client with a track playing: it labels
-        // 24-bit 44.1kHz MAX in amber, not HIGH. Bit depth alone earns the
-        // top badge; the sample rate does not have to exceed CD.
-        assert_eq!(
-            Tier::of(Some(24), 44_100),
-            Tier::Max,
-            "TIDAL calls this MAX"
-        );
-        assert_eq!(Tier::of(Some(24), 176_400), Tier::Max);
-        // And a CD-rate 16-bit stream is the tier below.
-        assert_eq!(Tier::of(Some(16), 44_100), Tier::High);
-    }
-
-    #[test]
-    fn the_tier_follows_what_was_delivered_not_what_was_asked_for() {
-        // The badge exists to make one case visible: asking for hi-res and
-        // being handed something less. Classifying the request would defeat
-        // the whole point of it.
-        assert_eq!(Tier::of(Some(24), 176_400), Tier::Max, "24-bit hi-res");
-        assert_eq!(
-            Tier::of(Some(24), 44_100),
-            Tier::Max,
-            "24-bit at CD rate is still hi-res"
-        );
-        assert_eq!(
-            Tier::of(Some(16), 96_000),
-            Tier::Max,
-            "above CD rate is hi-res"
-        );
-
-        assert_eq!(
-            Tier::of(Some(16), 44_100),
-            Tier::High,
-            "CD-quality lossless"
-        );
-        assert_eq!(Tier::of(Some(16), 48_000), Tier::High);
-
-        // AAC reports no bit depth at all.
-        assert_eq!(Tier::of(None, 44_100), Tier::Low, "lossy is not lossless");
+    fn a_cd_quality_lossless_stream_is_the_tier_below_hi_res() {
+        // 48kHz is as high as the tier goes, and 16 bits as deep.
+        use crate::domain::Quality;
+        for rate in [44_100, 48_000] {
+            let tier = Tier::of_quality(Quality::Lossless, Some(16), rate);
+            assert_eq!(tier, Tier::High, "16 bits at {rate} Hz");
+        }
     }
 
     #[test]
