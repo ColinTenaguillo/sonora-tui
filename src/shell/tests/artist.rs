@@ -1318,10 +1318,37 @@ fn a_wait_stepped_out_of_onto_the_tracks_reads_them_again() {
         let next = app.update(reply(open_request(&app)));
         assert_eq!(app.showing(), Showing::Section(sidebar::Section::Tracks));
         assert!(
-            matches!(next, Some(Action::LoadFavourites)),
+            matches!(next, Some(Action::LoadList(sidebar::Section::Tracks))),
             "the favourites are read again: {next:?}"
         );
     }
+}
+
+#[test]
+fn back_onto_a_page_opened_from_the_tracks_does_not_read_them_under_it() {
+    // The pane is the page's: the tracks read there are dropped, and read
+    // once more on the way out of it.
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.update(Action::TracksLoaded {
+        tracks: some_tracks(&["Get Lucky"]),
+        favourites: None,
+        asked: 1,
+    });
+    for (id, name) in [("1", "Daft Punk"), ("2", "Pharrell Williams")] {
+        app.open_artist(credits(&[(id, name)]).remove(0));
+        app.update(Action::ArtistLoaded {
+            request: open_request(&app),
+            page: Box::new(an_artist_page()),
+        });
+    }
+    let asked = app.update(Action::GoBack);
+    assert_eq!(app.showing(), Showing::Artist);
+    assert!(asked.is_none(), "{asked:?}");
+    let asked = app.update(Action::GoBack);
+    assert!(
+        matches!(asked, Some(Action::LoadList(sidebar::Section::Tracks))),
+        "{asked:?}"
+    );
 }
 
 #[test]
@@ -1339,7 +1366,10 @@ fn a_wait_with_nothing_under_it_is_closed_where_it_stands() {
     assert_ne!(app.showing(), Showing::Loading);
     assert_eq!(app.forward.len(), 1, "and what was ahead is kept");
     // Cleared as the wait opened, the favourites are read again.
-    assert!(matches!(read, Some(Action::LoadFavourites)), "{read:?}");
+    assert!(
+        matches!(read, Some(Action::LoadList(sidebar::Section::Tracks))),
+        "{read:?}"
+    );
 }
 
 #[test]

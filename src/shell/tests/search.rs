@@ -1243,7 +1243,10 @@ fn a_playlist_deleted_from_a_search_over_the_tracks_leaves_them_to_be_read_again
         count_delta: 0,
     });
     let read = app.update(close.expect("the playlist closes"));
-    assert!(matches!(read, Some(Action::LoadFavourites)), "{read:?}");
+    assert!(
+        matches!(read, Some(Action::LoadList(sidebar::Section::Tracks))),
+        "{read:?}"
+    );
     assert_eq!(app.showing(), Showing::Search(searchview::Tab::Playlists));
 }
 

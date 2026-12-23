@@ -57,7 +57,7 @@ pub struct Shelf {
     pub stars_refused: bool,
     /// Once set, the service no longer takes the session, as one that has
     /// signed it out: whatever it writes down is refused, and so are its
-    /// pages of rows.
+    /// pages of rows and its starred albums.
     pub expired: std::sync::atomic::AtomicBool,
     /// Every track the service holds, where its library is all of it, as
     /// on a server or a folder of files: a shelf with these makes the
@@ -727,6 +727,7 @@ impl MusicApi for Sample {
         self.note(format!("remove {} from {playlist}", tracks.join(" ")))
     }
     async fn saved_albums(&self) -> Result<Vec<Album>> {
+        self.taken()?;
         match self.shelf.as_ref().and_then(|s| s.saved_albums.as_ref()) {
             Some(held) => Ok(now(held)),
             None => nothing!(),

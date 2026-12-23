@@ -1468,14 +1468,12 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         Action::Autoplay { seed } => autoplay(app, seed, action_tx),
         Action::RunSearch(query) => run_search(app, query, action_tx),
         Action::LoadHome => load_home(app, action_tx),
-        // The same three fetches sign-in makes: whichever of them
-        // was dropped fills in, and the ones already held are
-        // written back unchanged.
         Action::LoadFavourites => {
             if let Some(session) = &app.session {
                 load_collection(std::sync::Arc::clone(session), action_tx.clone());
             }
         }
+        Action::LoadList(section) => load_list(app, *section, action_tx),
         Action::LoadExplore => load_explore(app, action_tx),
         Action::LoadPicks => load_picks(app, action_tx),
         Action::AskAiMarks(tracks) => ask_ai_marks(app, tracks, action_tx),
@@ -2764,6 +2762,16 @@ async fn search_for(
     }
 }
 
+fn load_list(
+    app: &App,
+    section: sidebar::Section,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    if let Some(session) = &app.session {
+        load_section(session, section, action_tx);
+    }
+}
+
 fn load_home(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
     if let Some(session) = &app.session {
         let (client, t) = (std::sync::Arc::clone(session), action_tx.clone());
@@ -3337,16 +3345,50 @@ fn load_collection(
     tx: tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
     use std::sync::Arc;
-    tokio::spawn(load_tracks(Arc::clone(&catalogue), tx.clone()));
-    let (client, t) = (Arc::clone(&catalogue), tx.clone());
-    tokio::spawn(async move { read_playlists(&client, &t).await });
-    tokio::spawn(load_albums(Arc::clone(&catalogue), tx.clone()));
+    for section in READ_AT_SIGN_IN {
+        load_section(&catalogue, section, &tx);
+    }
     tokio::spawn(load_artists(Arc::clone(&catalogue), tx.clone()));
     // One reply with every favourited id, for the key that toggles them:
     // the sections above are pages of covers, this is the list.
     tokio::spawn(load_favourite_ids(Arc::clone(&catalogue), tx.clone()));
     tokio::spawn(load_pins(Arc::clone(&catalogue), tx.clone()));
     tokio::spawn(load_home_rows(catalogue, tx));
+}
+
+/// Fetch the list of the library `section` shows, and that one alone.
+fn load_section(
+    client: &std::sync::Arc<crate::catalogue::Session>,
+    section: sidebar::Section,
+    tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    let (client, t) = (std::sync::Arc::clone(client), tx.clone());
+    tokio::spawn(async move {
+        match section {
+            sidebar::Section::Tracks => load_tracks(client, t).await,
+            sidebar::Section::Playlists => read_playlists(&client, &t).await,
+            sidebar::Section::Albums => load_albums(client, t).await,
+            // Read by requests of their own.
+            _ => {}
+        }
+    });
+}
+
+/// Log why what `section` shows could not be read, and have it read again
+/// as it is gone to, or sign out where the service no longer takes the
+/// session.
+fn load_failed(
+    client: &std::sync::Arc<crate::catalogue::Session>,
+    section: sidebar::Section,
+    e: &crate::catalogue::Error,
+    t: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    tracing::warn!("could not load {}: {e}", section.label());
+    let told = match e {
+        crate::catalogue::Error::Unauthorized => Action::SessionExpired,
+        _ => Action::LoadFailed(section),
+    };
+    let _ = t.send(from_session(client, told));
 }
 
 async fn load_tracks(
@@ -3372,8 +3414,8 @@ async fn load_tracks(
             let _ = t.send(from_session(&client, Action::SessionExpired));
         }
         Err(e) => {
-            tracing::warn!("could not load favourites: {e}");
             let _ = t.send(Action::Error(e.to_string()));
+            load_failed(&client, sidebar::Section::Tracks, &e, &t);
         }
     }
 }
@@ -3389,8 +3431,8 @@ async fn read_playlists(
 }
 
 /// The playlists alone. A failure costs that list, not the session: it is
-/// logged rather than throwing the user back to the login screen, and
-/// what was read before stays.
+/// logged rather than throwing the user back to the login screen, as only
+/// a refused sign-in does, and what was read before stays.
 async fn list_playlists(
     client: &std::sync::Arc<crate::catalogue::Session>,
     t: &tokio::sync::mpsc::UnboundedSender<Action>,
@@ -3400,7 +3442,7 @@ async fn list_playlists(
             tracing::info!("loaded {} playlists", playlists.len());
             let _ = t.send(from_session(client, Action::PlaylistsLoaded(playlists)));
         }
-        Err(e) => tracing::warn!("could not load playlists: {e}"),
+        Err(e) => load_failed(client, sidebar::Section::Playlists, &e, t),
     }
 }
 
@@ -3597,7 +3639,7 @@ async fn load_albums(
             tracing::info!("loaded {} albums", albums.len());
             let _ = t.send(from_session(&client, Action::AlbumsLoaded(albums)));
         }
-        Err(e) => tracing::warn!("could not load albums: {e}"),
+        Err(e) => load_failed(&client, sidebar::Section::Albums, &e, &t),
     }
 }
 
@@ -6080,6 +6122,7 @@ mod tests {
             (shelf(), Section::Picks, Action::LoadPicks),
             (shelf(), Section::Radio, Action::LoadStations),
             (shelf(), Section::Radio, Action::EditStation(gone)),
+            (shelf(), Section::Albums, Action::LoadList(Section::Albums)),
             (smart(true), Section::Playlists, rules),
         ];
         let mut still_signed_in = Vec::new();
@@ -7414,6 +7457,59 @@ mod tests {
         assert_eq!(shown, sections.map(|(_, what)| (what, true, false)));
         let artist = "Lena's artist";
         assert_eq!(looped.hearts(&[artist]), [hearted(artist, true)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_list_missing_is_read_alone_as_its_section_is_gone_to() {
+        let mut looped = Looped::signed_in(account("Lena"), Section::Music).await;
+        let session = looped.app.session.take();
+        looped.app = App {
+            session,
+            ..App::default()
+        };
+        let sections = [
+            (Section::Tracks, "song"),
+            (Section::Playlists, "mix"),
+            (Section::Albums, "album"),
+        ];
+        for (gone_to, (section, what)) in (1..).zip(sections) {
+            looped.carry_out(Action::GoToSection(section)).await;
+            let drawn = screen(&mut looped);
+            assert!(drawn.contains(&format!("Lena's {what}")), "{drawn}");
+            let app = &looped.app;
+            let lists = [app.tracks.len(), app.playlists.len(), app.albums.len()];
+            assert_eq!(lists.into_iter().sum::<usize>(), gone_to, "{what}");
+        }
+        assert!(looped.app.home.rows.is_empty() && looped.app.artists.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn going_to_albums_that_are_none_or_were_refused_reads_no_song_again() {
+        let songs = || {
+            Some(vec![music::Track {
+                name: "One".into(),
+                ..Default::default()
+            }])
+        };
+        let none = crate::catalogue::Shelf {
+            saved_tracks: songs(),
+            all_tracks: songs(),
+            ..Default::default()
+        };
+        let refused = crate::catalogue::Shelf {
+            saved_tracks: songs(),
+            saved_albums: None,
+            ..Default::default()
+        };
+        for shelf in [none, refused] {
+            let mut looped = Looped::signed_in(shelf, Section::Music).await;
+            let listed = |looped: &Looped| looped.shelf.listed.lock().expect("listed").clone();
+            let at_sign_in = listed(&looped);
+            for section in [Section::Albums, Section::Music, Section::Albums] {
+                looped.carry_out(Action::GoToSection(section)).await;
+            }
+            assert_eq!(listed(&looped), at_sign_in);
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -10157,6 +10253,31 @@ mod tests {
         assert!(
             matches!(read, Action::TracksLoaded { asked, .. } if asked > before),
             "{read:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tracks_that_could_not_be_read_are_asked_for_again_as_they_are_gone_to() {
+        let session = crate::catalogue::Session::sample();
+        let mut app = App {
+            session: Some(session.clone()),
+            ..App::default()
+        };
+        let go = |app: &mut App, section| app.update(Action::GoToSection(section));
+        assert!(go(&mut app, Section::Tracks).is_some());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        super::load_tracks(session, tx).await;
+        while let Some(answer) = rx.recv().await {
+            let mut next = Some(answer);
+            while let Some(action) = next {
+                next = app.update(action);
+            }
+        }
+        go(&mut app, Section::Music);
+        let asked = go(&mut app, Section::Tracks);
+        assert!(
+            matches!(asked, Some(Action::LoadList(Section::Tracks))),
+            "{asked:?}"
         );
     }
 

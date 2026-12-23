@@ -2,7 +2,7 @@
 //! names one, and the shell draws it.
 
 /// Every navigable entry, in display order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Section {
     Music,
     Explore,

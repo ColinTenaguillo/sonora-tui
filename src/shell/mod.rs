@@ -647,14 +647,13 @@ pub enum Action {
     LoadExplore,
     /// Fetch the page of the editors' picks.
     LoadPicks,
-    /// Fetch the favourite tracks, playlists and albums again.
-    ///
-    /// They are loaded once at sign-in, but the reply only lands in the
-    /// pane when nothing is open over it -- `self.tracks` is shared with
-    /// whatever collection is on screen, so an arriving list of favourites
-    /// would otherwise replace an open album's contents. A section left
-    /// empty by that is refetched when the user walks into it.
+    /// Fetch again all that signing in fetches: the library's lists, the
+    /// hearts, the pins and the home page.
     LoadFavourites,
+    /// Fetch the one list of the library that this section shows.
+    LoadList(sidebar::Section),
+    /// What this section shows could not be read.
+    LoadFailed(sidebar::Section),
     /// The home page's rows. Boxed: it is by far the largest payload an
     /// Action carries, and every other variant would otherwise grow to
     /// match it.
@@ -1817,6 +1816,23 @@ impl Pins {
     }
 }
 
+/// How far the reading of what a section shows has got. A section with
+/// none is yet to be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reading {
+    /// On its way: no other is asked for meanwhile.
+    Asked,
+    /// In: what is empty then has nothing to show.
+    Read,
+}
+
+/// The sections whose lists signing in reads, each on its own.
+pub const READ_AT_SIGN_IN: [sidebar::Section; 3] = [
+    sidebar::Section::Tracks,
+    sidebar::Section::Playlists,
+    sidebar::Section::Albums,
+];
+
 /// Whether `rows` begin with the rows `shown`, told apart by `id`: a
 /// place among those shown then names the same row in `rows`.
 fn begins_with<T>(rows: &[T], shown: &[T], id: impl Fn(&T) -> &String) -> bool {
@@ -2409,6 +2425,8 @@ pub struct App {
     pub folders_writing: bool,
     pub albums: Vec<crate::library::Album>,
     pub artists: Vec<crate::library::Artist>,
+    /// How far the reading of each section's list has got.
+    pub readings: std::collections::HashMap<sidebar::Section, Reading>,
     /// One grid state per grid view, so moving around Albums does not disturb
     /// where the user was in Playlists.
     pub playlist_grid: grid::GridState,
@@ -5097,6 +5115,7 @@ impl App {
             | Action::AlbumsLoaded(..)
             | Action::ArtistsLoaded(..)
             | Action::HomeLoaded(..)
+            | Action::LoadFailed(_)
             | Action::FavouriteIdsLoaded(..)) => self.on_collection_action(a),
             a @ (Action::TrackNext
             | Action::TrackPrevious
@@ -5248,6 +5267,10 @@ impl App {
                 answer,
                 read,
             } => self.on_pinned(&from, pinning, answer, read),
+            Action::LoadFavourites => {
+                self.library_asked();
+                None
+            }
             // The loop does these: it has the client, the engine and the
             // devices, and owns the channel to the audio thread. Nothing here
             // changes until it answers.
@@ -5265,7 +5288,7 @@ impl App {
             | Action::LoadStations
             | Action::LoadPins
             | Action::LoadReleases { .. }
-            | Action::LoadFavourites
+            | Action::LoadList(_)
             | Action::SetVolume(_)
             | Action::Preload(_)
             | Action::Unline
@@ -5635,6 +5658,8 @@ impl App {
                 further
             }
             Action::AlbumsLoaded(albums) => {
+                self.readings
+                    .insert(sidebar::Section::Albums, Reading::Read);
                 self.albums = albums;
                 self.album_grid.clamp(self.albums.len());
                 self.refresh_collection_home();
@@ -5647,6 +5672,11 @@ impl App {
                 None
             }
             Action::HomeLoaded(home) => self.on_home_loaded(*home),
+            // To be asked for again as its section is gone to.
+            Action::LoadFailed(section) => {
+                self.readings.remove(&section);
+                None
+            }
             Action::FavouriteIdsLoaded(ids) => self.on_favourite_ids(ids),
             other => unreachable!("{other:?} is routed elsewhere by update"),
         }
@@ -6293,6 +6323,7 @@ impl App {
     }
 
     fn on_session_ready(&mut self) -> Option<Action> {
+        self.library_asked();
         if self.listening.room().is_some() {
             let here = self.session_here();
             self.listening.signed_in(&here);
@@ -6375,7 +6406,15 @@ impl App {
         if let Some(favourites) = favourites {
             self.favourites.tracks.read(favourites, asked);
         }
+        // Dropped under an open view, or cleared by one opened since, they
+        // are read again as the section is gone to: only a list seen to
+        // land empty is known to be.
+        self.readings.remove(&sidebar::Section::Tracks);
         if self.open.is_none() {
+            if tracks.is_empty() {
+                self.readings
+                    .insert(sidebar::Section::Tracks, Reading::Read);
+            }
             let awaited = self.awaited.take();
             self.take_tracks_read_again(tracks, awaited);
         }
@@ -6567,6 +6606,8 @@ impl App {
         &mut self,
         mut playlists: Vec<crate::library::Playlist>,
     ) -> Option<Action> {
+        self.readings
+            .insert(sidebar::Section::Playlists, Reading::Read);
         let known: std::collections::HashMap<&str, (u32, std::time::Duration)> = self
             .playlists
             .iter()
@@ -8695,24 +8736,64 @@ impl App {
     /// this the section drew an empty page until something else happened
     /// to trigger a load.
     fn load_if_needed(&mut self) -> Option<Action> {
-        match self.sidebar.section() {
+        let section = self.sidebar.section();
+        match section {
             sidebar::Section::Explore if self.explore.rows.is_empty() => Some(Action::LoadExplore),
             sidebar::Section::Picks if self.picks_unread() => self.ask_picks(),
-            // The three that arrive together at sign-in. Any of them can be
-            // dropped on the way in -- the reply is only taken when nothing
-            // is open over the pane -- and nothing asked for them a second
-            // time, so the section stayed empty for the rest of the session.
-            sidebar::Section::Tracks if self.tracks.is_empty() => Some(Action::LoadFavourites),
-            sidebar::Section::Playlists if self.playlists.is_empty() => {
-                Some(Action::LoadFavourites)
-            }
-            sidebar::Section::Albums if self.albums.is_empty() => Some(Action::LoadFavourites),
+            // Under a view opened over them the pane is that view's: read
+            // there, they would be dropped.
+            sidebar::Section::Tracks if self.open.is_some() => None,
             sidebar::Section::Radio if self.stations.is_empty() => Some(Action::LoadStations),
             sidebar::Section::Releases => self.releases_opened(),
             // Every time: an output plugged in since the last visit is there.
             sidebar::Section::Settings => Some(Action::ListOutputs),
-            _ => None,
+            _ => (self.lists_none(section) && self.unread(section)).then(|| self.ask_list(section)),
         }
+    }
+
+    /// Whether `section` is a list with nothing in it.
+    fn lists_none(&self, section: sidebar::Section) -> bool {
+        match section {
+            sidebar::Section::Playlists => self.playlists.is_empty(),
+            sidebar::Section::Albums => self.albums.is_empty(),
+            sidebar::Section::Tracks => self.tracks.is_empty(),
+            _ => false,
+        }
+    }
+
+    /// Whether the list `section` shows is to be read: until it is, and
+    /// again after it could not be, unless it is being read.
+    fn unread(&self, section: sidebar::Section) -> bool {
+        match self.readings.get(&section) {
+            Some(Reading::Asked) => false,
+            // Read before the service listed what is hearted there, which
+            // it can do a while after.
+            Some(Reading::Read) => self.hearted(section),
+            None => true,
+        }
+    }
+
+    /// Whether anything of the kind `section` lists has a heart.
+    fn hearted(&self, section: sidebar::Section) -> bool {
+        let hearts = &self.favourites;
+        match section {
+            sidebar::Section::Tracks => !hearts.tracks.is_empty(),
+            sidebar::Section::Playlists => !hearts.playlists.is_empty(),
+            sidebar::Section::Albums => !hearts.albums.is_empty(),
+            _ => false,
+        }
+    }
+
+    /// The list `section` shows asked for, and waited on.
+    fn ask_list(&mut self, section: sidebar::Section) -> Action {
+        self.readings.insert(section, Reading::Asked);
+        Action::LoadList(section)
+    }
+
+    /// All that signing in reads is on its way, asked for by the loop.
+    fn library_asked(&mut self) {
+        let asked = READ_AT_SIGN_IN.map(|section| (section, Reading::Asked));
+        self.readings.extend(asked);
     }
 
     /// Whether the editors' picks are to be read: until they are, and
