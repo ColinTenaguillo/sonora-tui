@@ -24,6 +24,7 @@ body:
         - YouTube Music
         - Jellyfin
         - Subsonic
+        - Plex
         - Local files
         - Not tied to a service
     validations:
