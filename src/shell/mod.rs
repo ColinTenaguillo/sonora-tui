@@ -2906,6 +2906,13 @@ impl App {
         matches!(self.showing(), Showing::Search(_))
     }
 
+    /// `view`, what is open over the section, unless a search covers it:
+    /// it stays open underneath, out of sight, and the keys are for what
+    /// was found.
+    fn in_sight<T>(&self, view: Option<T>) -> Option<T> {
+        view.filter(|_| !self.on_search())
+    }
+
     /// Whether an artist's or album's page is what the pane is drawing.
     fn on_artist(&self) -> bool {
         self.showing() == Showing::Artist
@@ -2971,10 +2978,11 @@ impl App {
         self.home.replace_rows(rows);
     }
 
-    /// The playlist the edit keys act on: the one open, else the one under
-    /// the selection in a grid of them.
+    /// The playlist the edit keys act on: the one open on screen, else the
+    /// one under the selection in a grid of them.
     fn playlist_in_hand(&self) -> Option<&crate::library::Playlist> {
-        let uuid = match self.open.as_ref().and_then(|o| o.target.clone()) {
+        let open = self.in_sight(self.open.as_ref());
+        let uuid = match open.and_then(|o| o.target.clone()) {
             Some(Collection::Playlist(uuid)) => uuid,
             // A folder is no playlist: what is in hand there is the card.
             Some(Collection::Folder(_)) | None => match self.selected_collection()? {
@@ -4109,12 +4117,12 @@ impl App {
             .unwrap_or_default()
     }
 
-    /// The artist `F` acts on: the page that is open, whatever section is
+    /// The artist `F` acts on: the page on screen, whatever section is
     /// selected in it, or else the artist card under the selection. The
     /// page wins because the selection inside it is a track or a record,
     /// never the artist themself.
     pub fn selected_favourable(&self) -> Option<(Favourable, String)> {
-        if let Some(page) = self.artist.page.as_ref() {
+        if let Some(page) = self.in_sight(self.artist.page.as_ref()) {
             let what = match page.kind {
                 crate::library::PageKind::Artist => Favourable::Artist(page.id.clone()),
                 crate::library::PageKind::Album => Favourable::Album(page.id.clone()),
@@ -4128,7 +4136,7 @@ impl App {
         }
         // The view itself: an album opened from a card, its tracks on
         // screen, is what someone pressing F there means.
-        let open = self.open.as_ref()?;
+        let open = self.in_sight(self.open.as_ref())?;
         Some((self.open_favourable()?, open.title.clone()))
     }
 
@@ -8747,11 +8755,11 @@ impl App {
         }
     }
 
-    /// The folder open, by its id and the path drawn, where `N` makes a
-    /// playlist or a folder: none at the top, or once the folder open is
+    /// The folder on screen, by its id and the path drawn, where `N` makes
+    /// a playlist or a folder: none at the top, or once the folder open is
     /// gone from the library.
     fn new_within(&self) -> Option<(String, String)> {
-        (self.open_folder())
+        self.in_sight(self.open_folder())
             .filter(|id| self.folder_path(id).is_some())
             .map(|id| (id.to_owned(), self.folder_label(id)))
     }
@@ -9872,12 +9880,12 @@ impl App {
     }
 
     /// The folder the folder keys act on: the folder card lit, or the
-    /// folder open where it shows none.
+    /// folder on screen where it shows none.
     fn folder_in_hand(&self) -> Option<&crate::library::Folder> {
         let id = match self.selected_collection() {
             Some(Collection::Folder(id)) => id,
             Some(_) => return None,
-            None => self.open_folder()?.to_owned(),
+            None => self.in_sight(self.open_folder())?.to_owned(),
         };
         self.folder_path(&id)?.last().copied()
     }
@@ -10663,7 +10671,9 @@ impl App {
             // nothing was behind.
             KeyCode::Char('n') => Some(Action::QueueNext),
             KeyCode::Char('p') => Some(Action::QueuePrevious),
-            KeyCode::Char('z') if self.open_folder().is_some() => self.shuffle_folder_key(),
+            KeyCode::Char('z') if self.in_sight(self.open_folder()).is_some() => {
+                self.shuffle_folder_key()
+            }
             KeyCode::Char('z') => Some(Action::ToggleShuffle),
             KeyCode::Char('r') => Some(Action::CycleRepeat),
             KeyCode::Char('S') => Some(Action::CycleSleep),

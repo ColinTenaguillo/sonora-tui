@@ -7519,6 +7519,25 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn f_in_a_search_follows_the_artist_found_not_the_one_whose_page_is_under_it() {
+        let shelf = crate::catalogue::Shelf {
+            tracks: [("nina".to_owned(), Vec::new())].into(),
+            ..artists_on_a_server(&[])
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Profiles).await;
+        looped.press('l').await;
+        looped.press_code(KeyCode::Enter).await;
+        let up = looped.app.artist.page.as_ref().map(|page| page.id.clone());
+        assert_eq!(up.as_deref(), Some("nina"));
+        // The sample service answers any search with every artist it has.
+        looped.press('s').await;
+        typed(&mut looped, "ella");
+        looped.press_code(KeyCode::Enter).await;
+        looped.press('F').await;
+        assert_eq!(looped.edits(), ["ella followed: true"]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_reading_of_the_followed_asked_for_before_f_does_not_undo_it() {
         // A reading the sign-in or a playlist edit asked for can land after
         // F: taken as it came, it would take the new follow off, and the
