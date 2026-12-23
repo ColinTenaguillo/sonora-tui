@@ -8696,6 +8696,34 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_change_to_one_scrobbling_row_does_not_try_another_service_not_linked_yet() {
+        use crate::shell::settings::Setting;
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            saved_albums: Some(Vec::new().into()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Settings).await;
+        // An identity refused without asking the network anything, so that
+        // the refusal on the screen says it was tried. Libre.fm, tried at
+        // each change to another row, would open its page in the browser.
+        looped.app.config.scrobble.tealfm = Some(crate::config::TealfmConfig {
+            handle: "did:key:z".into(),
+            password: "p".into(),
+        });
+        let refusal = "teal.fm cannot use the identity";
+        for (row, tried) in [(Setting::MalojaKey, false), (Setting::TealfmPassword, true)] {
+            let at = Setting::ALL.iter().position(|s| *s == row);
+            looped.app.settings.selected = at.expect("the row");
+            looped.press_code(KeyCode::Enter).await;
+            typed(&mut looped, "k");
+            looped.press_code(KeyCode::Enter).await;
+            let drawn = screen(&mut looped);
+            assert_eq!(drawn.contains(refusal), tried, "{row:?}: {drawn}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn erasing_a_scrobbler_s_token_in_settings_takes_it_out_of_the_account_file() {
         use crate::shell::settings::Setting;
         let dir = std::env::temp_dir().join(format!("sonora-tui-erased-{}", std::process::id()));
