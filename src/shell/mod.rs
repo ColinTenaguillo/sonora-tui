@@ -674,7 +674,12 @@ pub enum Action {
     /// What a query has found so far, the kinds that landed ahead of the
     /// rest: shown while the search is still out.
     SearchPreview(Box<crate::search::Results>),
-    /// One of those two, from the service of `from`: dropped where another
+    /// The search for `query` failed: it is no longer waited for.
+    SearchFailed {
+        query: String,
+        message: String,
+    },
+    /// One of those three, from the service of `from`: dropped where another
     /// is signed in to by now, as the same words may have been typed there.
     SearchAnswered {
         from: std::sync::Arc<crate::catalogue::Session>,
@@ -5097,6 +5102,7 @@ impl App {
             | Action::RunSearch(..)
             | Action::SearchLoaded(..)
             | Action::SearchPreview(..)
+            | Action::SearchFailed { .. }
             | Action::SearchAnswered { .. }
             | Action::CloseSearch
             | Action::NextSearchTab) => self.on_search_action(a),
@@ -5776,6 +5782,10 @@ impl App {
             Action::RunSearch(_) => self.search_sent(),
             Action::SearchLoaded(results) => self.on_search_landed(*results, false),
             Action::SearchPreview(results) => self.on_search_landed(*results, true),
+            Action::SearchFailed { query, message } => {
+                self.searches_for(&query).for_each(|s| s.pending = false);
+                self.on_error(message)
+            }
             // Signed out, the search waits behind the sign-in screen.
             Action::SearchAnswered { from, answer } => (self.session.as_ref())
                 .is_none_or(|session| session.same_service(&from))
@@ -6068,17 +6078,13 @@ impl App {
     // What `update` hands each arm that decides something. In the order the
     // arms appear there.
 
+    /// A failure said, which ends no wait: a view's ends on `OpenFailed` and
+    /// a search's on `SearchFailed`, which name it. This one names nothing,
+    /// and would end whichever wait was up when it landed.
     fn on_error(&mut self, message: String) -> Option<Action> {
         // An error often quotes the address it failed on, token included,
         // and what is on screen ends up in screenshots.
         let message = music::redact(&message).into_owned();
-        // A failed search is still an answer: it stops saying it is on
-        // its way. A view's wait ends on its own failure, `OpenFailed`,
-        // which names it: this one names nothing, and ended whichever
-        // wait was up when it landed.
-        if let Some(state) = self.search.as_mut() {
-            state.pending = false;
-        }
         // The login modal paints over `status`, so while it is
         // showing (no session yet) an error must go where it is
         // actually visible. Not over a sign-in under way, whose own failure
@@ -6662,25 +6668,37 @@ impl App {
         None
     }
 
+    /// The searches an answer about `query` goes to: the one on screen, and
+    /// those left before they were answered, back and forward. One left with
+    /// its whole answer keeps it: the same words searched for again would
+    /// put the first kinds they find in its place.
+    fn searches_for<'a>(&'a mut self, query: &'a str) -> impl Iterator<Item = &'a mut SearchState> {
+        let held = self.back.iter_mut().chain(&mut self.forward);
+        let held = held.filter_map(|level| level.search.as_mut());
+        let shown = self.search.as_mut().into_iter();
+        shown
+            .chain(held.filter(|state| state.pending))
+            .filter(move |state| words(&state.query) == query)
+    }
+
     /// Results for the search out: what it has found so far while
     /// `more` is on its way, or its whole answer.
     fn on_search_landed(&mut self, results: crate::search::Results, more: bool) -> Option<Action> {
-        if let Some(state) = self.search.as_mut() {
-            // A reply for a query the user has since retyped would
-            // show results under text that no longer produced them.
-            if words(&state.query) == results.query {
-                state.pending = more;
-                let shown = std::mem::replace(&mut state.results, results);
-                match std::mem::replace(&mut state.landed, true) {
-                    true => state.carry_place(&shown),
-                    false => state.start_place(),
-                }
-            } else {
-                tracing::info!(
-                    "dropping results for {:?}, the query is now {:?}",
-                    results.query,
-                    state.query
-                );
+        // A reply for a query the user has since retyped would show
+        // results under text that no longer produced them.
+        let mut out = self.searches_for(&results.query).peekable();
+        if out.peek().is_none() {
+            tracing::info!(
+                "dropping results for {:?}, no longer waited for",
+                results.query
+            );
+        }
+        for state in out {
+            state.pending = more;
+            let shown = std::mem::replace(&mut state.results, results.clone());
+            match std::mem::replace(&mut state.landed, true) {
+                true => state.carry_place(&shown),
+                false => state.start_place(),
             }
         }
         None
@@ -9088,6 +9106,9 @@ impl App {
             _ => return None,
         }
         if let Some(state) = self.search.as_mut() {
+            // A search still out for other words is waited for no more: what
+            // it finds is dropped.
+            state.pending &= words(&state.query) == words(&query);
             state.query = query;
         }
         None

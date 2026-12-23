@@ -302,6 +302,25 @@ fn results_for_a_query_the_user_has_retyped_are_dropped() {
 }
 
 #[test]
+fn a_search_still_out_is_waited_for_no_more_once_the_box_reads_other_words() {
+    // What it finds is dropped, and its failure names words no longer
+    // there: "Searching…" would stay up with nothing on its way.
+    let mut app = signed_in(sidebar::Section::Music);
+    send_search(&mut app, "daft");
+    press(&mut app, KeyCode::Char('s'));
+    press(&mut app, KeyCode::Char(' '));
+    assert!(drawn(&mut app).contains("Searching"), "the same words");
+    press(&mut app, KeyCode::Char('p'));
+    app.update(Action::SearchFailed {
+        query: "daft".into(),
+        message: "rate limited".into(),
+    });
+    let screen = drawn(&mut app);
+    assert!(screen.contains("daft p"), "{screen}");
+    assert!(!screen.contains("Searching"), "{screen}");
+}
+
+#[test]
 fn results_for_the_query_on_screen_are_shown() {
     let mut app = signed_in(sidebar::Section::Music);
     app.update(Action::BeginSearch);
@@ -1580,7 +1599,10 @@ fn the_place_starts_over_in_rows_not_shown_before_their_whole_answer() {
     app.update(Action::SearchPreview(Box::new(some_results())));
     moved(&mut app);
     // The search failed half way; the next one answers whole at once.
-    app.update(Action::Error("down".into()));
+    app.update(Action::SearchFailed {
+        query: "daft punk".into(),
+        message: "down".into(),
+    });
     app.update(Action::RunSearch("daft punk".into()));
     app.update(Action::SearchLoaded(Box::new(some_results())));
     assert_eq!(lit(&app).as_deref(), Some("Artist 0"));
@@ -1591,6 +1613,94 @@ fn the_place_starts_over_in_rows_not_shown_before_their_whole_answer() {
     fewer.artists.truncate(1);
     app.update(Action::SearchLoaded(Box::new(fewer)));
     assert_eq!(lit(&app).as_deref(), Some("Artist 0"));
+}
+
+/// A search for "daft punk" left for the second artist it had found, its
+/// albums and playlists still on their way.
+fn left_for_an_artist_found() -> App {
+    let mut app = signed_in(sidebar::Section::Music);
+    send_search(&mut app, "daft punk");
+    let mut first = some_results();
+    first.albums.clear();
+    first.playlists.clear();
+    app.update(Action::SearchPreview(Box::new(first)));
+    press(&mut app, KeyCode::Char('l'));
+    press(&mut app, KeyCode::Enter);
+    assert!(app.open.is_some() && app.search.is_none(), "the artist's");
+    app
+}
+
+#[test]
+fn a_search_left_for_a_result_is_whole_once_come_back_to() {
+    // The rest of its answer went to the search on screen alone: come back
+    // to, it had what it was left with, and "Searching…" up for good.
+    let mut app = left_for_an_artist_found();
+    app.update(Action::SearchLoaded(Box::new(some_results())));
+    press(&mut app, KeyCode::Esc);
+    let screen = drawn_at(&mut app, 70);
+    assert!(screen.contains("Album 0"), "{screen}");
+    assert!(!screen.contains("Searching"), "{screen}");
+    let lit = app.selected_card().map(|c| c.title);
+    assert_eq!(lit.as_deref(), Some("Artist 1"), "the one it was left for");
+}
+
+#[test]
+fn a_search_left_before_anything_landed_shows_what_it_found_once_come_back_to() {
+    // Left for another section and come back to with `[`; left with `[`
+    // for what was up before it and come back to with `]`.
+    for (leave, back) in [('4', '['), ('[', ']')] {
+        let mut app = signed_in(sidebar::Section::Music);
+        press(&mut app, KeyCode::Char('3'));
+        send_search(&mut app, "daft punk");
+        press(&mut app, KeyCode::Char(leave));
+        assert!(app.search.is_none(), "{leave} leaves it");
+        app.update(Action::SearchLoaded(Box::new(some_results())));
+        press(&mut app, KeyCode::Char(back));
+        let screen = drawn(&mut app);
+        assert!(screen.contains("Artist 0"), "with {back}:\n{screen}");
+        assert!(!screen.contains("Searching"), "with {back}:\n{screen}");
+    }
+}
+
+#[test]
+fn a_search_that_failed_while_out_of_sight_no_longer_says_it_is_searching() {
+    let mut app = left_for_an_artist_found();
+    app.update(Action::SearchFailed {
+        query: "daft punk".into(),
+        message: "rate limited".into(),
+    });
+    let screen = drawn(&mut app);
+    assert!(screen.contains("rate limited"), "{screen}");
+    press(&mut app, KeyCode::Esc);
+    let screen = drawn(&mut app);
+    assert!(screen.contains("Artist 1"), "what it had found:\n{screen}");
+    assert!(!screen.contains("Searching"), "{screen}");
+}
+
+#[test]
+fn an_unrelated_error_does_not_end_the_wait_of_a_search() {
+    // Whatever failed ended it: the page went blank with the answer still
+    // on its way.
+    let mut app = signed_in(sidebar::Section::Music);
+    send_search(&mut app, "daft punk");
+    app.update(Action::Error("the playlist could not be renamed".into()));
+    let screen = drawn(&mut app);
+    assert!(screen.contains("Searching"), "{screen}");
+}
+
+#[test]
+fn the_first_kinds_a_search_finds_do_not_empty_a_finished_one_of_the_same_words() {
+    let mut app = searched();
+    press(&mut app, KeyCode::Enter);
+    // Searched for again over the artist opened from the first.
+    send_search(&mut app, "daft punk");
+    let mut first = some_results();
+    first.albums.clear();
+    app.update(Action::SearchPreview(Box::new(first)));
+    press(&mut app, KeyCode::Char('['));
+    let screen = drawn_at(&mut app, 70);
+    assert!(screen.contains("Album 0"), "{screen}");
+    assert!(!screen.contains("Searching"), "{screen}");
 }
 
 #[test]
