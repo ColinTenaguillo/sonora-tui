@@ -82,6 +82,26 @@ impl HomeState {
         super::cursor::scroll_into_view(&mut self.scroll, self.row, visible);
     }
 
+    /// Scroll to where the selected row is whole in the pane the page is
+    /// about to be drawn in, `height` by `width`. The key that moved there
+    /// scrolled by the rows drawn before it, and those after may be taller,
+    /// or the window smaller since. In a taller one, back up from the blank
+    /// under the last row while a row above has the room.
+    pub fn settle(&mut self, height: u16, width: u16) {
+        let whole_up_to = |page: &Self| page.scroll + rows_to_land_in(height, width, page);
+        while self.scroll > 0 {
+            self.scroll -= 1;
+            if whole_up_to(self) < self.rows.len() {
+                self.scroll += 1;
+                break;
+            }
+        }
+        // One taller than the pane is drawn from its top.
+        while self.row > self.scroll && self.row >= whole_up_to(self) {
+            self.scroll += 1;
+        }
+    }
+
     /// Take `rows` in place of the page's. A row that was there already
     /// keeps the card it had selected, and the selection stays on its row;
     /// either comes back to the last when there are fewer now. A page read

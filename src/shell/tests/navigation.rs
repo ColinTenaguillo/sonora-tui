@@ -802,6 +802,55 @@ fn the_selected_home_row_is_never_the_cut_one() {
     }
 }
 
+/// The home page with `n` rows of covers, their cards named "R0 C0" on.
+fn home_of_rows(n: usize) -> App {
+    let mut app = signed_in(sidebar::Section::Music);
+    let row = |i| home::Row {
+        more: None,
+        heading: format!("Row {i}"),
+        kind: crate::browse::RowKind::Carousel,
+        cards: (0..3)
+            .map(|c| carousel::Card::new(format!("R{i} C{c}"), "artist"))
+            .collect(),
+        state: carousel::CarouselState::default(),
+    };
+    app.home.rows = (0..n).map(row).collect();
+    app
+}
+
+/// The whole screen of a terminal this size.
+fn screen(app: &mut App, width: u16, height: u16) -> String {
+    geometry::text(&geometry::draw(width, height, |f, _, _| draw(f, app)))
+}
+
+#[test]
+fn the_row_of_covers_moved_into_under_a_block_of_links_is_drawn_whole() {
+    // The key scrolls by the rows there were before the move, and the links
+    // it scrolls past give the covers less room than they take.
+    let mut app = home_of_rows(4);
+    app.home.rows[0].kind = crate::browse::RowKind::Links;
+    screen(&mut app, 120, 38);
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    let moved = screen(&mut app, 120, 38);
+    assert!(moved.contains("R3 C0"), "{moved}");
+}
+
+#[test]
+fn a_window_made_shorter_keeps_the_selected_row_of_covers_drawn_and_a_taller_one_brings_the_rest_back(
+) {
+    let mut app = home_of_rows(4);
+    screen(&mut app, 100, 80);
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    let short = screen(&mut app, 100, 30);
+    assert!(short.contains("R3 C0"), "{short}");
+    let tall = screen(&mut app, 100, 80);
+    assert!(tall.contains("R0 C0"), "{tall}");
+}
+
 #[test]
 fn j_and_k_leave_an_opened_view_for_the_next_section() {
     // They moved the nav and the opened album stayed on top of it, so
