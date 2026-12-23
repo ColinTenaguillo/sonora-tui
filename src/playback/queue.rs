@@ -680,12 +680,20 @@ impl Queue {
     /// half way through is still one the user heard and may want to name.
     /// The same track twice in a row is recorded once -- repeat-one would
     /// otherwise fill the history with a single title -- and a row saved
-    /// with no service takes the one it plays on now. Its play count stays
+    /// with no service takes the one it plays on now. Its cover goes to
+    /// every row of the track that has none, by its title too: a row with no
+    /// service may be another's track of that number. Its play count stays
     /// behind: it was one short as soon as the track played.
     pub fn remember(&mut self, track: &Track) {
         let again = |last: &Track| {
             last.id == track.id && (last.service.is_none() || last.service == track.service)
         };
+        for row in &mut self.history {
+            if row.cover.is_none() && row.title == track.title && again(row) {
+                row.cover.clone_from(&track.cover);
+                row.private_art = track.private_art;
+            }
+        }
         if let Some(last) = self.history.front_mut().filter(|last| again(last)) {
             last.service.clone_from(&track.service);
             return;
@@ -698,12 +706,16 @@ impl Queue {
         self.history.truncate(HISTORY);
     }
 
+    /// Every track queued or played, each copy of it.
+    pub fn copies(&mut self) -> impl Iterator<Item = &mut Track> {
+        let queued = self.list.iter_mut().map(|entry| &mut entry.track);
+        queued.chain(&mut self.history)
+    }
+
     /// `fresh` in place of every copy queued or played, as its file reads
     /// after its tags were written.
     pub fn retag(&mut self, fresh: &Track) {
-        let queued = self.list.iter_mut().map(|entry| &mut entry.track);
-        let copies = queued.chain(&mut self.history);
-        copies
+        self.copies()
             .filter(|t| t.id == fresh.id)
             .for_each(|t| t.retag(fresh));
     }
@@ -1748,6 +1760,29 @@ mod tests {
         }
         let kept: Vec<_> = q.history().map(|t| t.service.as_deref()).collect();
         assert_eq!(kept, [Some("deezer"), Some("tidal")]);
+    }
+
+    #[test]
+    fn a_song_whose_picture_was_let_go_of_has_one_again_once_played_again() {
+        let song = |cover: Option<&str>, private_art| Track {
+            cover: cover.map(str::to_owned),
+            private_art,
+            ..Track::sample("Song", "Band", std::time::Duration::from_secs(1))
+        };
+        // Another service's, under the same number.
+        let other = Track {
+            title: "Another".into(),
+            ..song(None, false)
+        };
+        let mut q = Queue::default();
+        q.restore_history([song(None, false), other, song(None, false)]);
+        q.remember(&song(Some("https://m.test/1"), true));
+        // A Session's copy of it, which comes without one here.
+        q.remember(&song(None, false));
+        let covers = q.history().map(|t| (t.cover.as_deref(), t.private_art));
+        let covers: Vec<_> = covers.collect();
+        let again = (Some("https://m.test/1"), true);
+        assert_eq!(covers, [again, (None, false), again], "in every row of it");
     }
 
     #[test]
