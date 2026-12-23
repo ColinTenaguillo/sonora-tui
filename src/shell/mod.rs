@@ -110,6 +110,12 @@ pub enum Action {
         sign_in: RequestId,
         prompt: music::SignInPrompt,
     },
+    /// Why the sign-in `sign_in` did not go through. Not an `Error`: one
+    /// from anywhere else leaves the sign-in under way alone.
+    SignInFailed {
+        sign_in: RequestId,
+        message: String,
+    },
     /// What the user typed or picked for the prompt up: the cookies, or
     /// the id of the account.
     Answer(String),
@@ -2205,8 +2211,8 @@ pub struct App {
     /// The sign-in task under way, to stop when the service is left: a
     /// session it opened afterwards would be the wrong service's.
     pub login_task: Option<tokio::task::AbortHandle>,
-    /// The sign-in whose prompts are answered: none once it is cancelled,
-    /// and a new one when another starts.
+    /// The sign-in whose prompts are answered and whose failure is shown:
+    /// none once it is cancelled, and a new one when another starts.
     pub signing_in: Option<RequestId>,
     /// The equaliser the engine reads: a preset's curve, or flat and off.
     /// Shared with the engine, so a change reaches the output at once.
@@ -5013,6 +5019,7 @@ impl App {
             | Action::CancelLogin
             | Action::Typed(..)
             | Action::AskPassword
+            | Action::SignInFailed { .. }
             | Action::PasteCookies) => self.on_sign_in_action(a),
             a @ (Action::SessionOpened(..)
             | Action::SessionExpired
@@ -5292,7 +5299,8 @@ impl App {
         }
     }
 
-    /// The sign-in prompts and what is typed into them.
+    /// The sign-in prompts, what is typed into them, and what came of it
+    /// when it failed.
     fn on_sign_in_action(&mut self, action: Action) -> Option<Action> {
         match action {
             Action::BeginLogin => self.begin_login(),
@@ -5310,6 +5318,7 @@ impl App {
                 self.ask_password();
                 None
             }
+            Action::SignInFailed { sign_in, message } => self.on_sign_in_failed(sign_in, &message),
             Action::PasteCookies => {
                 self.login = login::LoginState::Secret {
                     typed: login::Secret::default(),
@@ -6072,11 +6081,16 @@ impl App {
         }
         // The login modal paints over `status`, so while it is
         // showing (no session yet) an error must go where it is
-        // actually visible.
-        if self.session.is_none() {
-            self.login = login::LoginState::Failed(message);
-        } else {
+        // actually visible. Not over a sign-in under way, whose own failure
+        // is `SignInFailed`: this one is from elsewhere, mostly a request of
+        // the session before it, and would take down the password being
+        // typed or the code to confirm.
+        if self.session.is_some() {
             self.say(message);
+        } else if self.login.under_way() {
+            tracing::warn!("not shown over the sign-in under way: {message}");
+        } else {
+            self.login = login::LoginState::Failed(message);
         }
         None
     }
@@ -6168,7 +6182,17 @@ impl App {
         self.prompted(prompt)
     }
 
-    /// A sign-in under way, from now: the prompts it sends carry this.
+    /// The failure of the sign-in under way, or of one left since, which is
+    /// dropped as its prompts are.
+    fn on_sign_in_failed(&mut self, sign_in: RequestId, message: &str) -> Option<Action> {
+        if self.signing_in == Some(sign_in) {
+            self.login = login::LoginState::Failed(music::redact(message).into_owned());
+        }
+        None
+    }
+
+    /// A sign-in under way, from now: the prompts it sends, and its failure,
+    /// carry this.
     fn start_signing_in(&mut self) -> RequestId {
         let sign_in = self.next_request();
         self.signing_in = Some(sign_in);
