@@ -128,7 +128,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "u",
-        what: "refresh the home page, Explore or Editors' picks; in the queue or a playlist: undo a removal",
+        what: "refresh the home page, Explore, Editors' picks or a list with nothing in it; in the queue or a playlist: undo a removal",
     },
     Binding { keys: "", what: "" },
     Binding {

@@ -186,6 +186,82 @@ fn a_filter_typed_at_the_end_of_the_albums_list_shows_what_it_matches() {
 }
 
 #[test]
+fn an_empty_grid_says_it_is_loading_then_that_there_is_nothing() {
+    use crate::state::CardLayout::{Grid, List};
+    use sidebar::Section::{Albums, Playlists, Profiles, Radio};
+    let session = sample_session();
+    let no_station = Action::StationsLoaded {
+        from: session.clone(),
+        stations: Vec::new(),
+    };
+    for (section, empty) in [
+        (Playlists, Action::PlaylistsLoaded(Vec::new())),
+        (Albums, Action::AlbumsLoaded(Vec::new())),
+        (Profiles, Action::ArtistsLoaded(Vec::new())),
+        (Radio, no_station),
+    ] {
+        for layout in [Grid, List] {
+            let mut app = signed_in(section);
+            app.session = Some(session.clone());
+            app.state.cards = layout;
+            let screen = drawn(&mut app);
+            assert!(screen.contains("Loading"), "{layout:?}:\n{screen}");
+            app.update(empty.clone());
+            let screen = drawn(&mut app);
+            assert!(
+                screen.contains("has nothing to show here yet.") && !screen.contains("Loading"),
+                "{layout:?}:\n{screen}"
+            );
+        }
+    }
+}
+
+#[test]
+fn albums_read_again_in_vain_stay_up_and_nothing_is_said_of_it() {
+    // As they are after `F` on one of them, whose own word is up.
+    let mut app = with_albums(3);
+    app.update(Action::LoadFailed {
+        section: sidebar::Section::Albums,
+        why: "down".into(),
+    });
+    let screen = drawn(&mut app);
+    assert!(
+        screen.contains("Album 0") && !screen.contains("ould not load"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn why_a_page_is_empty_is_never_drawn_over_the_player_bar() {
+    for section in [sidebar::Section::Music, sidebar::Section::Albums] {
+        let mut told = Vec::new();
+        for rows in 6..=20 {
+            let mut app = signed_in(section);
+            app.update(Action::LoadFailed {
+                section,
+                why: "down".into(),
+            });
+            let backend = ratatui::backend::TestBackend::new(100, rows);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal.draw(|f| draw(f, &mut app)).unwrap();
+            let text = geometry::text(terminal.backend().buffer());
+            let at = text.lines().position(|line| line.contains("tries again"));
+            let bar = usize::from(rows) - usize::from(layout::NOW_PLAYING_HEIGHT);
+            assert!(at.is_none_or(|at| at < bar), "{rows} rows:\n{text}");
+            told.extend(at.map(|_| rows));
+        }
+        // From where its three lines fit.
+        let under_the_box = grid::header_rows_with(grid::Chrome::Full, &[]);
+        let head = match section {
+            sidebar::Section::Music => 0,
+            _ => under_the_box,
+        };
+        let first = layout::NOW_PLAYING_HEIGHT + head + 3;
+        assert_eq!(told.first(), Some(&first), "{section:?}");
+    }
+}
+
+#[test]
 fn an_opened_playlist_gives_the_list_its_length_and_a_reload_keeps_it() {
     // No service lists a playlist's length the same way, so it is added up
     // from the tracks once they are here -- and the list's TIME column has

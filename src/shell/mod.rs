@@ -5618,7 +5618,7 @@ impl App {
     fn home_releases(&mut self) -> Option<Action> {
         let listed = self.session.as_ref().is_some_and(|s| s.lists_releases());
         let wanted = listed && self.home_lacks(crate::browse::More::Releases);
-        match wanted && self.releases_unread() {
+        match wanted && self.unread(sidebar::Section::Releases) {
             true => self.read_releases(SIX_MONTHS, None),
             false => None,
         }
@@ -5868,7 +5868,9 @@ impl App {
                 .then_some(*answer),
             Action::CloseSearch => {
                 self.search = None;
-                None
+                // An artist followed from the results takes the new
+                // releases under them away.
+                self.load_if_needed()
             }
             Action::NextSearchTab => self.next_search_tab(), // the fetch is a side effect in run()
             other => unreachable!("{other:?} is routed elsewhere by update"),
@@ -7213,8 +7215,11 @@ impl App {
                 }
             }
         }
+        // New releases, read again as they are gone to, are up already.
+        let theirs = matches!(what, Favourable::Artist(_)) && self.on_releases_entry();
+        let again = theirs.then(|| self.load_if_needed());
         self.say(said);
-        None
+        again.flatten()
     }
 
     fn artist_followed(&mut self, id: &str, following: bool) {
@@ -7223,6 +7228,7 @@ impl App {
         // again as it is gone to, and a reading under way is not taken.
         self.releases = Default::default();
         self.releases_waiting = false;
+        self.readings.remove(&sidebar::Section::Releases);
         // The count on the page on screen moves with it, rather than
         // waiting for the page to be opened again.
         if let Some(page) = self.artist.page.as_mut().filter(|p| p.id == *id) {
@@ -8769,6 +8775,7 @@ impl App {
             sidebar::Section::Tracks => self.tracks.is_empty(),
             sidebar::Section::Profiles => self.artists.is_empty(),
             sidebar::Section::Radio => self.stations.is_empty(),
+            sidebar::Section::Releases => self.releases.listed.is_empty(),
             _ => false,
         }
     }
@@ -8821,15 +8828,10 @@ impl App {
         if std::mem::take(&mut self.releases_untold) {
             self.say(releases_said(&self.releases, &self.keymap));
         }
-        match self.releases_unread() {
+        match self.unread(sidebar::Section::Releases) {
             true => self.read_releases(SIX_MONTHS, None),
             false => None,
         }
-    }
-
-    /// Whether the new releases are neither read nor being read.
-    fn releases_unread(&self) -> bool {
-        !self.releases.read() && !self.releases_waiting
     }
 
     /// The page of rows on screen, whichever it is: one opened from a card,
@@ -10573,20 +10575,24 @@ impl App {
     /// `u` on the home page or Explore: the page read again, as a browser
     /// reloads one, for what the service recommends since it was read.
     /// They were read once, at sign-in, and an app left open all day kept
-    /// the morning's mixes.
+    /// the morning's mixes. A list with nothing in it is read again too.
     fn refresh_key(&mut self) -> Option<Action> {
         // Signed out, the loop has nothing to read it with.
         self.session.as_ref()?;
         let Showing::Section(section) = self.showing() else {
             return None;
         };
-        let reload = match section {
+        let reload = match (section, self.readings.get(&section)) {
             // A home the service leaves empty is drawn from the collection,
             // so the collection is read again, and the service's page with
             // it, in case it has rows now.
-            sidebar::Section::Music if self.home_from_collection => Action::LoadFavourites,
-            sidebar::Section::Music | sidebar::Section::Explore | sidebar::Section::Picks => {
+            (sidebar::Section::Music, _) if self.home_from_collection => Action::LoadFavourites,
+            (sidebar::Section::Music | sidebar::Section::Explore | sidebar::Section::Picks, _) => {
                 self.ask(section)
+            }
+            (_, reading) if self.lists_none(section) && reading != Some(&Reading::Asked) => {
+                self.readings.remove(&section);
+                self.load_if_needed()?
             }
             _ => return None,
         };
@@ -11218,6 +11224,8 @@ impl App {
     ) -> Option<Action> {
         if of.is_none() {
             self.releases = Default::default();
+            self.readings
+                .insert(sidebar::Section::Releases, Reading::Asked);
         }
         self.releases_asked += 1;
         self.releases_waiting = true;
@@ -11265,21 +11273,39 @@ impl App {
             return None;
         }
         self.releases_waiting = false;
-        let heard = match read {
-            Ok(heard) => heard,
-            Err(message) if self.on_releases_entry() => return self.on_error(message),
-            // Read for the home page's row: their entry reads them again,
-            // and says there why they could not be.
-            Err(_) => return None,
+        let refused = match read {
+            Ok(heard) => {
+                self.releases.take(heard, months, today);
+                self.release_grid.clamp(self.releases.listed.len());
+                self.tell_releases();
+                self.releases.failed().1.map(str::to_owned)
+            }
+            Err(message) => {
+                // Read for the home page's row: their entry reads them again,
+                // and says there why they could not be.
+                if self.on_releases_entry() {
+                    self.on_error(message.clone());
+                }
+                Some(message)
+            }
         };
-        self.releases.take(heard, months, today);
-        // Read for the home page's row, they are told of on their entry.
+        // Not over what an earlier reading brought, nor with some of the
+        // artists read.
+        let failed = refused.filter(|_| !self.releases.read());
+        let reading = failed.map_or(Reading::Read, |why| {
+            Reading::Failed(music::redact(&why).into_owned())
+        });
+        self.readings.insert(sidebar::Section::Releases, reading);
+        None
+    }
+
+    /// What was read of the new releases, said on their entry: read for the
+    /// home page's row, they are told of once it is gone to.
+    fn tell_releases(&mut self) {
         match self.on_releases_entry() {
             true => self.say(releases_said(&self.releases, &self.keymap)),
             false => self.releases_untold = true,
         }
-        self.release_grid.clamp(self.releases.listed.len());
-        None
     }
 
     /// `M` asks for the M3U file or the folder of music a new playlist is
@@ -11847,7 +11873,8 @@ fn pinned_cards<T>(listed: Vec<(&T, bool)>, card: fn(&T) -> carousel::Card) -> V
 /// What the status line says of the new releases read.
 fn releases_said(read: &crate::library::Releases, keymap: &keymap::Keymap) -> String {
     let (failed, trouble) = read.failed();
-    let trouble = trouble.unwrap_or("no answer");
+    // An error often quotes the address it failed on, token included.
+    let trouble = music::redact(trouble.unwrap_or("no answer"));
     let artists = read.heard.len();
     if artists == 0 {
         return "follow artists to see their new releases here".into();

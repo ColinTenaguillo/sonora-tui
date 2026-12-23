@@ -414,7 +414,7 @@ Press `?` in the app for the full list.
 | `t`, `Tab` | Next tab in search; on the sign-in screen, the next service |
 | `v` | Playlists and Albums as covers, or as rows like a track list's (year, or count, and length beside each); kept for next time. In a track list, the queue and the history: pick the highlighted row, marked `✓` where its number was, or let it go, and step to the next. `e`, `E`, `P`, `x`, `<` and `>` then act on every picked row on screen instead of the highlighted one, as Enter does in the history. A track stays picked through a filter, a sort or a queue playing on, until `Esc` |
 | `Ctrl-a` | Pick every row of the track list, the queue or the history on screen |
-| `u` | On the home page, Explore or Editors' picks, read it again for what the service recommends now; in the queue or a playlist, put back what `x` took out, while the status line still says so |
+| `u` | On the home page, Explore or Editors' picks, read it again for what the service recommends now; on any other list that is empty or could not be read, look again; in the queue or a playlist, put back what `x` took out, while the status line still says so |
 | `Space` | Pause / resume |
 | `A` | Favourite the track, or take it out again |
 | `F` | Favourite the artist, album, playlist or mix under the cursor, or the one whose view is open; again to take it out. A playlist of your own stays in the library until `D` deletes it |
