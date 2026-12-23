@@ -689,24 +689,21 @@ mod tests {
             .map(|k| k.strip_prefix('^').unwrap_or(k))
             .collect();
 
-        let mut missing = Vec::new();
-        for line in source.lines() {
-            // `KeyCode::Char('x')` in the key handler, not in a test.
-            let Some(rest) = line.split("KeyCode::Char('").nth(1) else {
-                continue;
-            };
-            let Some(key) = rest.chars().next() else {
-                continue;
-            };
-            if key == ' ' {
-                continue; // listed as "space"
-            }
-            if !listed.contains(key.to_string().as_str()) {
-                missing.push(key);
-            }
-        }
+        // Every key quoted in a `KeyCode::Char(…)` of the key handler, not
+        // the first of its line alone: one pattern binds several, as
+        // `Char('.') | Char(',')` and `Char(c @ '1'..='9')` do.
+        let bound: std::collections::HashSet<&str> = source
+            .split("KeyCode::Char(")
+            .skip(1)
+            .filter_map(|rest| rest.split(')').next())
+            .flat_map(|keys| keys.split('\'').skip(1).step_by(2))
+            .collect();
+        assert!(bound.contains(",") && bound.contains("9"), "{bound:?}");
+
+        // The space is listed as "space".
+        let unlisted = bound.difference(&listed).filter(|key| **key != " ");
+        let mut missing: Vec<_> = unlisted.collect();
         missing.sort_unstable();
-        missing.dedup();
         assert!(
             missing.is_empty(),
             "these keys are bound but not in the help: {missing:?}"
