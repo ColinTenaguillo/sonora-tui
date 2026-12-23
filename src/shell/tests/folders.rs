@@ -1026,6 +1026,16 @@ fn enter_on_a_folder_search_that_finds_none_moves_nothing_and_keeps_the_list() {
 }
 
 #[test]
+fn a_folder_search_wider_than_the_terminal_shows_its_end_and_the_cursor() {
+    let mut app = searched_for(&format!("{}end", "moods ".repeat(10)));
+    for width in [100, 76, 75, 50] {
+        let text = drawn_at(&mut app, width);
+        assert!(text.contains("end█ │"), "{width}: {text}");
+    }
+    assert!(drawn_at(&mut app, 50).contains("Search: …"));
+}
+
+#[test]
 fn f_with_no_folder_to_move_to_offers_a_new_one_whatever_is_typed() {
     // No box to search them in is drawn then, so nothing would say why
     // the rows went.

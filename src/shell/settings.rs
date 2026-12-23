@@ -494,13 +494,17 @@ pub struct Edit {
 
 /// The box a text row opens: its label, what is typed, and the keys.
 pub fn render_edit(frame: &mut Frame, area: Rect, palette: &Palette, edit: &Edit) {
+    use super::playlistedit::{inside, typing_end};
     use ratatui::style::{Modifier, Style};
     use ratatui::widgets::{Block, BorderType, Borders, Clear};
+    const WIDTH: u16 = 62;
     let secret = matches!(edit.setting.kind(), Kind::Text { secret: true });
     let shown = match secret {
         true => "\u{2022}".repeat(edit.typed.chars().count()),
         false => edit.typed.clone(),
     };
+    // The cursor after it takes a column.
+    let shown = typing_end(&shown, inside(area, WIDTH).saturating_sub(1));
     let lines = vec![
         Line::from(edit.setting.label()),
         Line::from(""),
@@ -514,7 +518,7 @@ pub fn render_edit(frame: &mut Frame, area: Rect, palette: &Palette, edit: &Edit
             palette.subtitle(),
         ),
     ];
-    let modal = super::layout::centred(area, 62, lines.len() as u16 + 2);
+    let modal = super::layout::centred(area, WIDTH, lines.len() as u16 + 2);
     if modal.width < 4 || modal.height < 3 {
         return;
     }
@@ -1421,6 +1425,28 @@ mod tests {
             .map(|row| row.label())
             .collect::<Vec<_>>();
         assert_eq!(jellyfin, ["Jellyfin server", "Jellyfin user"]);
+    }
+
+    #[test]
+    fn the_box_of_a_setting_shows_the_end_of_a_long_text_and_the_cursor() {
+        let drawn = |width: u16, setting: Setting| {
+            let edit = Edit {
+                setting,
+                typed: format!("/{}the-end", "folder/".repeat(9)),
+            };
+            let buf = crate::shell::geometry::draw(width, 24, |f, area, palette| {
+                render_edit(f, area, palette, &edit)
+            });
+            crate::shell::geometry::text(&buf)
+        };
+        for width in [80, 62, 61, 30] {
+            let text = drawn(width, Setting::LocalFolders);
+            assert!(text.contains("│ …"), "{width}: {text}");
+            assert!(text.contains("/the-end_ │"), "{width}: {text}");
+            // A secret's dots, so that a letter typed is seen to be taken.
+            let text = drawn(width, Setting::MalojaKey);
+            assert!(text.contains("\u{2022}_ │"), "{width}: {text}");
+        }
     }
 
     #[test]

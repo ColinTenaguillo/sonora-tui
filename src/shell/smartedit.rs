@@ -18,6 +18,7 @@ use music::{
     RuleGroup, RuleVocabulary, SmartPlaylist, SmartPlaylistUpdate, SmartRules,
 };
 
+use super::playlistedit::{inside, typing_end};
 use super::theme::Palette;
 
 /// One line of the editor, top to bottom. A path is the rule's place
@@ -608,7 +609,7 @@ const AROUND: usize = 2 + 3 + 1 + 2;
 
 pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, form: &SmartForm) {
     let room = usize::from(area.height).saturating_sub(AROUND).max(1);
-    let mut lines = row_lines(form, room, palette);
+    let mut lines = row_lines(form, room, inside(area, WIDTH), palette);
     let help = match form.typing {
         Some(_) => ["Enter keeps what is typed, Esc leaves it as it was.", ""],
         None => [
@@ -636,9 +637,14 @@ pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, form: &SmartForm
 }
 
 /// The rows that fit in `room`, down to the one lit, a gap before the
-/// rules and another after them. The lit one is marked, and so is each
-/// the server would refuse.
-fn row_lines(form: &SmartForm, room: usize, palette: &Palette) -> Vec<Line<'static>> {
+/// rules and another after them, each `inside` columns wide. The lit one
+/// is marked, and so is each the server would refuse.
+fn row_lines(
+    form: &SmartForm,
+    room: usize,
+    inside: usize,
+    palette: &Palette,
+) -> Vec<Line<'static>> {
     let first = (form.at + 1).saturating_sub(room);
     let broken: Vec<String> = form.rules.problems().into_iter().map(|p| p.path).collect();
     let mut lines = Vec::new();
@@ -650,15 +656,27 @@ fn row_lines(form: &SmartForm, room: usize, palette: &Palette) -> Vec<Line<'stat
             if here { '›' } else { ' ' },
             if wrong { '!' } else { ' ' }
         );
-        let typed = form.typing.as_deref().filter(|_| here);
         let mut spans = vec![Span::raw(mark)];
-        spans.extend(row_spans(form, row, typed, palette));
+        spans.extend(row_spans(form, row, palette));
+        if let Some(typed) = form.typing.as_deref().filter(|_| here) {
+            type_over(&mut spans, typed, inside);
+        }
         if row == &Row::Group(Vec::new()) || row == &Row::Sort {
             lines.push(Line::from(""));
         }
         lines.push(Line::from(spans));
     }
     lines
+}
+
+/// What is being typed, with the cursor after it, in place of the value,
+/// which is last on every row that takes text. Its end alone, where the
+/// row would pass `inside` columns.
+fn type_over(row: &mut Vec<Span<'static>>, typed: &str, inside: usize) {
+    row.pop();
+    let before: usize = row.iter().map(Span::width).sum();
+    let end = typing_end(typed, inside.saturating_sub(before + 1));
+    row.push(bold(format!("{end}_")));
 }
 
 /// What the server would refuse first, else a warning of a sync that may
@@ -681,15 +699,9 @@ fn wire_path(rules: &SmartRules, path: &[usize]) -> String {
         .fold(top.to_owned(), |at, i| format!("{at}[{i}]"))
 }
 
-fn row_spans(
-    form: &SmartForm,
-    row: &Row,
-    typed: Option<&str>,
-    palette: &Palette,
-) -> Vec<Span<'static>> {
+fn row_spans(form: &SmartForm, row: &Row, palette: &Palette) -> Vec<Span<'static>> {
     let rules = &form.rules;
-    let labelled =
-        |label: &str, value: String| labelled(label, typed.map_or(value, cursor), palette);
+    let labelled = |label: &str, value: String| labelled(label, value, palette);
     match row {
         Row::Name => labelled("Name", form.name.clone()),
         Row::Sort => labelled(
@@ -705,7 +717,7 @@ fn row_spans(
             let mut spans = vec![Span::raw(indent(path.len()))];
             let rule = rule_at(rules, path);
             spans.extend(
-                rule.map(|rule| rule_spans(rule, typed, palette))
+                rule.map(|rule| rule_spans(rule, palette))
                     .unwrap_or_default(),
             );
             spans
@@ -714,7 +726,7 @@ fn row_spans(
 }
 
 /// A rule's row, after its indent.
-fn rule_spans(rule: &Rule, typed: Option<&str>, palette: &Palette) -> Vec<Span<'static>> {
+fn rule_spans(rule: &Rule, palette: &Palette) -> Vec<Span<'static>> {
     match rule {
         Rule::All(_) => vec![bold(matching(false))],
         Rule::Any(_) => vec![bold(matching(true))],
@@ -724,7 +736,7 @@ fn rule_spans(rule: &Rule, typed: Option<&str>, palette: &Palette) -> Vec<Span<'
                 format!("{:<TEST$}", condition.operator.label()),
                 palette.subtitle(),
             ),
-            bold(typed.map_or_else(|| shown(condition), cursor)),
+            bold(shown(condition)),
         ],
         Rule::Unknown(raw) => vec![Span::styled(
             format!("kept as written: {raw}"),
@@ -742,11 +754,6 @@ fn labelled(label: &str, value: String, palette: &Palette) -> Vec<Span<'static>>
 
 fn bold(text: impl Into<String>) -> Span<'static> {
     Span::styled(text.into(), Style::default().add_modifier(Modifier::BOLD))
-}
-
-/// What is being typed, with the cursor after it.
-fn cursor(typed: &str) -> String {
-    format!("{typed}_")
 }
 
 fn matching(any: bool) -> &'static str {
@@ -938,6 +945,34 @@ mod tests {
             Outcome::Closed,
             "unchanged"
         );
+    }
+
+    #[test]
+    fn a_long_value_typed_shows_its_end_and_the_cursor() {
+        // A field longer than its column leaves its value less room, and
+        // so does the indent of a group in another.
+        let field = "a field longer than its column";
+        let mut form = workout_with(|rules| {
+            let long = condition(field, Operator::Contains, Operand::Text("x".into()));
+            rules.group.rules_mut().push(Rule::Any(vec![long]));
+        });
+        let long = format!("{}end", "and the ".repeat(9));
+        // The name, genre's condition, the long field's, the sort and the
+        // limit, each typed into and left.
+        for down in [0, 2, 5, 1, 2] {
+            press(&mut form, &vec![KeyCode::Down; down]);
+            form.on_key(KeyCode::Enter);
+            typed(&mut form, &long);
+            for width in [76, 75, 90] {
+                let buf = crate::shell::geometry::draw(width, 30, |f, a, p| render(f, a, p, &form));
+                let text = crate::shell::geometry::text(&buf);
+                let row = text.lines().find(|line| line.contains('›'));
+                let row = row.expect("the row lit").trim_end();
+                assert!(row.ends_with("end_ │"), "{width}:\n{text}");
+                assert!(row.contains('…'), "{width}:\n{text}");
+            }
+            form.on_key(KeyCode::Esc);
+        }
     }
 
     #[test]
