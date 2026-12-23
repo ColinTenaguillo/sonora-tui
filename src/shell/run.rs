@@ -6084,6 +6084,20 @@ mod tests {
         assert!(!looped.app.releases.read());
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn ctrl_d_on_the_last_new_releases_reads_further_back() {
+        // The read was marked as on its way and never sent, which kept `j`
+        // from asking for it too.
+        let mut looped = Looped::signed_in(releases(true), Section::Releases).await;
+        looped.carry_out(Action::SessionReady).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Spring"), "{drawn}");
+        assert!(!drawn.contains("Old one"), "{drawn}");
+        half_page_down(&mut looped).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Old one"), "{drawn}");
+    }
+
     #[test]
     fn the_status_line_says_how_many_releases_since_when_and_what_could_not_be_read() {
         let today = jiff::civil::date(2026, 12, 8);
@@ -8390,6 +8404,13 @@ mod tests {
         for code in codes {
             key(looped, *code).await;
         }
+    }
+
+    /// Ctrl-D pressed, and what it asks for carried out.
+    async fn half_page_down(looped: &mut Looped) {
+        let pressed = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+        let asked = looped.app.on_key(pressed).expect("half a page");
+        looped.carry_out(asked).await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -12232,6 +12253,21 @@ mod tests {
         key(&mut looped, KeyCode::Up).await;
         assert_eq!(comments_pane(&mut looped)[0], "Listener 0");
         assert_eq!(picked(&mut looped), ["Listener 0"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ctrl_d_reads_the_next_comments_as_j_does() {
+        // The page it asked for was never sent for: "Loading more
+        // comments…" stayed up, and `j` went no further either.
+        let pages = vec![listeners(0..20), listeners(20..40), listeners(40..45)];
+        let mut looped = commented(Some(pages)).await;
+        looped.press('W').await;
+        // Half a page is one comment at least: as many as there are is
+        // enough to reach the last.
+        for _ in 0..45 {
+            half_page_down(&mut looped).await;
+        }
+        assert_eq!(picked(&mut looped), ["Listener 44"]);
     }
 
     #[tokio::test(start_paused = true)]
