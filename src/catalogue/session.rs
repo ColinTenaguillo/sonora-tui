@@ -949,11 +949,21 @@ fn heard(artist_answer: (Artist, Answer)) -> Heard {
 }
 
 fn artist(a: music::SavedArtist) -> Artist {
+    let own_files = a.id.is_local();
     Artist {
         id: a.id.to_string(),
         name: a.name,
-        picture: a.cover,
+        picture: a.cover.filter(|address| drawable(address, own_files)),
     }
+}
+
+/// Whether an artist's picture may be drawn from `address`, which a
+/// Subsonic server writes as it likes. A `file://` one is read from this
+/// disk: taken from anything but the listener's `own_files`, it could name
+/// any file here or, on Windows, one on another machine, which Windows
+/// signs in to as it opens it.
+fn drawable(address: &str, own_files: bool) -> bool {
+    own_files || !address.starts_with("file://")
 }
 
 /// A playlist or folder of the outline, by the id the service knows.
@@ -1278,13 +1288,16 @@ fn card(item: GenreItem) -> Card {
             target: Some(Target::Album(a.id.to_string())),
             ..Card::default()
         },
-        GenreItem::Artist(a) => Card {
-            title: a.name,
-            cover_url: a.cover,
-            round: true,
-            target: Some(Target::Artist(a.id.to_string())),
-            ..Card::default()
-        },
+        GenreItem::Artist(a) => {
+            let artist = artist(a);
+            Card {
+                title: artist.name,
+                cover_url: artist.picture,
+                round: true,
+                target: Some(Target::Artist(artist.id)),
+                ..Card::default()
+            }
+        }
         GenreItem::Playlist(p) => Card {
             title: p.name,
             subtitle: p.owner,
@@ -2455,6 +2468,10 @@ impl Session {
     async fn read_artist(&self, id: &str) -> Result<ArtistPage> {
         let (artist, more) = tokio::join!(self.api.artist(id), self.api.artist_catalogue(id, &[]));
         let mut page = page(id, artist.map_err(error)?);
+        // The service tells whose files they are, not the id, which is text
+        // here and a server's to write.
+        let own_files = self.deletes_files();
+        page.picture = (page.picture).filter(|address| drawable(address, own_files));
         if let Ok(more) = more {
             if !more.top_tracks.is_empty() {
                 page.top_tracks = more
@@ -2561,9 +2578,11 @@ impl Session {
             return Default::default();
         }
         let found = self.api.artist_images(wanted).await;
-        found
+        let mut found = found
             .inspect_err(|error| tracing::warn!("no portraits: {error:#}"))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        found.retain(|_, address| drawable(address, self.deletes_files()));
+        found
     }
 
     /// Tracks, albums, playlists, and artists: the ones the service found by
@@ -4183,6 +4202,85 @@ mod tests {
             ],
             "its own picture is kept"
         );
+    }
+
+    /// What each place that shows artists draws of `id`, whom the service
+    /// lists with `picture`, and of one it lists without any, whose
+    /// portrait is looked up and is `picture` too.
+    fn faces(id: music::ItemId, files: bool, picture: &str) -> Vec<(&'static str, Option<String>)> {
+        let bare = match files {
+            true => music::ItemId::local("local-artist:bare"),
+            false => music::ItemId::provider("bare"),
+        };
+        let artist = |id: &music::ItemId, cover: Option<&str>| music::SavedArtist {
+            id: id.clone(),
+            name: id.to_string(),
+            cover: cover.map(Into::into),
+            added_at: None,
+        };
+        let listed = vec![artist(&id, Some(picture)), artist(&bare, None)];
+        let genre = GenreSection {
+            title: "Artists".into(),
+            items: listed.iter().cloned().map(GenreItem::Artist).collect(),
+            more: None,
+        };
+        let portrait = |id: &music::ItemId| (id.to_string(), picture.to_owned());
+        let session = super::Session::sample_with(Arc::new(crate::catalogue::Shelf {
+            files,
+            all_tracks: Some(Vec::new()),
+            all_artists: listed,
+            portraits: [&id, &bare].map(portrait).into(),
+            tracks: [(id.to_string(), Vec::new())].into(),
+            picks: Some(music::GenreDetail {
+                sections: vec![genre],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }));
+        wait(async {
+            let artists = session.artists().await.expect("Artists");
+            let (found, _) = session.search("nina", drop).await.expect("a search");
+            let page = session.artist_page(&id.to_string()).await.expect("a page");
+            let genre = session.editors_picks().await.expect("a genre's page");
+            let cards = &genre.rows[0].cards;
+            vec![
+                ("Artists", artists[0].picture.clone()),
+                ("a search", found.artists[0].picture.clone()),
+                ("a search, looked up", found.artists[1].picture.clone()),
+                ("the artist's page", page.picture),
+                ("a genre's page", cards[0].cover_url.clone()),
+                ("a genre's page, looked up", cards[1].cover_url.clone()),
+            ]
+        })
+    }
+
+    #[test]
+    fn a_server_names_no_file_as_an_artists_picture_while_a_folder_of_music_does() {
+        let (server, folder) = (music::ItemId::provider, music::ItemId::local);
+        for (id, files, picture, shown) in [
+            (server("nina"), false, "https://x/nina.jpg", true),
+            // Read from this disk: any file on it, or on Windows one on a
+            // machine that is signed in to as it is opened.
+            (server("nina"), false, "file:///etc/x.jpg", false),
+            // An id is the server's to write, and says nothing.
+            (
+                server("local-artist:nina"),
+                false,
+                "file:///etc/x.jpg",
+                false,
+            ),
+            (
+                folder("local-artist:nina"),
+                true,
+                "file:///music/nina.jpg",
+                true,
+            ),
+        ] {
+            let expected = shown.then(|| picture.to_owned());
+            let mut wrong = faces(id.clone(), files, picture);
+            wrong.retain(|(_, face)| *face != expected);
+            assert!(wrong.is_empty(), "{id}, {picture}: {wrong:?}");
+        }
     }
 
     #[test]
