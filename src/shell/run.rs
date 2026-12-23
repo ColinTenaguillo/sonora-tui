@@ -5,14 +5,6 @@
 
 use super::*;
 
-/// The tail of every playlist edit: the word for the status line, and
-/// the playlists again when the list itself changed -- made, renamed,
-/// deleted, or a batch added, which the service may have left tracks
-/// out of. A track in or out only moves a count, applied in place: the
-/// fetch of every playlist was most of the wait. A refusal reads them
-/// again too: part of a long add, or the playlist made for it, may be in
-/// before the service refused the rest. A session the service no longer
-/// takes signs out instead, as a load does.
 /// What a playlist edit did: what the status says, the playlist it was
 /// to, whether that is gone, and how many tracks it lost, counted in
 /// place; none after an add, whose sizes are read back. A cover given or
@@ -46,6 +38,16 @@ impl Edited {
     }
 }
 
+/// The tail of every playlist edit: the playlists again when the list
+/// itself changed -- made, renamed, deleted, or a batch added, which the
+/// service may have left tracks out of -- then the word for the status
+/// line. Tracks taken out only move a count, applied in place: the fetch
+/// of every playlist was most of the wait. The folders, and the hearts,
+/// which list every album and artist saved, say nothing of the edit and
+/// come after the word. A refusal reads them all again too: part of a
+/// long add, or the playlist made for it, may be in before the service
+/// refused the rest. A session the service no longer takes signs out
+/// instead, as a load does.
 async fn finish_edit(
     client: &std::sync::Arc<crate::catalogue::Session>,
     tx: &tokio::sync::mpsc::UnboundedSender<Action>,
@@ -53,8 +55,9 @@ async fn finish_edit(
 ) {
     match done {
         Ok(edited) => {
-            if edited.count_delta == 0 {
-                read_playlists_again(client, tx).await;
+            let read = edited.count_delta == 0;
+            if read {
+                list_playlists(client, tx).await;
             }
             // After the reading: a service may list the old cover for a
             // while after it took the new one.
@@ -71,6 +74,10 @@ async fn finish_edit(
                 deleted: edited.deleted,
                 count_delta: edited.count_delta,
             });
+            if read {
+                read_outline(client, tx).await;
+                load_favourite_ids(std::sync::Arc::clone(client), tx.clone()).await;
+            }
         }
         Err(e) => {
             let expired = matches!(e, crate::catalogue::Error::Unauthorized);
@@ -2407,7 +2414,7 @@ async fn tell_removal(
         Err(e) => {
             // The service stops at the first track it refuses, with those
             // before it taken out: the count on the card is read again.
-            read_playlists_again(client, tx).await;
+            list_playlists(client, tx).await;
             let why = e.to_string();
             let _ = tx.send(Action::RemovalRefused { uuid, why });
         }
@@ -3322,10 +3329,19 @@ async fn load_tracks(
 }
 
 /// The playlists, then the folders they are filed in where the service
-/// keeps any. A failure costs that list, not the session: it is logged
-/// rather than throwing the user back to the login screen, and what was
-/// read before stays.
+/// keeps any.
 async fn read_playlists(
+    client: &std::sync::Arc<crate::catalogue::Session>,
+    t: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    list_playlists(client, t).await;
+    read_outline(client, t).await;
+}
+
+/// The playlists alone. A failure costs that list, not the session: it is
+/// logged rather than throwing the user back to the login screen, and
+/// what was read before stays.
+async fn list_playlists(
     client: &std::sync::Arc<crate::catalogue::Session>,
     t: &tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
@@ -3336,7 +3352,6 @@ async fn read_playlists(
         }
         Err(e) => tracing::warn!("could not load playlists: {e}"),
     }
-    read_outline(client, t).await;
 }
 
 /// The folders the playlists are filed in, where the service keeps any.
@@ -5902,6 +5917,18 @@ mod tests {
             read(),
             Action::FavouriteIdsLoaded(ids) if ids.playlists == Some(vec!["mine".into()])
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_edit_is_answered_once_the_playlists_are_read_before_the_folders_and_the_hearts() {
+        // Its size, title and cover come with the playlists. The rest says
+        // nothing of it, and "added to Road" waited for all of it.
+        let client = crate::catalogue::Session::sample_with(moods().into());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let added = super::Edited::of("added to Road", "p1");
+        super::finish_edit(&client, &tx, Ok(added)).await;
+        let told = ["playlists", "added to Road", "folders", "hearts"];
+        assert_eq!(all_told(&mut rx), told);
     }
 
     #[tokio::test(start_paused = true)]
@@ -9438,6 +9465,32 @@ mod tests {
         assert_eq!(looped.hearts(&["Spare"]), [hearted("Spare", true)]);
     }
 
+    /// What the loop is told of an edit, in a word or two.
+    fn in_words(told: Action) -> String {
+        match told {
+            Action::FoldersEdited { changes, said, .. } => {
+                format!("{} taken, {}", changes.len(), said.unwrap_or_default())
+            }
+            Action::PlaylistEdited { message, .. } => message,
+            Action::RemovalRefused { uuid, why } => format!("{uuid} refused: {why}"),
+            Action::Error(e) => format!("error: {e}"),
+            Action::FromSession { answer, .. } => match *answer {
+                Action::SessionExpired => "expired".into(),
+                Action::PlaylistsLoaded(_) => "playlists".into(),
+                Action::FavouriteIdsLoaded(_) => "hearts".into(),
+                other => format!("{other:?}"),
+            },
+            Action::OutlineLoaded { .. } => "folders".into(),
+            other => format!("{other:?}"),
+        }
+    }
+
+    /// Everything the loop was told by now, in words.
+    fn all_told(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Action>) -> Vec<String> {
+        let told = std::iter::from_fn(|| rx.try_recv().ok());
+        told.map(in_words).collect()
+    }
+
     /// What a write to the folders sends back, one word each, once it is
     /// done.
     async fn folder_write_sent(
@@ -9450,20 +9503,7 @@ mod tests {
         let mut sent = Vec::new();
         let all = async {
             while let Some(action) = rx.recv().await {
-                sent.push(match action {
-                    Action::FoldersEdited { changes, said, .. } => {
-                        format!("{} taken, {}", changes.len(), said.unwrap_or_default())
-                    }
-                    Action::Error(e) => format!("error: {e}"),
-                    Action::FromSession { answer, .. } => match *answer {
-                        Action::SessionExpired => "expired".into(),
-                        Action::PlaylistsLoaded(_) => "playlists".into(),
-                        Action::FavouriteIdsLoaded(_) => "hearts".into(),
-                        other => format!("{other:?}"),
-                    },
-                    Action::OutlineLoaded { .. } => "folders".into(),
-                    other => format!("{other:?}"),
-                });
+                sent.push(in_words(action));
             }
         };
         let done = tokio::time::timeout(std::time::Duration::from_secs(5), all).await;
@@ -11931,7 +11971,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_removal_answers_with_the_edit_or_with_the_playlist_that_kept_its_track() {
-        let client = crate::catalogue::Session::sample();
+        let client = crate::catalogue::Session::sample_with(moods().into());
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         super::tell_removal(&client, &tx, "mine".into(), 2, Ok(())).await;
         assert!(matches!(
@@ -11942,17 +11982,9 @@ mod tests {
         let refused = Err(crate::catalogue::Error::Other("not yours".into()));
         super::tell_removal(&client, &tx, "mine".into(), 1, refused).await;
         // The playlists are read first: the service may have taken out
-        // the tracks named before the one it refused.
-        let told: Vec<Action> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
-        let read = |told: &Action| {
-            matches!(told, Action::FromSession { answer, .. }
-                if matches!(**answer, Action::FavouriteIdsLoaded(_)))
-        };
-        assert!(told.iter().any(read), "{told:?}");
-        assert!(matches!(
-            told.last(),
-            Some(Action::RemovalRefused { uuid, why }) if uuid == "mine" && why == "not yours"
-        ));
+        // the tracks named before the one it refused. Nothing else is, as
+        // `x` waits on this answer.
+        assert_eq!(all_told(&mut rx), ["playlists", "mine refused: not yours"]);
         let expired = Err(crate::catalogue::Error::Unauthorized);
         super::tell_removal(&client, &tx, "mine".into(), 1, expired).await;
         let expired = said_by(&client, rx.try_recv().expect("signed out"));
