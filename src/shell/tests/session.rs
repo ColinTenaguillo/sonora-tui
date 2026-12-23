@@ -1967,6 +1967,26 @@ fn signed_in_to_another_service_than_the_session_s_own_leaves_it() {
 }
 
 #[test]
+fn tab_passes_over_the_music_folders_in_a_session_which_enter_there_would_leave() {
+    let mut app = in_session();
+    let heard = joined(true, "sample", None);
+    let link = app.session_link;
+    app.update(Action::SessionHeard { link, heard });
+    app.update(Action::SessionExpired);
+    app.config.provider.kind = crate::config::ProviderKind::Plex;
+    app.config.local.folders = vec!["~".into()];
+    let next = app.update(Action::NextService);
+    assert!(next.is_none(), "{next:?}");
+    let text = drawn(&mut app);
+    assert!(text.contains("Press Enter to begin."), "{text}");
+    assert!(app.listening.room().is_some());
+    assert!(matches!(
+        key(&mut app, KeyCode::Enter),
+        Some(Action::BeginLogin)
+    ));
+}
+
+#[test]
 fn the_session_is_told_where_the_song_is_now_not_where_it_was_last_reported() {
     let mut app = in_session();
     app.now_playing.playing = true;

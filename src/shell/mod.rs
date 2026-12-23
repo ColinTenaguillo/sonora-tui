@@ -5445,13 +5445,19 @@ impl App {
     }
 
     /// On to the next service on the sign-in screen. Only a folder of files
-    /// already chosen signs in at once; any other waits for Enter.
+    /// already chosen signs in at once, and not in a Sonora Session, which
+    /// that leaves; any other waits for Enter.
     fn next_service(&mut self) -> Option<Action> {
         settings::cycle(&mut self.config, settings::Setting::Service, true);
         self.save_config();
         self.leave_service();
         let local = self.config.provider.kind == crate::config::ProviderKind::Local;
-        (local && !self.config.local.folders().is_empty()).then_some(Action::BeginLogin)
+        let chosen = local && !self.config.local.folders().is_empty();
+        if chosen && self.listening.active() {
+            self.login = login::LoginState::Idle;
+            return None;
+        }
+        chosen.then_some(Action::BeginLogin)
     }
 
     /// The Widevine module: finding it, offering it, and the answer.
@@ -6342,7 +6348,9 @@ impl App {
 
     fn on_session_ready(&mut self) -> Option<Action> {
         self.library_asked();
-        if self.listening.room().is_some() {
+        if self.on_local_files() {
+            self.leave_session();
+        } else if self.listening.room().is_some() {
             let here = self.session_here();
             self.listening.signed_in(&here);
         }
@@ -8979,15 +8987,21 @@ impl App {
                 self.clipboard = Some(code);
                 self.say("Session code copied");
             }
-            sessionview::Outcome::Leave => self.listening.leave(),
+            sessionview::Outcome::Leave => self.leave_session(),
         }
     }
 
+    /// Whether the service is a folder of files, which has nothing for the
+    /// others in a Sonora Session to play.
+    fn on_local_files(&self) -> bool {
+        let service = self.session.as_ref().and_then(|s| s.service());
+        service == Some(crate::config::ProviderKind::Local)
+    }
+
     /// Starts a session, or joins the one `code` names, as the account
-    /// signed in. A folder of files has nothing the others could play.
+    /// signed in.
     fn start_session(&mut self, code: Option<&str>) {
-        let session = self.session.as_ref();
-        let streaming = session.filter(|s| s.service() != Some(crate::config::ProviderKind::Local));
+        let streaming = self.session.as_ref().filter(|_| !self.on_local_files());
         let Some(me) = streaming.map(|session| session.me()) else {
             return self.say("Sign in to a streaming service to start or join a Session.");
         };
@@ -8997,6 +9011,13 @@ impl App {
             Some(code) => self.listening.join(code, server, me, &here),
             None => self.listening.start(server, me, &here),
         }
+    }
+
+    /// Leaves the session, or gives up on the one on its way: the answer to
+    /// that may be here already, and is not heard.
+    fn leave_session(&mut self) {
+        self.listening.leave();
+        self.session_link += 1;
     }
 
     fn on_listening_action(&mut self, action: Action) -> Option<Action> {
