@@ -47,6 +47,9 @@ const NUDGE: Duration = Duration::from_millis(80);
 /// next one to wait for it to play out here, rather than cut it short. It
 /// is also how long that wait may last.
 const LATE: Duration = Duration::from_secs(5);
+/// How long after the sleep timer stopped playback here a move to the next
+/// track may still be one sent before the others heard of it.
+const CROSSED: Duration = Duration::from_secs(2);
 /// How often playback here is compared with the session's.
 const CHECK: Duration = Duration::from_secs(2);
 /// How many readings of the server's clock are kept. The one that took the
@@ -232,6 +235,10 @@ pub struct Listening {
     /// Since when the session's next track waits for the one here to play
     /// out.
     deferred: Option<Instant>,
+    /// When the sleep timer stopped playback here at the end of a track, and
+    /// the session's next one if it had one, until a move to it that crossed
+    /// the timer was answered.
+    dozed: Option<(Instant, Option<TrackId>)>,
     /// The last state this app sent, and the last of its own the server
     /// echoed. States from others in between are older than one of ours.
     sent: u64,
@@ -477,6 +484,11 @@ impl Listening {
             tracing::debug!("listening: passing over a state older than our own");
             return;
         }
+        // Only the host moves a session on at the end of a track, so what
+        // anyone else plays is no such move crossing the sleep timer.
+        if !room.members.iter().any(|m| m.host && m.id == by) {
+            self.dozed = None;
+        }
         self.shared = Some(state.clone());
         self.waiting = Some(state);
         self.catch_up(here);
@@ -570,6 +582,21 @@ impl Listening {
         }
     }
 
+    /// The sleep timer stopped playback here as its track ended: a pause
+    /// like any other, for everyone. A move to the next track may have
+    /// waited for that end, or be on its way from the host, whose track
+    /// ends too, and would start it here.
+    pub fn doze(&mut self) {
+        let next = match (&self.waiting, &self.shared) {
+            (Some(moved), _) => moved.track.as_ref(),
+            (None, Some(shared)) => shared.upcoming.first(),
+            // In no session.
+            (None, None) => return,
+        };
+        let next = next.and_then(|carried| carried.id.clone());
+        self.dozed = Some((Instant::now(), next));
+    }
+
     /// Takes playback here as what the session plays, once the shell has
     /// carried out what it was asked: what it did is no change of the
     /// listener's.
@@ -646,10 +673,12 @@ impl Listening {
         self.find(&state, here);
         let wanted = state.track.as_ref().map(|carried| carried.track.clone());
         // The host started another song here while the session's own was
-        // held: that is what the session plays now.
-        if self.took_over(here) {
+        // held, or the sleep timer stopped the music here: that is what the
+        // session plays now.
+        if self.took_over(here) || self.asleep(&state, here) {
             self.hold = None;
             self.told = None;
+            self.deferred = None;
             return self.share_here(here);
         }
         let state = match self.matches.localise(&state, &session, here.provider) {
@@ -699,6 +728,18 @@ impl Listening {
             .as_ref()
             .is_some_and(|hold| here.starts != hold.asked);
         started && self.room.as_ref().is_some_and(Room::hosting)
+    }
+
+    /// Whether `state` is a move to the next track that crossed the sleep
+    /// timer stopping playback here: to any, where the session knew of no
+    /// next one. Once: whoever presses play after that is followed.
+    fn asleep(&mut self, state: &Shared, here: &Here) -> bool {
+        if !state.playing || here.playing {
+            return false;
+        }
+        let to = state.track.as_ref().and_then(|carried| carried.id.clone());
+        let dozed = self.dozed.take();
+        dozed.is_some_and(|(at, next)| at.elapsed() < CROSSED && (next.is_none() || next == to))
     }
 
     /// Holds playback here while the session plays `track`, which cannot

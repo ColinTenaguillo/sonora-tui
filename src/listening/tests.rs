@@ -29,6 +29,11 @@ fn reply(json: serde_json::Value) -> Heard {
     Heard::Reply(Box::new(serde_json::from_value(json).expect("a reply")))
 }
 
+/// The `seq`th state `by` shared, as the server passes it on.
+fn says(by: &str, seq: u64, state: serde_json::Value) -> Heard {
+    reply(serde_json::json!({"type": "state", "by": by, "seq": seq, "state": state}))
+}
+
 /// A carried track, as a member on `provider` shares it.
 fn carried(id: &str, provider: &str) -> serde_json::Value {
     serde_json::json!({"id": id, "name": format!("Song {id}"), "duration": {"secs": 200, "nanos": 0}, "playable": true, "provider": provider})
@@ -545,6 +550,100 @@ fn the_session_s_next_song_waits_for_the_one_here_to_play_out() {
         orders(&mut listening),
         ["play Song b at 0s true (0 ahead) then Song b"]
     );
+}
+
+#[test]
+fn the_session_s_next_song_already_waiting_does_not_start_once_the_timer_stopped_playback() {
+    for hosting in [false, true] {
+        let now = here("a", 198, &["b"]);
+        let (mut listening, mut sent) =
+            joined(hosting, Some(state("a", "deezer", true, 198_000)), &now);
+        listening.orders();
+        listening.carried_out(&now);
+        let mut moved = state("b", "deezer", true, 0);
+        moved["upcoming"] = serde_json::json!([carried("c", "deezer")]);
+        listening.heard(says("them", 1, moved), &now);
+        assert!(orders(&mut listening).is_empty(), "left to end");
+        listening.doze();
+        let mut held = here("b", 0, &["c"]);
+        held.playing = false;
+        listening.playback(&held);
+        assert!(orders(&mut listening).is_empty(), "hosting {hosting}");
+        assert_eq!(shared(&mut sent), ["Song b false then Song c"]);
+        // Played later, b is left to end in its turn: the wait for a to end
+        // is over, however long ago it began.
+        listening.deferred = listening.deferred.map(|_| Instant::now() - LATE);
+        let now = here("b", 198, &["c"]);
+        listening.playback(&now);
+        listening.heard(says("me", 2, state("b", "deezer", true, 198_000)), &now);
+        listening.heard(says("them", 2, state("c", "deezer", true, 0)), &now);
+        assert!(orders(&mut listening).is_empty(), "left to end too");
+    }
+}
+
+/// A member whose sleep timer stopped the music at the end of a, with
+/// `upcoming` behind it in the session, and b waiting here.
+fn slept(upcoming: &[serde_json::Value]) -> (Listening, UnboundedReceiver<Request>, Here) {
+    let now = here("a", 199, &["b"]);
+    let mut playing = state("a", "deezer", true, 199_000);
+    playing["upcoming"] = upcoming.to_vec().into();
+    let (mut listening, mut sent) = joined(false, Some(playing), &now);
+    listening.orders();
+    listening.carried_out(&now);
+    listening.doze();
+    let mut held = here("b", 0, &[]);
+    held.playing = false;
+    listening.playback(&held);
+    assert_eq!(shared(&mut sent), ["Song b false then "]);
+    listening.heard(says("me", 1, state("b", "deezer", false, 0)), &held);
+    (listening, sent, held)
+}
+
+#[test]
+fn the_host_s_own_move_to_the_next_song_is_no_press_on_play_once_the_timer_stopped_it() {
+    // Even where that song is yet to be looked for here, or where the
+    // session knew of none, and the host starts its list again.
+    let (b, c) = (carried("b", "deezer"), carried("c", "spotify"));
+    for (upcoming, next) in [
+        (vec![b.clone()], b.clone()),
+        (vec![c.clone(), b], c),
+        (vec![], carried("z", "deezer")),
+    ] {
+        let (mut listening, mut sent, held) = slept(&upcoming);
+        let mut moved = state("b", "deezer", true, 0);
+        moved["track"] = next;
+        listening.heard(says("them", 1, moved), &held);
+        assert!(shared(&mut sent)[0].starts_with("Song b false then "));
+        let told = orders(&mut listening);
+        assert!(!told.iter().any(|o| o == "resume" || o.starts_with("play")));
+        // The host answered, play is play again.
+        listening.heard(says("me", 2, state("b", "deezer", false, 0)), &held);
+        listening.heard(says("them", 2, state("b", "deezer", true, 0)), &held);
+        assert!(orders(&mut listening).contains(&"resume".to_owned()));
+    }
+}
+
+#[test]
+fn music_the_timer_stopped_for_the_session_plays_again_for_whoever_starts_some() {
+    let next = [carried("b", "deezer")];
+    // Play, once the host's own move would have come.
+    let (mut listening, _sent, held) = slept(&next);
+    listening.dozed = listening.dozed.map(|(at, next)| (at - CROSSED, next));
+    listening.heard(says("them", 1, state("b", "deezer", true, 0)), &held);
+    assert!(orders(&mut listening).contains(&"resume".to_owned()));
+    // Another song, at once.
+    let (mut listening, _sent, held) = slept(&next);
+    listening.heard(says("them", 1, state("z", "deezer", true, 0)), &held);
+    let told = orders(&mut listening);
+    assert!(told[0].starts_with("play Song z"), "{told:?}");
+    // Play, at once, from anyone but the host.
+    let (mut listening, _sent, held) = slept(&next);
+    listening.heard(says("kim", 1, state("b", "deezer", true, 0)), &held);
+    assert!(orders(&mut listening).contains(&"resume".to_owned()));
+    // And a session joined right after plays, as none was moved on before.
+    let mut alone = Listening::default();
+    alone.doze();
+    assert!(alone.dozed.is_none());
 }
 
 #[test]

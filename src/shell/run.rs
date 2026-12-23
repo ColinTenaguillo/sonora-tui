@@ -9705,6 +9705,24 @@ mod tests {
             "duration": {"secs": 0, "nanos": 0}})
     }
 
+    /// In the session `123456`, joined by its code as typed in the box,
+    /// while it plays `state`.
+    async fn joined_by_code(server: &mut SessionServer, state: serde_json::Value) -> Looped {
+        let mut looped = beside_soloist(false).await;
+        looped.app.config.sessions.server = server.url.clone();
+        looped.key(KeyCode::Char('U')).await;
+        looped.key(KeyCode::Char('j')).await;
+        looped.key(KeyCode::Enter).await;
+        for digit in "123456".chars() {
+            looped.app.on_key(KeyCode::Char(digit).into());
+        }
+        looped.key(KeyCode::Enter).await;
+        assert_eq!(server.asked(1).await, [r#"join "123456" as "Sam""#]);
+        let joined = session_joined(false, Some(state));
+        looped.hears(server, joined).await;
+        looped
+    }
+
     impl Looped {
         /// A key, as the loop hands it to the app.
         async fn key(&mut self, code: KeyCode) {
@@ -9876,6 +9894,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_sleep_timer_at_the_end_of_the_track_stops_the_music_for_the_session_too() {
+        let mut server = SessionServer::start().await;
+        let mut looped = beside_soloist(false).await;
+        looped.app.config.sessions.server = server.url.clone();
+        looped.key(KeyCode::Char('U')).await;
+        looped.key(KeyCode::Enter).await;
+        looped.hears(&server, session_joined(true, None)).await;
+        looped.key(KeyCode::Esc).await;
+        looped.press_code(KeyCode::Enter).await;
+        looped.started().await;
+        assert_eq!(looped.played(), ["play a"]);
+        // The start, nothing playing, then a as it loads and as it plays.
+        let told = server.asked(4).await;
+        assert_eq!(told[3], "Song a true then Song b, Song c, Song d");
+        looped.app.sleep = Some(crate::shell::Sleep::EndOfTrack);
+        let finished = crate::playback::PlaybackEvent::Finished;
+        looped.carry_out(Action::Playback(finished)).await;
+        let told = server.asked(1).await;
+        assert_eq!(told, ["Song b false then Song c, Song d"]);
+        looped.carry_out(Action::Tick).await;
+        assert!(looped.played().is_empty() && server.asked(0).await.is_empty());
+        assert!(!looped.app.now_playing.playing);
+    }
+
+    #[tokio::test]
     async fn a_song_the_service_here_lacks_holds_playback_until_the_session_moves_on() {
         let mut server = SessionServer::start().await;
         let mut looped = beside_soloist(false).await;
@@ -9965,23 +10008,12 @@ mod tests {
     #[tokio::test]
     async fn a_member_whose_song_plays_out_waits_for_the_host_to_say_what_comes_next() {
         let mut server = SessionServer::start().await;
-        let mut looped = beside_soloist(false).await;
-        looped.app.config.sessions.server = server.url.clone();
-        looped.key(KeyCode::Char('U')).await;
-        looped.key(KeyCode::Char('j')).await;
-        looped.key(KeyCode::Enter).await;
-        for digit in "123456".chars() {
-            looped.key(KeyCode::Char(digit)).await;
-        }
-        looped.key(KeyCode::Enter).await;
         let state = serde_json::json!({
             "track": carried("a", "Song a", "sample"),
             "upcoming": [carried("b", "Song b", "sample")],
             "playing": true, "position": 0, "at": crate::listening::link::now(),
         });
-        looped
-            .hears(&server, session_joined(false, Some(state)))
-            .await;
+        let mut looped = joined_by_code(&mut server, state).await;
         // From where the session got to meanwhile, a few milliseconds in.
         let played = looped.played();
         assert!(
@@ -9989,7 +10021,6 @@ mod tests {
             "{played:?}"
         );
         looped.started().await;
-        assert_eq!(server.asked(1).await, [r#"join "123456" as "Sam""#]);
         let finished = crate::playback::PlaybackEvent::Finished;
         looped.carry_out(Action::Playback(finished)).await;
         assert_eq!(looped.played(), ["play b"]);
@@ -9999,6 +10030,31 @@ mod tests {
             Vec::<String>::new(),
             "the host says it"
         );
+    }
+
+    #[tokio::test]
+    async fn a_member_asleep_at_the_end_of_the_track_is_not_started_again_by_the_host_moving_on() {
+        let mut server = SessionServer::start().await;
+        let on = |id: &str, next: &[&str]| {
+            let song = |id: &str| carried(id, &format!("Song {id}"), "sample");
+            serde_json::json!({
+                "track": song(id), "upcoming": next.iter().map(|id| song(id)).collect::<Vec<_>>(),
+                "playing": true, "position": 0, "at": crate::listening::link::now(),
+            })
+        };
+        let mut looped = joined_by_code(&mut server, on("a", &["b"])).await;
+        looped.started().await;
+        looped.played();
+        looped.app.sleep = Some(crate::shell::Sleep::EndOfTrack);
+        let finished = crate::playback::PlaybackEvent::Finished;
+        looped.carry_out(Action::Playback(finished)).await;
+        assert_eq!(server.asked(1).await, ["Song b false then "]);
+        // The host's end of the track, a moment after the one here.
+        let next = on("b", &[]);
+        let theirs = serde_json::json!({"type": "state", "by": "them", "seq": 1, "state": next});
+        looped.hears(&server, theirs).await;
+        assert_eq!(server.asked(1).await, ["Song b false then "]);
+        assert!(looped.played().is_empty());
     }
 
     #[tokio::test]
