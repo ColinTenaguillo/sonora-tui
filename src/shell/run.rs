@@ -1974,7 +1974,9 @@ fn relink_scrobblers(
     let Some(id) = setting.scrobbler() else {
         return;
     };
-    app.say("linking the scrobblers…");
+    if crate::scrobble::secret_for(&app.config.scrobble, id).is_some() {
+        app.say("linking the scrobblers…");
+    }
     link_each(app, vec![id], action_tx);
 }
 
@@ -8278,6 +8280,26 @@ mod tests {
         let app = &mut looped.app;
         let buf = crate::shell::geometry::draw(100, rows, |f, _, _| crate::shell::draw(f, app));
         crate::shell::geometry::text(&buf)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_maloja_server_typed_with_its_key_to_come_is_not_tried_nor_said_to_be() {
+        use crate::shell::settings::Setting;
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            saved_albums: Some(Vec::new().into()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Settings).await;
+        looped.app.scrobblers = vec![crate::shell::tests::linked_with("lastfm", "x")];
+        let at = Setting::ALL.iter().position(|s| *s == Setting::MalojaUrl);
+        looped.app.settings.selected = at.expect("the row");
+        looped.press_code(KeyCode::Enter).await;
+        typed(&mut looped, "http://127.0.0.1:9");
+        looped.press_code(KeyCode::Enter).await;
+        let kept = looped.app.config.scrobble.maloja.as_ref();
+        assert_eq!(kept.map(|m| &*m.url), Some("http://127.0.0.1:9"));
+        assert_eq!(looped.app.status, None);
     }
 
     #[tokio::test(start_paused = true)]

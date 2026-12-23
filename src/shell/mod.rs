@@ -6802,6 +6802,11 @@ impl App {
         answer: Result<Option<crate::scrobble::Linked>, String>,
     ) -> Option<Action> {
         self.linking.retain(|service| *service != id);
+        let known = self.scrobblers.iter().any(|l| l.service.id() == id);
+        if !known && matches!(answer, Ok(None)) {
+            // Half of a pair typed: nothing is linked by it, nor taken out.
+            return None;
+        }
         let linked = answer.unwrap_or_else(|why| {
             self.link_refusals.push(why);
             None

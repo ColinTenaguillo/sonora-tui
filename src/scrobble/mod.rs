@@ -88,11 +88,18 @@ impl Linked {
 /// What the config gives a service to link with, or nothing when it does
 /// not name the service.
 pub fn secret_for(config: &ScrobbleConfig, id: &str) -> Option<Secret> {
+    // Half of a pair is what the Settings rows hold between the first and
+    // the second: not tried, so not refused in the status line.
+    let both = |one: &str, other: &str| !one.trim().is_empty() && !other.trim().is_empty();
     match id {
-        "lastfm" => config.lastfm.as_ref().map(|keys| Secret::Keys {
-            key: keys.key.clone(),
-            secret: keys.secret.clone(),
-        }),
+        "lastfm" => config
+            .lastfm
+            .as_ref()
+            .filter(|keys| both(&keys.key, &keys.secret))
+            .map(|keys| Secret::Keys {
+                key: keys.key.clone(),
+                secret: keys.secret.clone(),
+            }),
         "librefm" => config.librefm.then_some(Secret::None),
         "listenbrainz" => config
             .listenbrainz
@@ -103,16 +110,18 @@ pub fn secret_for(config: &ScrobbleConfig, id: &str) -> Option<Secret> {
                 // Empty is listenbrainz.org.
                 server: config.listenbrainz_server.clone().unwrap_or_default(),
             }),
-        "maloja" => config.maloja.as_ref().map(|m| Secret::Server {
-            url: m.url.clone(),
-            key: m.key.clone(),
-        }),
-        // Half of one is what the Settings rows hold between the first and
-        // the second: not tried, so not refused in the status line.
+        "maloja" => config
+            .maloja
+            .as_ref()
+            .filter(|m| both(&m.url, &m.key))
+            .map(|m| Secret::Server {
+                url: m.url.clone(),
+                key: m.key.clone(),
+            }),
         "tealfm" => config
             .tealfm
             .as_ref()
-            .filter(|t| !t.handle.trim().is_empty() && !t.password.trim().is_empty())
+            .filter(|t| both(&t.handle, &t.password))
             .map(|t| Secret::Password {
                 identifier: t.handle.clone(),
                 password: t.password.clone(),
@@ -1359,6 +1368,32 @@ mod tests {
             matches!(secret_for(&config, "maloja"), Some(Secret::Server { url, .. }) if url == "https://m")
         );
         assert!(secret_for(&ScrobbleConfig::default(), "lastfm").is_none());
+    }
+
+    #[test]
+    fn half_a_lastfm_or_maloja_pair_is_not_tried() {
+        let lastfm = |key: &str, secret: &str| ScrobbleConfig {
+            lastfm: Some(ApiKeys {
+                key: key.into(),
+                secret: secret.into(),
+            }),
+            ..Default::default()
+        };
+        let maloja = |url: &str, key: &str| ScrobbleConfig {
+            maloja: Some(MalojaConfig {
+                url: url.into(),
+                key: key.into(),
+            }),
+            ..Default::default()
+        };
+        for half in [
+            lastfm("k", " "),
+            lastfm("", "s"),
+            maloja("https://m", ""),
+            maloja(" ", "k"),
+        ] {
+            assert!(!configured(&half), "{half:?}");
+        }
     }
 
     #[test]
