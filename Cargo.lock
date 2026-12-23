@@ -5004,6 +5004,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "webview",
+ "windows 0.62.2",
  "youtube",
  "zbus",
 ]

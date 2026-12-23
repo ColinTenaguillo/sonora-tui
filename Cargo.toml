@@ -139,8 +139,9 @@ storage = { git = "https://github.com/sonorahq/sonora", rev = "ca7e91202bb61707f
 # The service's own sign-in page in a window, for the cookie sign-ins
 # (Apple Music, Deezer, SoundCloud, YouTube Music), and the anti-bot
 # check a service may ask for, over a throwaway data store:
-# WKWebView on macOS, WebKitGTK on Linux, opened at runtime so a system
-# without it still starts. The same workspace, so the same commit.
+# WKWebView on macOS, WebView2 on Windows, WebKitGTK on Linux, opened at
+# runtime so a system without it still starts. The same workspace, so the
+# same commit.
 webview = { git = "https://github.com/sonorahq/sonora", rev = "ca7e91202bb61707f27b23836594ee662232eeb5" }
 
 # The track notifications. Not on macOS, which shows none from a program
@@ -151,6 +152,12 @@ notify-rust = "4.19.0"
 # fd 2 moved to a file while the TUI is up: see `config::log::divert_stderr`.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# The messages of the sign-in window's thread, by which WebView2 runs: see
+# `shell::signin_window`. sonora's `webview` brings the crate in already, and
+# on the same version it is built once.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_WindowsAndMessaging"] }
 
 # The OS media keys. MPRIS is a D-Bus interface, so it is Linux-only by
 # definition; macOS has its own below.
