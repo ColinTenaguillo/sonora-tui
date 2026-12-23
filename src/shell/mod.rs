@@ -285,9 +285,10 @@ pub enum Action {
         from: std::sync::Arc<crate::catalogue::Session>,
         playlist: Box<music::SmartPlaylist>,
     },
-    /// The answer to the save `request` of the rules' editor, which stays
-    /// up for it: taken, or why it was `refused`. None too from a session
-    /// the service no longer takes, as the sign-in screen needs the keys.
+    /// The answer to the save `request` of the rules' editor or of the tag
+    /// form, which stays up for it: taken, or why it was `refused`. None
+    /// too from a session the service no longer takes, as the sign-in
+    /// screen needs the keys.
     SaveAnswered {
         request: RequestId,
         refused: Option<String>,
@@ -302,6 +303,7 @@ pub enum Action {
     /// `tags` written into the file of the track `id`, after Enter on the
     /// form.
     WriteTags {
+        request: RequestId,
         id: crate::domain::TrackId,
         title: String,
         tags: Box<music::TrackTags>,
@@ -5270,11 +5272,8 @@ impl App {
             }
             a @ (Action::RulesRead { .. }
             | Action::TagsRead { .. }
+            | Action::WriteTags { .. }
             | Action::SaveAnswered { .. }) => self.on_form_action(a),
-            Action::WriteTags { title, .. } => {
-                self.say(format!("writing the tags of {title}…"));
-                None
-            }
             Action::TagsWritten {
                 session,
                 track,
@@ -6103,8 +6102,8 @@ impl App {
         }
     }
 
-    /// What the rules' editor and the tag form open on, and the answer to a
-    /// save of the rules.
+    /// What the rules' editor and the tag form open on, the tags on their
+    /// way to the file, and the answer to a save of either.
     fn on_form_action(&mut self, action: Action) -> Option<Action> {
         match action {
             Action::RulesRead {
@@ -6118,6 +6117,13 @@ impl App {
                 title,
                 tags,
             } => self.on_tags_read(request, id, title, *tags),
+            Action::WriteTags { request, title, .. } => {
+                if let Some(form) = self.tag_form.as_mut() {
+                    form.saving = Some(request);
+                }
+                self.say(format!("writing the tags of {title}…"));
+                None
+            }
             Action::SaveAnswered { request, refused } => self.on_save_answered(request, refused),
             other => unreachable!("{other:?} is routed elsewhere by update"),
         }
@@ -9231,26 +9237,39 @@ impl App {
         }
     }
 
+    /// A key into the tag form. A write leaves it up, as what was typed is
+    /// nowhere else until the file has taken it.
     fn on_tag_form_key(&mut self, code: KeyCode) -> Option<Action> {
-        let tags = match self.tag_form.as_mut()?.on_key(code) {
-            form::Outcome::Kept => return None,
+        let form = self.tag_form.as_mut()?;
+        // The key takes the last refusal down, and its lines with it: a
+        // cover the form leaves is a cell the diff skips.
+        if form.refused.is_some() {
+            self.repaint = self.repaint.max(Repaint::Redraw);
+        }
+        match form.on_key(code) {
+            form::Outcome::Kept => None,
             // Remembered at once, as Sonora does, whether or not the tags
             // are written: it is how the next file is written too.
             form::Outcome::Checked(keep) => {
                 self.state.keep_tag_dates = keep;
                 self.save_state();
-                return None;
+                None
             }
-            form::Outcome::Closed => None,
-            form::Outcome::Write(tags) => Some(tags),
-        };
-        let form = self.tag_form.take()?;
-        self.repaint = Repaint::Wipe;
-        tags.map(|tags| Action::WriteTags {
-            id: form.about.id,
-            title: form.about.title,
-            tags,
-        })
+            form::Outcome::Closed => {
+                self.tag_form = None;
+                self.repaint = Repaint::Wipe;
+                None
+            }
+            form::Outcome::Write(tags) => {
+                let (id, title) = (form.about.id.clone(), form.about.title.clone());
+                Some(Action::WriteTags {
+                    request: self.next_request(),
+                    id,
+                    title,
+                    tags,
+                })
+            }
+        }
     }
 
     /// A key into a station's form. One that is no station a server could
@@ -11520,15 +11539,22 @@ impl App {
         }
     }
 
-    /// The answer to the save `request`, for the rules' editor still up on
-    /// it: taken, it goes; refused, it stays as it is and says why.
+    /// The answer to the save `request`, for the rules' editor or the tag
+    /// form still up on it: taken, it goes; refused, it stays as it is and
+    /// says why.
     fn on_save_answered(&mut self, request: RequestId, refused: Option<String>) -> Option<Action> {
-        let form = self.smart_form.as_mut()?;
-        form.saving.take_if(|asked| *asked == request)?;
         // An error often quotes the address it failed on, token included.
-        form.refused = refused.map(|why| music::redact(&why).into_owned());
-        if form.refused.is_none() {
-            self.smart_form = None;
+        let why = refused.map(|why| music::redact(&why).into_owned());
+        let done = |saving: &mut Option<RequestId>, refused: &mut Option<String>| {
+            let ours = saving.take_if(|asked| *asked == request).is_some();
+            if ours {
+                refused.clone_from(&why);
+            }
+            ours && why.is_none()
+        };
+        let rules = (self.smart_form).take_if(|form| done(&mut form.saving, &mut form.refused));
+        let tags = (self.tag_form).take_if(|form| done(&mut form.saving, &mut form.refused));
+        if rules.is_some() || tags.is_some() {
             self.repaint = Repaint::Wipe;
         }
         None

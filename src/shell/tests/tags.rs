@@ -47,15 +47,26 @@ fn t_reads_the_tags_of_the_track_under_the_cursor_into_a_form_that_takes_every_k
     assert!(!app.should_quit);
     assert!(app.prompt.is_none());
     let sent = key(&mut app, KeyCode::Enter);
-    assert!(
-        matches!(&sent, Some(Action::WriteTags { id, title, tags })
-            if *id == beta() && title == "Beta" && tags.title == "Beta qd"),
-        "{sent:?}"
-    );
-    assert!(app.tag_form.is_none());
-    assert_eq!(app.take_repaint(), Repaint::Wipe, "the form wiped off");
+    let request = match &sent {
+        Some(Action::WriteTags {
+            request,
+            id,
+            title,
+            tags,
+        }) if *id == beta() && title == "Beta" && tags.title == "Beta qd" => *request,
+        other => panic!("{other:?}"),
+    };
     app.update(sent.expect("sent"));
     assert_eq!(app.status.as_deref(), Some("writing the tags of Beta…"));
+    // Up until the file has taken them.
+    let screen = drawn(&mut app);
+    assert!(screen.contains("› Title          Beta qd_"), "{screen}");
+    app.update(Action::SaveAnswered {
+        request,
+        refused: None,
+    });
+    assert!(app.tag_form.is_none());
+    assert_eq!(app.take_repaint(), Repaint::Wipe, "the form wiped off");
     // Esc leaves the file as it was.
     read(&mut app);
     key(&mut app, KeyCode::Char('x'));
