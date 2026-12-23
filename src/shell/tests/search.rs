@@ -186,6 +186,49 @@ fn the_search_box_opens_over_a_page_and_closes_back_onto_it() {
 }
 
 #[test]
+fn a_on_a_track_found_opens_the_artists_page_the_search_was_opened_over() {
+    // Their page stays open under the search, out of sight: the key took it
+    // for the one on screen, and did nothing.
+    let mut app = with_artist_open();
+    app.artist.page.as_mut().expect("open").id = "42".into();
+    let mut results = some_results();
+    results.tracks[0].artists = credits(&[("42", "Daft Punk")]);
+    search_over(&mut app, results, searchview::Tab::Tracks);
+    press(&mut app, KeyCode::Char('a'));
+    assert_eq!(app.showing(), Showing::Loading);
+    assert!(drawn(&mut app).contains("Daft Punk"));
+
+    // Held down it opens them once, and back goes through the results.
+    let depth = app.back.len();
+    press(&mut app, KeyCode::Char('a'));
+    assert_eq!(app.back.len(), depth);
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.showing(), Showing::Search(searchview::Tab::Tracks));
+}
+
+#[test]
+fn c_w_and_r_on_a_track_found_open_the_album_song_or_radio_the_search_was_opened_over() {
+    let mut results = some_results();
+    let track = &mut results.tracks[0];
+    (track.id, track.album_id) = ("9".into(), Some("7".into()));
+    let under = [
+        ('c', Collection::Album("7".into())),
+        ('w', Collection::Song("9".into())),
+        ('R', Collection::Radio("9".into())),
+    ];
+    let opened = under.map(|(c, target)| {
+        let mut app = signed_in(sidebar::Section::Albums);
+        let title = "Discovery".to_string();
+        app.open_for(Some(target.clone()), false, title, String::new(), None);
+        search_over(&mut app, results.clone(), searchview::Tab::Tracks);
+        press(&mut app, KeyCode::Char(c));
+        let open = app.open.as_ref().and_then(|open| open.target.as_ref());
+        app.showing() == Showing::Loading && open == Some(&target)
+    });
+    assert_eq!(opened, [true; 3], "c, w and R");
+}
+
+#[test]
 fn typing_in_the_search_box_is_text_not_commands() {
     // Same trap as the filter box: "q" has to be a letter while a query
     // is being typed, or the app quits mid-word.
