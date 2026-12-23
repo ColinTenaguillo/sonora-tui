@@ -4703,15 +4703,13 @@ impl App {
     /// A view still loading counts: `a` held down on an artist's row
     /// opened their page once per repeat, each a level and a request.
     fn already_showing(&self, target: &Collection, title: &str) -> bool {
-        let opened = self.in_sight(self.open.as_ref()).is_some_and(|open| {
-            // A song's page is headed by the song's title, which a title
-            // track shares with its album and a song can share with its
-            // band: that page is told by its target alone.
-            let titled = !matches!(open.target, Some(Collection::Song(_)));
-            open.target.as_ref() == Some(target) || (titled && open.title == title)
-        });
+        // A view is told by its target alone, never by its heading: an
+        // album is often named as its artist, a playlist or a row as an
+        // album, a title track as both.
+        let open = self.in_sight(self.open.as_ref());
         let page = self.in_sight(self.artist.page.as_ref());
-        opened || page.is_some_and(|page| page_shows(page, target, title))
+        open.and_then(|open| open.target.as_ref()) == Some(target)
+            || page.is_some_and(|page| page_shows(page, target, title))
     }
 
     fn heading_only(&self, title: String) -> Option<OpenCollection> {
@@ -11319,17 +11317,21 @@ impl App {
 /// arrives through the same path — and a reply for a view the user has since
 /// left is dropped by its request id rather than shown under the wrong heading.
 /// The album a track names, as something a key can open.
-/// Whether the artist's or album's `page` is `target`, or is named
-/// `title`: a page reached through a track is under a view headed by the
-/// track it looked up, so the page itself tells what is on screen.
+/// Whether the artist's or album's `page` is `target`: a page of its kind,
+/// with its id or its name, `title`. The name counts, as a track can carry
+/// no id, or another: SoundCloud's album has one id from a track and one
+/// from the album. A page reached through a track is under a view headed by
+/// the track it looked up, so the page itself tells what is on screen.
 fn page_shows(page: &crate::library::ArtistPage, target: &Collection, title: &str) -> bool {
     use crate::library::PageKind;
-    page.name == title
-        || match target {
-            Collection::Artist(id) => page.kind == PageKind::Artist && page.id == *id,
-            Collection::Album(id) => page.is_album(id),
-            _ => false,
-        }
+    let (kind, id) = match target {
+        Collection::Artist(id) => (PageKind::Artist, Some(id)),
+        Collection::Album(id) => (PageKind::Album, Some(id)),
+        Collection::TrackArtist(_) => (PageKind::Artist, None),
+        Collection::TrackAlbum(_) => (PageKind::Album, None),
+        _ => return false,
+    };
+    page.kind == kind && (page.name == title || id == Some(&page.id))
 }
 
 fn album_of(track: &crate::domain::Track) -> Option<(Collection, String)> {
