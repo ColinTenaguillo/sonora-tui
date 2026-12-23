@@ -4078,6 +4078,19 @@ mod tests {
     }
 
     #[test]
+    fn a_key_let_go_is_not_a_second_press() {
+        // Windows reports both. Counted twice, space would pause the music
+        // and resume it at once.
+        use crossterm::event::{Event, KeyEventKind};
+        let space = |kind| {
+            let key = KeyEvent::new_with_kind(KeyCode::Char(' '), KeyModifiers::NONE, kind);
+            super::terminal_action(Some(Ok(Event::Key(key))))
+        };
+        assert!(matches!(space(KeyEventKind::Press), Some(Action::Key(_))));
+        assert!(space(KeyEventKind::Release).is_none());
+    }
+
+    #[test]
     fn tmuxs_answer_reads_as_each_client_and_whether_it_shows_the_app() {
         assert_eq!(
             showing("@1\n100 @1\n200 @2\n"),
