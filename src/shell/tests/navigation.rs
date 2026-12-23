@@ -41,7 +41,7 @@ fn a_section_emptied_by_an_open_view_is_fetched_again_on_the_way_in() {
 
 #[test]
 fn a_section_being_read_or_read_as_empty_is_not_asked_for_again() {
-    use sidebar::Section::{Albums, Explore, Music, Playlists, Radio, Tracks};
+    use sidebar::Section::{Albums, Explore, Music, Playlists, Profiles, Radio, Tracks};
     let session = sample_session();
     let no_tracks = Action::TracksLoaded {
         tracks: Vec::new(),
@@ -66,6 +66,11 @@ fn a_section_being_read_or_read_as_empty_is_not_asked_for_again() {
         ),
         (Albums, "LoadList(Albums)", Action::AlbumsLoaded(Vec::new())),
         (Tracks, "LoadList(Tracks)", no_tracks),
+        (
+            Profiles,
+            "LoadList(Profiles)",
+            Action::ArtistsLoaded(Vec::new()),
+        ),
         (Radio, "LoadStations", no_station),
     ];
     for (section, load, empty) in lists {
@@ -93,7 +98,7 @@ fn a_section_being_read_or_read_as_empty_is_not_asked_for_again() {
 fn a_list_read_as_empty_is_read_again_where_something_of_its_kind_has_a_heart() {
     // Asked for before the heart was given, or read before the service
     // lists it, which Apple Music does only a while after.
-    use sidebar::Section::{Albums, Playlists, Tracks};
+    use sidebar::Section::{Albums, Playlists, Profiles, Tracks};
     let followed = |what| Action::FollowChanged {
         what,
         name: "It".into(),
@@ -120,6 +125,11 @@ fn a_list_read_as_empty_is_read_again_where_something_of_its_kind_has_a_heart() 
             Albums,
             followed(Favourable::Album(it())),
             Action::AlbumsLoaded(Vec::new()),
+        ),
+        (
+            Profiles,
+            followed(Favourable::Artist(it())),
+            Action::ArtistsLoaded(Vec::new()),
         ),
     ] {
         let mut app = signed_in(section);
