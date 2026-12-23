@@ -10,8 +10,8 @@ use ratatui::Frame;
 use super::keymap::Keymap;
 use super::theme::Palette;
 
-// The nav entries are the domain's: a provider's deep link names one. The
-// label and icon each is drawn with are this module's.
+// The nav entries are the domain's. The label and icon each is drawn with
+// are this module's.
 pub use crate::domain::Section;
 
 impl Section {

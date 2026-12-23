@@ -2834,9 +2834,7 @@ impl App {
                 title: self.selected_card()?.title,
                 path,
             }),
-            // A track plays rather than opening, and a shortcut into one
-            // of the app's own views has nothing to fetch.
-            carousel::Target::Track(_) | carousel::Target::Section(_) => None,
+            carousel::Target::Track(_) => None,
             carousel::Target::Folder(id) => Some(Collection::Folder(id)),
             carousel::Target::Station(id) => Some(Collection::Station(id)),
         }
@@ -8309,13 +8307,6 @@ impl App {
     }
 
     fn activate_card(&mut self) -> Option<Action> {
-        // A shortcut into one of the app's own views is a change
-        // of section, the same as pressing its number.
-        if let Some(carousel::Target::Section(section)) =
-            self.selected_card().and_then(|c| c.target)
-        {
-            return Some(Action::GoToSection(section));
-        }
         if self.selected_collection().is_some() {
             // Read before the level is put away: `push_level` takes
             // the cards with it, and the identity is read off the

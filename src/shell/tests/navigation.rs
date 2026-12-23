@@ -276,30 +276,6 @@ fn the_help_opens_on_question_mark_and_any_key_closes_it() {
 }
 
 #[test]
-fn enter_on_a_my_tracks_shortcut_goes_to_the_tracks_view() {
-    // A shortcut card points at the app's own views: "My
-    // Tracks" is the favourites, not a collection to fetch.
-    let mut app = signed_in(sidebar::Section::Music);
-    let mut card = carousel::Card::new("My Tracks", "");
-    card.target = Some(carousel::Target::Section(sidebar::Section::Tracks));
-    app.home.rows.push(home::Row {
-        more: None,
-        heading: "Shortcuts".into(),
-        kind: crate::browse::RowKind::Carousel,
-        cards: vec![card],
-        state: carousel::CarouselState::default(),
-    });
-    assert!(app.selected_collection().is_none(), "nothing to fetch");
-
-    let mut next = Some(Action::ActivateSelection);
-    while let Some(action) = next {
-        next = app.update(action);
-    }
-    assert_eq!(app.sidebar.section(), sidebar::Section::Tracks);
-    assert!(app.open.is_none(), "the view itself, not something over it");
-}
-
-#[test]
 fn enter_on_an_explore_link_opens_its_page() {
     // Explore did nothing at all: its cards carry a path rather than an
     // id of any kind, so none of them had anything to open.
