@@ -558,4 +558,6 @@ fn with_open_playlist(app: &mut App, uuid: &str) {
         request: RequestId::default(),
         target: Some(Collection::Playlist(uuid.into())),
     });
+    // As `open_view` leaves them: the pane's tracks are the playlist's.
+    app.section_tracks = Some(Vec::new());
 }

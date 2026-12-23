@@ -1,42 +1,46 @@
 use super::*;
 
 #[test]
-fn a_section_emptied_by_an_open_view_is_fetched_again_on_the_way_in() {
-    // The favourites, playlists and albums arrive together at sign-in,
-    // and the reply is only taken when nothing is open over the pane --
-    // `tracks` is shared with whatever collection is on screen. A reply
-    // that lands while a view is open is dropped, and nothing asked for
-    // it again: the section was empty for the rest of the session.
-    let mut app = signed_in(sidebar::Section::Music);
-    app.open = Some(OpenCollection {
-        title: "An Album".into(),
-        subtitle: String::new(),
-        detail: String::new(),
-        cover: None,
-        round_cover: false,
-        came_from: sidebar::Section::Music,
-        request: RequestId::default(),
-        target: None,
-    });
-
-    // The sign-in reply, arriving while that album is open.
-    app.update(Action::TracksLoaded {
-        tracks: some_tracks(&["Fav 1", "Fav 2"]),
-        favourites: Some(Vec::new()),
-        asked: 0,
-    });
-    app.open = None;
-    assert!(
-        app.tracks.is_empty(),
-        "the reply is dropped: it would have replaced the open album"
-    );
-
-    // Walking into Tracks has to ask for them again.
-    let asked = app.update(Action::GoToSection(sidebar::Section::Tracks));
-    assert!(
-        matches!(asked, Some(Action::LoadList(sidebar::Section::Tracks))),
-        "the empty section fetches its list rather than staying empty, got {asked:?}"
-    );
+fn a_view_opened_from_another_section_leaves_the_tracks_section_its_rows() {
+    // They went as an album or a genre took the pane, read before it was
+    // opened or while it was up, and the section stayed empty until every
+    // song of the library had been downloaded again.
+    let songs = [1, 2, 3, 4];
+    for (genre, read_first) in [(false, true), (false, false), (true, true), (true, false)] {
+        let mut app = signed_in(sidebar::Section::Explore);
+        app.update(Action::ExploreLoaded(rows_of(&["Pop"])));
+        if read_first {
+            read(&mut app, &songs, 1);
+        }
+        if genre {
+            let card = &mut app.explore.rows[0].cards[0];
+            card.target = Some(carousel::Target::Page("pages/pop".into()));
+        }
+        press(&mut app, KeyCode::Enter);
+        if genre {
+            let (request, title) = (open_request(&app), "Pop".to_owned());
+            let home = rows_of(&["Pop playlists"]);
+            app.update(Action::PageLoaded {
+                request,
+                title,
+                home,
+            });
+        }
+        if !read_first {
+            read(&mut app, &songs, 1);
+        }
+        let asked = app.update(Action::GoToSection(sidebar::Section::Tracks));
+        let screen = drawn(&mut app);
+        assert!(
+            screen.contains("Song 1") && screen.contains("Song 4"),
+            "genre {genre}, read first {read_first}:\n{screen}"
+        );
+        // Read again all the same, for a song starred in the view.
+        assert!(
+            matches!(asked, Some(Action::LoadList(sidebar::Section::Tracks))),
+            "{asked:?}"
+        );
+    }
 }
 
 #[test]
@@ -150,6 +154,21 @@ fn a_list_read_as_empty_is_read_again_where_something_of_its_kind_has_a_heart() 
             "{section:?}: {asked:?}"
         );
     }
+}
+
+#[test]
+fn tracks_in_hand_are_not_read_again_for_the_hearts_among_them() {
+    // As they are where they were read as none: this would be the whole
+    // library again, at each visit.
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.update(Action::TracksLoaded {
+        tracks: vec![song(1)],
+        favourites: Some(vec![song(1).id]),
+        asked: 1,
+    });
+    app.update(Action::GoToSection(sidebar::Section::Settings));
+    let asked = app.update(Action::GoToSection(sidebar::Section::Tracks));
+    assert!(asked.is_none(), "{asked:?}");
 }
 
 #[test]
@@ -1859,21 +1878,156 @@ fn what_opens_over_the_panes_is_drawn_on_top_of_them() {
     );
 }
 
-#[test]
-fn the_tracks_section_read_again_after_an_album_lights_its_track_though_a_row_above_it_went() {
-    let song = |n: u64| crate::domain::Track {
+/// Song `n` of an album, which `c` opens.
+fn song(n: u64) -> crate::domain::Track {
+    crate::domain::Track {
         id: crate::domain::TrackId::from(n),
         album_id: Some("al-1".into()),
         album: "Album".into(),
         ..crate::domain::Track::sample(&format!("Song {n}"), "Band", Duration::from_secs(60))
+    }
+}
+
+/// The Tracks section's answer: `songs`, as asked for at `asked`.
+fn read(app: &mut App, songs: &[u64], asked: u64) {
+    app.update(Action::TracksLoaded {
+        tracks: songs.iter().copied().map(song).collect(),
+        favourites: None,
+        asked,
+    });
+}
+
+#[test]
+fn the_tracks_section_keeps_its_rows_on_the_way_back_from_an_album() {
+    // Opening it emptied the section, which on a large library is read
+    // over dozens of requests: nothing was drawn until the last was in.
+    let mut app = signed_in(sidebar::Section::Tracks);
+    read(&mut app, &[1, 2, 3, 4], 1);
+    for _ in 0..2 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    press(&mut app, KeyCode::Char('c'));
+    let back = |app: &mut App| {
+        assert!(app.open.is_some(), "the album is up");
+        let back = key(app, KeyCode::Esc).expect("escape steps back");
+        let reading = app.update(back);
+        assert_eq!(lit_song(app).as_deref(), Some("Song 3"));
+        reading
     };
-    let read = |app: &mut App, songs: &[u64]| {
-        app.update(Action::TracksLoaded {
-            tracks: songs.iter().copied().map(song).collect(),
-            favourites: None,
-            asked: 1,
-        })
-    };
+    let readings: [&[u64]; 2] = [&[5, 1, 2, 3, 4], &[6, 5, 1, 2, 3, 4]];
+    for (asked, songs) in (2..).zip(readings) {
+        // Read again all the same, for a song starred in the album.
+        let reading = back(&mut app);
+        assert!(
+            matches!(reading, Some(Action::LoadList(sidebar::Section::Tracks))),
+            "{reading:?}"
+        );
+        // On into the album and back before the answer is in: it is waited
+        // for, and no other is asked for.
+        press(&mut app, KeyCode::Char(']'));
+        let another = back(&mut app);
+        assert!(another.is_none(), "{another:?}");
+        read(&mut app, songs, asked);
+        assert_eq!(lit_song(&mut app).as_deref(), Some("Song 3"));
+        let screen = drawn(&mut app);
+        assert!(screen.contains(&format!("Song {}", songs[0])), "{screen}");
+        press(&mut app, KeyCode::Char(']'));
+    }
+}
+
+#[test]
+fn u_reads_the_tracks_again_after_a_reading_that_failed_over_their_rows() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    read(&mut app, &[1, 2], 1);
+    press(&mut app, KeyCode::Char('c'));
+    press(&mut app, KeyCode::Esc);
+    app.update(Action::LoadFailed {
+        section: sidebar::Section::Tracks,
+        why: "down".into(),
+    });
+    let screen = drawn(&mut app);
+    assert!(screen.contains("Song 2"), "{screen}");
+    let asked = [(); 2].map(|()| key(&mut app, KeyCode::Char('u')));
+    let tracks = sidebar::Section::Tracks;
+    assert!(
+        matches!(&asked, [Some(Action::LoadList(list)), None] if *list == tracks),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn tracks_read_while_a_radio_is_open_are_in_the_section_after_it() {
+    // The pane is the radio's, or the queue's opened over it: written there,
+    // they would take the place of what it lists, and they were dropped.
+    for queue in [false, true] {
+        let mut app = signed_in(sidebar::Section::Tracks);
+        read(&mut app, &[1, 2], 1);
+        press(&mut app, KeyCode::Char('R'));
+        app.update(Action::CollectionLoaded {
+            request: open_request(&app),
+            tracks: vec![song(9)],
+        });
+        if queue {
+            press(&mut app, KeyCode::Char('Q'));
+        }
+        read(&mut app, &[1, 2, 3], 2);
+        if queue {
+            press(&mut app, KeyCode::Esc);
+        }
+        let radio = drawn(&mut app);
+        assert!(
+            radio.contains("Song 9") && !radio.contains("Song 3"),
+            "queue {queue}:\n{radio}"
+        );
+        press(&mut app, KeyCode::Esc);
+        let section = drawn(&mut app);
+        assert!(
+            section.contains("Song 3") && !section.contains("Song 9"),
+            "queue {queue}:\n{section}"
+        );
+    }
+}
+
+#[test]
+fn the_tracks_under_an_album_go_with_an_expired_session_and_come_back_with_the_next() {
+    // Read before the album is left, and after.
+    for left_first in [false, true] {
+        let mut app = signed_in(sidebar::Section::Tracks);
+        read(&mut app, &[1, 2, 3, 4], 1);
+        for _ in 0..2 {
+            press(&mut app, KeyCode::Char('j'));
+        }
+        press(&mut app, KeyCode::Char('c'));
+        app.update(Action::SessionExpired);
+        // Another account's, it may be.
+        let ready = app.update(Action::SessionOpened(sample_session()));
+        app.update(ready.expect("the session is ready"));
+        if left_first {
+            press(&mut app, KeyCode::Esc);
+            assert!(app.open.is_none(), "the album is left");
+        }
+        let unread = drawn(&mut app);
+        assert!(!unread.contains("Song "), "{unread}");
+        let asked = crate::catalogue::Session::last_asked() + 1;
+        read(&mut app, &[5, 1, 2, 3, 4], asked);
+        if !left_first {
+            let album = drawn(&mut app);
+            assert!(
+                !album.contains("Song "),
+                "the pane is the album's:\n{album}"
+            );
+            press(&mut app, KeyCode::Esc);
+        }
+        assert_eq!(
+            lit_song(&mut app).as_deref(),
+            Some("Song 3"),
+            "left first {left_first}"
+        );
+    }
+}
+
+#[test]
+fn the_tracks_section_read_again_after_an_album_lights_its_track_though_a_row_above_it_went() {
     let back_from_its_album = |app: &mut App| {
         press(app, KeyCode::Char('c'));
         assert!(app.open.is_some(), "the album is open");
@@ -1881,30 +2035,30 @@ fn the_tracks_section_read_again_after_an_album_lights_its_track_though_a_row_ab
         app.update(back);
     };
     let mut app = signed_in(sidebar::Section::Tracks);
-    read(&mut app, &[1, 2, 3, 4]);
+    read(&mut app, &[1, 2, 3, 4], 1);
     for _ in 0..2 {
         press(&mut app, KeyCode::Char('j'));
     }
     assert_eq!(lit_song(&mut app).as_deref(), Some("Song 3"));
     back_from_its_album(&mut app);
     // Song 1 deleted while the album was up: Song 3 is a row higher.
-    read(&mut app, &[2, 3, 4]);
+    read(&mut app, &[2, 3, 4], 1);
     assert_eq!(lit_song(&mut app).as_deref(), Some("Song 3"));
-    // Song 2's deletion told on the empty pane, before the section is read
-    // with two tracks come in above.
+    // Song 2 deleted before the section is read again, with two tracks come
+    // in above.
     back_from_its_album(&mut app);
     app.update(Action::FileDeleted {
         id: crate::domain::TrackId::from(2),
         title: "Song 2".into(),
     });
-    read(&mut app, &[6, 7, 3, 4]);
+    read(&mut app, &[6, 7, 3, 4], 1);
     assert_eq!(lit_song(&mut app).as_deref(), Some("Song 3"), "deleted");
-    // The queue opened and left over the empty pane, a track come in above.
+    // The queue opened and left before it is, a track come in above.
     back_from_its_album(&mut app);
     key(&mut app, KeyCode::Char('Q'));
     let back = key(&mut app, KeyCode::Esc).expect("escape steps back");
     app.update(back);
-    read(&mut app, &[5, 6, 7, 3, 4]);
+    read(&mut app, &[5, 6, 7, 3, 4], 1);
     assert_eq!(lit_song(&mut app).as_deref(), Some("Song 3"), "queue");
 }
 
@@ -1926,19 +2080,6 @@ fn lit_song(app: &mut App) -> Option<String> {
 
 #[test]
 fn the_tracks_section_comes_back_from_the_queue_and_the_history_on_the_track_it_was_on() {
-    let song = |n: u64| crate::domain::Track {
-        id: crate::domain::TrackId::from(n),
-        album_id: Some("al-1".into()),
-        album: "Album".into(),
-        ..crate::domain::Track::sample(&format!("Song {n}"), "Band", Duration::from_secs(60))
-    };
-    let read = |app: &mut App, songs: &[u64], asked| {
-        app.update(Action::TracksLoaded {
-            tracks: songs.iter().copied().map(song).collect(),
-            favourites: None,
-            asked,
-        })
-    };
     let mut app = signed_in(sidebar::Section::Tracks);
     read(&mut app, &[1, 2, 3, 4], 1);
     for _ in 0..2 {
@@ -1954,7 +2095,7 @@ fn the_tracks_section_comes_back_from_the_queue_and_the_history_on_the_track_it_
         assert_eq!(lit_song(&mut app).as_deref(), Some("Song 3"), "{list}");
     }
     // An album opened over it takes the pane: the section is read again on
-    // the way back, and the cursor is on its track once it is.
+    // the way back, and the cursor is on its track still once it is.
     press(&mut app, KeyCode::Char('c'));
     assert!(app.open.is_some(), "the album is open");
     let back = key(&mut app, KeyCode::Esc).expect("escape steps back");

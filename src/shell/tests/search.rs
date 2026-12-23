@@ -1225,8 +1225,8 @@ fn an_album_opened_from_search_can_still_be_left() {
 
 #[test]
 fn a_playlist_deleted_from_a_search_over_the_tracks_leaves_them_to_be_read_again() {
-    // Opening it cleared the tracks under the search: closed by its
-    // deletion, it left the section empty once the search closed too.
+    // Closed by its deletion, it is stepped back from all the same: the
+    // tracks under the search are read again, for one starred in it.
     let mut app = signed_in(sidebar::Section::Tracks);
     app.tracks = some_tracks(&["A Song"]);
     let mut results = some_results();
