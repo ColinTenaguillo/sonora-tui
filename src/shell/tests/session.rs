@@ -1398,6 +1398,7 @@ fn a_protected_service_asks_for_the_module_and_the_keys_answer_it() {
     assert!(!app.cdm.shown(), "and the screen is clear again");
 
     let mut app = signed_in(sidebar::Section::Tracks);
+    app.cdm = drmview::Cdm::Looking;
     app.update(Action::CdmFound(Some(music::drm::Origin::Installed)));
     assert_eq!(app.cdm, drmview::Cdm::Ready(music::drm::Origin::Installed));
     assert!(app.status.as_deref().unwrap_or("").contains("browser"));
@@ -1406,6 +1407,7 @@ fn a_protected_service_asks_for_the_module_and_the_keys_answer_it() {
     // failed says why and leaves it missing; both clear the offer off the
     // covers.
     let mut app = signed_in(sidebar::Section::Tracks);
+    app.cdm = drmview::Cdm::Installing;
     app.update(Action::CdmReady(music::drm::Origin::Fetched));
     assert_eq!(app.cdm, drmview::Cdm::Ready(music::drm::Origin::Fetched));
     assert!(app.status.as_deref().unwrap_or("").contains("from Google"));
@@ -1423,6 +1425,7 @@ fn the_terms_scroll_no_further_than_their_last_line() {
     // gone with them, and `k` had to be pressed as many times to come back.
     let mut app = signed_in(sidebar::Section::Tracks);
     let terms: Vec<String> = (0..40).map(|n| format!("line {n}")).collect();
+    app.cdm = drmview::Cdm::Offering;
     app.update(Action::CdmOffered {
         version: "4.10".into(),
         license: terms.join("\n"),
@@ -1439,6 +1442,34 @@ fn the_terms_scroll_no_further_than_their_last_line() {
     press(&mut app, KeyCode::Char('k'));
     let up = drawn(&mut app);
     assert!(up.contains("line 15"), "one line up at once:\n{up}");
+}
+
+#[test]
+fn word_of_widevine_for_a_service_since_left_is_not_taken_for_the_next_one_s() {
+    // On its way as the listener switched. The terms came up over the next
+    // service, where a yes installed nothing and "Installing" stayed up for
+    // good; a failure kept SoundCloud from looking for the module.
+    for said in [
+        Action::CdmFound(None),
+        Action::CdmOffered {
+            version: "4.10".into(),
+            license: "terms".into(),
+        },
+        Action::CdmFailed("no answer".into()),
+    ] {
+        let what = format!("{said:?}");
+        let mut app = signed_in(sidebar::Section::Tracks);
+        app.provider = Some(std::sync::Arc::new(apple::AppleProvider::new()));
+        app.update(Action::SessionReady);
+        app.config.provider.kind = crate::config::ProviderKind::Soundcloud;
+        app.update(Action::SwitchProvider);
+        app.update(said);
+        app.update(Action::SessionOpened(sample_session()));
+        let text = drawn(&mut app);
+        assert!(!text.contains("Widevine"), "{what}: {text}");
+        let next = app.update(Action::SessionReady);
+        assert!(matches!(next, Some(Action::LookForCdm)), "{what}: {next:?}");
+    }
 }
 
 #[test]
