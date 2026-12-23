@@ -5392,6 +5392,8 @@ mod tests {
         use crate::playback::Cmd;
         let told = looped.commands.try_iter();
         told.filter_map(|cmd| match cmd {
+            Cmd::Attach { .. } => Some("attach".to_owned()),
+            Cmd::Stop => Some("stop".to_owned()),
             Cmd::Play(id) => Some(format!("play {id}")),
             Cmd::PlayAt(id, _) | Cmd::Reload(id, _) => Some(format!("load {id}")),
             Cmd::PausedAt(id, _) => Some(format!("load {id} paused")),
@@ -5441,7 +5443,7 @@ mod tests {
         // another output, is not handed it to play.
         looped.press('.').await;
         looped.carry_out(Action::RestartEngine).await;
-        assert!(told(&looped).is_empty());
+        assert_eq!(told(&looped), ["attach"]);
         assert!(looped.bar().contains("0:00"), "{}", looped.bar());
 
         looped.press(' ').await;
@@ -5464,7 +5466,7 @@ mod tests {
         let ended = crate::playback::PlaybackEvent::Finished(None);
         looped.carry_out(Action::Playback(ended)).await;
         looped.sign_in_again().await;
-        assert!(told(&looped).is_empty(), "nothing plays unasked");
+        assert_eq!(told(&looped), ["stop", "attach"], "nothing plays unasked");
         let bar = looped.bar();
         assert!(bar.contains("Song 2"), "{bar}");
         assert!(bar.contains(crate::shell::icons::pause()), "paused: {bar}");
@@ -5496,7 +5498,7 @@ mod tests {
             looped.sign_in_again().await;
             let bar = looped.bar();
             assert!(bar.contains("Song 2"), "{how}: {bar}");
-            assert!(told(&looped).is_empty(), "{how}: nothing plays unasked");
+            assert_eq!(told(&looped), ["attach"], "{how}: nothing plays unasked");
             looped.press(' ').await;
             assert_eq!(told(&looped), ["play 2"], "{how}");
         }
@@ -5507,11 +5509,11 @@ mod tests {
         let mut looped = playing(&["1", "2"]).await;
         let _ = told(&looped);
         looped.carry_out(Action::RestartEngine).await;
-        assert_eq!(told(&looped), ["load 1"]);
+        assert_eq!(told(&looped), ["attach", "load 1"]);
         looped.press(' ').await;
         let _ = told(&looped);
         looped.carry_out(Action::RestartEngine).await;
-        assert_eq!(told(&looped), ["load 1 paused"]);
+        assert_eq!(told(&looped), ["attach", "load 1 paused"]);
     }
 
     /// The engine gives up on the song `id`.
@@ -5552,7 +5554,7 @@ mod tests {
         assert!(bar.contains("Song 1") && !bar.contains("1:23"), "{bar}");
         // An engine started again, for another output, is not handed it.
         looped.carry_out(Action::RestartEngine).await;
-        assert!(told(&looped).is_empty());
+        assert_eq!(told(&looped), ["attach"]);
 
         looped.press(' ').await;
         assert_eq!(told(&looped), ["play 1"]);
@@ -5588,7 +5590,7 @@ mod tests {
         looped.carry_out(Action::SessionExpired).await;
         let _ = told(&looped);
         looped.sign_in_again().await;
-        assert_eq!(told(&looped), ["load 1 paused"]);
+        assert_eq!(told(&looped), ["attach", "load 1 paused"]);
         looped.press(' ').await;
         assert_eq!(told(&looped), ["resume"]);
     }
@@ -5620,6 +5622,21 @@ mod tests {
         let stop = |cmd| matches!(cmd, crate::playback::Cmd::Stop);
         assert!(looped.commands.try_iter().any(stop));
         assert!(!looped.bar().contains("Song 1"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn leaving_a_service_stops_its_music() {
+        // For another one, or for another library or channel of the same: the
+        // engine plays on until it is told, whatever the app forgets.
+        for leave in [Action::SwitchProvider, Action::ReloadSession] {
+            let left = format!("{leave:?}");
+            let mut looped = playing(&["1", "2"]).await;
+            let _ = told(&looped);
+            // One that asks for its server's address before it contacts any.
+            looped.app.config.provider.kind = crate::config::ProviderKind::Subsonic;
+            looped.carry_out(leave).await;
+            assert_eq!(told(&looped), ["stop"], "{left}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
