@@ -34,9 +34,107 @@ fn a_section_emptied_by_an_open_view_is_fetched_again_on_the_way_in() {
     // Walking into Tracks has to ask for them again.
     let asked = app.update(Action::GoToSection(sidebar::Section::Tracks));
     assert!(
-        matches!(asked, Some(Action::LoadFavourites)),
+        matches!(asked, Some(Action::LoadList(sidebar::Section::Tracks))),
         "the empty section fetches its list rather than staying empty, got {asked:?}"
     );
+}
+
+#[test]
+fn a_section_being_read_or_read_as_empty_is_not_asked_for_again() {
+    use sidebar::Section::{Albums, Playlists, Tracks};
+    let no_tracks = Action::TracksLoaded {
+        tracks: Vec::new(),
+        favourites: None,
+        asked: 1,
+    };
+    let lists = [
+        (
+            Playlists,
+            "LoadList(Playlists)",
+            Action::PlaylistsLoaded(Vec::new()),
+        ),
+        (Albums, "LoadList(Albums)", Action::AlbumsLoaded(Vec::new())),
+        (Tracks, "LoadList(Tracks)", no_tracks),
+    ];
+    for (section, load, empty) in lists {
+        let mut app = signed_in(section);
+        let come_back = |app: &mut App| {
+            app.update(Action::GoToSection(sidebar::Section::Settings));
+            let asked = app.update(Action::GoToSection(section));
+            asked.map(|asked| format!("{asked:?}")).unwrap_or_default()
+        };
+        let first = come_back(&mut app);
+        let on_its_way = come_back(&mut app);
+        app.update(Action::LoadFailed(section));
+        let failed = come_back(&mut app);
+        app.update(empty);
+        let asked = [first, on_its_way, failed, come_back(&mut app)];
+        assert_eq!(asked, [load, "", load, ""]);
+    }
+}
+
+#[test]
+fn a_list_read_as_empty_is_read_again_where_something_of_its_kind_has_a_heart() {
+    // Asked for before the heart was given, or read before the service
+    // lists it, which Apple Music does only a while after.
+    use sidebar::Section::{Albums, Playlists, Tracks};
+    let followed = |what| Action::FollowChanged {
+        what,
+        name: "It".into(),
+        following: true,
+    };
+    let hearted = Action::FavouriteChanged {
+        id: some_tracks(&["It"]).remove(0).id,
+        favourite: true,
+    };
+    let no_tracks = Action::TracksLoaded {
+        tracks: Vec::new(),
+        favourites: None,
+        asked: 1,
+    };
+    let it = || "it".to_owned();
+    for (section, heart, empty) in [
+        (Tracks, hearted, no_tracks),
+        (
+            Playlists,
+            followed(Favourable::Playlist(it())),
+            Action::PlaylistsLoaded(Vec::new()),
+        ),
+        (
+            Albums,
+            followed(Favourable::Album(it())),
+            Action::AlbumsLoaded(Vec::new()),
+        ),
+    ] {
+        let mut app = signed_in(section);
+        app.update(Action::SessionReady);
+        app.update(heart);
+        app.update(empty);
+        app.update(Action::GoToSection(sidebar::Section::Settings));
+        let asked = app.update(Action::GoToSection(section));
+        assert!(
+            matches!(asked, Some(Action::LoadList(again)) if again == section),
+            "{section:?}: {asked:?}"
+        );
+    }
+}
+
+#[test]
+fn walking_the_sidebar_while_the_whole_library_is_read_starts_no_other_reading() {
+    // As it is once signed in, on a service whose module is looked for
+    // first, and after `u` on a home page drawn from the library.
+    for load in [Action::SessionReady, Action::LoadFavourites] {
+        let mut app = signed_in(sidebar::Section::Music);
+        app.provider = Some(std::sync::Arc::new(apple::AppleProvider::new()));
+        app.update(load);
+        let steps = app.sidebar.shown().len() - 1;
+        let asked: Vec<String> = (0..steps)
+            .filter_map(|_| app.update(Action::SidebarNext))
+            .map(|asked| format!("{asked:?}"))
+            .collect();
+        // Explore is read as it is gone to, and the outputs on each visit.
+        assert_eq!(asked, ["LoadExplore", "ListOutputs"]);
+    }
 }
 
 #[test]
@@ -1676,7 +1774,10 @@ fn the_tracks_section_comes_back_from_the_queue_and_the_history_on_the_track_it_
     assert!(app.open.is_some(), "the album is open");
     let back = key(&mut app, KeyCode::Esc).expect("escape steps back");
     let asked = app.update(back);
-    assert!(matches!(asked, Some(Action::LoadFavourites)), "{asked:?}");
+    assert!(
+        matches!(asked, Some(Action::LoadList(sidebar::Section::Tracks))),
+        "{asked:?}"
+    );
     read(&mut app, &[1, 2, 3, 4], 2);
     assert_eq!(
         lit_song(&mut app).as_deref(),
