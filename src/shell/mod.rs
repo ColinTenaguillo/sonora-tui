@@ -7780,6 +7780,7 @@ impl App {
                 bit_depth,
                 sample_rate,
                 delivered,
+                ..
             } => self.on_started(bit_depth, sample_rate, delivered),
             PlaybackEvent::Stream {
                 id,
@@ -7798,7 +7799,7 @@ impl App {
             // track: the next is not to be lined up.
             PlaybackEvent::Downloaded(id) => self.on_downloaded(id),
             PlaybackEvent::Titled { id, title } => self.on_titled(id, title),
-            PlaybackEvent::Finished => self.on_finished(),
+            PlaybackEvent::Finished(_) => self.on_finished(),
             PlaybackEvent::Spectrum(bands) => {
                 self.spectrum = Some(bands);
                 None
@@ -9098,6 +9099,22 @@ impl App {
             Action::QueueNext | Action::QueuePrevious if moving_on => Some(held),
             _ => None,
         }
+    }
+
+    /// Whether `action` is the start or the end of another track than the
+    /// one in the bar: the listener moved on while word of it was on its
+    /// way, and it would count a play of the track in the bar, or skip it.
+    /// The same track started twice in a row cannot be told apart, as in
+    /// Sonora.
+    pub fn of_another_track(&self, action: &Action) -> bool {
+        use crate::playback::PlaybackEvent;
+        let Action::Playback(PlaybackEvent::Started { id, .. } | PlaybackEvent::Finished(id)) =
+            action
+        else {
+            return false;
+        };
+        let playing = self.now_playing.track.as_ref().map(|t| &t.id);
+        id.is_some() && id.as_ref() != playing
     }
 
     fn on_prompt_key(&mut self, code: KeyCode) -> Option<Action> {

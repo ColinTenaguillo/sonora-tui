@@ -1114,6 +1114,14 @@ fn settle(app: &mut App, action: Option<Action>, out: &Outlets, fetched: &mut Re
             app.say(held);
             break;
         }
+        if app.of_another_track(&action) {
+            use crate::playback::PlaybackEvent;
+            // All it says is that the track before is over, played out if it
+            // is an end. The position is still that one's here.
+            let ran_out = matches!(action, Action::Playback(PlaybackEvent::Finished(_)));
+            app.settle(app.now_playing.position, music::Cause::Skipped, ran_out);
+            break;
+        }
         side_effects(app, &action, out);
         next = app.update(action);
         fetch_opened(app, &out.action_tx, fetched);
@@ -3999,6 +4007,7 @@ mod tests {
         let song = |title: &str| Some(crate::domain::Track::sample(title, "Someone", secs(240)));
         super::start_track(&mut app, song("First"), &cmd_tx);
         app.update(Action::Playback(PlaybackEvent::Started {
+            id: None,
             bit_depth: None,
             sample_rate: 44_100,
             delivered: crate::domain::Quality::Lossless,
@@ -4745,7 +4754,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_song_that_fails_to_load_gives_way_to_the_next_until_three_in_a_row_fail() {
         let mut looped = playing(&["1", "2", "3", "4", "5"]).await;
-        let ended = crate::playback::PlaybackEvent::Finished;
+        let ended = crate::playback::PlaybackEvent::Finished(None);
         looped.carry_out(Action::Playback(ended)).await;
         assert_eq!(told(&looped), ["play 2"]);
         gives_up(&mut looped, "2").await;
@@ -4791,7 +4800,7 @@ mod tests {
         while looped.app.queue.repeat != crate::playback::Repeat::One {
             looped.press('r').await;
         }
-        let ended = crate::playback::PlaybackEvent::Finished;
+        let ended = crate::playback::PlaybackEvent::Finished(None);
         looped.carry_out(Action::Playback(ended)).await;
         assert_eq!(told(&looped).last().map(String::as_str), Some("play 1"));
         gives_up(&mut looped, "1").await;
@@ -4966,6 +4975,7 @@ mod tests {
         let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
         let started = || {
             Action::Playback(PlaybackEvent::Started {
+                id: None,
                 bit_depth: None,
                 sample_rate: 44_100,
                 delivered: crate::domain::Quality::Lossless,
@@ -5045,6 +5055,7 @@ mod tests {
         looped.press_code(KeyCode::Enter).await;
         looped
             .carry_out(Action::Playback(PlaybackEvent::Started {
+                id: None,
                 bit_depth: None,
                 sample_rate: 44_100,
                 delivered: crate::domain::Quality::Lossless,
@@ -5359,7 +5370,7 @@ mod tests {
             looped.press('S').await;
         }
         let _ = told(looped);
-        let ended = crate::playback::PlaybackEvent::Finished;
+        let ended = crate::playback::PlaybackEvent::Finished(None);
         looped.carry_out(Action::Playback(ended)).await;
     }
 
@@ -5369,6 +5380,7 @@ mod tests {
         let _plain = crate::shell::icons::Fixed::at(false);
         let mut looped = playing(&["1", "2"]).await;
         let started = PlaybackEvent::Started {
+            id: None,
             bit_depth: Some(24),
             sample_rate: 96_000,
             delivered: crate::domain::Quality::HiResLossless,
@@ -5409,7 +5421,7 @@ mod tests {
         looped.started().await;
         looped.carry_out(Action::SessionExpired).await;
         assert_eq!(looped.line_up(), ["unline"]);
-        let ended = crate::playback::PlaybackEvent::Finished;
+        let ended = crate::playback::PlaybackEvent::Finished(None);
         looped.carry_out(Action::Playback(ended)).await;
         looped.sign_in_again().await;
         assert!(told(&looped).is_empty(), "nothing plays unasked");
@@ -5474,7 +5486,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn play_loads_again_a_song_that_failed_to_load() {
         let mut looped = playing(&["1", "2"]).await;
-        let ended = crate::playback::PlaybackEvent::Finished;
+        let ended = crate::playback::PlaybackEvent::Finished(None);
         looped.carry_out(Action::Playback(ended)).await;
         assert_eq!(told(&looped), ["play 2"]);
         gives_up(&mut looped, "2").await;
@@ -5577,6 +5589,77 @@ mod tests {
         assert!(looped.line_up().is_empty(), "not before it is all here");
         looped.all_fetched().await;
         assert_eq!(looped.line_up(), ["preload 3"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_end_of_a_song_already_skipped_does_not_skip_the_next_one_too() {
+        // Next pressed as a song ends: the key can be read before the end is.
+        let ended =
+            |id: &str| Action::Playback(crate::playback::PlaybackEvent::Finished(Some(id.into())));
+        let mut looped = playing(&["1", "2", "3"]).await;
+        looped.started().await;
+        looped.press('n').await;
+        assert_eq!(told(&looped), ["play 2"]);
+        looped.carry_out(ended("1")).await;
+        assert!(told(&looped).is_empty());
+        assert!(looped.bar().contains("Song 2"), "{}", looped.bar());
+        assert_eq!(looped.app.left, Some(music::Cause::Finished));
+        looped.carry_out(ended("2")).await;
+        assert_eq!(told(&looped), ["play 3"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_start_of_a_song_already_skipped_is_not_taken_for_the_next_one_s() {
+        let started = |id: &str| {
+            Action::Playback(crate::playback::PlaybackEvent::Started {
+                id: Some(id.into()),
+                bit_depth: Some(24),
+                sample_rate: 96_000,
+                delivered: crate::domain::Quality::HiResLossless,
+            })
+        };
+        // The quality in the bar, and how often Song 2 was played.
+        let shown = |looped: &mut Looped| {
+            let service = looped.app.session.as_ref().expect("signed in").slug();
+            let plays = looped.app.plays.of(service, &"2".into());
+            let quality = looped.bar().contains("24-bit 96.0kHz");
+            (quality, plays.map(|(count, _)| count))
+        };
+        let mut looped = playing(&["1", "2", "3"]).await;
+        looped.press('n').await;
+        looped.carry_out(started("1")).await;
+        assert_eq!(shown(&mut looped), (false, None));
+        looped.carry_out(started("2")).await;
+        assert_eq!(shown(&mut looped), (true, Some(1)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_song_left_stops_where_it_was_whatever_comes_late_of_one_skipped_since() {
+        use crate::playback::PlaybackEvent;
+        let at = |s| Action::Playback(PlaybackEvent::Position(Duration::from_secs(s)));
+        let mut looped = playing(&["1", "2", "3"]).await;
+        looped.started().await;
+        looped.carry_out(at(100)).await;
+        looped.press('n').await;
+        // The second one starts as next is pressed again.
+        looped.press('n').await;
+        let late = PlaybackEvent::Started {
+            id: Some("2".into()),
+            bit_depth: None,
+            sample_rate: 44_100,
+            delivered: crate::domain::Quality::High,
+        };
+        looped.carry_out(Action::Playback(late)).await;
+        looped.carry_out(at(0)).await;
+        looped.started().await;
+        let heard = looped.app.scrobble_outbox.heard.iter();
+        let stops = heard.filter_map(|(_, told)| match told {
+            crate::scrobble::Heard::Report(id, music::Report::Stopped, at) => {
+                Some((id.to_string(), at.as_secs()))
+            }
+            _ => None,
+        });
+        assert_eq!(stops.collect::<Vec<_>>(), [("1".to_owned(), 100)]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -5705,6 +5788,7 @@ mod tests {
         // That load never started; chosen again, its stream says nothing.
         super::start_track(&mut app, Some(track), &cmd_tx);
         app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+            id: None,
             bit_depth: None,
             sample_rate: 44_100,
             delivered: crate::domain::Quality::Lossless,
@@ -5793,6 +5877,7 @@ mod tests {
         };
         let started = || {
             Action::Playback(PlaybackEvent::Started {
+                id: None,
                 bit_depth: None,
                 sample_rate: 44_100,
                 delivered: crate::domain::Quality::Lossless,
@@ -5814,7 +5899,7 @@ mod tests {
         for s in 1..=150 {
             step(&mut app, at(s)).await;
         }
-        step(&mut app, Action::Playback(PlaybackEvent::Finished)).await;
+        step(&mut app, Action::Playback(PlaybackEvent::Finished(None))).await;
         let answered = std::iter::from_fn(|| actions.try_recv().ok())
             .any(|a| matches!(a, Action::ScrobblerAnswered(_, Answer::Took)));
         assert!(answered, "the loop hears what became of the listen");
@@ -8195,6 +8280,7 @@ mod tests {
         looped.press_code(KeyCode::Enter).await;
         looped
             .carry_out(Action::Playback(crate::playback::PlaybackEvent::Started {
+                id: None,
                 bit_depth: None,
                 sample_rate: 44_100,
                 delivered: crate::domain::Quality::High,
@@ -10740,7 +10826,9 @@ mod tests {
 
         /// The engine says the track it was given plays.
         async fn started(&mut self) {
+            let playing = self.app.now_playing.track.as_ref();
             let started = crate::playback::PlaybackEvent::Started {
+                id: playing.map(|track| track.id.clone()),
                 bit_depth: None,
                 sample_rate: 44_100,
                 delivered: crate::domain::Quality::High,
@@ -10806,7 +10894,7 @@ mod tests {
             ["Song a true then Song b, Song c, Song d"]
         );
         // Played out here, the host moves everyone on, playing.
-        let finished = crate::playback::PlaybackEvent::Finished;
+        let finished = crate::playback::PlaybackEvent::Finished(None);
         looped.carry_out(Action::Playback(finished)).await;
         let asked = server.asked(1).await;
         let first = asked.first().map(String::as_str);
@@ -10876,7 +10964,7 @@ mod tests {
         let told = server.asked(4).await;
         assert_eq!(told[3], "Song a true then Song b, Song c, Song d");
         looped.app.sleep = Some(crate::shell::Sleep::EndOfTrack);
-        let finished = crate::playback::PlaybackEvent::Finished;
+        let finished = crate::playback::PlaybackEvent::Finished(None);
         looped.carry_out(Action::Playback(finished)).await;
         let told = server.asked(1).await;
         assert_eq!(told, ["Song b false then Song c, Song d"]);
@@ -11084,7 +11172,7 @@ mod tests {
             "{played:?}"
         );
         looped.started().await;
-        let finished = crate::playback::PlaybackEvent::Finished;
+        let finished = crate::playback::PlaybackEvent::Finished(None);
         looped.carry_out(Action::Playback(finished)).await;
         assert_eq!(looped.played(), ["play b"]);
         looped.started().await;
@@ -11109,7 +11197,7 @@ mod tests {
         looped.started().await;
         looped.played();
         looped.app.sleep = Some(crate::shell::Sleep::EndOfTrack);
-        let finished = crate::playback::PlaybackEvent::Finished;
+        let finished = crate::playback::PlaybackEvent::Finished(None);
         looped.carry_out(Action::Playback(finished)).await;
         assert_eq!(server.asked(1).await, ["Song b false then "]);
         // The host's end of the track, a moment after the one here.
@@ -11603,6 +11691,7 @@ mod tests {
         // Paused there, it waits here where it was, and the track before
         // it is over.
         let began = Action::Playback(PlaybackEvent::Started {
+            id: Some("a".into()),
             bit_depth: None,
             sample_rate: 44_100,
             delivered: crate::domain::Quality::Lossless,
@@ -12102,6 +12191,7 @@ mod tests {
         looped.app.config.playback.sponsorblock = sponsorblock;
         looped.press_code(KeyCode::Enter).await;
         let started = crate::playback::PlaybackEvent::Started {
+            id: None,
             bit_depth: None,
             sample_rate: 44_100,
             delivered: crate::domain::Quality::Lossless,
@@ -13330,6 +13420,7 @@ mod tests {
         super::start_track(&mut app, Some(track.clone()), &tx);
         assert!(matches!(told().as_slice(), [Cmd::Play(_)]), "as set");
         app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+            id: None,
             bit_depth: None,
             sample_rate: 44_100,
             delivered: Quality::High,
@@ -14429,6 +14520,7 @@ mod tests {
         // Played twice over with the page open, and liked no more.
         let started = || {
             Action::Playback(crate::playback::PlaybackEvent::Started {
+                id: None,
                 bit_depth: None,
                 sample_rate: 44_100,
                 delivered: crate::domain::Quality::Lossless,
@@ -14589,6 +14681,7 @@ mod tests {
         assert_eq!(comments_read(&looped), ["comments on a", "comments on a"]);
         // What plays going on changes nothing of it.
         let started = crate::playback::PlaybackEvent::Started {
+            id: None,
             bit_depth: None,
             sample_rate: 44_100,
             delivered: crate::domain::Quality::Lossless,
@@ -14618,6 +14711,7 @@ mod tests {
         // output, keeps what was read and where the cursor was.
         key(&mut looped, KeyCode::Char('j')).await;
         let started = crate::playback::PlaybackEvent::Started {
+            id: None,
             bit_depth: None,
             sample_rate: 44_100,
             delivered: crate::domain::Quality::Lossless,
@@ -14653,6 +14747,7 @@ mod tests {
         // "next" starts and its two first pages come.
         play_on(&mut looped, "next");
         let started = crate::playback::PlaybackEvent::Started {
+            id: None,
             bit_depth: None,
             sample_rate: 44_100,
             delivered: crate::domain::Quality::Lossless,
@@ -14869,6 +14964,7 @@ mod tests {
 
         // Another song, then this one again: read afresh, and folded.
         let started = crate::playback::PlaybackEvent::Started {
+            id: None,
             bit_depth: None,
             sample_rate: 44_100,
             delivered: crate::domain::Quality::Lossless,
