@@ -101,6 +101,8 @@ pub enum Action {
     /// A terminal attached to the tmux session the app runs in. It holds
     /// none of the covers sent before it came, so they are sent again.
     TerminalAttached,
+    /// The terminal has another size, which the next frame is laid out for.
+    Resized,
     /// What the service wants on the way in: a code to confirm in the
     /// browser, a link to authorise at, cookies pasted, an account picked.
     /// Stamped with the sign-in that asks, as one left can still have a
@@ -5156,6 +5158,7 @@ impl App {
             | Action::Tick
             | Action::LargerCovers { .. }
             | Action::TerminalAttached) => self.on_app_action(a),
+            Action::Resized => None,
             Action::ReadAheadDone => self.read_ahead_done(),
             Action::CoverFound(found) => {
                 // Told again only for a cover to show: Discord takes a few

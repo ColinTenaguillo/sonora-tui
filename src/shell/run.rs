@@ -831,12 +831,15 @@ fn showing(answer: &str) -> Vec<(String, bool)> {
         .collect()
 }
 
-/// The clock the loop redraws by, about thirty times a second. A missed
-/// tick is skipped, as nothing counts them: tokio makes up for each one
-/// otherwise, and after a night asleep on Windows, where its clock runs on,
-/// that is near a million frames drawn back to back.
+/// From one frame to the next, at about thirty a second.
+const FRAME: Duration = Duration::from_millis(33);
+
+/// The clock the loop redraws by. A missed tick is skipped, as nothing
+/// counts them: tokio makes up for each one otherwise, and after a night
+/// asleep on Windows, where its clock runs on, that is near a million
+/// frames drawn back to back.
 fn ticker() -> tokio::time::Interval {
-    let mut ticker = tokio::time::interval(Duration::from_millis(33));
+    let mut ticker = tokio::time::interval(FRAME);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     ticker
 }
@@ -878,6 +881,64 @@ impl Inputs {
     }
 }
 
+/// Wait for the `next` input, or take the one `held` over from the turn
+/// before, and `apply` it, with those already waiting behind it that can
+/// share its frame: the wheel sends a key for each line, a cookie pasted
+/// one for each letter. Not for longer than a `FRAME`, however fast they
+/// come. The first that cannot is given back, for the turn after.
+async fn take_waiting(
+    app: &mut App,
+    held: Option<Action>,
+    mut next: impl AsyncFnMut(&mut App) -> Option<Action>,
+    mut apply: impl FnMut(&mut App, Option<Action>),
+) -> Option<Action> {
+    let mut input = match held {
+        Some(held) => Some(held),
+        None => next(app).await,
+    };
+    if !shares_a_frame(app, &input) {
+        apply(app, input);
+        return None;
+    }
+    let until = tokio::time::Instant::now() + FRAME;
+    loop {
+        apply(app, input);
+        if tokio::time::Instant::now() >= until {
+            return None;
+        }
+        input = tokio::select! {
+            biased;
+            input = next(app) => input,
+            () = std::future::ready(()) => return None,
+        };
+        if !shares_a_frame(app, &input) {
+            return input;
+        }
+    }
+}
+
+/// Whether `input` can share a frame with others like it: a step along a
+/// list, a letter typed into a box, or what is neither a key nor an answer,
+/// as a cover. Any other has one drawn before it and after, as many keys go
+/// by what the last one settled: `O` by the columns a list had room for,
+/// `j` by the cards across a grid that `B` has just widened.
+fn shares_a_frame(app: &App, input: &Option<Action>) -> bool {
+    use KeyCode::{Backspace, Char, Down, Up};
+    let key = match input {
+        None | Some(Action::Tick | Action::Playback(_)) => return true,
+        // The question about Widevine is no box to type in: a letter answers
+        // it or scrolls Google's terms.
+        Some(Action::Key(key)) if !app.cdm.asking() => key.code,
+        Some(_) => return false,
+    };
+    if app.keys_are_spoken_for() && matches!(key, Char(_) | Backspace) {
+        return true;
+    }
+    // A text scrolls on from the row it was drawn at.
+    let text = app.list_is_covered() || app.showing() == super::Showing::Song;
+    !text && matches!(app.keymap.resolve(key), Char('j' | 'k') | Down | Up)
+}
+
 /// Not an Action: nothing about app state changes, the cache just gains a
 /// decoded cover for the next frame.
 fn cover_loaded(app: &mut App, loaded: artwork::Loaded) -> Option<Action> {
@@ -892,6 +953,7 @@ fn terminal_action(maybe_event: Option<std::io::Result<Event>>) -> Option<Action
         // Windows emits both press and release; without this filter
         // every keystroke counts twice.
         Some(Ok(Event::Key(key))) if key.is_press() => Some(Action::Key(key)),
+        Some(Ok(Event::Resize(..))) => Some(Action::Resized),
         Some(Ok(_)) => None,
         Some(Err(e)) => Some(Action::Error(e.to_string())),
         None => Some(Action::Quit),
@@ -997,8 +1059,8 @@ pub async fn run(
     })
 }
 
-/// Draw, wait for the next action, apply it and what it cascades into,
-/// until the app is told to quit.
+/// Draw, wait for the next action, apply it and what it cascades into, with
+/// those behind it that can share its frame, until the app is told to quit.
 async fn run_loop(
     terminal: &mut screen::Terminal,
     app: &mut App,
@@ -1014,6 +1076,7 @@ async fn run_loop(
     // The search for the cover of the Discord status under way, if any.
     let mut cover_search: Option<tokio::task::JoinHandle<()>> = None;
     let mut portrait_lookup: Option<tokio::task::JoinHandle<()>> = None;
+    let mut held = None;
     while !app.should_quit {
         // A modal that covered the artwork leaves its text there: the image
         // cells are marked `Skip`, so the next frame writes nothing over
@@ -1028,36 +1091,40 @@ async fn run_loop(
         repaint(terminal, app.take_repaint())?;
         screen::draw(terminal, |frame| draw(frame, app))?;
 
-        let action = inputs.next(app).await;
-        settle(app, action, out, &mut fetched);
-        write_clipboard(terminal.backend_mut(), app);
-        send_scrobbles(app, &out.action_tx);
-        let wanted = app.tell_presence();
-        if let Some(search) = wanted.cover {
-            let tx = out.action_tx.clone();
-            let started = tokio::spawn(async move {
-                let _ = tx.send(Action::CoverFound(search.run().await));
-            });
-            // The track it was for has gone: so has its search, rather than
-            // a catalogue being asked about every album skipped through.
-            if let Some(earlier) = cover_search.replace(started) {
-                earlier.abort();
+        let next = async |app: &mut App| inputs.next(app).await;
+        held = take_waiting(app, held, next, |app, action| {
+            settle(app, action, out, &mut fetched);
+            write_clipboard(terminal.backend_mut(), app);
+            send_scrobbles(app, &out.action_tx);
+            let wanted = app.tell_presence();
+            if let Some(search) = wanted.cover {
+                let tx = out.action_tx.clone();
+                let started = tokio::spawn(async move {
+                    let _ = tx.send(Action::CoverFound(search.run().await));
+                });
+                // The track it was for has gone: so has its search, rather
+                // than a catalogue being asked about every album skipped
+                // through.
+                if let Some(earlier) = cover_search.replace(started) {
+                    earlier.abort();
+                }
             }
-        }
-        if let (Some(key), Some(session)) = (wanted.portrait, app.session.clone()) {
-            let tx = out.action_tx.clone();
-            let started = tokio::spawn(async move {
-                let picture = session.portrait(key.1.clone()).await;
-                let _ = tx.send(Action::PortraitFound(key, picture));
-            });
-            if let Some(earlier) = portrait_lookup.replace(started) {
-                earlier.abort();
+            if let (Some(key), Some(session)) = (wanted.portrait, app.session.clone()) {
+                let tx = out.action_tx.clone();
+                let started = tokio::spawn(async move {
+                    let picture = session.portrait(key.1.clone()).await;
+                    let _ = tx.send(Action::PortraitFound(key, picture));
+                });
+                if let Some(earlier) = portrait_lookup.replace(started) {
+                    earlier.abort();
+                }
             }
-        }
-        app.name_stream();
-        if let Some(notice) = app.track_to_announce() {
-            let _ = notices.send(notice);
-        }
+            app.name_stream();
+            if let Some(notice) = app.track_to_announce() {
+                let _ = notices.send(notice);
+            }
+        })
+        .await;
     }
     app.listening.closed().await;
     Ok(())
@@ -4168,6 +4235,192 @@ mod tests {
         assert!(took >= Duration::from_millis(33), "{took:?}");
     }
 
+    /// The keys of `text`, as the terminal hands them over.
+    fn pressed(text: &str) -> Vec<Action> {
+        let key = |c| Action::Key(KeyCode::Char(c).into());
+        text.chars().map(key).collect()
+    }
+
+    /// Signed in on `section` to a service whose Tracks are `names`.
+    async fn library_of(names: impl IntoIterator<Item = String>, section: Section) -> Looped {
+        let song = |(n, name): (usize, String)| music::Track {
+            id: Some(n.to_string().into()),
+            name,
+            playable: true,
+            ..Default::default()
+        };
+        let album = |n: usize| music::Album {
+            id: music::ItemId::provider(n.to_string()),
+            name: format!("Album {n}"),
+            ..Default::default()
+        };
+        let songs: Vec<_> = names.into_iter().enumerate().map(song).collect();
+        let shelf = crate::catalogue::Shelf {
+            tracks: [("all".to_owned(), songs.clone())].into(),
+            saved_tracks: Some(songs),
+            saved_albums: Some((0..12).map(album).collect::<Vec<_>>().into()),
+            ..Default::default()
+        };
+        Looped::signed_in(shelf, section).await
+    }
+
+    /// Two songs in the order the service gives, not that of their titles.
+    fn unsorted() -> [String; 2] {
+        ["Zebra", "Apple"].map(String::from)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_lines_of_a_flick_of_the_wheel_show_in_one_frame_as_the_music_plays() {
+        // Each cost a frame, seconds of them on a large terminal.
+        let names = (0..100).map(|n| format!("Track {n}"));
+        let mut looped = library_of(names, Section::Tracks).await;
+        let lines = |code: KeyCode, times| vec![Action::Key(code.into()); times];
+        let at = crate::playback::PlaybackEvent::Position(Duration::from_secs(1));
+        let playing = vec![Action::Tick, Action::Playback(at)];
+        let down = [
+            lines(KeyCode::Char('j'), 25),
+            playing,
+            lines(KeyCode::Down, 25),
+        ];
+        assert_eq!(looped.turns(down.concat()).await, 1);
+        let lit = looped.lit();
+        assert!(lit.contains("Track 50"), "{lit}");
+        let up = [lines(KeyCode::Char('k'), 10), lines(KeyCode::Up, 10)];
+        assert_eq!(looped.turns(up.concat()).await, 1);
+        let lit = looped.lit();
+        assert!(lit.contains("Track 30"), "{lit}");
+        // Over the playlists a track can go to as well.
+        looped.turns(pressed("P")).await;
+        assert!(looped.app.prompt.is_some());
+        assert_eq!(looped.turns(lines(KeyCode::Down, 10)).await, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_letters_of_a_cookie_pasted_at_the_sign_in_show_in_one_frame() {
+        let mut looped = library_of(unsorted(), Section::Tracks).await;
+        looped.app.session = None;
+        looped.app.login = crate::shell::login::LoginState::Secret {
+            typed: Default::default(),
+        };
+        let mut pasted = pressed(&"c".repeat(501));
+        pasted.push(Action::Key(KeyCode::Backspace.into()));
+        assert_eq!(looped.turns(pasted).await, 1);
+        let drawn = looped.screen();
+        assert!(drawn.contains("500 characters"), "{drawn}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_key_that_is_no_step_has_a_frame_before_it_and_one_after() {
+        let mut looped = library_of(unsorted(), Section::Tracks).await;
+        assert_eq!(looped.turns(pressed("jjBjj")).await, 3);
+        // Nor is Enter a letter: it closes the box, and `O` goes by the
+        // columns of the rows it left.
+        let enter = Action::Key(KeyCode::Enter.into());
+        let filter = [pressed("/zz"), vec![enter], pressed("O")].concat();
+        assert_eq!(looped.turns(filter).await, 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn covers_that_keep_landing_still_leave_room_for_thirty_frames_a_second() {
+        use futures::FutureExt as _;
+        let taken = std::cell::Cell::new(0);
+        // Each takes a millisecond to apply; a thousand of them are enough
+        // to say that no frame is coming.
+        let apply = |_: &mut App, _| {
+            taken.set(taken.get() + 1);
+            tokio::time::advance(Duration::from_millis(1)).now_or_never();
+        };
+        let next = async |_: &mut App| (taken.get() == 1000).then_some(Action::Quit);
+        super::take_waiting(&mut App::default(), None, next, apply).await;
+        assert_eq!(taken.get(), 33, "for one frame");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sort_typed_behind_the_key_that_opens_a_list_waits_for_its_columns() {
+        // `O` orders by the columns it was drawn with, by none before that.
+        let mut looped = library_of(unsorted(), Section::Albums).await;
+        looped.turns(pressed("JO")).await;
+        let drawn = looped.screen();
+        assert!(drawn.contains("TITLE ▲"), "{drawn}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_text_scrolled_past_its_end_comes_back_up_with_the_first_key() {
+        // It is held to its length as it is drawn.
+        let mut looped = library_of(unsorted(), Section::Tracks).await;
+        looped.turns(pressed("?")).await;
+        back_up_from_its_end(&mut looped).await;
+        // What is typed in its search box scrolls nothing.
+        looped.turns(pressed("/")).await;
+        assert_eq!(looped.turns(pressed("zen")).await, 1);
+        looped.key(KeyCode::Esc).await;
+        looped.key(KeyCode::Esc).await;
+        // A song's page is one too.
+        looped.key(KeyCode::Char('w')).await;
+        assert_eq!(looped.turns(pressed("jj")).await, 2);
+        // So are the terms of the Widevine module, for all that a question
+        // has the keys as a box does.
+        looped.app.cdm = crate::shell::drmview::Cdm::Offered {
+            version: "4.10".into(),
+            license: thirty_lines("Term"),
+            scroll: 0,
+        };
+        back_up_from_its_end(&mut looped).await;
+    }
+
+    /// The text on screen scrolled to its end, then further by keys that
+    /// wait there with one back up.
+    async fn back_up_from_its_end(looped: &mut Looped) {
+        looped.turns(pressed(&"j".repeat(100))).await;
+        let end = looped.screen();
+        looped.turns(pressed("jjj")).await;
+        assert!(looped.screen() == end, "that was its end:\n{end}");
+        looped.turns(pressed("jjjk")).await;
+        assert!(looped.screen() != end, "k went up nothing:\n{end}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn j_typed_behind_b_goes_down_by_the_cards_across_the_wider_pane() {
+        let mut looped = library_of(unsorted(), Section::Albums).await;
+        looped.turns(pressed("Bj")).await;
+        let lit = looped.lit();
+        assert!(lit.contains("Album 5"), "{lit}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_key_typed_behind_a_resize_waits_for_the_new_layout() {
+        use crossterm::event::Event;
+        let mut looped = library_of(unsorted(), Section::Albums).await;
+        let resized = super::terminal_action(Some(Ok(Event::Resize(80, 24))));
+        let waiting = resized.into_iter().chain(pressed("j"));
+        assert_eq!(looped.turns(waiting).await, 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn j_typed_behind_a_seek_scrolls_the_words_from_the_line_it_lands_on() {
+        let mut looped = library_of(unsorted(), Section::Tracks).await;
+        play_on(&mut looped, "song");
+        looped.app.now_playing.position = Duration::from_secs(5);
+        let line = |n| music::LyricsLine {
+            start: Duration::from_secs(n),
+            text: format!("Line {n}"),
+            ..Default::default()
+        };
+        let sheet = crate::shell::lyricsview::Found::Sheet {
+            lyrics: music::Lyrics::Synced {
+                lines: (0..60).map(line).collect(),
+            },
+            credit: Vec::new(),
+        };
+        looped.app.lyrics.found.insert("song".into(), sheet);
+        looped.turns(pressed("L")).await;
+        let landed = crate::playback::PlaybackEvent::Position(Duration::from_secs(50));
+        let landed = std::iter::once(Action::Playback(landed));
+        looped.turns(landed.chain(pressed("j"))).await;
+        let drawn = looped.screen();
+        assert!(drawn.contains("Line 50"), "{drawn}");
+    }
+
     #[test]
     fn a_key_let_go_is_not_a_second_press() {
         // Windows reports both. Counted twice, space would pause the music
@@ -6604,6 +6857,26 @@ mod tests {
             let pressed = KeyEvent::new(key, KeyModifiers::NONE);
             let action = self.app.on_key(pressed).expect("the key is bound");
             self.carry_out(action).await;
+        }
+
+        /// `waiting` taken as the loop takes what is there already: a frame,
+        /// then a turn, until none is left. How many frames that took.
+        async fn turns(&mut self, waiting: impl IntoIterator<Item = Action>) -> usize {
+            let mut waiting: std::collections::VecDeque<_> = waiting.into_iter().collect();
+            let (mut frames, mut held) = (0, None);
+            while held.is_some() || !waiting.is_empty() {
+                self.screen();
+                frames += 1;
+                let next = async |_: &mut App| match waiting.pop_front() {
+                    None => std::future::pending().await,
+                    taken => taken,
+                };
+                held = super::take_waiting(&mut self.app, held, next, |app, action| {
+                    super::settle(app, action, &self.out, &mut self.fetched);
+                })
+                .await;
+            }
+            frames
         }
 
         /// `asked` on a session of `shelf` since left, and its answers, which
@@ -15361,6 +15634,18 @@ mod tests {
         key(&mut looped, KeyCode::Char('k')).await;
         assert_eq!(comments_pane(&mut looped)[..2], ["Talker", "Line 1"]);
         assert_eq!(picked(&mut looped), ["Talker"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_long_comment_is_read_down_and_not_passed_over_by_keys_already_waiting() {
+        let talker = comment("Talker", &thirty_lines("Line"));
+        let page = vec![comment("Fan", "Hi"), talker, comment("Poet", "Verse")];
+        let mut looped = commented(Some(vec![page])).await;
+        looped.press('W').await;
+        // The long one read in full, and the cursor back above it.
+        keys(&mut looped, &['j', 'm', 'k'].map(KeyCode::Char)).await;
+        looped.turns(pressed("jjj")).await;
+        assert_eq!(comments_pane(&mut looped)[0], "Line 2");
     }
 
     #[tokio::test(start_paused = true)]
