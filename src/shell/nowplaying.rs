@@ -1315,9 +1315,9 @@ mod tests {
         // The buttons were drawn in one style whatever the state, so a mode
         // being in effect was invisible.
         use crate::playback::Repeat;
-        use crate::shell::geometry;
+        use crate::shell::{geometry, icons};
         // `SHUFFLE` is the plain glyph spelled out.
-        let _fixed = crate::shell::icons::Fixed::at(false);
+        let _fixed = icons::Fixed::at(false);
         let palette = Palette::detect();
 
         let draw = |shuffled: bool, repeat: Repeat| {
@@ -1365,15 +1365,20 @@ mod tests {
             "and lit when it is on"
         );
 
-        // Repeat-one has to be told apart from repeat-all, which the same
+        // Off and repeat-all have the one glyph: its colour alone tells them
+        // apart. Repeat-one has to be told from repeat-all, which the same
         // glyph in the same colour would not do.
-        let all = geometry::text(&draw(false, Repeat::All));
-        let one = geometry::text(&draw(false, Repeat::One));
+        let (all, one) = (icons::repeat(), icons::repeat_one());
         assert_ne!(all, one, "the two repeat modes look different");
-        assert!(
-            one.contains(crate::shell::icons::repeat_one()),
-            "repeat-one is marked with its own glyph:\n{one}"
-        );
+        for (mode, glyph, colour) in [
+            (Repeat::Off, all, palette.dim),
+            (Repeat::All, all, palette.accent),
+            (Repeat::One, one, palette.accent),
+        ] {
+            let buf = draw(false, mode);
+            let at = geometry::find(&buf, glyph).expect("the repeat button");
+            assert_eq!(buf[(at.start, at.row)].fg, colour, "{mode:?}");
+        }
     }
 
     #[test]

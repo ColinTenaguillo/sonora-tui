@@ -692,24 +692,7 @@ fn the_modes_survive_a_track_that_fails_to_start() {
 
     // What the bar draws comes from the queue, not from a copy that the
     // reset above would have cleared.
-    let modes = nowplaying::Modes {
-        shuffled: app.queue.shuffled(),
-        repeat: app.queue.repeat,
-        sleep: None,
-        spectrum: Vec::new(),
-    };
-    let palette = theme::Palette::detect();
-    let state = app.now_playing.clone();
-    let buf = geometry::draw(100, layout::NOW_PLAYING_HEIGHT, move |f, a, p| {
-        nowplaying::render(f, a, p, &state, modes)
-    });
-    let shuffle = geometry::find(&buf, nowplaying::SHUFFLE).expect("the shuffle button");
-    assert_eq!(
-        buf[(shuffle.start, shuffle.row)].fg,
-        palette.accent,
-        "the button is still lit:\n{}",
-        geometry::text(&buf)
-    );
+    assert_shuffle_and_repeat_lit(&mut app, "after a failed track");
 }
 
 #[test]
