@@ -6179,6 +6179,11 @@ impl App {
         // A removal on its way went out on the session that ended, and its
         // answer may never come: `x` would wait on that playlist for good.
         self.removing.clear();
+        // Nor may that of a search still out, on screen or left: it would say
+        // "Searching…" for good.
+        let left = self.back.iter_mut().chain(&mut self.forward);
+        let left = left.filter_map(|level| level.search.as_mut());
+        left.chain(&mut self.search).for_each(|s| s.pending = false);
         None
     }
 

@@ -1699,6 +1699,27 @@ fn a_search_that_failed_while_out_of_sight_no_longer_says_it_is_searching() {
 }
 
 #[test]
+fn a_search_an_expired_session_was_refused_no_longer_says_it_is_searching() {
+    // Its refusal says only that the session expired. On screen, then left
+    // for an artist it had found.
+    let mut app = signed_in(sidebar::Section::Music);
+    send_search(&mut app, "daft punk");
+    assert!(drawn(&mut app).contains("Searching"));
+    app.update(Action::SessionExpired);
+    app.update(Action::SessionOpened(sample_session()));
+    let screen = drawn(&mut app);
+    assert!(!screen.contains("Searching"), "{screen}");
+
+    let mut app = left_for_an_artist_found();
+    app.update(Action::SessionExpired);
+    app.update(Action::SessionOpened(sample_session()));
+    press(&mut app, KeyCode::Esc);
+    let screen = drawn(&mut app);
+    assert!(screen.contains("Artist 1"), "what it had found:\n{screen}");
+    assert!(!screen.contains("Searching"), "{screen}");
+}
+
+#[test]
 fn an_unrelated_error_does_not_end_the_wait_of_a_search() {
     // Whatever failed ended it: the page went blank with the answer still
     // on its way.
