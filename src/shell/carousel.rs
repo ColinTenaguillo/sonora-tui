@@ -1620,16 +1620,28 @@ mod tests {
     #[test]
     fn every_view_builds_its_cards_from_the_one_place() {
         // The guard on the above: a fourth copy would pass every test here
-        // and drift on its own. Nothing outside this module may name the
-        // targets these builders set.
-        for module in [
-            include_str!("mod.rs"),
-            include_str!("searchview.rs"),
-            include_str!("artistview.rs"),
-        ] {
-            for target in ["Target::Album(a.id)", "Target::Artist(a.id)"] {
+        // and drift on its own. The views that call these builders may not
+        // make their targets themselves, from a field of a record: they only
+        // match on one, with a bare name in it.
+        let makes = |source: &str, target: &str| {
+            let mut uses = source.split(target).skip(1);
+            uses.any(|used| used.split_once(')').is_some_and(|(id, _)| id.contains('.')))
+        };
+        let (builders, _) = include_str!("carousel.rs")
+            .split_once("#[cfg(test)]")
+            .unwrap();
+        for target in ["Target::Album(", "Target::Artist(", "Target::Playlist("] {
+            assert!(
+                makes(builders, target),
+                "{target} is not found in the builders, nor would it be in a copy"
+            );
+            for module in [
+                include_str!("mod.rs"),
+                include_str!("searchview.rs"),
+                include_str!("artistview.rs"),
+            ] {
                 assert!(
-                    !module.contains(target),
+                    !makes(module, target),
                     "a card is built outside carousel: {target}"
                 );
             }
