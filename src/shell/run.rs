@@ -1324,11 +1324,12 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         // The service may have been switched since the start, so
         // the config read here is the app's, not the one loaded.
         Action::Connect(secret) if app.session.is_none() => connect(app, secret, action_tx),
-        // The old engine falls silent; the new one attaches at
+        // The old engine falls silent, which an expired session leaves
+        // playing under the sign-in screen; the new one attaches at
         // `SessionReady`. What `x` took out of a playlist goes to the
         // service being left while the app still has its session: no tick
         // sends it once the service is forgotten.
-        Action::SwitchProvider | Action::ReloadSession => {
+        Action::SwitchProvider | Action::ReloadSession | Action::NextService => {
             let _ = cmd_tx.send(crate::playback::Cmd::Stop);
             tokio::spawn(write_held_back(app));
         }
@@ -5405,6 +5406,19 @@ mod tests {
         assert!(told(&looped).is_empty());
         looped.press(' ').await;
         assert_eq!(told(&looped), ["play 1"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tab_to_another_service_stops_the_song_an_expired_session_left_playing() {
+        // The bar went with the service, and nothing on screen could stop
+        // what still sounded.
+        let mut looped = playing(&["1", "2"]).await;
+        looped.carry_out(Action::SessionExpired).await;
+        let _ = told(&looped);
+        looped.press_code(KeyCode::Tab).await;
+        let stop = |cmd| matches!(cmd, crate::playback::Cmd::Stop);
+        assert!(looped.commands.try_iter().any(stop));
+        assert!(!looped.bar().contains("Song 1"));
     }
 
     #[tokio::test(start_paused = true)]
