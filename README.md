@@ -878,6 +878,7 @@ What does not go through it:
 | Listens not sent yet | `scrobble-backlog.json` alongside the config, mode `0600` | same | `scrobble-backlog.json` alongside the config, under your profile's own access rules |
 | How the views were left: list or covers (`v`), each list's sort (`O`, `I`), the tag form's Keep file date | `state.json` alongside the config | same | same |
 | How often each song was played, for its page | `plays.json` alongside the config | same | same |
+| What has been played (`H`) | `~/.cache/sonora-tui/history.json`, mode `0600` | `~/Library/Caches/sonora-tui/history.json`, mode `0600` | `%LOCALAPPDATA%\sonora-tui\cache\history.json`, under your profile's own access rules |
 | Local-files index, Widevine module | under the cache directory | same | same |
 | Log | `~/.cache/sonora-tui/sonora-tui.log` | `~/Library/Caches/sonora-tui/sonora-tui.log` | `%LOCALAPPDATA%\sonora-tui\cache\sonora-tui.log` |
 
