@@ -3632,9 +3632,10 @@ fn a_radio_landing_once_the_music_started_again_waits_behind_the_track_playing()
         tracks: radio,
     });
     assert!(next.is_none(), "{next:?}");
+    let queued = app.queue.ids();
     assert!(
-        app.queue.contains(crate::domain::TrackId::from(9)),
-        "queued"
+        queued.contains(&crate::domain::TrackId::from(9)),
+        "{queued:?}"
     );
 }
 

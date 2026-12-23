@@ -469,61 +469,6 @@ impl Queue {
         self.dead_ends.contains(id)
     }
 
-    /// Add the rest of the context that is playing: the row was cut to a
-    /// handful, and the whole of it came back a moment later.
-    ///
-    /// The new tracks go behind the context and ahead of any autoplay,
-    /// skipping the ones already queued. With shuffle on they are dealt
-    /// into what is still to play rather than lined up at the end.
-    pub fn extend_context(&mut self, tracks: Vec<Track>, rng: &mut impl FnMut(usize) -> usize) {
-        let mut known: std::collections::HashSet<TrackId> =
-            self.list.iter().map(|e| e.track.id.clone()).collect();
-        let new: Vec<Track> = tracks
-            .into_iter()
-            .filter(|t| known.insert(t.id.clone()))
-            .collect();
-        if new.is_empty() {
-            return;
-        }
-        // Physically before the first autoplay track, so `insert_point`'s
-        // walk from the playing track still finds the user's tracks first.
-        let at = self
-            .list
-            .iter()
-            .position(|entry| entry.source == Source::Autoplay)
-            .unwrap_or(self.list.len());
-        // In play order, where the autoplay starts -- or the end.
-        let end = self
-            .order
-            .iter()
-            .position(|o| self.list[*o].source == Source::Autoplay)
-            .unwrap_or(self.order.len());
-        let n = new.len();
-        // An empty queue has no playing track for the cursor to follow: it
-        // stays on the first thing dealt in rather than being pushed past
-        // the end by every insert.
-        let playing = !self.order.is_empty();
-        for o in self.order.iter_mut() {
-            if *o >= at {
-                *o += n;
-            }
-        }
-        self.list.splice(at..at, queued(new, Source::Context));
-        for (k, track) in (at..at + n).enumerate() {
-            let last = end + k;
-            let first = self.at + 1;
-            let pos = if self.shuffled && first <= last {
-                first + rng(last - first + 1)
-            } else {
-                last
-            };
-            self.order.insert(pos, track);
-            if playing && pos <= self.at {
-                self.at += 1;
-            }
-        }
-    }
-
     /// Take out every track `drop` names, keeping the cursor on the track
     /// that is playing -- which `drop` must not name.
     fn drop_tracks(&mut self, mut drop: impl FnMut(usize, Source) -> bool) {
@@ -1140,10 +1085,6 @@ impl Queue {
             }
         }
     }
-
-    pub fn contains(&self, id: TrackId) -> bool {
-        self.list.iter().any(|entry| entry.track.id == id)
-    }
 }
 
 /// Whether the track at `row` of the queue's list was asked for, by hand
@@ -1698,62 +1639,6 @@ mod tests {
         assert_eq!(&after[..4], &before[..], "the order was not touched");
         assert_eq!(after[4], TrackId::from(50), "the radio is last");
         assert_eq!(after.len(), 5, "and nothing after it");
-    }
-
-    #[test]
-    fn extending_a_context_lands_after_it_and_before_autoplay() {
-        // A row of four played, the hundred behind them arriving a moment
-        // later: they go behind the four, ahead of any radio, and the four
-        // are not queued twice.
-        let mut q = Queue::new(tracks(2), 0);
-        q.append_autoplay(vec![named("Radio", 50)]);
-        q.extend_context(
-            vec![
-                named("Track 1", 1),
-                named("Track 2", 2),
-                named("Track 3", 3),
-            ],
-            &mut |_| 0,
-        );
-
-        let entries = q.entries();
-        let titles: Vec<&str> = entries.iter().map(|(t, _)| t.title.as_str()).collect();
-        assert_eq!(
-            titles,
-            ["Track 0", "Track 1", "Track 2", "Track 3", "Radio"]
-        );
-        assert_eq!(entries[3].1, Source::Context);
-        assert_eq!(q.current().map(|t| t.title.as_str()), Some("Track 0"));
-        // And "play next" still lands right behind what is playing.
-        q.play_next(named("Next", 60));
-        assert_eq!(q.entries()[1].0.title, "Next");
-    }
-
-    #[test]
-    fn extending_a_shuffled_context_shuffles_the_rest_but_not_the_past() {
-        let mut q = Queue::new(tracks(3), 2);
-        q.set_shuffled(true, &mut |_| 0);
-        q.next();
-        let playing = q.current().map(|t| t.id.clone()).unwrap();
-        let before: Vec<TrackId> = q.entries().iter().map(|(t, _)| t.id.clone()).collect();
-        let at = q.position();
-        // Always the first slot: every new track goes straight behind the
-        // cursor, so the arrival order is reversed.
-        q.extend_context(vec![named("A", 10), named("B", 11)], &mut |_| 0);
-        assert!(q.shuffled());
-        assert_eq!(
-            q.current().map(|t| t.id.clone()),
-            Some(playing),
-            "the cursor did not move"
-        );
-        let ids: Vec<TrackId> = q.entries().iter().map(|(t, _)| t.id.clone()).collect();
-        assert_eq!(&ids[..=at], &before[..=at], "what was played is as it was");
-        assert_eq!(
-            &ids[at + 1..at + 3],
-            &[TrackId::from(11), TrackId::from(10)],
-            "behind the cursor, shuffled"
-        );
-        assert_eq!(&ids[at + 3..], &before[at + 1..], "and the rest follows");
     }
 
     #[test]
@@ -2583,7 +2468,7 @@ mod tests {
             let mut q = Queue::default();
             let mut next_id = round * 100_000;
             for step in 0..300 {
-                let op = rng() % 14;
+                let op = rng() % 13;
                 let fresh = |n: usize, next_id: &mut u64| -> Vec<Track> {
                     (0..n)
                         .map(|_| {
@@ -2609,9 +2494,9 @@ mod tests {
                         q.append_autoplay(tracks);
                     }
                     4 => {
-                        let tracks = fresh((rng() % 4) as usize, &mut next_id);
+                        let tracks = fresh((rng() % 6) as usize, &mut next_id);
                         let mut r = |n: usize| (rng() % n as u64) as usize;
-                        q.extend_context(tracks, &mut r);
+                        q.start_shuffled(tracks, None, &mut r);
                     }
                     5 => {
                         if let Some(t) = q.advance().cloned() {
@@ -2643,11 +2528,6 @@ mod tests {
                         let start = (rng() % 6) as usize;
                         let mut r = |n: usize| (rng() % n as u64) as usize;
                         q.start_context_shuffled(tracks, start, None, None, &mut r);
-                    }
-                    12 => {
-                        let tracks = fresh((rng() % 6) as usize, &mut next_id);
-                        let mut r = |n: usize| (rng() % n as u64) as usize;
-                        q.start_shuffled(tracks, None, &mut r);
                     }
                     _ => {
                         q.repeat = q.repeat.cycle();
