@@ -7,12 +7,12 @@ fn no_view_paints_under_the_now_playing_bar() {
     // found three so far, so this walks the lot: whatever is on screen,
     // nothing may reach the bar's rows.
     //
-    // Height 40 down to 12: tall enough for everything, short enough
+    // Height 40 down to 11: tall enough for everything, short enough
     // that the arithmetic is tight.
     //
     // Home, Explore and Editors' picks say only that they are loading here:
     // the test below fills them.
-    for height in [12u16, 16, 20, 28, 40] {
+    for height in [11u16, 12, 16, 20, 28, 40] {
         for section in sidebar::Section::ALL {
             let mut app = signed_in(section);
             app.tracks = (0..30)
@@ -70,6 +70,8 @@ fn no_view_paints_under_the_now_playing_bar() {
         }
         app.update(Action::SearchLoaded(Box::new(some_results())));
         app.search.as_mut().unwrap().typing = false;
+        // Another search out, which the end of the tab row says.
+        app.search.as_mut().unwrap().pending = true;
         for tab in 0..searchview::Tab::ALL.len() {
             app.search.as_mut().unwrap().tab = tab;
             assert_clear_of_the_bar(&mut app, height, &format!("search tab {tab}"));
