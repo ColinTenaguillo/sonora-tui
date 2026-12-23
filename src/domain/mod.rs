@@ -106,6 +106,13 @@ pub struct Track {
     pub album: String,
     pub duration: Duration,
     pub cover: Option<String>,
+    /// The cover is on a server of the listener's own, whose address names
+    /// the server and may sign in to it: drawn here, and given to no one
+    /// else. Marked as the track starts, as the history brings it back on
+    /// whatever service is signed in to by then. A history saved before
+    /// this was kept does not say, and all its songs count as marked.
+    #[serde(default = "unsaid_is_private")]
+    pub private_art: bool,
     pub tags: Vec<String>,
     /// When the user added this to their favourites, ISO 8601. Only
     /// favourites carry it; a track reached through an album or playlist has
@@ -171,6 +178,10 @@ pub struct Track {
     pub plays: Option<u64>,
 }
 
+fn unsaid_is_private() -> bool {
+    true
+}
+
 /// An artist a track is credited to, and the id of their page.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Credit {
@@ -199,6 +210,7 @@ impl Track {
             album: String::new(),
             duration,
             cover: None,
+            private_art: false,
             tags: Vec::new(),
             added: None,
             explicit: false,

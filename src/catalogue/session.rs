@@ -765,6 +765,7 @@ pub(super) fn track(t: music::Track) -> Track {
         album: t.album.to_string(),
         duration: t.duration,
         cover: t.cover.as_deref().map(str::to_owned),
+        private_art: false,
         tags: t.meta.tags.clone(),
         added: t.added_at.map(iso_time),
         explicit: t.explicit,
@@ -820,14 +821,16 @@ fn asked(track: &Track) -> music::Track {
 }
 
 /// The track as a Sonora Session hands it to the others: what lets them
-/// find it on their own service and show it.
+/// find it on their own service and show it, but for a cover on a server
+/// of the listener's own.
 pub fn shared_track(track: &Track) -> music::Track {
     let mut shared = asked(track);
     shared.name = track.title.clone();
     shared.artists = track.artist.as_str().into();
     shared.album = track.album.as_str().into();
     shared.duration = track.duration;
-    shared.cover = track.cover.as_deref().map(Into::into);
+    let cover = track.cover.as_deref().filter(|_| !track.private_art);
+    shared.cover = cover.map(Into::into);
     shared.explicit = track.explicit;
     shared.playable = !track.unavailable;
     shared.meta.edit(|meta| meta.isrc = track.isrc.clone());

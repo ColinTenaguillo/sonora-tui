@@ -1581,13 +1581,15 @@ fn source(
 /// Whether anyone may fetch the pictures the service gives for `track`, as
 /// Sonora's status asks before sending one: a server's picture addresses
 /// carry what signs in to it, a file's mean nothing on another machine,
-/// and a station's logo is not the song's.
+/// and a station's logo is not the song's. The track is asked as well as
+/// the service: the history brings a server's songs back on another one.
 fn own_art_public(
     session: Option<&crate::catalogue::Session>,
     track: &crate::domain::Track,
 ) -> bool {
     let id = music::TrackId::from(track.id.as_str());
-    session.is_some_and(|s| s.public_art()) && !id.is_local() && !id.is_station()
+    let public = session.is_some_and(|s| s.public_art()) && !track.private_art;
+    public && !id.is_local() && !id.is_station()
 }
 
 /// The cover the Discord status shows for `track`, and the search to make

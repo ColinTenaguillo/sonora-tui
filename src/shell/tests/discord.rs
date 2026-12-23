@@ -66,6 +66,18 @@ fn a_cover_no_one_else_may_fetch_is_looked_up_by_name_and_shown_once_found() {
 }
 
 #[test]
+fn a_song_of_a_servers_history_shows_discord_no_cover_of_its_own() {
+    // Queued again from the history, once signed in to a public service.
+    let (mut app, presence) = playing(public(), "t-1", SIGNED);
+    if let Some(track) = app.now_playing.track.as_mut() {
+        track.private_art = true;
+    }
+    let search = app.tell_presence().cover;
+    assert_eq!(cover(&presence), None, "never the signed address");
+    assert!(search.is_some(), "looked up by name instead");
+}
+
+#[test]
 fn a_cover_anyone_may_fetch_is_the_services_own_where_discord_takes_it() {
     let open = "https://i.scdn.co/image/ab67616d0000b273";
     let (mut app, presence) = playing(public(), "t-1", open);

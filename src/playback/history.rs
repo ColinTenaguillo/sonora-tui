@@ -49,6 +49,10 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    /// A cover on a server of the listener's own, whose address signs in to
+    /// it.
+    const SIGNED: &str = "https://nd.test/rest/getCoverArt?u=me&t=token&s=salt";
+
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir =
             std::env::temp_dir().join(format!("sonora-tui-history-{}-{name}", std::process::id()));
@@ -95,6 +99,23 @@ mod tests {
         let back = load_history(&path);
         let titles: Vec<&str> = back.iter().map(|t| t.title.as_str()).collect();
         assert_eq!(titles, ["Song"]);
+    }
+
+    #[test]
+    fn a_history_saved_by_an_earlier_version_keeps_its_covers_home() {
+        // It does not say which songs came from a server of the listener's
+        // own, whose cover addresses sign in to it.
+        let path = scratch("unsaid");
+        let row = serde_json::json!([{
+            "id": "7", "title": "Song", "artist": "Band", "album": "Record",
+            "duration": {"secs": 200, "nanos": 0}, "cover": SIGNED, "tags": [],
+            "added": null, "explicit": false, "ai": false, "radio": null,
+            "album_id": "77",
+        }]);
+        std::fs::write(&path, row.to_string()).unwrap();
+        let back = load_history(&path);
+        assert_eq!(back[0].cover.as_deref(), Some(SIGNED), "drawn here");
+        assert!(crate::catalogue::shared_track(&back[0]).cover.is_none());
     }
 
     #[test]
