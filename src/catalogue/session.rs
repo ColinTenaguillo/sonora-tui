@@ -104,8 +104,9 @@ pub struct Session {
     /// that a source holding a client keeps it from one track to the next.
     lyrics: Option<Arc<dyn music::LyricsProvider>>,
     /// The files deleted since the session began. A folder of music is
-    /// read once, as it is signed in to, and goes on listing them.
-    deleted: std::sync::Mutex<std::collections::HashSet<TrackId>>,
+    /// read once, as it is signed in to, and goes on listing them. Shared
+    /// with the sessions the folder is read again into: see `rescanned`.
+    deleted: Arc<std::sync::Mutex<std::collections::HashSet<TrackId>>>,
     /// Album and artist pages, and playlists, read while the cursor rested
     /// on a card of one, for the opening that follows.
     pages_ahead: Held<ArtistPage>,
@@ -2052,6 +2053,10 @@ impl Session {
     /// tags were written is, as it was dropped from the scan's index then.
     /// One at a time: a scan's ticket cancels the one before it, so a
     /// second write would leave the first one's folder unread.
+    ///
+    /// A file deleted once the scan went past it is still in what it read,
+    /// so the new session leaves out the files deleted on this one too, but
+    /// for any put back since.
     pub async fn rescanned(&self, folders: Vec<std::path::PathBuf>) -> Result<Session> {
         let _alone = RESCANS.lock().await;
         let ticket = music::progress::reserve();
@@ -2059,7 +2064,13 @@ impl Session {
             .scan(folders, ticket, music::ScanDepth::Quick)
             .await
             .map_err(error)?;
-        Ok(Session::open(Arc::clone(&self.provider), scanned))
+        let deleted = Arc::clone(&self.deleted);
+        (deleted.lock().unwrap_or_else(|e| e.into_inner()))
+            .retain(|id| !std::path::Path::new(Self::file_of(id)).exists());
+        Ok(Session {
+            deleted,
+            ..Session::open(Arc::clone(&self.provider), scanned)
+        })
     }
 
     /// Whether `other` reads the same service as this one, as a session
@@ -3543,6 +3554,58 @@ mod tests {
             refused.err().map(|e| e.to_string()).as_deref(),
             Some(super::NO_TAG_EDITING)
         );
+    }
+
+    /// A session over a folder of `files`, which each scan of it lists,
+    /// deleted since or not, as one that went past them before does.
+    fn over_files(files: &[&str]) -> Arc<super::Session> {
+        super::Session::sample_with(Arc::new(super::super::Shelf {
+            files: true,
+            all_tracks: Some(files.iter().map(|id| a_track(id)).collect()),
+            ..Default::default()
+        }))
+    }
+
+    /// The files `session` lists, once `gone` is deleted.
+    async fn left_without(session: &super::Session, gone: &str) -> Vec<String> {
+        let gone = super::TrackId(gone.into());
+        session.delete_track_file(&gone).await.expect("deleted");
+        listed(session).await
+    }
+
+    async fn listed(session: &super::Session) -> Vec<String> {
+        let (all, _) = session.favourite_tracks().await.expect("every track");
+        all.into_iter().map(|t| t.id.0).collect()
+    }
+
+    #[tokio::test]
+    async fn a_file_deleted_while_the_folder_is_read_again_stays_out_of_the_new_session() {
+        let (a, b, c) = ("local:/m/a.flac", "local:/m/b.flac", "local:/m/c.flac");
+        let session = over_files(&[a, b, c]);
+        assert_eq!(left_without(&session, a).await, [b, c]);
+        let fresh = session.rescanned(Vec::new()).await.expect("read again");
+        assert_eq!(listed(&fresh).await, [b, c]);
+        // Two tag writes under way both read the folder again from the
+        // session they began on: one deleted once the first is through is
+        // left out of the second's too.
+        assert_eq!(left_without(&fresh, b).await, [c]);
+        let fresher = session.rescanned(Vec::new()).await.expect("read again");
+        assert_eq!(listed(&fresher).await, [c]);
+    }
+
+    #[tokio::test]
+    async fn a_deleted_file_put_back_is_listed_once_the_folder_is_read_again() {
+        let file = format!("put-back-{}.flac", std::process::id());
+        let file = std::env::temp_dir().join(file);
+        std::fs::write(&file, "").expect("a file");
+        let id = format!("local:{}", file.display());
+        let session = over_files(&[&id]);
+        // The sample leaves the file where it is, as one put back would be.
+        assert!(left_without(&session, &id).await.is_empty());
+        let fresh = session.rescanned(Vec::new()).await.expect("read again");
+        let again = listed(&fresh).await;
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(again, [id]);
     }
 
     #[tokio::test]
