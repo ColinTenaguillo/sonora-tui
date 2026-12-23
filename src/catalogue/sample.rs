@@ -806,6 +806,25 @@ impl MusicApi for Sample {
         }
         Ok(self.on_shelf(|s| &s.all_albums))
     }
+    /// Each kind as it lands, as any service answers, but for "down", which
+    /// fails for all of them.
+    async fn search_with_preview(
+        &self,
+        query: &str,
+        preview: tokio::sync::mpsc::Sender<music::SearchPart>,
+    ) -> music::Found {
+        if query == "down" {
+            return music::Found::failed(anyhow::anyhow!("the search is down"));
+        }
+        music::Found::streamed(
+            self.search(query),
+            self.search_albums(query),
+            self.search_playlists(query),
+            self.search_artists(query),
+            &preview,
+        )
+        .await
+    }
     /// Every track as quick picks, where the library is all of them, as a
     /// folder of music draws them.
     async fn home(&self) -> Result<music::HomeFeed> {

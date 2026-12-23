@@ -2692,7 +2692,8 @@ async fn search_for(
         }
         Err(e) => {
             tracing::warn!("search {query:?} failed: {e}");
-            let _ = t.send(Action::Error(e.to_string()));
+            let message = e.to_string();
+            send(Action::SearchFailed { query, message });
         }
     }
 }
@@ -5655,7 +5656,14 @@ mod tests {
             let patient = std::time::Duration::from_secs(10);
             let (mut next, mut seen) = (Some(action), false);
             while let Some(action) = next {
-                if let Action::Error(said) | Action::OpenFailed { message: said, .. } = &action {
+                let answer = match &action {
+                    Action::SearchAnswered { answer, .. } => answer.as_ref(),
+                    sent => sent,
+                };
+                if let Action::Error(said)
+                | Action::OpenFailed { message: said, .. }
+                | Action::SearchFailed { message: said, .. } = answer
+                {
                     panic!("{said}");
                 }
                 seen |= awaited(&action);
@@ -7601,6 +7609,27 @@ mod tests {
         looped.press_code(KeyCode::Enter).await;
         let drawn = self::screen(&mut looped);
         assert!(drawn.contains("Prelude"), "{drawn}");
+        assert!(!drawn.contains("Searching"), "{drawn}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_search_the_service_fails_says_why_and_no_longer_says_it_is_searching() {
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Music).await;
+        looped.press('s').await;
+        typed(&mut looped, " down ");
+        let sent = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        let sent = looped.app.on_key(sent);
+        super::settle(&mut looped.app, sent, &looped.out, &mut looped.fetched);
+        assert!(screen(&mut looped).contains("Searching"));
+        // By hand from here: `carry_out` panics on what fails.
+        let failed = looped.rx.recv().await;
+        super::settle(&mut looped.app, failed, &looped.out, &mut looped.fetched);
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("the search is down"), "{drawn}");
         assert!(!drawn.contains("Searching"), "{drawn}");
     }
 
