@@ -39,7 +39,9 @@ pub(super) struct Sample {
 /// "{playlist} public: {bool}", "{track} saved: {bool}", "album {album}
 /// saved: {bool}" or "{artist} followed: {bool}"; and what its server
 /// heard of the tracks played, in order, as "{track} {Playing, Paused or
-/// Stopped} at {seconds}s", "{track} played" or "{track} began". A star or
+/// Stopped} at {seconds}s", "{track} played", "{track} began" or "{track}
+/// streamed {seconds}s, {cause} to {cause}", the last two followed by
+/// " from {id}" where they name what the track was queued from. A star or
 /// a follow is kept as well, as a service keeps it, so a reading after it
 /// shows it. The rest fails as it does without one.
 #[doc(hidden)]
@@ -665,9 +667,14 @@ impl MusicApi for Sample {
         self.hear(format!("{id} began{from}"))
     }
     async fn streamed(&self, s: music::Stream) -> Result<()> {
+        use music::connect::Collection::{Album, Playlist};
         let (id, played) = (s.track_id, s.played.as_secs());
+        let from = match s.context {
+            Some(Album(id) | Playlist(id)) => format!(" from {id}"),
+            _ => String::new(),
+        };
         self.hear(format!(
-            "{id} streamed {played}s, {:?} to {:?}",
+            "{id} streamed {played}s, {:?} to {:?}{from}",
             s.began, s.stopped
         ))
     }

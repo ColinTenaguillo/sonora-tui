@@ -3511,6 +3511,36 @@ fn each_track_left_hands_its_service_how_long_it_played_and_why_it_began_and_end
 }
 
 #[test]
+fn a_track_left_is_handed_over_with_the_album_it_was_queued_from() {
+    use crate::catalogue::Context;
+    use crate::scrobble::Heard;
+    let mut app = signed_in(sidebar::Section::Tracks);
+    let album = Context::Collection(music::connect::Collection::Album("al-1".into()));
+    let origin = crate::playback::Origin {
+        from: album.clone(),
+        whole: true,
+    };
+    let mut tracks = some_tracks(&["One", "Two"]);
+    tracks[1].id = crate::domain::TrackId::from("two");
+    app.queue.start_context(tracks, 0, Some(origin));
+    app.now_playing.track = app.queue.current().cloned();
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+        bit_depth: None,
+        sample_rate: 44_100,
+        delivered: crate::domain::Quality::Lossless,
+    }));
+    hear(&mut app, 0, 5);
+    // The queue is on the next one before the listen ends.
+    app.queue.next();
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
+    let streamed = heard(&app).into_iter().find_map(|heard| match heard {
+        Heard::Streamed(streamed) => Some(streamed.from),
+        _ => None,
+    });
+    assert_eq!(streamed, Some(Some(album)));
+}
+
+#[test]
 fn s_steps_the_sleep_timer_through_its_stops_and_round_to_off() {
     let mut app = signed_in(sidebar::Section::Tracks);
     assert!(matches!(

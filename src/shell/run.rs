@@ -4923,6 +4923,10 @@ mod tests {
             .filter(|h| h.contains("began"))
             .collect();
         assert_eq!(began, ["1 began", "2 began from pl-9", "3 began from pl-9"]);
+        // And named again as each is left, for a service that counts those.
+        let left = heard.iter().filter(|h| h.contains("streamed"));
+        let left: Vec<_> = left.map(|h| (&h[..1], h.contains(" from pl-9"))).collect();
+        assert_eq!(left, [("1", false), ("2", true)]);
     }
 
     #[tokio::test(start_paused = true)]

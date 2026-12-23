@@ -365,6 +365,9 @@ pub struct Listen {
     /// How the listen before it ended, and whether the queue was shuffled.
     pub began: music::Cause,
     pub shuffle: bool,
+    /// What it was queued from, read as it begins: the queue has moved on
+    /// by the time it ends.
+    pub from: Option<crate::catalogue::Context>,
 }
 
 impl Listen {
@@ -391,6 +394,7 @@ impl Listen {
             last: Duration::ZERO,
             began: music::Cause::Listener,
             shuffle: false,
+            from: None,
         }
     }
 
