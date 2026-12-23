@@ -250,13 +250,19 @@ impl Pane {
         if crate::catalogue::Session::is_station(id) {
             return None;
         }
+        // The song in the bar changes before it starts: a key, or a page
+        // that lands, may ask for the next one's before `follow` is told.
+        let another = self.of.as_ref() != Some(id);
+        if another {
+            self.forget();
+        }
         let ask = |feed| Ask {
             round: self.round,
             id: id.clone(),
             feed,
             replies: None,
         };
-        if self.of.as_ref() != Some(id) {
+        if another {
             self.of = Some(id.clone());
             self.state = match offering {
                 true => State::Loading,

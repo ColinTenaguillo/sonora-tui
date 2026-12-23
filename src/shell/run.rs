@@ -13295,6 +13295,39 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn the_comments_of_a_song_moved_to_before_it_starts_open_at_the_first() {
+        let mut looped = commented(Some(vec![listeners(0..5)])).await;
+        looped.press('W').await;
+        keys(&mut looped, &[KeyCode::Char('j'); 3]).await;
+        assert_eq!(picked(&mut looped), ["Listener 3"]);
+        // In the bar at once, and started once its stream opens: the key
+        // asks for its comments in between.
+        play_on(&mut looped, "next");
+        key(&mut looped, KeyCode::Char('j')).await;
+        looped.started().await;
+        assert_eq!(picked(&mut looped), ["Listener 0"]);
+        let read = comments_read(&looped);
+        assert_eq!(read, ["comments on song", "comments on next"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_page_on_its_way_for_the_last_song_is_dropped_when_a_key_asks_for_the_next_before_it_starts(
+    ) {
+        let pages = vec![listeners(0..20), listeners(20..40), listeners(40..45)];
+        let mut looped = commented(Some(pages)).await;
+        looped.press('W').await;
+        let j = || KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE);
+        let more = (0..20).find_map(|_| looped.app.on_key(j()));
+        let more = more.expect("the third page asked");
+        play_on(&mut looped, "next");
+        let first = looped.app.on_key(j()).expect("a first read");
+        looped.carry_out(more).await;
+        looped.carry_out(first).await;
+        assert_eq!(comments_pane(&mut looped)[0], "Listener 0");
+        assert_eq!(picked(&mut looped), ["Listener 0"]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_comment_taller_than_the_pane_is_shown_from_its_first_line() {
         let long: Vec<String> = (1..=30).map(|n| format!("Line {n}")).collect();
         let page = vec![comment("Fan", "Hi"), comment("Talker", &long.join("\n"))];
