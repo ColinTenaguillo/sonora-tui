@@ -147,9 +147,9 @@ fn raw_string_start(b: &[u8], i: usize) -> Option<(usize, usize)> {
 /// Two rules, and both are needed. A real attribute sits alone at the start of
 /// its line, which rules out a match inside a fixture string. And it is not
 /// commented out — a marker at a line start inside a `/* … */` block matches
-/// the first rule perfectly, then `without_tests` finds no `{` after it and
-/// discards the rest of the file, taking any real violation with it. That is
-/// the same blind-guard failure this file has already produced twice.
+/// the first rule perfectly, then `without_tests` takes the real item after it
+/// for a test's and cuts it out, with any violation in it. That is the same
+/// blind-guard failure this file has already produced twice.
 fn find_marker(text: &str) -> Option<usize> {
     let mut offset = 0usize;
     // Depth of `/* … */` nesting carried ACROSS lines.
@@ -190,7 +190,8 @@ fn without_tests(text: &str) -> String {
     // Remove each `#[cfg(test)] mod … { … }` block by brace matching, rather
     // than truncating at the first marker. Truncating hides everything after
     // the test module — a violation placed below it would sail through, which
-    // makes the whole suite unable to fail.
+    // makes the whole suite unable to fail. An item with no block, such as
+    // `mod tests;`, ends at its semicolon: the next brace is real code's.
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
 
@@ -198,10 +199,14 @@ fn without_tests(text: &str) -> String {
         out.push_str(&rest[..marker]);
         let after = &rest[marker..];
 
-        let Some(open) = after.find('{') else {
-            // No block follows: drop the remainder, nothing to scan.
+        let Some(open) = after.find(['{', ';']) else {
+            // No item follows: drop the remainder, nothing to scan.
             return out;
         };
+        if after[open..].starts_with(';') {
+            rest = &after[open + 1..];
+            continue;
+        }
         match end_of_block(&after[open..]) {
             Some(e) => rest = &after[open + e..],
             // Unbalanced braces: stop rather than risk scanning test code.
@@ -463,6 +468,17 @@ fn without_tests_keeps_code_after_a_test_module() {
 }
 
 #[test]
+fn without_tests_keeps_the_code_after_a_test_only_item_without_a_block() {
+    // A test-only module in its own file, or a constant, has no block to
+    // take out, and the next one is real code's.
+    for item in ["pub mod geometry;", "const PLAY: char = '>';"] {
+        let real = "pub fn real() { x.unwrap(); }\nuse crate::shell::Bad;\n";
+        let src = format!("#[cfg(test)]\n{item}\n{real}");
+        assert_eq!(without_tests(&src).trim_start(), real, "after {item}");
+    }
+}
+
+#[test]
 fn without_tests_ignores_braces_inside_string_literals() {
     // An unbalanced brace in a fixture used to desync the depth counter and
     // swallow every line below it.
@@ -494,8 +510,8 @@ fn without_tests_ignores_braces_inside_raw_strings_and_comments() {
 #[test]
 fn without_tests_ignores_a_marker_inside_a_block_comment() {
     // A commented-out marker sits at a line start just like a real attribute.
-    // Treating it as real means no `{` follows, so the whole remainder gets
-    // discarded — silently hiding the violation below it.
+    // Treating it as real takes the item below it for a test's, which silently
+    // hides the violation there.
     let src = concat!(
         "pub fn a() {}\n",
         "/*\n#[cfg(test)]\n*/\n",
