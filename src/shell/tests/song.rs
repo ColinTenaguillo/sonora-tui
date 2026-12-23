@@ -1885,14 +1885,17 @@ fn a_song_s_page_closes_once_its_file_is_deleted() {
     assert!(other.is_none());
     assert_eq!(app.showing(), Showing::Song);
     let close = app.update(deleted(&id)).expect("the page closed");
-    app.update(close);
+    let read = app.update(close);
     assert_eq!(app.showing(), Showing::Section(sidebar::Section::Tracks));
+    // Opening the page cleared the tracks: they are read again.
+    assert!(matches!(read, Some(Action::LoadFavourites)), "{read:?}");
     // With nothing left under it in the history, too.
     let mut app = on_its_page();
     app.back.clear();
     let close = app.update(deleted(&id)).expect("the page closed");
-    app.update(close);
+    let read = app.update(close);
     assert_eq!(app.showing(), Showing::Section(sidebar::Section::Tracks));
+    assert!(matches!(read, Some(Action::LoadFavourites)), "{read:?}");
 }
 
 #[test]

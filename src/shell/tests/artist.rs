@@ -1331,13 +1331,15 @@ fn a_wait_with_nothing_under_it_is_closed_where_it_stands() {
     let mut app = waiting_on_a_favourites('c');
     let under = app.back.pop().expect("the section is under the wait");
     app.forward.push(under);
-    app.update(Action::OpenFailed {
+    let read = app.update(Action::OpenFailed {
         request: open_request(&app),
         message: "Get Lucky names no album".into(),
     });
     assert!(app.open.is_none(), "the wait is closed");
     assert_ne!(app.showing(), Showing::Loading);
     assert_eq!(app.forward.len(), 1, "and what was ahead is kept");
+    // Cleared as the wait opened, the favourites are read again.
+    assert!(matches!(read, Some(Action::LoadFavourites)), "{read:?}");
 }
 
 #[test]
