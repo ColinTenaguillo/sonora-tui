@@ -3972,6 +3972,25 @@ fn the_output_row_picks_with_h_and_l_and_switches_on_enter() {
     ));
 }
 
+#[test]
+fn the_output_row_still_names_the_one_chosen_and_steps_on_from_it_after_a_change_of_service() {
+    let mut app = on_setting(settings::Setting::Output);
+    app.update(Action::OutputsListed(outputs()));
+    app.config.audio.output = "coreaudio:dac".into();
+    // The settings stay on screen all along: nothing lists the outputs again.
+    app.update(Action::SwitchProvider);
+    app.update(Action::SessionOpened(sample_session()));
+    let row = |app: &mut App| {
+        let screen = drawn(app);
+        let row = screen.lines().find(|l| l.contains("Output"));
+        row.unwrap_or_default().to_owned()
+    };
+    assert!(row(&mut app).contains("USB DAC"), "{}", row(&mut app));
+    press(&mut app, KeyCode::Char('l'));
+    let stepped = row(&mut app);
+    assert!(stepped.contains("USB DAC · direct"), "{stepped}");
+}
+
 fn libraries() -> Vec<music::Library> {
     vec![
         music::Library {
