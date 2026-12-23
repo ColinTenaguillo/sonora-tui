@@ -122,11 +122,19 @@ impl Diverted {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
-    struct Sink(Arc<Mutex<Vec<u8>>>);
+    /// A log kept in memory, for whichever test reads one.
+    #[derive(Clone, Default)]
+    pub(crate) struct Sink(Arc<Mutex<Vec<u8>>>);
+
+    impl Sink {
+        pub(crate) fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+    }
 
     impl Write for Sink {
         fn write(&mut self, record: &[u8]) -> io::Result<usize> {
@@ -138,12 +146,26 @@ mod tests {
         }
     }
 
+    impl MakeWriter<'_> for Sink {
+        type Writer = Sink;
+
+        fn make_writer(&self) -> Sink {
+            self.clone()
+        }
+    }
+
+    /// What writes the log where `RUST_LOG` asks for its debug level.
+    pub(crate) fn at_debug(file: Sink) -> impl Subscriber + Send + Sync {
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(Redacted(file))
+            .finish()
+    }
+
     fn logged(emit: impl FnOnce()) -> String {
-        let file = Arc::new(Mutex::new(Vec::new()));
-        let sink = file.clone();
-        tracing::subscriber::with_default(to(move || Sink(sink.clone())), emit);
-        let written = file.lock().unwrap().clone();
-        String::from_utf8(written).unwrap()
+        let file = Sink::default();
+        tracing::subscriber::with_default(to(file.clone()), emit);
+        file.text()
     }
 
     #[test]

@@ -1177,9 +1177,8 @@ fn share_queue(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::playback::
 /// the tick is left out or it would be thirty lines a second.
 fn log_action(app: &App, action: &Action) {
     if tracing::enabled!(tracing::Level::DEBUG) && !matches!(action, Action::Tick) {
-        let shown: String = format!("{action:?}").chars().take(120).collect();
         tracing::debug!(
-            action = %shown,
+            action = %told(app, action),
             showing = ?app.showing(),
             section = ?app.sidebar.section(),
             selected = ?app.selected_track().map(|t| t.title),
@@ -1187,6 +1186,36 @@ fn log_action(app: &App, action: &Action) {
             "action"
         );
     }
+}
+
+/// `action` as the log has it, cut short. The log is attached to bug
+/// reports, and what writes it hides a secret in an address, not one in
+/// plain words: what is typed where a password or a key may go stays out
+/// of it, as do the cookies a sign-in window hands back, and the names of
+/// the user and of who is in a Session with them.
+fn told(app: &App, action: &Action) -> String {
+    // Any box of Settings and a station's too: an address can have a
+    // password in it.
+    let secret = app.setting_edit.is_some()
+        || app.station_form.is_some()
+        || (app.session.is_none() && app.login.under_way());
+    let whole = format!("{action:?}");
+    let told = match action {
+        Action::Key(key) if secret && matches!(key.code, KeyCode::Char(_)) => "Key(\u{2022})",
+        // Up to the first text in quotes: what follows is what was typed,
+        // or who the user's channels, a Session's members and the makers
+        // of the playlists are.
+        Action::Answer(_)
+        | Action::SettingTyped(..)
+        | Action::Typed(..)
+        | Action::ChannelsListed(_)
+        | Action::SessionHeard { .. }
+        | Action::PlaylistsLoaded(_) => whole.split('"').next().unwrap_or_default(),
+        _ => &whole,
+    };
+    // Hidden before it is cut, as what writes the log finds the password in
+    // an address by the `@` after it, which may be cut off.
+    music::redact(told).chars().take(120).collect()
 }
 
 /// Whatever that opened is fetched now, off the view it left on
@@ -10817,6 +10846,130 @@ mod tests {
         for outcome in [Outcome::Closed, Outcome::Failed("no webkit".into())] {
             assert!(matches!(after_window(outcome), Action::PasteCookies));
         }
+    }
+
+    /// What the log has at debug level of `app` taking `actions`, each
+    /// acted on as the loop does, less what reaches outside the app.
+    fn logged(app: &mut App, actions: impl IntoIterator<Item = Action>) -> String {
+        use crate::config::log::tests::{at_debug, Sink};
+        let log = Sink::default();
+        tracing::subscriber::with_default(at_debug(log.clone()), || {
+            for action in actions {
+                let mut next = Some(action);
+                while let Some(action) = next {
+                    super::log_action(app, &action);
+                    next = app.update(action);
+                }
+            }
+        });
+        log.text()
+    }
+
+    /// The keys that type `text`, then Enter.
+    fn typing(text: &str) -> impl Iterator<Item = Action> + '_ {
+        let keys = text.chars().map(KeyCode::Char).chain([KeyCode::Enter]);
+        keys.map(|code| Action::Key(KeyEvent::new(code, KeyModifiers::NONE)))
+    }
+
+    #[test]
+    fn what_is_typed_into_a_secret_box_is_not_in_the_debug_log() {
+        use crate::shell::form::{Form, STATION};
+        use crate::shell::login::{Field, LoginState, Secret};
+        use crate::shell::settings::{Edit, Setting};
+        let signing_in = |login| App {
+            login,
+            ..App::default()
+        };
+        let signed_in = || App {
+            session: Some(crate::catalogue::Session::sample()),
+            ..App::default()
+        };
+        let editing = |setting| App {
+            setting_edit: Some(Edit {
+                setting,
+                typed: String::new(),
+            }),
+            ..signed_in()
+        };
+        let password = LoginState::Password {
+            server: "https://jf.example.org".into(),
+            username: "colin".into(),
+            typed: Secret::default(),
+            keeps: false,
+        };
+        let cookies = LoginState::Secret {
+            typed: Secret::default(),
+        };
+        let user = LoginState::Text {
+            field: Field::Username(crate::config::Server::Jellyfin),
+            typed: String::new(),
+        };
+        let draft = music::StationDraft::default();
+        let station = App {
+            station_form: Some(Form::new(None, "A new station".into(), &STATION, draft)),
+            ..signed_in()
+        };
+        let boxes = [
+            ("password", signing_in(password)),
+            ("cookies", signing_in(cookies)),
+            ("user", signing_in(user)),
+            ("key", editing(Setting::MalojaKey)),
+            // An address can have a password in it.
+            ("proxy", editing(Setting::Proxy)),
+            ("station", station),
+        ];
+        for (name, mut app) in boxes {
+            let log = logged(&mut app, typing("s3cret"));
+            assert!(log.contains("code: Enter"), "{name}: {log}");
+            for typed in ["s3cret", "Char('s')", "Char('3')"] {
+                assert!(!log.contains(typed), "{name}: {log}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_cookies_a_sign_in_window_hands_back_are_not_in_the_debug_log() {
+        let answer = after_window(Outcome::Cookies("arl=s3cret".into()));
+        let log = logged(&mut App::default(), [answer]);
+        assert!(log.contains("Answer"), "{log}");
+        assert!(!log.contains("s3cret"), "{log}");
+        // A key that goes into no box is told whole: a run is replayed
+        // from it.
+        let log = logged(&mut App::default(), typing("j"));
+        assert!(log.contains("Char('j')"), "{log}");
+    }
+
+    #[test]
+    fn the_people_an_action_lists_are_not_in_the_debug_log() {
+        let channels = crate::shell::tests::channels();
+        let members = r#"{"type":"members","members":[{"id":"a","name":"Jo","host":true}]}"#;
+        let members = serde_json::from_str(members).expect("what the server says");
+        let heard = crate::listening::Heard::Reply(Box::new(members));
+        let mut mine = crate::library::Playlist::sample("Mix", 12);
+        mine.creator = "Jo".into();
+        let lists = [
+            ("ChannelsListed", Action::ChannelsListed(channels)),
+            ("Members", Action::SessionHeard { link: 0, heard }),
+            ("PlaylistsLoaded", Action::PlaylistsLoaded(vec![mine])),
+        ];
+        for (what, action) in lists {
+            let log = logged(&mut App::default(), [action]);
+            assert!(log.contains(what), "{log}");
+            assert!(!log.contains("Jo") && !log.contains("jo@"), "{log}");
+        }
+    }
+
+    #[test]
+    fn a_password_in_an_address_is_not_in_the_debug_log_where_the_action_is_cut_short() {
+        let draft = music::StationDraft {
+            name: "Jazz".into(),
+            address: format!("https://jo:{}@jazz.example.org", "s3cret".repeat(20)),
+            ..Default::default()
+        };
+        let adding = Action::EditStation(crate::shell::StationEdit::Add(draft));
+        let log = logged(&mut App::default(), [adding]);
+        assert!(log.contains("https://"), "{log}");
+        assert!(!log.contains("s3cret"), "{log}");
     }
 
     #[test]
