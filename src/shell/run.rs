@@ -9206,6 +9206,34 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn f_takes_the_open_playlist_out_of_the_library_and_f_again_puts_it_back() {
+        // Two calls to the service, one each way, where an album or an artist
+        // has one told which. Its page stays up for the second F, where its
+        // row in the library may be gone.
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let shelf = crate::catalogue::Shelf {
+            playlists: vec![music::Playlist {
+                id: music::ItemId::provider("p1"),
+                name: "Road".into(),
+                ..Default::default()
+            }],
+            tracks: [("p1".to_owned(), Vec::new())].into(),
+            saved_tracks: Some(Vec::new()),
+            saved_albums: Some(Vec::new().into()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Playlists).await;
+        looped.press_code(KeyCode::Enter).await;
+        assert_eq!(looped.hearts(&["Road"]), [hearted("Road", true)]);
+        looped.press('F').await;
+        assert_eq!(looped.edits(), ["playlist p1 saved: false"]);
+        assert_eq!(looped.hearts(&["Road"]), [hearted("Road", false)]);
+        looped.press('F').await;
+        assert_eq!(looped.edits()[1..], ["playlist p1 saved: true"]);
+        assert_eq!(looped.hearts(&["Road"]), [hearted("Road", true)]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn f_leaves_a_playlist_of_ones_own_in_the_library_and_says_what_deletes_it() {
         // Taken out of the library, it is deleted on Apple Music and Spotify,
         // which D asks about first.
