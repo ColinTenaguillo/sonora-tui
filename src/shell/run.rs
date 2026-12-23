@@ -1520,8 +1520,8 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         Action::ExportPlaylist { uuid, title, path } => export(app, uuid, title, path, action_tx),
         Action::DeleteFile { id, title } => delete_file(app, id, title, action_tx),
         Action::FileDeleted { id, .. } => forget_track(app, id, cmd_tx),
-        Action::ReadTags { id, title } => read_tags(app, id, title, action_tx),
-        Action::ReadRules { uuid, .. } => read_rules(app, uuid, action_tx),
+        Action::ReadTags { request, id, title } => read_tags(app, *request, id, title, action_tx),
+        Action::ReadRules { request, uuid, .. } => read_rules(app, *request, uuid, action_tx),
         Action::WriteTags { id, title, tags } => write_tags(app, id, title, tags, action_tx),
         Action::TagsWritten { session, track, .. } => retag_queue(app, session, track),
         Action::DownloadCdm => download_cdm(app, music::drm::offer(), action_tx),
@@ -2299,13 +2299,19 @@ fn delete_file(
 }
 
 /// The playlist `uuid` as the server reads it, for the editor `g` opens.
-fn read_rules(app: &App, uuid: &str, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
+fn read_rules(
+    app: &App,
+    request: RequestId,
+    uuid: &str,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
     if let Some(session) = &app.session {
         let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
         let uuid = uuid.to_owned();
         tokio::spawn(async move {
             let _ = tx.send(match client.smart_playlist(&uuid).await {
                 Ok(playlist) => Action::RulesRead {
+                    request,
                     from: client,
                     playlist: Box::new(playlist),
                 },
@@ -2318,6 +2324,7 @@ fn read_rules(app: &App, uuid: &str, action_tx: &tokio::sync::mpsc::UnboundedSen
 /// What the file of `id` says, read off the loop, for the form `T` opens.
 fn read_tags(
     app: &App,
+    request: RequestId,
     id: &crate::domain::TrackId,
     title: &str,
     action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
@@ -2328,6 +2335,7 @@ fn read_tags(
         tokio::spawn(async move {
             let _ = tx.send(match client.track_tags(&id).await {
                 Ok(tags) => Action::TagsRead {
+                    request,
                     id,
                     title,
                     tags: Box::new(tags),
@@ -6234,6 +6242,7 @@ mod tests {
             name: "Jazz FM".into(),
         };
         let rules = Action::ReadRules {
+            request: crate::shell::RequestId::default(),
             uuid: "workout".into(),
             title: "Workout".into(),
         };
@@ -6529,6 +6538,11 @@ mod tests {
                 let sent = tokio::time::timeout(quiet, self.rx.recv()).await;
                 next = sent.ok().flatten();
             }
+        }
+
+        /// `action` sent, and its answers left to come.
+        fn send(&mut self, action: Option<Action>) {
+            super::settle(&mut self.app, action, &self.out, &mut self.fetched);
         }
 
         async fn press(&mut self, key: char) {
@@ -9617,6 +9631,7 @@ mod tests {
         assert!(read.is_none(), "the station's form has the keys");
         looped
             .carry_out(Action::ReadRules {
+                request: crate::shell::RequestId::default(),
                 uuid: "workout".into(),
                 title: "Workout".into(),
             })
@@ -9633,10 +9648,48 @@ mod tests {
         let again = crate::catalogue::Session::sample_with(shelf);
         looped.app.update(Action::SessionOpened(again));
         looped.app.update(Action::RulesRead {
+            request: looped.app.form_asked,
             from: left,
             playlist: Box::default(),
         });
         assert!(!screen(&mut looped).contains("Smart playlist"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rules_asked_for_before_the_last_g_open_no_editor() {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(smart(true), Section::Playlists).await;
+        // g on Workout, then on Mine, before either is read.
+        for c in ['g', 'l', 'g'] {
+            let asked = looped.app.on_key(KeyCode::Char(c).into());
+            looped.send(asked);
+        }
+        // Up on Workout, it would turn into Mine's under what is typed.
+        let first = looped.rx.recv().await;
+        looped.send(first);
+        let drawn = screen(&mut looped);
+        assert!(!drawn.contains("Smart playlist"), "{drawn}");
+        looped.carry_out(Action::Tick).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Name      Mine"), "{drawn}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rules_that_arrive_after_shift_g_leave_what_is_typed_and_said_there_as_it_is() {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(smart(true), Section::Playlists).await;
+        let read = looped.app.on_key(KeyCode::Char('g').into());
+        looped.send(read);
+        // G before the rules are read.
+        let (shift_g, enter) = (KeyCode::Char('G'), KeyCode::Enter);
+        keys(&mut looped, &[shift_g, enter, KeyCode::Char('s'), enter]).await;
+        typed(&mut looped, "Fresh");
+        looped.carry_out(Action::Tick).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Name      Fresh_"), "{drawn}");
+        assert!(!drawn.contains("rock"), "{drawn}");
+        let said = looped.app.status.as_deref();
+        assert_eq!(said, Some("a smart playlist needs a name"));
     }
 
     #[tokio::test(start_paused = true)]

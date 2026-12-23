@@ -268,22 +268,26 @@ pub enum Action {
     },
     /// What the file of the track `id` says, read for `T`.
     ReadTags {
+        request: RequestId,
         id: crate::domain::TrackId,
         title: String,
     },
     /// The rules the playlist `uuid` is filled from, read for `g`.
     ReadRules {
+        request: RequestId,
         uuid: String,
         title: String,
     },
     /// The playlist as the session `from` reads it, for the rules' editor
     /// to open on.
     RulesRead {
+        request: RequestId,
         from: std::sync::Arc<crate::catalogue::Session>,
         playlist: Box<music::SmartPlaylist>,
     },
     /// The file's tags, for the form to open on.
     TagsRead {
+        request: RequestId,
         id: crate::domain::TrackId,
         title: String,
         tags: Box<music::TrackTags>,
@@ -2213,6 +2217,10 @@ pub struct App {
     pub clipboard: Option<String>,
     /// The share link last asked for, the one answer taken.
     pub share_asked: RequestId,
+    /// The rules or the tags last asked for, the one answer a form opens
+    /// on: that of an earlier `g` or `T`, come late, would replace what is
+    /// being typed.
+    pub form_asked: RequestId,
     pub status: Option<String>,
     /// When the status was put up, so it can be taken down again.
     ///
@@ -5243,21 +5251,27 @@ impl App {
                 self.say(edit.said(false));
                 None
             }
-            Action::ReadTags { title, .. } => {
+            Action::ReadTags { request, title, .. } => {
+                self.form_asked = request;
                 self.say(format!("reading the tags of {title}…"));
                 None
             }
-            Action::ReadRules { title, .. } => {
+            Action::ReadRules { request, title, .. } => {
+                self.form_asked = request;
                 self.say(format!("reading the rules of {title}…"));
                 None
             }
-            Action::RulesRead { from, playlist } => self.on_rules_read(&from, *playlist),
-            Action::TagsRead { id, title, tags } => {
-                let file = crate::catalogue::Session::file_of(&id).to_owned();
-                let keep = self.state.keep_tag_dates;
-                self.tag_form = Some(form::TagForm::tags(id, title, file, *tags, keep));
-                None
-            }
+            Action::RulesRead {
+                request,
+                from,
+                playlist,
+            } => self.on_rules_read(request, &from, *playlist),
+            Action::TagsRead {
+                request,
+                id,
+                title,
+                tags,
+            } => self.on_tags_read(request, id, title, *tags),
             Action::WriteTags { title, .. } => {
                 self.say(format!("writing the tags of {title}…"));
                 None
@@ -11403,9 +11417,11 @@ impl App {
         None
     }
 
-    /// `G` opens the editor on a new smart playlist, named first.
+    /// `G` opens the editor on a new smart playlist, named first. The rules
+    /// an earlier `g` asked for open no other over it.
     fn new_smart_key(&mut self) -> Option<Action> {
         let vocabulary = self.smart_vocabulary()?;
+        self.form_asked = self.next_request();
         self.smart_form = Some(smartedit::SmartForm::new(vocabulary));
         None
     }
@@ -11421,6 +11437,7 @@ impl App {
             return None;
         }
         Some(Action::ReadRules {
+            request: self.next_request(),
             uuid: p.uuid,
             title: p.title,
         })
@@ -11440,11 +11457,12 @@ impl App {
     /// left is another account's, whose playlist this one may not have.
     fn on_rules_read(
         &mut self,
+        request: RequestId,
         from: &std::sync::Arc<crate::catalogue::Session>,
         playlist: music::SmartPlaylist,
     ) -> Option<Action> {
         let current = self.session.as_ref()?;
-        if !std::sync::Arc::ptr_eq(from, current) {
+        if request != self.form_asked || !std::sync::Arc::ptr_eq(from, current) {
             return None;
         }
         let vocabulary = current.smart_vocabulary()?;
@@ -11481,9 +11499,26 @@ impl App {
         }
         let track = self.selected_track()?;
         Some(Action::ReadTags {
+            request: self.next_request(),
             id: track.id,
             title: track.title,
         })
+    }
+
+    /// The form up on the tags read, for the last `T` alone.
+    fn on_tags_read(
+        &mut self,
+        request: RequestId,
+        id: crate::domain::TrackId,
+        title: String,
+        tags: music::TrackTags,
+    ) -> Option<Action> {
+        if request == self.form_asked {
+            let file = crate::catalogue::Session::file_of(&id).to_owned();
+            let keep = self.state.keep_tag_dates;
+            self.tag_form = Some(form::TagForm::tags(id, title, file, tags, keep));
+        }
+        None
     }
 
     /// Tags written into a file: the track reads as it now does wherever it
