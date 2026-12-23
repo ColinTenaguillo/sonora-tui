@@ -6779,13 +6779,23 @@ impl App {
         // `j` or `k`, which the config may have given another action.
         let arrow = if down { KeyCode::Down } else { KeyCode::Up };
         let key = KeyEvent::new(arrow, crossterm::event::KeyModifiers::NONE);
+        let mut asked = None;
         for _ in 0..self.half_page() {
-            let mut next = self.on_key(key);
-            while let Some(action) = next {
-                next = self.update(action);
-            }
+            let next = match self.on_key(key) {
+                Some(
+                    step @ (Action::TrackNext
+                    | Action::TrackPrevious
+                    | Action::RowNext
+                    | Action::RowPrevious),
+                ) => self.on_vertical_action(step),
+                other => other,
+            };
+            // What a press at the end of a list reads, more comments or
+            // older releases, is for the loop to send. One at most: the list
+            // waits for it before it asks again.
+            asked = asked.or(next);
         }
-        None
+        asked
     }
 
     fn toggle_autoplay(&mut self) -> Option<Action> {
