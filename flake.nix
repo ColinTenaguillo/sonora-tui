@@ -1,5 +1,5 @@
 {
-  description = "A terminal music player for TIDAL, Spotify, Apple Music, Deezer, YouTube Music, Subsonic and your own files";
+  description = "A terminal music player for TIDAL, Spotify, Apple Music, Deezer, SoundCloud, YouTube Music, Subsonic, Jellyfin, Plex and your own files";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -39,7 +39,7 @@
           doCheck = false;
 
           meta = {
-            description = "A terminal music player for TIDAL, Spotify, Apple Music, Deezer, YouTube Music, Subsonic and your own files";
+            inherit (manifest) description;
             homepage = "https://github.com/ColinTenaguillo/sonora-tui";
             license = pkgs.lib.licenses.gpl3Plus;
             mainProgram = "sonora-tui";
