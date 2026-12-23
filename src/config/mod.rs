@@ -605,15 +605,23 @@ pub struct ServerConfig {
 
 impl ServerConfig {
     /// Whether `location`, the address a provider keeps its sign-in under,
-    /// is this server: the scheme, a trailing slash and the case aside,
-    /// since the config may be written without them.
+    /// is this server.
     pub fn is_at(&self, location: &str) -> bool {
-        let bare = |address: &str| {
-            let address = address.trim();
-            let address = address.split_once("://").map_or(address, |(_, rest)| rest);
-            address.trim_end_matches('/').to_lowercase()
-        };
-        !self.server.trim().is_empty() && bare(&self.server) == bare(location)
+        !self.server.trim().is_empty() && same_address(&self.server, location)
+    }
+}
+
+/// Whether `named`, an address as the config writes it, is `kept`, the one
+/// sonora keeps an account under: a trailing slash and the case aside, and
+/// the scheme where the config names none, since sonora adds one. A scheme
+/// it does name has to be the one kept, or a server moved from http to
+/// https would go on being sent the password or the token in clear.
+pub fn same_address(named: &str, kept: &str) -> bool {
+    let plain = |address: &str| address.trim().trim_end_matches('/').to_lowercase();
+    let (named, kept) = (plain(named), plain(kept));
+    match kept.split_once("://") {
+        Some((_, bare)) if !named.contains("://") => named == bare,
+        _ => named == kept,
     }
 }
 
