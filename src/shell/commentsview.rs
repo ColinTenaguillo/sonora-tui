@@ -9,7 +9,7 @@
 //! cut there until it is asked for in full. The comments left at a moment
 //! pop up at the foot of the pane as playback passes them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use ratatui::layout::{Alignment, Rect};
@@ -666,6 +666,7 @@ pub fn render(
     let inner = block.inner(modal);
     frame.render_widget(block, modal);
 
+    let spots = pane.spots();
     let (comments, next, threads) = match &pane.state {
         State::Ready {
             comments,
@@ -688,29 +689,27 @@ pub fn render(
         now,
         palette,
     };
-    let pieces = pieces(comments, threads, &drawn);
-    let cursor = pieces.iter().position(|piece| piece.at == pane.cursor);
-    let heights: Vec<usize> = pieces
-        .iter()
-        .map(|piece| piece.height(inner.width))
-        .collect();
+    let cursor = spots.iter().position(|spot| *spot == pane.cursor);
+    let cursor = cursor.unwrap_or_default();
     let more = !matches!(next, Next::End);
     // Said under the last comment, and in view with it.
-    let mut room = heights.clone();
-    if let Some(last) = room.last_mut().filter(|_| more) {
-        *last += 1;
-    }
-    let cursor = cursor.unwrap_or_default();
-    let height = usize::from(inner.height);
-    pane.top = top(&room, cursor, pane.top, height);
-    pane.over = room[cursor].saturating_sub(height);
+    let footer = u16::from(more && cursor + 1 == spots.len());
+    let room = Rect {
+        height: inner.height.saturating_sub(footer),
+        ..inner
+    };
+    let piece = |at| piece_at(&spots, at, comments, threads, &drawn);
+    let (top, pieces) = in_view(spots.len(), cursor, pane.top, room, piece);
+    // Taller than the pane, the one picked is the first in view.
+    let height = pieces[0].height(room.width);
+    pane.top = top;
+    pane.over = height.saturating_sub(usize::from(room.height));
     pane.within = pane.within.min(pane.over);
-    // Those rows are of the first in view, which the one picked then is.
     let mut above = pane.within;
     let mut y = inner.y;
-    for (piece, height) in pieces.into_iter().zip(heights).skip(pane.top) {
+    for piece in pieces {
         let skip = std::mem::take(&mut above);
-        let height = height.saturating_sub(skip);
+        let height = piece.height(room.width).saturating_sub(skip);
         let left = inner.bottom().saturating_sub(y);
         let area = Rect {
             x: inner.x + piece.indent,
@@ -786,10 +785,9 @@ fn draw_pops(frame: &mut Frame, area: Rect, palette: &Palette, pops: &[Pop]) {
     }
 }
 
-/// A comment or a reply as drawn: which, how far in, who wrote it and
-/// what it says on the `rows` that show of it, and what stands under.
+/// A comment or a reply as drawn: how far in, who wrote it and what it
+/// says on the `rows` that show of it, and what stands under.
 struct Piece {
-    at: Spot,
     indent: u16,
     said: Vec<Line<'static>>,
     rows: usize,
@@ -813,33 +811,64 @@ struct Drawn<'a> {
     palette: &'a Palette,
 }
 
-/// The comments, each with the replies shown under it, the line that
-/// tells of them, and a blank line.
-fn pieces(
+/// The pieces in view, of the `count` that `piece` lays out by their place,
+/// and the place of the first: the last one, `top`, unless the cursor went
+/// above it, or so far below that those from it to the cursor no longer fit
+/// `area`. The others are not laid out: thousands may have been read.
+fn in_view(
+    count: usize,
+    cursor: usize,
+    top: usize,
+    area: Rect,
+    piece: impl Fn(usize) -> Piece,
+) -> (usize, VecDeque<Piece>) {
+    let height = usize::from(area.height);
+    let mut pieces = VecDeque::from([piece(cursor)]);
+    let (mut first, mut rows) = (cursor, pieces[0].height(area.width));
+    while first > top {
+        let above = piece(first - 1);
+        let taller = rows + above.height(area.width);
+        if taller > height {
+            break;
+        }
+        pieces.push_front(above);
+        (first, rows) = (first - 1, taller);
+    }
+    while rows < height && first + pieces.len() < count {
+        let below = piece(first + pieces.len());
+        rows += below.height(area.width);
+        pieces.push_back(below);
+    }
+    (first, pieces)
+}
+
+/// The comment or reply at `at` of `spots`; under the last of a comment's,
+/// the line that tells of its replies, and a blank line.
+fn piece_at(
+    spots: &[Spot],
+    at: usize,
     comments: &[music::Comment],
     threads: &HashMap<String, Thread>,
     drawn: &Drawn,
-) -> Vec<Piece> {
-    let mut pieces = Vec::new();
-    for (at, comment) in comments.iter().enumerate() {
-        let thread = threads.get(&comment.id);
-        let replies = shown(thread).iter().enumerate();
-        let replies = replies.map(|(reply, said)| (Some(reply), said, INDENT));
-        for (reply, said, indent) in [(None, comment, 0)].into_iter().chain(replies) {
-            let at = Spot { comment: at, reply };
-            pieces.push(piece(said, at, indent, drawn));
-        }
-        let Some(last) = pieces.last_mut() else {
-            continue;
-        };
+) -> Piece {
+    let spot = spots[at];
+    let comment = &comments[spot.comment];
+    let thread = threads.get(&comment.id);
+    let (said, indent) = match spot.reply {
+        None => (comment, 0),
+        Some(reply) => (&shown(thread)[reply], INDENT),
+    };
+    let mut piece = piece(said, spot, indent, drawn);
+    let next = spots.get(at + 1);
+    if next.is_none_or(|next| next.comment != spot.comment) {
         if let Some(said) = threaded(comment, thread) {
-            let under = " ".repeat(usize::from(INDENT - last.indent));
+            let under = " ".repeat(usize::from(INDENT - indent));
             let said = Line::styled(format!("{under}{said}"), drawn.palette.subtitle());
-            last.under.push(said);
+            piece.under.push(said);
         }
-        last.under.push(Line::default());
+        piece.under.push(Line::default());
     }
-    pieces
+    piece
 }
 
 /// One comment or reply: who wrote it, the cursor on it or not, and what
@@ -871,7 +900,6 @@ fn piece(comment: &music::Comment, at: Spot, indent: u16, drawn: &Drawn) -> Piec
     under.extend(way.map(|way| Line::styled(way, palette.subtitle())));
     under.extend(notes(comment, drawn.now).map(|notes| Line::styled(notes, palette.subtitle())));
     Piece {
-        at,
         indent,
         said,
         rows,
@@ -919,17 +947,6 @@ fn said(pane: &Pane) -> &'static str {
         State::Failed => "Could not load the comments. {W} twice asks again.",
         State::Ready { .. } => "Nobody has commented on this song yet",
     }
-}
-
-/// The first comment in view: the last one, `top`, unless the cursor went
-/// above it, or so far below that the comments from it to the cursor no
-/// longer fit `height` rows, `heights` being each comment's.
-fn top(heights: &[usize], cursor: usize, top: usize, height: usize) -> usize {
-    let mut top = top.min(cursor);
-    while top < cursor && heights[top..=cursor].iter().sum::<usize>() > height {
-        top += 1;
-    }
-    top
 }
 
 /// How long ago a comment was left and how liked, where anything is said.
@@ -1030,7 +1047,12 @@ pub(super) fn short(count: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{age, short, Duration, Instant, Next, Pane, State, LINGER};
+    use super::{
+        age, in_view, piece_at, render, short, Drawn, Duration, Instant, Next, Pane, Rect, Spot,
+        State, LINGER,
+    };
+    use crate::shell::geometry;
+    use crate::shell::theme::Palette;
 
     /// A pane holding comments left at `moments`, in seconds, each named
     /// by its moment, with playback seen last at `from`.
@@ -1136,6 +1158,70 @@ mod tests {
         assert_eq!(pane.pops.len(), 1, "up a moment less");
         pane.expire(now + LINGER);
         assert!(pane.pops.is_empty(), "taken down");
+    }
+
+    /// A pane holding five thousand comments of one line, each three rows
+    /// with the blank one under it.
+    fn many() -> Pane {
+        let comments = (0..5_000).map(|n| music::Comment {
+            id: n.to_string(),
+            author: music::Contributor {
+                name: format!("Listener {n}."),
+                ..Default::default()
+            },
+            body: "Hello".to_owned(),
+            ..Default::default()
+        });
+        Pane {
+            state: State::ready(comments.collect(), Next::End),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_the_comments_in_view_are_laid_out_however_many_were_read() {
+        let pane = many();
+        let State::Ready {
+            comments, threads, ..
+        } = &pane.state
+        else {
+            panic!("comments");
+        };
+        let spots = pane.spots();
+        let drawn = Drawn {
+            cursor: spots[4_990],
+            unfolded: &pane.unfolded,
+            width: 70,
+            now: 0,
+            palette: &Palette::default(),
+        };
+        let laid = std::cell::Cell::new(0);
+        let piece = |at| {
+            laid.set(laid.get() + 1);
+            piece_at(&spots, at, comments, threads, &drawn)
+        };
+        let area = Rect::new(0, 0, 70, 20);
+        let (top, pieces) = in_view(spots.len(), 4_990, 4_985, area, piece);
+        assert_eq!((laid.get(), top, pieces.len()), (7, 4_985, 7));
+    }
+
+    #[test]
+    fn the_comment_picked_is_in_view_wherever_it_stands_among_many() {
+        let mut pane = many();
+        for comment in [0, 2_500, 4_999, 2_499, 0] {
+            pane.cursor = Spot {
+                comment,
+                reply: None,
+            };
+            let mut lit = None;
+            let screen = geometry::draw(80, 24, |frame, area, palette| {
+                lit = Some(palette.selection);
+                render(frame, area, palette, &Default::default(), &mut pane, 0);
+            });
+            let name = geometry::find(&screen, &format!("Listener {comment}."));
+            let at = name.map(|name| screen[(name.start, name.row)].bg);
+            assert_eq!(at, lit, "{}", geometry::text(&screen));
+        }
     }
 
     #[test]
