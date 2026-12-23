@@ -845,7 +845,8 @@ fn piece(comment: &music::Comment, at: Spot, indent: u16, drawn: &Drawn) -> Piec
 
 /// The line under a comment's replies, in Sonora's words: how many there
 /// are, or, shown, that they can be hidden, and that more can be read or
-/// are on their way. None for a comment nobody answered.
+/// are on their way; and, as Sonora does not say, that they could not be
+/// read. None for a comment nobody answered.
 fn threaded(comment: &music::Comment, thread: Option<&Thread>) -> Option<String> {
     let count = total(comment, thread);
     if count == 0 {
@@ -855,10 +856,13 @@ fn threaded(comment: &music::Comment, thread: Option<&Thread>) -> Option<String>
         return Some(replies(count));
     };
     let reading = matches!(thread.next, Some(Next::Reading));
+    // Shown, they were asked for where there is a thread to read.
+    let failed = thread.next.is_none() && comment.thread.is_some();
     let said = [
         Some("Hide replies"),
         thread.more(comment).then_some("More replies"),
         reading.then_some("Loading replies…"),
+        failed.then_some("Could not load the replies"),
     ];
     Some(said.into_iter().flatten().collect::<Vec<_>>().join(" · "))
 }
