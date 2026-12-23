@@ -6841,8 +6841,10 @@ impl App {
             words.push("scrobbling off".to_string());
         }
         // A refusal is said whatever else happened: a token typed
-        // wrong in Settings read "set" and nothing else.
-        words.append(&mut self.link_refusals);
+        // wrong in Settings read "set" and nothing else. An address it
+        // quotes loses its query: Maloja's holds the API key.
+        let refused = self.link_refusals.drain(..);
+        words.extend(refused.map(|why| music::redact(&why).into_owned()));
         if !words.is_empty() {
             self.tell(words.join("; "));
         }
