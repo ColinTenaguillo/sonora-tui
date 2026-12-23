@@ -8247,11 +8247,11 @@ impl App {
     /// With nothing under it, past the history's length, the wait is
     /// closed where it stands and what is ahead is kept.
     fn step_out_of_the_wait(&mut self) -> Option<Action> {
-        if !self.go_back() {
+        if self.go_back() {
+            self.forward.pop();
+        } else {
             self.clear_open();
-            return None;
         }
-        self.forward.pop();
         self.load_if_needed()
     }
 
@@ -8378,11 +8378,12 @@ impl App {
         // One step back, to whatever was on screen when this view
         // was opened — the view below it when they are nested, and
         // the sidebar's section at the bottom of the stack. Its own
-        // selection comes back with it.
+        // selection comes back with it, and what the opened view had
+        // cleared of it is read again.
         if !self.go_back() {
             self.clear_open();
         }
-        None
+        self.load_if_needed()
     }
 
     /// The login screen for the service the config names: TIDAL waits for

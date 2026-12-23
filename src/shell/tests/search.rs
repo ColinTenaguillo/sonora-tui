@@ -1227,6 +1227,27 @@ fn an_album_opened_from_search_can_still_be_left() {
 }
 
 #[test]
+fn a_playlist_deleted_from_a_search_over_the_tracks_leaves_them_to_be_read_again() {
+    // Opening it cleared the tracks under the search: closed by its
+    // deletion, it left the section empty once the search closed too.
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.tracks = some_tracks(&["A Song"]);
+    let mut results = some_results();
+    results.playlists = vec![owned_playlist("mine", "Mine", true)];
+    search_over(&mut app, results, searchview::Tab::Playlists);
+    press(&mut app, KeyCode::Enter);
+    let close = app.update(Action::PlaylistEdited {
+        message: "playlist deleted".into(),
+        uuid: "mine".into(),
+        deleted: true,
+        count_delta: 0,
+    });
+    let read = app.update(close.expect("the playlist closes"));
+    assert!(matches!(read, Some(Action::LoadFavourites)), "{read:?}");
+    assert_eq!(app.showing(), Showing::Search(searchview::Tab::Playlists));
+}
+
+#[test]
 fn the_three_grid_tabs_each_hold_their_own_selection() {
     // Albums, Artists and Playlists are three separate grids. Pointing
     // them at one state looks right until you move in two of them.

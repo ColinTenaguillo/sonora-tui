@@ -10837,6 +10837,33 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_song_s_page_closed_by_the_deletion_of_its_file_comes_back_to_the_other_tracks() {
+        // Opening the page cleared them, and nothing read them again.
+        let song = |n: &str| music::Track {
+            id: Some(format!("local:/music/{n}.flac").as_str().into()),
+            name: format!("Song {n}"),
+            playable: true,
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            files: true,
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(["1", "2"].map(song).into()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        looped.press('w').await;
+        assert!(looped.app.song.page.is_some(), "Song 1's page");
+        key(&mut looped, KeyCode::Char('d')).await;
+        looped.press('y').await;
+        // The word that it was deleted names it.
+        looped.app.status = None;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Song 2"), "{drawn}");
+        assert!(!drawn.contains("Song 1"), "{drawn}");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_file_deleted_as_it_is_paused_leaves_the_next_track_waiting_paused() {
         use crate::playback::Cmd;
         let song = |n: &str| music::Track {
