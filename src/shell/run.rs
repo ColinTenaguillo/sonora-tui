@@ -707,11 +707,17 @@ fn link_each(
     // listens would go on to it, which the config names no more, for the
     // rest of the run.
     let stopped = std::mem::replace(&mut app.linking, services.clone());
+    let linked = app.scrobblers.len();
     app.scrobblers.retain(|l| {
         let id = l.service.id();
         let replaced = stopped.contains(&id) && !crate::scrobble::stands(&scrobble, l);
         services.contains(&id) || !replaced
     });
+    if app.scrobblers.len() < linked {
+        // The next answer may write nothing, as half of a pair links nothing,
+        // and the old token would stay in the file.
+        crate::scrobble::store(app.scrobble_file.as_deref(), &app.scrobblers);
+    }
     let task = tokio::spawn(async move {
         for id in services {
             let answer = crate::scrobble::link(&scrobble, id).await;
@@ -6017,6 +6023,8 @@ mod tests {
         use crate::shell::settings::Setting::{ListenbrainzToken, MalojaKey};
         use crate::shell::tests::linked_with;
         let both = ["listenbrainz", "maloja"];
+        let dir = std::env::temp_dir().join(format!("sonora-tui-replaced-{}", std::process::id()));
+        let file = dir.join("scrobble.json");
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         // The row changed while ListenBrainz's token is still being tried,
         // the one its account has or another.
@@ -6028,19 +6036,25 @@ mod tests {
             let waiting = tokio::spawn(std::future::pending::<()>());
             let mut app = App {
                 scrobblers: both.map(|id| linked_with(id, "old")).into(),
+                scrobble_file: Some(file.clone()),
                 link_task: Some(waiting.abort_handle()),
                 linking: vec!["listenbrainz"],
                 link_refusals: vec!["teal.fm is down".into()],
                 ..App::default()
             };
+            crate::scrobble::store(Some(&file), &app.scrobblers);
             app.config.scrobble.listenbrainz = Some(token.into());
             super::relink_scrobblers(&mut app, &row, &tx);
+            let kept = std::fs::read_to_string(&file).unwrap_or_default();
+            let _ = std::fs::remove_dir_all(&dir);
             // Stopped before it is first run: nothing is asked of a server.
             app.link_task.take().expect("the next linking").abort();
             tokio::task::yield_now().await;
             assert!(waiting.is_finished(), "never two at once");
             let linked: Vec<_> = app.scrobblers.iter().map(|l| l.service.id()).collect();
             assert_eq!(linked, left, "{row:?}, {token}");
+            let in_file = both.iter().filter(|id| kept.contains(**id));
+            assert!(in_file.eq(left), "{row:?}, {token}: {kept}");
             assert!(
                 app.link_refusals.is_empty(),
                 "not said with the next answer"
@@ -8496,6 +8510,42 @@ mod tests {
         let kept = looped.app.config.scrobble.maloja.as_ref();
         assert_eq!(kept.map(|m| &*m.url), Some("http://127.0.0.1:9"));
         assert_eq!(looped.app.status, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn erasing_a_scrobbler_s_token_in_settings_takes_it_out_of_the_account_file() {
+        use crate::shell::settings::Setting;
+        let dir = std::env::temp_dir().join(format!("sonora-tui-erased-{}", std::process::id()));
+        let file = dir.join("scrobble.json");
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            saved_albums: Some(Vec::new().into()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Settings).await;
+        let app = &mut looped.app;
+        app.config.scrobble.listenbrainz = Some("s3cret".into());
+        app.scrobble_file = Some(file.clone());
+        app.scrobble_to(vec![crate::shell::tests::linked_with(
+            "listenbrainz",
+            "s3cret",
+        )]);
+        let kept = std::fs::read_to_string(&file).unwrap_or_default();
+        assert!(kept.contains("s3cret"), "{kept}");
+
+        let at = Setting::ALL
+            .iter()
+            .position(|s| *s == Setting::ListenbrainzToken);
+        app.settings.selected = at.expect("the row");
+        looped.press_code(KeyCode::Enter).await;
+        for _ in "s3cret".chars() {
+            assert!(looped.app.on_key(KeyCode::Backspace.into()).is_none());
+        }
+        looped.press_code(KeyCode::Enter).await;
+        let kept = std::fs::read_to_string(&file).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(kept, "{}");
+        assert_eq!(looped.app.status.as_deref(), Some("scrobbling off"));
     }
 
     #[tokio::test(start_paused = true)]
