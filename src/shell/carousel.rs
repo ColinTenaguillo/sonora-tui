@@ -1376,20 +1376,21 @@ mod tests {
     fn the_disc_stays_inside_the_area_it_is_given() {
         // Nothing exercised this at all, and it stands in for every artist
         // without a photo — which on this account is most of them.
+        use crate::shell::geometry;
         for (w, h) in [(4u16, 3u16), (13, 8), (20, 10), (40, 20), (3, 9)] {
-            // A pane wider than the disc, so anything painted past its
-            // right-hand edge shows up.
-            let buf = crate::shell::geometry::draw(w + 6, h, move |f, area, p| {
-                render_disc(f, Rect { width: w, ..area }, p, None)
-            });
-            for y in 0..h {
-                for x in w..(w + 6) {
-                    assert_eq!(
-                        buf[(x, y)].bg,
-                        ratatui::style::Color::Reset,
-                        "at {w}x{h}, the disc painted column {x} outside its area"
-                    );
-                }
+            // A pane with room on every side of the disc, so anything
+            // painted past one of its edges shows up.
+            let area = Rect::new(3, 1, w, h);
+            let buf = geometry::draw(w + 6, h + 2, |f, _, p| render_disc(f, area, p, None));
+            for y in 0..h + 2 {
+                // Each of the disc's own rows has something, between its
+                // edges, and no other row has anything.
+                let own = (area.top()..area.bottom()).contains(&y);
+                let inside = match geometry::occupied(&buf, y) {
+                    Some(drawn) => own && drawn.start >= area.left() && drawn.end <= area.right(),
+                    None => !own,
+                };
+                assert!(inside, "{w}x{h}, row {y}:\n{}", geometry::text(&buf));
             }
         }
     }
