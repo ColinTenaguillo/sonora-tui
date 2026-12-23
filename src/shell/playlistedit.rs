@@ -1378,20 +1378,24 @@ mod tests {
                 crate::shell::geometry::draw(90, 30, |f, a, pal| render(f, a, pal, p, &[], None));
             crate::shell::geometry::text(&buf)
         };
-        assert!(matches!(on_key(&mut p, KeyCode::Enter, &[]), Outcome::Kept));
-        let asked = draw(&p);
-        for line in [
-            "A file is there already.",
-            "y to write over it, any other key to change the path.",
-        ] {
-            assert!(asked.contains(line), "{line}: {asked}");
+        // Anything but y goes back to the path, which is kept to change: Enter
+        // too, which asked the question and is easily pressed twice.
+        for no in [KeyCode::Enter, KeyCode::Esc] {
+            assert!(matches!(on_key(&mut p, KeyCode::Enter, &[]), Outcome::Kept));
+            let asked = draw(&p);
+            for line in [
+                "A file is there already.",
+                "y to write over it, any other key to change the path.",
+            ] {
+                assert!(asked.contains(line), "{line}: {asked}");
+            }
+            let answered = on_key(&mut p, no, &[]);
+            assert!(matches!(answered, Outcome::Kept), "{no:?}: {answered:?}");
+            let back = draw(&p);
+            assert!(!back.contains("already"), "{no:?}: {back}");
+            let rows = |text: &str| text.lines().filter(|l| l.contains('│')).count();
+            assert_eq!(rows(&asked), rows(&back), "the box keeps its height");
         }
-        // Anything but y goes back to the path, which is kept to change.
-        assert!(matches!(on_key(&mut p, KeyCode::Esc, &[]), Outcome::Kept));
-        let back = draw(&p);
-        assert!(!back.contains("already"), "{back}");
-        let rows = |text: &str| text.lines().filter(|l| l.contains('│')).count();
-        assert_eq!(rows(&asked), rows(&back), "the box keeps its height");
         on_key(&mut p, KeyCode::Enter, &[]);
         let sent = on_key(&mut p, KeyCode::Char('y'), &[]);
         std::fs::remove_file(&there).expect("removed");
