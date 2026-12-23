@@ -435,7 +435,7 @@ Press `?` in the app for the full list.
 | `.` / `,` | Ten seconds forward / back in the track |
 | `e` / `E` | Queue the selected track, the tracks picked with `v`, or a whole album or playlist, next or after the rest |
 | `Q` | What is playing next — `j`/`k` to move, `x` to remove, enter to play, `i` to switch autoplay off or on |
-| `H` | What has been played |
+| `H` | What has been played. A song played on another service than the one in use stays listed, and `Y` still finds a link to it; the other keys that act on a track say where it was played instead, as its id there may be another song's here |
 | `z` | Shuffle the queue; in a folder, play the tracks of every playlist in it, however deep, shuffled |
 | `r` | Repeat: off, all, one |
 | `S` | Sleep timer: 15, 30, 45, 60 minutes, end of track, off |

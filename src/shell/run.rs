@@ -407,6 +407,8 @@ fn load_track(
     // Never unmarked: a server's song played from the history on a public
     // service still has the server's cover.
     track.private_art |= app.session.as_ref().is_some_and(|s| !s.public_art());
+    let service = app.session.as_ref().map(|s| s.slug().to_owned());
+    track.service = service.filter(|_| !crate::catalogue::Session::is_station(&track.id));
     // Remembered as it starts rather than as it ends: a track skipped half
     // way through is still one the user heard and may want to name later.
     app.queue.remember(&track);
@@ -4371,6 +4373,41 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_song_of_the_history_played_on_another_service_is_not_played_nor_starred_by_its_id() {
+        let elsewhere = crate::domain::Track {
+            id: "655911".into(),
+            service: Some("tidal".into()),
+            ..crate::domain::Track::sample("Elsewhere", "Someone", Duration::from_secs(200))
+        };
+        let mut looped = playing(&["1", "2"]).await;
+        looped.app.queue.restore_history([elsewhere]);
+        let _ = told(&looped);
+        // The row under the one playing.
+        let row = [KeyCode::Char('H'), KeyCode::Down, KeyCode::Enter];
+        keys(&mut looped, &row).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("played on TIDAL"), "{drawn}");
+        key(&mut looped, KeyCode::Char('A')).await;
+        assert!(looped.edits().is_empty(), "{:?}", looped.edits());
+        key(&mut looped, KeyCode::Char('n')).await;
+        assert_eq!(told(&looped), ["play 2"], "what followed before");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_is_remembered_with_the_service_it_was_played_on() {
+        let mut looped = playing(&["1", "2"]).await;
+        let file = std::env::temp_dir().join(format!("services-{}.json", std::process::id()));
+        looped.app.history_file = Some(file.clone());
+        looped.press('n').await;
+        let kept = crate::playback::load_history(&file);
+        let _ = std::fs::remove_file(&file);
+        let played = kept.iter().map(|t| (&*t.title, t.service.as_deref()));
+        let played: Vec<_> = played.collect();
+        let here = Some("sample");
+        assert_eq!(played, [("Song 2", here), ("Song 1", here)]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_track_played_from_an_opened_playlist_is_told_to_its_service_as_played_from_it() {
         use crate::playback::PlaybackEvent;
         let song = |id: &str| music::Track {
@@ -6546,6 +6583,8 @@ mod tests {
         let service = looped.app.session.as_ref().expect("signed in").slug();
         let talk = "station:http://talk.test:8000/live".into();
         assert_eq!(looped.app.plays.of(service, &talk), None);
+        let kept = looped.app.queue.history().next().expect("remembered");
+        assert_eq!(kept.service, None, "a station plays on any service");
         assert!(looped.bar().contains("Talk"), "{}", looped.bar());
 
         // Another account's stations are its own: signed in again, Radio
@@ -10235,6 +10274,8 @@ mod tests {
         let kept = crate::playback::load_history(&history);
         let _ = std::fs::remove_file(&history);
         assert_eq!(titles(kept.iter().collect()), ["Song 1 (live)"], "as saved");
+        let service = kept[0].service.as_deref();
+        assert_eq!(service, Some("sample"), "still where it was played");
         assert_eq!(
             titles(looped.app.tracks.iter().collect()),
             ["Song 1 (live)", "Song 2"]

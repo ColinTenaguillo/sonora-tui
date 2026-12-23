@@ -62,16 +62,23 @@ fn shift_y_asks_for_a_link_on_any_service_naming_who_the_track_or_the_album_is_b
 #[test]
 fn a_song_of_the_history_is_asked_for_by_name_as_it_may_be_another_service_s() {
     use crate::domain::{Target, Track};
-    let mut app = signed_in(sidebar::Section::Tracks);
-    let song = Track::sample("Song", "Someone", std::time::Duration::from_secs(1));
-    assert!(!song.id.0.is_empty());
-    app.queue.restore_history(vec![song]);
-    press(&mut app, KeyCode::Char('H'));
-    let (target, ..) = asked_anywhere(&mut app);
-    let Target::Track(asked) = target else {
-        panic!("{target:?}");
-    };
-    assert_eq!((asked.id.0.as_str(), asked.title.as_str()), ("", "Song"));
+    // A song of a history saved before the service was kept, and one whose
+    // service is known to be another.
+    for service in [None, Some("tidal".to_owned())] {
+        let mut app = signed_in(sidebar::Section::Tracks);
+        let song = Track {
+            service,
+            ..Track::sample("Song", "Someone", std::time::Duration::from_secs(1))
+        };
+        assert!(!song.id.0.is_empty());
+        app.queue.restore_history(vec![song]);
+        press(&mut app, KeyCode::Char('H'));
+        let (target, ..) = asked_anywhere(&mut app);
+        let Target::Track(asked) = target else {
+            panic!("{target:?}");
+        };
+        assert_eq!((asked.id.0.as_str(), asked.title.as_str()), ("", "Song"));
+    }
 }
 
 #[test]
