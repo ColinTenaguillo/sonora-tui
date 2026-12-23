@@ -782,9 +782,12 @@ pub enum Action {
     /// Play what is selected, as enter does, from this moment of it: one
     /// the description of a song that is not playing names.
     StartFrom(std::time::Duration),
-    /// The scrobbling services the config names, linked at start-up.
-    /// The accounts linked, and what was refused, in words.
-    ScrobblersLinked(Vec<crate::scrobble::Linked>, Vec<String>),
+    /// The scrobbling service of this id answered: its account, or none
+    /// where the config no longer names it, or why it was refused, in words.
+    ScrobblerLinked(
+        &'static str,
+        Result<Option<crate::scrobble::Linked>, String>,
+    ),
     /// What a scrobbling service made of the listens sent for the account.
     ScrobblerAnswered(crate::scrobble::Linked, crate::scrobble::Answer),
     /// The tag of a release newer than this build, heard at start-up.
@@ -2470,6 +2473,10 @@ pub struct App {
     /// callback port, so a second Enter on the row found it taken and
     /// was refused until the first gave up.
     pub link_task: Option<tokio::task::AbortHandle>,
+    /// The services it links that have yet to answer.
+    pub linking: Vec<&'static str>,
+    /// Why others were refused, until it is said.
+    pub link_refusals: Vec<String>,
     /// The listen in progress: the track playing, as a service files it,
     /// and as the service it came from heard it start.
     pub listen: Option<crate::scrobble::Listen>,
@@ -3284,6 +3291,8 @@ impl App {
             scrobble_file: kept.scrobble_file,
             scrobble_outbox: kept.scrobble_outbox,
             link_task: kept.link_task,
+            linking: kept.linking,
+            link_refusals: kept.link_refusals,
             held: kept.held,
             settings: kept.settings,
             sidebar: kept.sidebar,
@@ -5051,7 +5060,7 @@ impl App {
             | Action::NextService
             | Action::LoginPrompt { .. }
             | Action::ReloadSession
-            | Action::ScrobblersLinked(..)
+            | Action::ScrobblerLinked(..)
             | Action::ScrobblerAnswered(..)
             | Action::ReleaseOut(..)) => self.on_session_action(a),
             Action::FromSession { from, answer } => self.ours(&from).then_some(*answer),
@@ -5390,7 +5399,7 @@ impl App {
             // the machine is searched once an account is in -- never for
             // a service that does not need it.
             Action::SessionReady => self.on_session_ready(),
-            Action::ScrobblersLinked(linked, refused) => self.on_scrobblers_linked(linked, refused),
+            Action::ScrobblerLinked(id, answer) => self.on_scrobbler_linked(id, answer),
             Action::ScrobblerAnswered(linked, answer) => self.on_scrobbler_answered(linked, answer),
             Action::ReleaseOut(tag) => {
                 // Windows will not overwrite the .exe of a running app, so
@@ -6785,30 +6794,53 @@ impl App {
         None
     }
 
-    fn on_scrobblers_linked(
+    /// The service `id` answered. The others stay as they are now: one may
+    /// have been switched off while this one waited to be approved.
+    fn on_scrobbler_linked(
         &mut self,
-        linked: Vec<crate::scrobble::Linked>,
-        refused: Vec<String>,
+        id: &'static str,
+        answer: Result<Option<crate::scrobble::Linked>, String>,
     ) -> Option<Action> {
+        self.linking.retain(|service| *service != id);
+        let linked = answer.unwrap_or_else(|why| {
+            self.link_refusals.push(why);
+            None
+        });
+        let others = self.scrobblers.iter().filter(|l| l.service.id() != id);
+        self.scrobble_to(others.cloned().chain(linked).collect());
+        // What the last run could not send goes to the account now linked.
+        self.scrobble_outbox.send_waiting(id);
+        None
+    }
+
+    /// Listens go to `linked` from here on, which is kept for the next run.
+    /// It is said with what was refused, on one line: once every service
+    /// that answers at once has, without the minutes a browser may take.
+    fn scrobble_to(&mut self, linked: Vec<crate::scrobble::Linked>) {
+        let was_on = self.scrobblers.iter().any(|l| l.enabled);
+        crate::scrobble::store(self.scrobble_file.as_deref(), &linked);
+        self.scrobblers = linked;
+        let soon = |id: &&'static str| !crate::scrobble::approved_in_browser(id);
+        if self.linking.iter().any(soon) {
+            return;
+        }
         let mut words = Vec::new();
-        if !linked.is_empty() {
-            let names: Vec<String> = linked.iter().map(|l| l.label()).collect();
-            words.push(format!("scrobbling to {}", names.join(", ")));
-        } else if !self.scrobblers.is_empty() {
-            // Only worth a word when something was linked before:
+        let on: Vec<String> = (self.scrobblers.iter().filter(|l| l.enabled))
+            .map(|l| l.label())
+            .collect();
+        if !on.is_empty() {
+            words.push(format!("scrobbling to {}", on.join(", ")));
+        } else if was_on {
+            // Only worth a word when something was scrobbled to before:
             // at start, no scrobbler is the ordinary case.
             words.push("scrobbling off".to_string());
         }
         // A refusal is said whatever else happened: a token typed
         // wrong in Settings read "set" and nothing else.
-        words.extend(refused);
+        words.append(&mut self.link_refusals);
         if !words.is_empty() {
             self.tell(words.join("; "));
         }
-        self.scrobblers = linked;
-        // What the last run could not send goes to the accounts now linked.
-        self.scrobble_outbox.send_waiting();
-        None
     }
 
     /// A service that refuses every listen is said, as the music plays on
@@ -8188,7 +8220,7 @@ impl App {
         linked.enabled = !linked.enabled;
         if linked.enabled {
             // What it was owed while off goes now, not with the next listen.
-            self.scrobble_outbox.send_waiting();
+            self.scrobble_outbox.send_waiting(linked.service.id());
         }
         let said = match linked.enabled {
             true => format!("scrobbling to {} again", linked.label()),

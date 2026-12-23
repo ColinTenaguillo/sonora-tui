@@ -674,26 +674,51 @@ fn restore_state(app: &mut App, config: &crate::config::Config) {
 }
 
 /// The scrobbling services the config names, as the app starts: the
-/// accounts kept from the last run take listens at once, and the others are
-/// linked off the main thread, as Last.fm and Libre.fm wait on the browser
-/// the first time.
-fn link_scrobblers(
+/// accounts kept from the last run take listens at once, and the services
+/// left are linked.
+fn link_scrobblers(app: &mut App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
+    let config = &app.config.scrobble;
+    if crate::scrobble::configured(config) {
+        let kept = crate::scrobble::kept(config, app.scrobble_file.as_deref());
+        let left = crate::scrobble::unlinked(config, &kept);
+        link_each(app, left, action_tx);
+        // What the last run could not send goes at once too.
+        for l in &kept {
+            app.scrobble_outbox.send_waiting(l.service.id());
+        }
+        app.scrobble_to(kept);
+    }
+}
+
+/// The services of these ids, linked off the main thread, each told as soon
+/// as it answers. One after the other, and never beside a linking still under
+/// way: Last.fm and Libre.fm wait for the browser on the same port.
+fn link_each(
     app: &mut App,
-    config: &crate::config::Config,
+    services: Vec<&'static str>,
     action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
-    if crate::scrobble::configured(&config.scrobble) {
-        let file = app.scrobble_file.clone();
-        app.scrobblers = crate::scrobble::kept(&config.scrobble, file.as_deref(), None);
-        // What the last run could not send goes at once too.
-        app.scrobble_outbox.send_waiting();
-        let (scrobble, tx) = (config.scrobble.clone(), action_tx.clone());
-        let task = tokio::spawn(async move {
-            let (linked, refused) = crate::scrobble::link(&scrobble, file.as_deref(), None).await;
-            let _ = tx.send(Action::ScrobblersLinked(linked, refused));
-        });
-        app.link_task = Some(task.abort_handle());
+    if let Some(task) = app.link_task.take() {
+        task.abort();
     }
+    app.link_refusals.clear();
+    let (scrobble, tx) = (app.config.scrobble.clone(), action_tx.clone());
+    // An account that was being replaced goes with the linking stopped here:
+    // listens would go on to it, which the config names no more, for the
+    // rest of the run.
+    let stopped = std::mem::replace(&mut app.linking, services.clone());
+    app.scrobblers.retain(|l| {
+        let id = l.service.id();
+        let replaced = stopped.contains(&id) && !crate::scrobble::stands(&scrobble, l);
+        services.contains(&id) || !replaced
+    });
+    let task = tokio::spawn(async move {
+        for id in services {
+            let answer = crate::scrobble::link(&scrobble, id).await;
+            let _ = tx.send(Action::ScrobblerLinked(id, answer));
+        }
+    });
+    app.link_task = Some(task.abort_handle());
 }
 
 /// Cover art. Detection ran before the terminal was put into raw mode —
@@ -923,7 +948,7 @@ pub async fn run(
     if config.provider.kind == crate::config::ProviderKind::Local {
         let _ = action_tx.send(Action::BeginLogin);
     }
-    link_scrobblers(&mut app, &config, &action_tx);
+    link_scrobblers(&mut app, &action_tx);
     if crate::release::can_update() {
         let tx = action_tx.clone();
         tokio::spawn(async move {
@@ -1289,7 +1314,7 @@ fn told(app: &App, action: &Action) -> String {
         | Action::ChannelsListed(_)
         | Action::SessionHeard { .. }
         | Action::FromSession { .. }
-        | Action::ScrobblersLinked(..)
+        | Action::ScrobblerLinked(..)
         | Action::PlaylistsLoaded(_) => whole.split('"').next().unwrap_or_default(),
         _ => &whole,
     };
@@ -1403,11 +1428,11 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         Action::JumpInQueue(at) => jump_in_queue(app, *at, cmd_tx),
         Action::ToggleFollow => toggle_follow(app, action_tx),
         Action::SetPinned(pinning) => set_pinned(app, pinning.clone(), action_tx),
-        // The settings that something off the loop reads: the
-        // scrobblers are linked again from the config as it is now
-        // -- Last.fm and Libre.fm through the browser if they have
-        // not been -- and the Discord presence starts over on the
-        // new application, or stops on none.
+        // The settings that something off the loop reads: the row's
+        // scrobbler is linked again from the config as it is now --
+        // Last.fm and Libre.fm through the browser -- and the Discord
+        // presence starts over on the new application, or stops on
+        // none.
         Action::SettingChanged(setting) if setting.is_scrobbling() => {
             relink_scrobblers(app, setting, action_tx);
         }
@@ -1938,28 +1963,19 @@ async fn reload_followed(
     load_favourite_ids(std::sync::Arc::clone(client), tx.clone()).await;
 }
 
+/// The one scrobbler whose row changed, linked again. Those still waiting are
+/// left for the next start: Enter on the Last.fm row would otherwise send an
+/// unapproved Libre.fm back to the browser.
 fn relink_scrobblers(
     app: &mut App,
     setting: &settings::Setting,
     action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
-    let (scrobble, tx) = (app.config.scrobble.clone(), action_tx.clone());
-    let fresh = setting.scrobbler();
-    if let Some(task) = app.link_task.take() {
-        task.abort();
-    }
+    let Some(id) = setting.scrobbler() else {
+        return;
+    };
     app.say("linking the scrobblers…");
-    let task = tokio::spawn(async move {
-        let (linked, refused) = match crate::scrobble::configured(&scrobble) {
-            true => {
-                let file = crate::config::paths::scrobble_file();
-                crate::scrobble::link(&scrobble, file.as_deref(), fresh).await
-            }
-            false => (Vec::new(), Vec::new()),
-        };
-        let _ = tx.send(Action::ScrobblersLinked(linked, refused));
-    });
-    app.link_task = Some(task.abort_handle());
+    link_each(app, vec![id], action_tx);
 }
 
 fn restart_presence(app: &mut App) {
@@ -5823,6 +5839,26 @@ mod tests {
         app
     }
 
+    /// The same, with a ListenBrainz server that is not linked yet either,
+    /// and is asked before Maloja's: the two of them, and what the app hears.
+    async fn linking_two(
+        file: &std::path::Path,
+    ) -> (
+        App,
+        [tokio::net::TcpListener; 2],
+        tokio::sync::mpsc::UnboundedReceiver<Action>,
+    ) {
+        crate::config::install_tls_provider();
+        let (listenbrainz, address) = server().await;
+        let (maloja, url) = server().await;
+        let mut app = linking(file, url);
+        app.config.scrobble.listenbrainz = Some("t".into());
+        app.config.scrobble.listenbrainz_server = Some(address);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        super::link_scrobblers(&mut app, &tx);
+        (app, [listenbrainz, maloja], rx)
+    }
+
     /// The row of the Last.fm account, selected, as Settings draws it.
     fn lastfm_row(app: &mut App) -> String {
         use crate::shell::settings::Setting;
@@ -5832,6 +5868,38 @@ mod tests {
         let drawn = crate::shell::geometry::text(&buf);
         let row = drawn.lines().find(|l| l.contains("Last.fm account"));
         row.expect("the row is drawn").to_owned()
+    }
+
+    /// A server on this machine, and its address. The clock, paused, would
+    /// jump past a request's time limit while the answer is on its way: a
+    /// task that is never done keeps it still.
+    async fn server() -> (tokio::net::TcpListener, String) {
+        tokio::spawn(async {
+            loop {
+                tokio::task::yield_now().await;
+            }
+        });
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await;
+        let server = server.expect("a port");
+        let url = format!("http://{}", server.local_addr().expect("an address"));
+        (server, url)
+    }
+
+    /// The next request `server` gets, still to be answered.
+    async fn asked(server: &tokio::net::TcpListener) -> tokio::net::TcpStream {
+        use tokio::io::AsyncReadExt as _;
+        let (mut client, _) = server.accept().await.expect("a request");
+        let _ = client.read(&mut [0; 1024]).await;
+        client
+    }
+
+    /// `page`, sent to the `client` that asked for it.
+    async fn answer(mut client: tokio::net::TcpStream, page: &str) {
+        use tokio::io::AsyncWriteExt as _;
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}", page.len());
+        let sent = format!("{head}\r\nConnection: close\r\n\r\n{page}");
+        let sent = client.write_all(sent.as_bytes()).await;
+        sent.expect("answered");
     }
 
     #[tokio::test(start_paused = true)]
@@ -5852,13 +5920,11 @@ mod tests {
             crate::scrobble::drain(to, &mut app.scrobble_outbox).len()
         };
         // One the last run did not see through.
-        let lastfm =
-            crate::scrobble::kept(&app.config.scrobble, app.scrobble_file.as_deref(), None);
+        let lastfm = crate::scrobble::kept(&app.config.scrobble, app.scrobble_file.as_deref());
         assert_eq!(sent(&mut app, &lastfm, 1), 1);
 
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let config = app.config.clone();
-        super::link_scrobblers(&mut app, &config, &tx);
+        super::link_scrobblers(&mut app, &tx);
         // Maloja is yet to be asked, and never is.
         app.link_task.take().expect("Maloja to link").abort();
         let _ = std::fs::remove_dir_all(&dir);
@@ -5867,6 +5933,108 @@ mod tests {
         let linked = app.scrobblers.clone();
         assert_eq!(sent(&mut app, &linked, 0), 1, "what the last run left");
         assert_eq!(sent(&mut app, &linked, 1), 1, "and a listen of this one");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_scrobbler_is_linked_and_its_account_kept_as_soon_as_it_answers() {
+        let dir = std::env::temp_dir().join(format!("sonora-tui-each-{}", std::process::id()));
+        let file = dir.join("scrobble.json");
+        let (mut app, [listenbrainz, maloja], mut rx) = linking_two(&file).await;
+        let valid = r#"{"valid":true,"user_name":"me"}"#;
+        answer(asked(&listenbrainz).await, valid).await;
+        let _waiting = asked(&maloja).await;
+        let answered = rx.try_recv();
+        app.update(answered.expect("ListenBrainz's answer, before Maloja's"));
+
+        let kept = std::fs::read_to_string(&file).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            kept.contains("listenbrainz") && kept.contains("lastfm"),
+            "{kept}"
+        );
+        let linked: Vec<_> = app.scrobblers.iter().map(|l| l.service.id()).collect();
+        assert_eq!(linked, ["lastfm", "listenbrainz"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_the_scrobblers_answer_at_start_is_said_on_one_line_with_the_refusals() {
+        let dir = std::env::temp_dir().join(format!("sonora-tui-line-{}", std::process::id()));
+        let file = dir.join("scrobble.json");
+        let (mut app, [listenbrainz, maloja], mut rx) = linking_two(&file).await;
+        let invalid = r#"{"valid":false,"message":"Token invalid."}"#;
+        answer(asked(&listenbrainz).await, invalid).await;
+        answer(asked(&maloja).await, "{}").await;
+        answer(asked(&maloja).await, r#"{"name":"Mine"}"#).await;
+        app.update(rx.recv().await.expect("ListenBrainz's answer"));
+        assert_eq!(app.status, None, "one line for the two of them");
+        app.update(rx.recv().await.expect("Maloja's answer"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let refused = "listenbrainz refused the token: Token invalid.";
+        let said = format!("scrobbling to Last.fm, Mine; {refused}");
+        assert_eq!(app.status, Some(said));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_account_being_replaced_goes_when_its_linking_stops_for_that_of_another() {
+        use crate::shell::settings::Setting::{ListenbrainzToken, MalojaKey};
+        use crate::shell::tests::linked_with;
+        let both = ["listenbrainz", "maloja"];
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        // The row changed while ListenBrainz's token is still being tried,
+        // the one its account has or another.
+        for (row, token, left) in [
+            (MalojaKey, "old", both.as_slice()),
+            (MalojaKey, "new", &["maloja"]),
+            (ListenbrainzToken, "new", &both),
+        ] {
+            let waiting = tokio::spawn(std::future::pending::<()>());
+            let mut app = App {
+                scrobblers: both.map(|id| linked_with(id, "old")).into(),
+                link_task: Some(waiting.abort_handle()),
+                linking: vec!["listenbrainz"],
+                link_refusals: vec!["teal.fm is down".into()],
+                ..App::default()
+            };
+            app.config.scrobble.listenbrainz = Some(token.into());
+            super::relink_scrobblers(&mut app, &row, &tx);
+            // Stopped before it is first run: nothing is asked of a server.
+            app.link_task.take().expect("the next linking").abort();
+            tokio::task::yield_now().await;
+            assert!(waiting.is_finished(), "never two at once");
+            let linked: Vec<_> = app.scrobblers.iter().map(|l| l.service.id()).collect();
+            assert_eq!(linked, left, "{row:?}, {token}");
+            assert!(
+                app.link_refusals.is_empty(),
+                "not said with the next answer"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_scrobbler_switched_off_while_another_is_being_linked_stays_off() {
+        crate::config::install_tls_provider();
+        let dir = std::env::temp_dir().join(format!("sonora-tui-off-{}", std::process::id()));
+        let file = dir.join("scrobble.json");
+        let (maloja, url) = server().await;
+        let mut app = linking(&file, url);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        super::link_scrobblers(&mut app, &tx);
+        let asking = asked(&maloja).await;
+        assert!(lastfm_row(&mut app).contains("linked as Last.fm"));
+        let enter = app.on_key(KeyCode::Enter.into()).expect("the row takes it");
+        app.update(enter);
+        assert!(lastfm_row(&mut app).contains("linked as Last.fm, off"));
+
+        // Whether its key is right, then its name.
+        answer(asking, "{}").await;
+        answer(asked(&maloja).await, r#"{"name":"Mine"}"#).await;
+        app.update(rx.recv().await.expect("Maloja's answer"));
+        let kept = std::fs::read_to_string(&file).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        let row = lastfm_row(&mut app);
+        assert!(row.contains("linked as Last.fm, off"), "{row}");
+        assert_eq!(app.status.as_deref(), Some("scrobbling to Mine"));
+        assert!(kept.contains("\"enabled\": false"), "{kept}");
     }
 
     #[tokio::test(start_paused = true)]
@@ -12566,14 +12734,14 @@ mod tests {
         blend.creator = "Jo".into();
         let client = crate::catalogue::Session::sample();
         let playlists = super::from_session(&client, Action::PlaylistsLoaded(vec![blend]));
-        let refused = vec!["cannot resolve the handle jo@example.org".into()];
+        let refused = Err("cannot resolve the handle jo@example.org".into());
         let lists = [
             ("ChannelsListed", Action::ChannelsListed(channels)),
             ("Members", Action::SessionHeard { link: 0, heard }),
             ("PlaylistsLoaded", playlists),
             (
-                "ScrobblersLinked",
-                Action::ScrobblersLinked(vec![], refused),
+                "ScrobblerLinked",
+                Action::ScrobblerLinked("tealfm", refused),
             ),
         ];
         for (what, action) in lists {
@@ -12808,10 +12976,8 @@ mod tests {
         assert_eq!(app.status, None, "nothing said under the sign-in screen");
         // A scrobbler refused at start is said after it, not over it: each
         // alone, as one line holding both lost the end past the pane's edge.
-        app.update(Action::ScrobblersLinked(
-            Vec::new(),
-            vec!["teal.fm refused".into()],
-        ));
+        let refused = Err("teal.fm refused".to_owned());
+        app.update(Action::ScrobblerLinked("tealfm", refused));
         let status = signed_in(&mut app).unwrap_or_default();
         assert!(status.starts_with("config: "), "{status}");
         assert!(status.contains("not a key"), "the key is named: {status}");
