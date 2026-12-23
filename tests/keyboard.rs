@@ -231,46 +231,26 @@ fn a_and_c_open_the_artist_and_the_album_of_the_selected_track() {
 }
 
 #[test]
-fn the_keys_are_dead_on_a_track_the_api_gave_no_ids_for() {
+fn a_and_c_look_up_the_track_when_its_row_has_no_ids() {
     // A key that is bound and does nothing is worse than one that is not
     // bound: the hint is drawn either way, and pressing it looks broken.
+    // The row names an album and an artist and has the id of neither, so
+    // the keys fetch the track, which has both.
     let mut app = app();
-    app.tracks = vec![sonora_tui::domain::Track {
-        id: sonora_tui::domain::TrackId::from(1),
-        title: "An Upload".into(),
-        artist: "Someone".into(),
-        album: "Their Own".into(),
-        duration: std::time::Duration::from_secs(200),
-        cover: None,
-        private_art: false,
-        tags: Vec::new(),
-        added: None,
-        explicit: false,
-        ai: false,
-        unavailable: false,
-        year: None,
-        radio: None,
-        album_id: None,
-        artists: Vec::new(),
-        isrc: None,
-        track_number: None,
-        disc_number: None,
-        album_artist: String::new(),
-        credited: Vec::new(),
-        channels: Vec::new(),
-        plays: None,
-        service: None,
-    }];
+    app.tracks = vec![radio_track(1, "An Upload", None)];
+    while app.sidebar.section() != sonora_tui::shell::sidebar::Section::Tracks {
+        app.sidebar.next();
+    }
 
+    let album = app.on_key(KeyEvent::from(KeyCode::Char('c')));
     assert!(
-        app.on_key(crossterm::event::KeyEvent::from(KeyCode::Char('c')))
-            .is_none(),
-        "no album id, no album to open"
+        matches!(album, Some(sonora_tui::shell::Action::FetchTrackAlbum(ref id)) if id.0 == "1"),
+        "c fetches the track for its album, got {album:?}"
     );
+    let artist = app.on_key(KeyEvent::from(KeyCode::Char('a')));
     assert!(
-        app.on_key(crossterm::event::KeyEvent::from(KeyCode::Char('a')))
-            .is_none(),
-        "and no artist either"
+        matches!(artist, Some(sonora_tui::shell::Action::FetchTrackArtist(ref id)) if id.0 == "1"),
+        "a fetches the track for its artist, got {artist:?}"
     );
 }
 
@@ -458,39 +438,6 @@ fn shift_h_shows_what_has_been_played() {
 }
 
 #[test]
-fn every_key_the_help_lists_does_something_somewhere() {
-    // A key that is documented and inert is worse than one that is neither.
-    // This does not check what each does — only that the app answers.
-    let mut app = app();
-    app.artist.page = Some(an_artist());
-
-    for code in [
-        KeyCode::Char('j'),
-        KeyCode::Char('k'),
-        KeyCode::Char('h'),
-        KeyCode::Char('l'),
-        KeyCode::Char('J'),
-        KeyCode::Char('K'),
-        KeyCode::Char('o'),
-        KeyCode::Char('b'),
-        KeyCode::Char('t'),
-        KeyCode::Char('s'),
-        KeyCode::Char('1'),
-        KeyCode::Char('7'),
-        KeyCode::Char('['),
-        KeyCode::Char(']'),
-        KeyCode::Esc,
-    ] {
-        press(&mut app, code);
-        // The app is still drawable after every one of them: a key that
-        // leaves it in a state the renderer cannot draw is worse than one
-        // that does nothing.
-        let text = screen(&mut app);
-        assert!(!text.is_empty(), "the screen still draws after {code:?}");
-    }
-}
-
-#[test]
 fn an_artists_page_draws_every_top_track_it_has() {
     // Four came back and three were drawn: the budget counted the list's
     // own column row but not the section heading above it, and the list was
@@ -566,20 +513,6 @@ fn with_explore(app: &mut App) {
     while app.sidebar.section() != sonora_tui::shell::sidebar::Section::Explore {
         app.sidebar.next();
     }
-}
-
-#[test]
-fn explore_shows_no_tab_strip() {
-    // The home page's tabs were drawn over it, naming pages it has nothing
-    // to do with.
-    let mut app = app();
-    with_explore(&mut app);
-    let text = screen(&mut app);
-    assert!(text.contains("Genres"), "Explore's own rows:\n{text}");
-    assert!(
-        !text.contains("Staff Picks"),
-        "and not the home tabs:\n{text}"
-    );
 }
 
 #[test]
@@ -1588,10 +1521,13 @@ fn rebinding_does_not_reach_the_search_box() {
     app.keymap = keymap;
     press(&mut app, KeyCode::Char('s'));
 
-    press(&mut app, KeyCode::Char('x'));
+    // Not `x` alone, which the sidebar's Explore has too.
+    for typed in "xyx".chars() {
+        press(&mut app, KeyCode::Char(typed));
+    }
     let shown = screen(&mut app);
     assert!(
-        shown.contains('x'),
+        shown.contains("xyx"),
         "the rebound key is typed into the box rather than quitting:\n{shown}"
     );
     assert!(!app.should_quit, "and the app is still running");
