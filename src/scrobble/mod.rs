@@ -562,6 +562,11 @@ struct Queue {
 /// nothing would otherwise have every move of the day queued for it.
 const HEARD_CAP: usize = 64;
 
+/// How long a service has to take what it is told, as the clients of a
+/// Subsonic or a Jellyfin server set no limit. Twice the half minute after
+/// which Plex's looks for its server elsewhere, and asks again there.
+const TELL_WAIT: Duration = Duration::from_secs(60);
+
 impl Queue {
     /// `told` joins the queue. A move not sent yet only says where the
     /// track was, and the next one from the same session for the same
@@ -1016,17 +1021,22 @@ fn refusal(error: &anyhow::Error) -> Option<String> {
 }
 
 /// A failure goes to the log alone: a service's own record of what played
-/// is no reason to stop the music, or to say so in the status line.
+/// is no reason to stop the music, or to say so in the status line. One left
+/// unanswered is given up, for what waits behind it, and not sent again, as
+/// the service may have counted it.
 async fn tell(session: &Session, heard: Heard) {
-    let told = match &heard {
-        Heard::Report(id, report, at) => session.report(id, *report, *at).await,
-        Heard::Played(id, at) => session.played(id, *at).await,
-        Heard::Began(id, from) => session.report_play(id, from.as_ref()).await,
-        Heard::Streamed(stream) => session.streamed(stream).await,
+    let telling = async {
+        match &heard {
+            Heard::Report(id, report, at) => session.report(id, *report, *at).await,
+            Heard::Played(id, at) => session.played(id, *at).await,
+            Heard::Began(id, from) => session.report_play(id, from.as_ref()).await,
+            Heard::Streamed(stream) => session.streamed(stream).await,
+        }
     };
-    match told {
-        Ok(()) => tracing::debug!("{} took {heard:?}", session.name()),
-        Err(error) => tracing::warn!("{} did not take {heard:?}: {error}", session.name()),
+    match tokio::time::timeout(TELL_WAIT, telling).await {
+        Ok(Ok(())) => tracing::debug!("{} took {heard:?}", session.name()),
+        Ok(Err(error)) => tracing::warn!("{} did not take {heard:?}: {error}", session.name()),
+        Err(_) => tracing::warn!("{} did not answer {heard:?} in time", session.name()),
     }
 }
 
@@ -2429,6 +2439,21 @@ mod tests {
             ["1 Paused at 5s", "1 began"]
         );
         assert!(outbox.close().is_none(), "closed once");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_service_that_never_answers_a_report_holds_up_those_after_it_for_a_while_only() {
+        let shelf = Arc::new(crate::catalogue::Shelf::default());
+        let session = crate::catalogue::Session::sample_with(Arc::clone(&shelf));
+        let unanswered = Heard::Played(TrackId::from("stalled"), SystemTime::UNIX_EPOCH);
+        let next = Heard::Began(TrackId::from("1"), None);
+        let mut outbox = Outbox {
+            heard: vec![(Arc::clone(&session), unanswered), (session, next)],
+            ..Outbox::default()
+        };
+        drain(&[], &mut outbox);
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        assert_eq!(*shelf.heard.lock().expect("heard"), ["1 began"]);
     }
 
     /// Waits, a while at most, for `shelf` to have heard `lines`.

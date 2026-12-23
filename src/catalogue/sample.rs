@@ -91,6 +91,8 @@ pub struct Shelf {
     /// The kinds of page too dear to read ahead, as YouTube's every kind
     /// but albums.
     pub dear: Vec<MediaKind>,
+    /// A listen to the track "stalled" is never taken, as by a server that
+    /// hangs.
     pub heard: Mutex<Vec<String>>,
     /// The tracks are files and the playlists are read from files and
     /// written to them, as a folder of music's are. A deletion is written
@@ -649,6 +651,9 @@ impl MusicApi for Sample {
         self.hear(format!("{id} {report:?} at {}s", at.as_secs()))
     }
     async fn played(&self, id: &str, _: SystemTime) -> Result<()> {
+        if id == "stalled" {
+            std::future::pending::<()>().await;
+        }
         self.hear(format!("{id} played"))
     }
     async fn report_play(&self, id: &str, from: Option<music::PlayedFrom<'_>>) -> Result<()> {
