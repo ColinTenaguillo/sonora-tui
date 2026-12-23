@@ -1522,7 +1522,12 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         Action::FileDeleted { id, .. } => forget_track(app, id, cmd_tx),
         Action::ReadTags { request, id, title } => read_tags(app, *request, id, title, action_tx),
         Action::ReadRules { request, uuid, .. } => read_rules(app, *request, uuid, action_tx),
-        Action::WriteTags { id, title, tags } => write_tags(app, id, title, tags, action_tx),
+        Action::WriteTags {
+            request,
+            id,
+            title,
+            tags,
+        } => write_tags(app, *request, id, title, tags, action_tx),
         Action::TagsWritten { session, track, .. } => retag_queue(app, session, track),
         Action::DownloadCdm => download_cdm(app, music::drm::offer(), action_tx),
         Action::Preload(id) => {
@@ -2370,12 +2375,16 @@ fn read_tags(
 /// read again, as the session lists a folder as it was first read.
 fn write_tags(
     app: &App,
+    request: RequestId,
     id: &crate::domain::TrackId,
     title: &str,
     tags: &music::TrackTags,
     action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
     let Some(session) = &app.session else {
+        // Answered all the same, or the form would wait for good.
+        let refused = Some("not signed in".to_owned());
+        let _ = action_tx.send(Action::SaveAnswered { request, refused });
         return;
     };
     let folders = app.config.local.folders();
@@ -2384,7 +2393,10 @@ fn write_tags(
     let held = app.albums_listing(id);
     let (id, title, tags) = (id.clone(), title.to_owned(), tags.clone());
     tokio::spawn(async move {
-        if let Err(e) = client.set_track_tags(&id, tags, keep_dates).await {
+        let done = client.set_track_tags(&id, tags, keep_dates).await;
+        // Before the folders are read again, which can take a while.
+        let _ = tx.send(save_answered(request, &done));
+        if let Err(e) = done {
             let _ = tx.send(Action::Error(e.to_string()));
             return;
         }
@@ -12921,6 +12933,68 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn tags_the_disk_refuses_stay_in_the_form_with_the_reason() {
+        let shelf = crate::catalogue::Shelf {
+            files: true,
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(vec![music::Track {
+                id: Some("local:/music/locked.flac".into()),
+                name: "Song 1".into(),
+                playable: true,
+                ..Default::default()
+            }]),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        looped.press('T').await;
+        typed(&mut looped, " (live)");
+        let write = looped.app.on_key(KeyCode::Enter.into());
+        looped.send(write);
+        // On its way: what is typed now would not be in the file.
+        typed(&mut looped, "x");
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("› Title          Song 1 (live)_"), "{drawn}");
+        assert!(drawn.contains("saving "), "{drawn}");
+
+        looped.carry_out_refused(Action::Tick).await;
+        // Said in the form too, which stays once the status line is empty,
+        // and still fits a terminal it fills.
+        looped.app.status = None;
+        let drawn = screen_of(&mut looped, 22);
+        for shown in [
+            "╭ Tags ",
+            "› Title          Song 1 (live)_",
+            "cannot write /music/locked.flac: permission denied",
+            "Up and down to move, Enter to write, Esc to leave.",
+        ] {
+            assert!(drawn.contains(shown), "{shown}:\n{drawn}");
+        }
+        // The next key takes it down, and what the form no longer covers is
+        // written again: a cover there is a cell the diff skips.
+        looped.app.repaint = crate::shell::Repaint::default();
+        typed(&mut looped, "!");
+        let drawn = screen(&mut looped);
+        assert!(
+            drawn.contains("› Title          Song 1 (live)!_"),
+            "{drawn}"
+        );
+        assert!(!drawn.contains("permission denied"), "{drawn}");
+        assert!(looped.app.repaint == crate::shell::Repaint::Redraw);
+
+        // Put back as it was, the title is written all the same: the write
+        // that failed may be half done. With no session left to write it,
+        // the form does not wait.
+        keys(&mut looped, &[KeyCode::Backspace; 8]).await;
+        looped.app.session = None;
+        let write = looped.app.on_key(KeyCode::Enter.into());
+        looped.carry_out_refused(write.expect("a write")).await;
+        let drawn = screen(&mut looped);
+        for shown in ["› Title          Song 1_", "not signed in"] {
+            assert!(drawn.contains(shown), "{shown}:\n{drawn}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn tags_written_on_an_album_s_page_have_what_it_says_read_again_there_and_behind_it() {
         use crate::library::{AboutAlbum, ArtistPage, PageKind};
         let song = music::Track {
@@ -12971,6 +13045,7 @@ mod tests {
         }
         looped.app.artist.page = page(PageKind::Album, "al-1", tracks.clone());
         let written = Action::WriteTags {
+            request: crate::shell::RequestId::default(),
             id: tracks[0].id.clone(),
             title: "Song 1".into(),
             tags: Default::default(),

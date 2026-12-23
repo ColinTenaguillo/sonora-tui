@@ -12,6 +12,7 @@ use ratatui::Frame;
 use music::{StationDraft, TrackTags};
 
 use super::theme::Palette;
+use super::RequestId;
 
 /// One line of a form: its label, and how its value is read from what
 /// the form edits and written back into it.
@@ -176,6 +177,13 @@ pub struct Form<T: 'static, A> {
     /// and whether it is ticked.
     check: Option<(&'static str, bool)>,
     at: usize,
+    /// The write on its way, until it is answered.
+    pub saving: Option<RequestId>,
+    /// Why it was refused, until the next key.
+    pub refused: Option<String>,
+    /// Whether one was asked for. One that failed may be half done: a year
+    /// goes into each file of the album in turn.
+    tried: bool,
 }
 
 /// The track whose file a form of tags is of.
@@ -195,7 +203,8 @@ pub type StationForm = Form<StationDraft, Option<String>>;
 pub enum Outcome<T> {
     Kept,
     Closed,
-    /// What to write, which differs from what was read.
+    /// What to write, which differs from what was read unless a write
+    /// failed before.
     Write(Box<T>),
     /// The box ticked or not, which holds whatever is done with the rest.
     Checked(bool),
@@ -238,13 +247,20 @@ impl<T: Clone + PartialEq, A> Form<T, A> {
             values,
             check: None,
             at: 0,
+            saving: None,
+            refused: None,
+            tried: false,
         }
     }
 
     pub fn on_key(&mut self, key: KeyCode) -> Outcome<T> {
         let last = self.lines() - 1;
+        self.refused = None;
         match key {
             KeyCode::Esc => return Outcome::Closed,
+            // What is typed now would not be in the write under way, and
+            // would go with the form once that is done.
+            _ if self.saving.is_some() => {}
             KeyCode::Enter => return self.written(),
             KeyCode::Down | KeyCode::Tab => self.at = (self.at + 1) % self.lines(),
             KeyCode::Up | KeyCode::BackTab => self.at = self.at.checked_sub(1).unwrap_or(last),
@@ -272,15 +288,17 @@ impl<T: Clone + PartialEq, A> Form<T, A> {
     /// What was read, each line whose text changed written back without
     /// the spaces at its ends. A line left alone keeps its value as it
     /// was, even one the line cannot show exactly: spaces at its ends, a
-    /// name with a semicolon in it. Nothing to write where nothing changed.
-    fn written(&self) -> Outcome<T> {
+    /// name with a semicolon in it. Nothing to write where nothing changed,
+    /// unless a write failed before.
+    fn written(&mut self) -> Outcome<T> {
         let mut written = self.read.clone();
         for (field, value) in self.kind.fields.iter().zip(&self.values) {
             if *value != (field.read)(&self.read) {
                 (field.write)(&mut written, value.trim().to_owned());
             }
         }
-        match written == self.read {
+        let tried = std::mem::replace(&mut self.tried, true);
+        match written == self.read && !tried {
             true => Outcome::Closed,
             false => Outcome::Write(Box::new(written)),
         }
@@ -290,8 +308,8 @@ impl<T: Clone + PartialEq, A> Form<T, A> {
 const WIDTH: u16 = 64;
 /// The widest label and the space after it.
 const LABEL: usize = 15;
-/// The rows around the fields: the borders, the heading and a blank line,
-/// and a blank line and the two of help.
+/// The rows around the fields but the note's: the borders, the heading and
+/// a blank line, and a blank line and the two of help.
 const AROUND: usize = 2 + 2 + 3;
 
 pub fn render<T, A>(frame: &mut Frame, area: Rect, palette: &Palette, form: &Form<T, A>) {
@@ -301,15 +319,17 @@ pub fn render<T, A>(frame: &mut Frame, area: Rect, palette: &Palette, form: &For
         Line::styled(super::playlistedit::typing_end(&form.heading, inside), bold),
         Line::from(""),
     ];
+    let note = note(form, inside, palette);
     // On a terminal too short for every line, those that fit down to the
     // lit one, so what is typed is seen.
-    let room = usize::from(area.height).saturating_sub(AROUND);
+    let room = usize::from(area.height).saturating_sub(AROUND + note.len());
     let room = room.clamp(1, form.lines());
     let shown = (0..form.lines()).skip(form.at.saturating_sub(room - 1));
     lines.extend(shown.take(room).map(|at| line(form, palette, at, inside)));
     let [first, second] = form.kind.help;
+    lines.push(Line::from(""));
+    lines.extend(note);
     lines.extend([
-        Line::from(""),
         Line::styled(first, palette.subtitle()),
         Line::styled(second, palette.subtitle()),
     ]);
@@ -321,6 +341,16 @@ pub fn render<T, A>(frame: &mut Frame, area: Rect, palette: &Palette, form: &For
             .block(super::playlistedit::frame_block(palette, form.kind.name)),
         modal,
     );
+}
+
+/// That a write is under way, or why it was refused: no line for neither.
+fn note<T, A>(form: &Form<T, A>, inside: usize, palette: &Palette) -> Vec<Line<'static>> {
+    let said = match (form.saving, &form.refused) {
+        (Some(_), _) => super::waiting::animated("saving…"),
+        (None, Some(why)) => why.into(),
+        (None, None) => return Vec::new(),
+    };
+    super::playlistedit::note_lines(&said, inside, palette)
 }
 
 /// The form's line `at`, `inside` columns wide: a field with its label and

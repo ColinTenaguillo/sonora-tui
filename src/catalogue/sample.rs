@@ -106,7 +106,8 @@ pub struct Shelf {
     /// library lacks, one named "empty" none at all, one named "all" two it
     /// holds, and any other two it holds and one it lacks; what it holds is
     /// made into a playlist named and known by the file's name. Tags
-    /// written are written down as "tags {id}: {title}" and kept in `tags`.
+    /// written are written down as "tags {id}: {title}" and kept in `tags`,
+    /// but those of a file named "locked", which the disk refuses too.
     pub files: bool,
     /// The tags last written into a file, by its track's id: what reading
     /// them answers, and what the track is listed as.
@@ -1355,6 +1356,10 @@ impl TagEditing for Sample {
     }
 
     async fn set_track_tags(&self, id: &str, tags: TrackTags, keep_dates: bool) -> Result<()> {
+        let path = id.trim_start_matches(music::LOCAL_TRACK_PREFIX);
+        if path.ends_with("locked.flac") {
+            bail!("cannot write {path}: permission denied");
+        }
         let dates = if keep_dates { ", dates kept" } else { "" };
         self.note(format!("tags {id}: {}{dates}", tags.title))?;
         if let Some(shelf) = &self.shelf {
