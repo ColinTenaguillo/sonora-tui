@@ -183,6 +183,103 @@ fn a_changed_setting_is_written_to_the_file() {
     );
 }
 
+/// The Volume row, on a config read from a file of `text`, in a folder of
+/// this test's own.
+fn on_the_volume_of(text: &str) -> (App, std::path::PathBuf) {
+    let (process, test) = (std::process::id(), std::thread::current().id());
+    let dir = std::env::temp_dir().join(format!("sonora-tui-volume-{process}-{test:?}"));
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let path = dir.join("config.toml");
+    std::fs::write(&path, text).expect("a config");
+    let mut app = signed_in(sidebar::Section::Settings);
+    while app.settings.current() != settings::Setting::Volume {
+        app.settings.next();
+    }
+    app.config = toml::from_str(text).expect("a config");
+    app.config_saved = app.config.clone();
+    app.config_path = Some(path.clone());
+    (app, path)
+}
+
+#[test]
+fn a_setting_changed_leaves_the_rest_of_the_config_as_it_was_written() {
+    let notes = "\n# [jellyfin]\n# server = \"https://second.example.org\"\n";
+    let audio = "# my notes\n[audio]\nvolume = 0.5  # quiet\nvolumee = 1\n";
+    let (mut app, path) = on_the_volume_of(&format!("{audio}{notes}"));
+    let written = || std::fs::read_to_string(&path).expect("a config");
+
+    press(&mut app, KeyCode::Char('l'));
+    let louder = audio.replace("0.5", "0.55");
+    assert_eq!(app.config.audio.volume, 0.55);
+    assert_eq!(written(), format!("{louder}{notes}"));
+
+    // What `i` does in the queue view.
+    app.update(Action::ToggleAutoplay);
+    assert_eq!(app.status.as_deref(), Some("autoplay off"));
+    let playback = "\n[playback]\nautoplay = false\n";
+    assert_eq!(written(), format!("{louder}{playback}{notes}"));
+    let _ = path.parent().map(std::fs::remove_dir_all);
+}
+
+#[test]
+fn a_line_edited_by_hand_while_the_app_runs_is_kept() {
+    let (mut app, path) = on_the_volume_of("[audio]\nvolume = 0.5\n");
+    std::fs::write(&path, "[audio]\nvolume = 0.5\ngapless = false\n").expect("edited");
+    press(&mut app, KeyCode::Char('l'));
+    let written = || std::fs::read_to_string(&path).expect("a config");
+    assert_eq!(written(), "[audio]\nvolume = 0.55\ngapless = false\n");
+
+    // And once the service was left, which drops most of what the app
+    // holds.
+    app.update(Action::NextService);
+    let edited = written().replace("0.55", "0.2");
+    std::fs::write(&path, &edited).expect("edited");
+    app.update(Action::NextService);
+    assert_eq!(written(), edited.replace("spotify", "apple"));
+    let _ = path.parent().map(std::fs::remove_dir_all);
+}
+
+#[test]
+fn a_config_left_broken_by_hand_is_not_written_over_and_its_line_is_named() {
+    let (mut app, path) = on_the_volume_of("[audio]\nvolume = 0.5\n");
+    let written = || std::fs::read_to_string(&path).expect("a config");
+    let broken = "[audio]\nvolume = 0.5\n\n[scrobble]\nlistenbrainz = \"s3cret\n";
+    std::fs::write(&path, broken).expect("edited");
+    // The line alone, as what it holds may be a password.
+    let why = "could not save settings: line 5 of config.toml is not valid TOML";
+    press(&mut app, KeyCode::Char('l'));
+    assert_eq!(app.status.as_deref(), Some(why));
+    app.update(Action::ToggleAutoplay);
+    assert_eq!(app.status.as_deref(), Some(why), "not that it is off");
+    assert_eq!(written(), broken);
+
+    // What was changed meanwhile is written once the file is mended.
+    std::fs::write(&path, "[audio]\nvolume = 0.5\n").expect("mended");
+    press(&mut app, KeyCode::Char('l'));
+    let all = "[audio]\nvolume = 0.6\n\n[playback]\nautoplay = false\n";
+    assert_eq!(written(), all);
+    let _ = path.parent().map(std::fs::remove_dir_all);
+}
+
+#[test]
+fn a_setting_that_could_not_be_saved_is_said_whatever_is_said_or_drawn_over_it() {
+    let (mut app, path) = on_the_volume_of("");
+    std::fs::write(&path, "[audio\n").expect("edited");
+    let why = "could not save settings: line 1 of config.toml is not valid TOML";
+    while app.settings.current() != settings::Setting::Service {
+        app.settings.previous();
+    }
+    press(&mut app, KeyCode::Char('l'));
+    assert_eq!(read_out(&mut app), ["Enter to switch to Spotify", why]);
+
+    // Tab on the sign-in screen, which covers the status line.
+    app.update(Action::NextService);
+    app.update(Action::NextService);
+    app.update(Action::SessionOpened(sample_session()));
+    assert_eq!(read_out(&mut app), [why]);
+    let _ = path.parent().map(std::fs::remove_dir_all);
+}
+
 #[test]
 fn the_settings_keys_do_not_reach_the_view_behind_it() {
     // The fault this app keeps making: a new view is drawn but the keys

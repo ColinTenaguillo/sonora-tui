@@ -473,6 +473,7 @@ fn app_for(config: &crate::config::Config) -> App {
     let mut app = App {
         config: config.clone(),
         config_path: crate::config::paths::config_file(),
+        config_saved: config.clone(),
         keymap: keys,
         palette,
         ..App::default()
@@ -11717,6 +11718,7 @@ mod tests {
         config.ui.colors.insert("accent".into(), "#ff0000".into());
         let app = super::app_for(&config);
         assert_eq!(app.config.keys, config.keys, "the config is kept to edit");
+        assert_eq!(app.config_saved.keys, config.keys, "and what the file has");
         // Opened by `run` alone: tests call this, and on Windows they run
         // in the user's own home.
         assert_eq!(app.state_path, None);

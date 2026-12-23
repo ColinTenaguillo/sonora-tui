@@ -531,6 +531,12 @@ and never shown back. What something reads live follows at once: the
 colours, the scrobblers (linked again, through the browser where needed),
 the Discord presence, the library of local files.
 
+Only the values that change are rewritten, a list as a whole: your comments,
+and the lines you edit while the app runs, stay as they are, to be read at
+the next start. A scrobbler taken out goes with the comment above it. A file
+left broken by hand is not written to, and the status line names the line to
+fix.
+
 ## Content
 
 ```toml
@@ -901,7 +907,7 @@ under the new name on the first start.
 `config.toml` holds what you set, in Settings or by hand; `state.json`
 holds how you left the views, so leaving one a way or another never
 rewrites `config.toml`. A `list_view` or `keep_tag_dates` an earlier version wrote into
-`config.toml` moves into `state.json` on the first start.
+`config.toml` is read into `state.json` on the first start, and does nothing after that.
 
 On Linux and macOS, the config, the history and the log are given mode
 `0600` again at each start, so one made in an editor, or left by an older

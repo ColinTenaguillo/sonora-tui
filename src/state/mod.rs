@@ -68,8 +68,8 @@ impl State {
     }
 
     /// The state kept at `path`, or on the first start the one an older
-    /// version kept in `config.toml`, written out at once: the config
-    /// drops it the next time it is saved.
+    /// version kept in `config.toml`, written out at once: what the config
+    /// still has of it does nothing from then on.
     pub fn open(path: &Path, config: &Config) -> State {
         if let Some(state) = Self::load(path) {
             return state;
@@ -153,7 +153,7 @@ mod tests {
     }
 
     #[test]
-    fn a_first_start_carries_what_config_toml_held_and_the_config_drops_it() {
+    fn a_first_start_carries_what_config_toml_held_and_none_is_written_with_it_again() {
         let path = scratch("carried");
         let config: Config =
             toml::from_str("[ui]\nlist_view = true\n\n[local]\nkeep_tag_dates = true\n").unwrap();

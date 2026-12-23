@@ -93,6 +93,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 # it has no need of the crate's own connecting and TLS.
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 toml = "1.1.5"
+# Settings edits `config.toml` with it, as Sonora's does: `toml` only
+# writes a file whole, without the comments of the one there.
+toml_edit = "0.25"
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

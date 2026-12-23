@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use toml_edit::{Item, TableLike};
+
 pub mod log;
 
 pub mod paths {
@@ -844,6 +846,11 @@ pub enum ConfigError {
         path: PathBuf,
         source: toml::de::Error,
     },
+    /// The same, met as a setting is saved: said in the status line and in
+    /// the log, so without the line the parser quotes, as it may hold a
+    /// password.
+    #[error("line {line} of config.toml is not valid TOML")]
+    Broken { line: usize },
 }
 
 impl Config {
@@ -866,46 +873,112 @@ impl Config {
         toml::from_str(&text).map_err(|source| ConfigError::Parse { path, source })
     }
 
-    /// Write the config back, so a setting changed in the app is still set
-    /// on the next run.
-    ///
-    /// Written to a temporary file and renamed over the old one: a crash
-    /// midway through writing would otherwise leave a truncated config,
-    /// which is worse than the setting not sticking.
-    pub fn save(&self) -> Result<(), ConfigError> {
-        self.save_to(&paths::config_file().ok_or(ConfigError::NoConfigDir)?)
+    /// Write the whole config to `path`, as the first start does.
+    pub fn save_to(&self, path: &std::path::Path) -> Result<(), ConfigError> {
+        write_config(path, &self.text())
     }
 
-    /// Write to a named path. What `save` does, with the location given
-    /// rather than looked up — a test that wrote through `save` put its
-    /// settings in the real config file and left this machine on LOW.
-    ///
-    /// A config that is a link stays one, as Sonora's does: the file it
-    /// points at is the one written. A link to nothing is replaced, or the
-    /// app would not start on it.
-    pub fn save_to(&self, path: &std::path::Path) -> Result<(), ConfigError> {
-        let path = match path.is_symlink() {
-            true => std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
-            false => path.to_path_buf(),
-        };
-        let text = toml::to_string_pretty(self)
-            .expect("Config serializes; it has no maps with non-string keys");
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|source| ConfigError::Write {
-                path: path.clone(),
+    /// Write to the file at `path` what changed since `was`, the config as
+    /// that file last had it, so a setting changed in the app is still set
+    /// on the next run. The rest of the file stays as it is: its comments,
+    /// the keys this version does not know, the lines edited since. One
+    /// left broken by hand is not written at all, as in Sonora.
+    pub fn save_over(&self, was: &Config, path: &std::path::Path) -> Result<(), ConfigError> {
+        let text = match std::fs::read_to_string(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return self.save_to(path),
+            read => read.map_err(|source| ConfigError::Read {
+                path: path.into(),
                 source,
-            })?;
-        }
-        let tmp = path.with_extension("toml.new");
-        write_owner_only(&tmp, &text).map_err(|source| ConfigError::Write {
-            path: tmp.clone(),
-            source,
+            })?,
+        };
+        let parsed = text.parse::<toml_edit::DocumentMut>();
+        let mut file = parsed.map_err(|e| {
+            let before = text.bytes().take(e.span().map_or(0, |span| span.start));
+            let line = 1 + before.filter(|byte| *byte == b'\n').count();
+            ConfigError::Broken { line }
         })?;
-        std::fs::rename(&tmp, &path).map_err(|source| ConfigError::Write {
+        put_changes(file.as_table_mut(), &was.table(), &self.table());
+        write_config(path, &file.to_string())
+    }
+
+    fn text(&self) -> String {
+        toml::to_string_pretty(self)
+            .expect("Config serializes; it has no maps with non-string keys")
+    }
+
+    /// The config as a file spells it: taken from the struct itself, a
+    /// volume of 0.55 is 0.550000011920929.
+    fn table(&self) -> toml::Table {
+        self.text().parse().expect("read back as it is written")
+    }
+}
+
+/// Puts in `file` what `now` has different from `was`, and leaves the rest
+/// of it as it is written.
+fn put_changes(file: &mut dyn TableLike, was: &toml::Table, now: &toml::Table) {
+    for key in was.keys().filter(|key| !now.contains_key(key.as_str())) {
+        file.remove(key);
+    }
+    for (key, value) in now {
+        let was = was.get(key);
+        match value.as_table() {
+            _ if was == Some(value) => {}
+            None => put(file, key, value),
+            Some(now) => {
+                if !file.get(key).is_some_and(Item::is_table_like) {
+                    file.insert(key, toml_edit::table());
+                }
+                let was = was.and_then(toml::Value::as_table);
+                if let Some(file) = file.get_mut(key).and_then(Item::as_table_like_mut) {
+                    put_changes(file, was.unwrap_or(&toml::Table::new()), now);
+                }
+            }
+        }
+    }
+}
+
+/// Puts `value` under `key`, whose line keeps the comment it has.
+fn put(file: &mut dyn TableLike, key: &str, value: &toml::Value) {
+    let written = value.to_string().parse::<toml_edit::Value>();
+    let mut value = written.expect("read back as it is written");
+    match file.get_mut(key).and_then(Item::as_value_mut) {
+        Some(held) => {
+            *value.decor_mut() = held.decor().clone();
+            *held = value;
+        }
+        None => {
+            file.insert(key, toml_edit::value(value));
+        }
+    }
+}
+
+/// Writes `text` to a temporary file and renames it over the config at
+/// `path`: a crash midway through writing would otherwise leave a truncated
+/// config, which is worse than the setting not sticking.
+///
+/// A config that is a link stays one, as Sonora's does: the file it points
+/// at is the one written. A link to nothing is replaced, or the app would
+/// not start on it.
+fn write_config(path: &std::path::Path, text: &str) -> Result<(), ConfigError> {
+    let path = match path.is_symlink() {
+        true => std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+        false => path.to_path_buf(),
+    };
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|source| ConfigError::Write {
             path: path.clone(),
             source,
-        })
+        })?;
     }
+    let tmp = path.with_extension("toml.new");
+    write_owner_only(&tmp, text).map_err(|source| ConfigError::Write {
+        path: tmp.clone(),
+        source,
+    })?;
+    std::fs::rename(&tmp, &path).map_err(|source| ConfigError::Write {
+        path: path.clone(),
+        source,
+    })
 }
 
 /// Writes `contents` to a new file only its owner can read: the config
@@ -1002,7 +1075,7 @@ pub(crate) mod tests {
             key: "k".into(),
             secret: "a secret".into(),
         });
-        config.save_to(&path).expect("saved");
+        config.save_over(&Config::default(), &path).expect("saved");
         let mode = std::fs::metadata(&path)
             .expect("there")
             .permissions()
@@ -1029,7 +1102,7 @@ pub(crate) mod tests {
 
         let mut config = Config::default();
         config.audio.volume = 0.4;
-        config.save_to(&link).expect("saved");
+        config.save_over(&Config::default(), &link).expect("saved");
         assert!(link.is_symlink(), "replaced by a file of its own");
         let text = std::fs::read_to_string(&real).expect("a config");
         let read: Config = toml::from_str(&text).expect("a config");
@@ -1286,8 +1359,8 @@ pub(crate) mod tests {
 
     #[test]
     fn no_proxy_is_kept_as_written_when_the_config_is_saved_again() {
-        // Settings writes the whole file back: an empty list must not come
-        // back as an absent one, which stands for the built-in list.
+        // An empty list must not come back as an absent one, which stands
+        // for the built-in list.
         for (written, read) in [
             ("", None),
             ("no_proxy = \"\"", Some("")),
@@ -1299,6 +1372,77 @@ pub(crate) mod tests {
             let back: Config = toml::from_str(&saved).unwrap();
             assert_eq!(back.network, c.network, "{saved}");
         }
+    }
+
+    /// What a config.toml of `text` holds once `change` was made in the
+    /// app and saved over it.
+    fn saved_over(text: &str, change: impl FnOnce(&mut Config)) -> String {
+        let (process, test) = (std::process::id(), std::thread::current().id());
+        let dir = std::env::temp_dir().join(format!("sonora-tui-over-{process}-{test:?}"));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let path = dir.join("config.toml");
+        std::fs::write(&path, text).expect("a config");
+        let was: Config = toml::from_str(text).expect("a config");
+        let mut now = was.clone();
+        change(&mut now);
+        now.save_over(&was, &path).expect("saved");
+        let written = std::fs::read_to_string(&path).expect("a config");
+        let read: Config = toml::from_str(&written).expect("a config");
+        assert_eq!(read.table(), now.table(), "{written}");
+        let _ = std::fs::remove_dir_all(dir);
+        written
+    }
+
+    #[test]
+    fn a_setting_taken_out_leaves_the_file() {
+        let written = saved_over(
+            "[scrobble]\nlibrefm = true\ntealfm = { handle = \"a\", password = \"b\" }  # mine\n\n\
+             [keys]\nquit = \"Q\"  # as in vim\n",
+            |config| {
+                config.scrobble.tealfm = None;
+                config.keys.insert("quit".into(), "X".into());
+            },
+        );
+        assert_eq!(
+            written,
+            "[scrobble]\nlibrefm = true\n\n[keys]\nquit = \"X\"  # as in vim\n"
+        );
+    }
+
+    #[test]
+    fn a_setting_the_file_leaves_out_is_written_into_its_table_however_that_is_spelt() {
+        let tealfm = |config: &mut Config| {
+            config.scrobble.tealfm = Some(TealfmConfig {
+                handle: "a".into(),
+                password: "b".into(),
+            });
+        };
+        let quieter = |config: &mut Config| config.audio.volume = 0.4;
+        assert_eq!(saved_over("", quieter), "[audio]\nvolume = 0.4\n");
+        // A table on one line, less the space left before the comma.
+        assert_eq!(
+            saved_over("audio = { gapless = false } # mine\n", quieter).replace(" ,", ","),
+            "audio = { gapless = false, volume = 0.4 } # mine\n"
+        );
+        assert_eq!(
+            saved_over("scrobble = { librefm = true }\n", tealfm).replace(" ,", ","),
+            "scrobble = { librefm = true, tealfm = { handle = \"a\", password = \"b\" } }\n"
+        );
+        let nested = "[scrobble.tealfm]\nhandle = \"a\"\npassword = \"b\"\n";
+        assert_eq!(
+            saved_over("[scrobble]\nlibrefm = true\n", tealfm),
+            format!("[scrobble]\nlibrefm = true\n\n{nested}")
+        );
+        assert_eq!(
+            saved_over(nested, |config| config.scrobble.librefm = true),
+            format!("[scrobble]\nlibrefm = true\n{nested}")
+        );
+        assert_eq!(
+            saved_over("local.folders = [\"~/Music\"]\n", |config| {
+                config.local.folders.push("/media".into());
+            }),
+            "local.folders = [\"~/Music\", \"/media\"]\n"
+        );
     }
 
     #[test]
