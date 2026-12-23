@@ -5,13 +5,15 @@
 //! widget. The commands become the same [`Action`] the keyboard sends, so
 //! there is one path through the app however a command arrives.
 
+use std::time::Instant;
+
 use mpris_server::zbus::fdo;
 use mpris_server::{
     LoopStatus, Metadata, PlaybackRate, PlaybackStatus, PlayerInterface, Property, RootInterface,
-    Server, Time, TrackId, Volume,
+    Server, Signal, Time, TrackId, Volume,
 };
 
-use super::mediakeys::{State, StateReceiver};
+use super::mediakeys::{jumped, State, StateReceiver};
 use super::Action;
 
 /// The name this appears under on D-Bus. The prefix is fixed by the spec,
@@ -213,6 +215,9 @@ impl PlayerInterface for Player {
 pub fn spawn(actions: tokio::sync::mpsc::UnboundedSender<Action>, state: StateReceiver) {
     tokio::spawn(async move {
         let mut watch = state.clone();
+        // Before the name is on the bus: what changes while it is being
+        // registered is told once it is.
+        let mut told = (watch.borrow().clone(), Instant::now());
         let server = match Server::new(BUS_NAME, Player { actions, state }).await {
             Ok(server) => server,
             Err(e) => {
@@ -222,22 +227,25 @@ pub fn spawn(actions: tokio::sync::mpsc::UnboundedSender<Action>, state: StateRe
         };
         tracing::info!("registered with the desktop as {BUS_NAME}");
 
-        let mut last = watch.borrow().clone();
         while watch.changed().await.is_ok() {
             let now = watch.borrow().clone();
-            if !last.differs_from(&now) {
-                continue;
-            }
-            last = now.clone();
-            // Every property carries its value on this bus, so they are
-            // built from the state that just arrived rather than read back.
-            let player = server.imp();
-            let Ok(status) = player.playback_status().await else {
-                continue;
-            };
-            let Ok(metadata) = player.metadata().await else {
-                continue;
-            };
+            announce(&server, &mut told, now).await;
+        }
+    });
+}
+
+/// Tell the desktop what `now` has that it was not `told`, with when it was.
+async fn announce(server: &Server<Player>, told: &mut (State, Instant), now: State) {
+    let changed = told.0.differs_from(&now);
+    if !changed && !jumped(&told.0, &now, told.1.elapsed()) {
+        return;
+    }
+    if changed {
+        // Every property carries its value on this bus, so they are
+        // built from the state that just arrived rather than read back.
+        let player = server.imp();
+        let status = player.playback_status().await;
+        if let (Ok(status), Ok(metadata)) = (status, player.metadata().await) {
             let _ = server
                 .properties_changed([
                     Property::PlaybackStatus(status),
@@ -249,5 +257,11 @@ pub fn spawn(actions: tokio::sync::mpsc::UnboundedSender<Action>, state: StateRe
                 ])
                 .await;
         }
-    });
+    }
+    // With every change too: no property announces the position, and a
+    // desktop's own clock would add up the strays too short to be jumps.
+    // Last, so that a new track is known before where it is.
+    let position = Time::from_micros(now.position.as_micros() as i64);
+    let _ = server.emit(Signal::Seeked { position }).await;
+    *told = (now, Instant::now());
 }

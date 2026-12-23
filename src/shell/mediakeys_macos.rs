@@ -20,7 +20,7 @@ use mediaplayer::remote_commands::{
 };
 use mediaplayer::Artwork;
 
-use super::mediakeys::{State, StateReceiver};
+use super::mediakeys::{jumped, State, StateReceiver};
 use super::Action;
 
 /// Run `app` with a Core Foundation run loop on the main thread.
@@ -164,19 +164,6 @@ async fn tell(mut watch: StateReceiver, http: reqwest::Client) {
             }
         }
     }
-}
-
-/// How far the position may stray from where playing on would have taken
-/// it before the Control Center is told: a tick late is no seek.
-const STRAY: Duration = Duration::from_secs(2);
-
-/// Whether the position went elsewhere than playing on from where it was
-/// told, `since` ago, would take it: a seek, a track begun again, a
-/// stretch skipped. The Control Center runs its own clock from what it
-/// was told, so only such a jump needs telling.
-fn jumped(told: &State, now: &State, since: Duration) -> bool {
-    let ran = if told.playing { since } else { Duration::ZERO };
-    now.position.abs_diff(told.position + ran) > STRAY
 }
 
 /// A track, and where its cover is.
@@ -588,31 +575,6 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-    }
-
-    #[test]
-    fn a_position_jumped_to_is_told_and_one_played_on_to_is_not() {
-        let at = |secs: u64, playing: bool| State {
-            position: Duration::from_secs(secs),
-            playing,
-            ..State::default()
-        };
-        let five = Duration::from_secs(5);
-        assert!(!jumped(&at(10, true), &at(15, true), five), "played on");
-        assert!(
-            !jumped(&at(10, true), &at(17, true), five),
-            "two seconds off"
-        );
-        assert!(jumped(&at(10, true), &at(150, true), five), "sought ahead");
-        assert!(jumped(&at(190, true), &at(0, true), five), "begun again");
-        assert!(
-            !jumped(&at(10, false), &at(10, false), five),
-            "still paused"
-        );
-        assert!(
-            jumped(&at(10, false), &at(60, false), five),
-            "sought, paused"
-        );
     }
 
     #[tokio::test]

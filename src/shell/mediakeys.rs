@@ -13,6 +13,8 @@
 //! the keyboard sends, and the state comes over a watch channel rather than
 //! from `App`, which is not shared across threads.
 
+use std::time::Duration;
+
 use crate::domain::Track;
 
 /// What the OS shows about the track, and what it needs to decide whether
@@ -42,6 +44,19 @@ impl State {
             || self.can_previous != other.can_previous
             || self.track != other.track
     }
+}
+
+/// How far the position may stray from where playing on would have taken
+/// it before the OS is told: a tick late is no seek.
+const STRAY: Duration = Duration::from_secs(2);
+
+/// Whether the position went elsewhere than playing on from where it was
+/// told, `since` ago, would take it: a seek, a track begun again, a
+/// stretch skipped. The OS runs its own clock from what it was told, so
+/// only such a jump needs telling.
+pub fn jumped(told: &State, now: &State, since: Duration) -> bool {
+    let ran = if told.playing { since } else { Duration::ZERO };
+    now.position.abs_diff(told.position + ran) > STRAY
 }
 
 pub type StateSender = tokio::sync::watch::Sender<State>;
@@ -161,6 +176,31 @@ mod tests {
         assert!(
             base.differs_from(&ran_out),
             "the end of the queue is a change"
+        );
+    }
+
+    #[test]
+    fn a_position_jumped_to_is_told_and_one_played_on_to_is_not() {
+        let at = |secs: u64, playing: bool| State {
+            position: Duration::from_secs(secs),
+            playing,
+            ..State::default()
+        };
+        let five = Duration::from_secs(5);
+        assert!(!jumped(&at(10, true), &at(15, true), five), "played on");
+        assert!(
+            !jumped(&at(10, true), &at(17, true), five),
+            "two seconds off"
+        );
+        assert!(jumped(&at(10, true), &at(150, true), five), "sought ahead");
+        assert!(jumped(&at(190, true), &at(0, true), five), "begun again");
+        assert!(
+            !jumped(&at(10, false), &at(10, false), five),
+            "still paused"
+        );
+        assert!(
+            jumped(&at(10, false), &at(60, false), five),
+            "sought, paused"
         );
     }
 }
