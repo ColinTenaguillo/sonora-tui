@@ -350,7 +350,7 @@ fn the_tracks_read_play_shuffled_with_every_one_ahead_and_an_answer_not_awaited_
     let gathered = |request| Action::FolderGathered {
         request,
         name: "Moods".into(),
-        tracks: tracks.clone(),
+        tracks: Ok(tracks.clone()),
     };
     assert!(app.update(gathered(RequestId(request.0 + 1))).is_none());
     assert!(app.queue.current().is_none(), "an answer to nothing asked");
@@ -387,7 +387,7 @@ fn a_folder_shuffled_leaves_out_what_the_service_will_not_stream_and_says_when_t
         app.update(Action::FolderGathered {
             request,
             name: "Moods".into(),
-            tracks,
+            tracks: Ok(tracks),
         })
     };
     let mut app = in_moods();
@@ -413,7 +413,7 @@ fn a_folder_shuffled_leaves_out_what_the_service_will_not_stream_and_says_when_t
     let play = app.update(Action::FolderGathered {
         request,
         name: "Moods".into(),
-        tracks,
+        tracks: Ok(tracks),
     });
     assert!(matches!(play, Some(Action::PlayQueued)), "{play:?}");
     assert_eq!(app.queue.current().map(|t| &*t.title), Some("T0"));
@@ -442,7 +442,7 @@ fn the_open_queue_s_cursor_goes_to_the_song_a_shuffled_folder_starts_on() {
     app.update(Action::FolderGathered {
         request,
         name: "Moods".into(),
-        tracks: some_tracks(&["Four", "Five"]),
+        tracks: Ok(some_tracks(&["Four", "Five"])),
     });
     let first = app.queue.current().expect("playing").title.clone();
     assert_eq!(super::playback::highlighted(&mut app), format!("1 {first}"));
@@ -469,7 +469,7 @@ fn a_folder_read_for_the_account_left_plays_nothing_on_the_next() {
     };
     app.update(asked);
     app.update(Action::SessionOpened(sample_session()));
-    let tracks = some_tracks(&["T1", "T2"]);
+    let tracks = Ok(some_tracks(&["T1", "T2"]));
     let name = "Moods".into();
     let late = app.update(Action::FolderGathered {
         request,
@@ -480,23 +480,28 @@ fn a_folder_read_for_the_account_left_plays_nothing_on_the_next() {
 }
 
 #[test]
-fn a_folder_whose_playlists_give_no_track_says_there_is_nothing_to_play() {
-    let mut app = in_moods();
-    let asked = key(&mut app, KeyCode::Char('z')).expect("asked");
-    let Action::ShuffleFolder { request, .. } = asked else {
-        panic!("{asked:?}");
-    };
-    app.update(asked);
-    let name = "Moods".into();
-    let tracks = Vec::new();
-    assert!(app
-        .update(Action::FolderGathered {
+fn a_folder_whose_playlists_give_no_track_says_there_is_nothing_to_play_or_why_without_a_token() {
+    let refused = "refused at https://nd.test/rest/getPlaylist?u=me&t=token";
+    let unread = "Moods could not be read: refused at https://nd.test/rest/getPlaylist?<redacted>";
+    for (tracks, said) in [
+        (Ok(Vec::new()), "nothing in Moods to play"),
+        (Err(refused.to_string()), unread),
+    ] {
+        let mut app = in_moods();
+        let asked = key(&mut app, KeyCode::Char('z')).expect("asked");
+        let Action::ShuffleFolder { request, .. } = asked else {
+            panic!("{asked:?}");
+        };
+        app.update(asked);
+        let name = "Moods".into();
+        let gathered = Action::FolderGathered {
             request,
             name,
-            tracks
-        })
-        .is_none());
-    assert_eq!(app.status.as_deref(), Some("nothing in Moods to play"));
+            tracks,
+        };
+        assert!(app.update(gathered).is_none());
+        assert_eq!(app.status.as_deref(), Some(said));
+    }
 }
 
 #[test]

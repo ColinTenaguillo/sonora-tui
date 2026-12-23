@@ -786,11 +786,14 @@ impl MusicApi for Sample {
     async fn playlist(&self, _: &str) -> Result<PlaylistDetail> {
         nothing!()
     }
-    /// The playlist "slow" takes a moment to read, as a service far away.
+    /// The playlist "slow" takes a moment to read, as a service far away,
+    /// and "stalled" never answers.
     async fn playlist_tracks(&self, id: &str) -> Result<Vec<Track>> {
         self.write_down(|shelf| &shelf.read, format!("playlist {id}"))?;
-        if id == "slow" {
-            tokio::task::yield_now().await;
+        match id {
+            "slow" => tokio::task::yield_now().await,
+            "stalled" => std::future::pending::<()>().await,
+            _ => {}
         }
         self.tracks_under(id)
     }
