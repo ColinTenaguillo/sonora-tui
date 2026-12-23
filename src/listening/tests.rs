@@ -319,6 +319,96 @@ fn a_song_from_another_service_is_looked_for_here_and_held_for_until_found() {
     assert_eq!(shared(&mut sent), ["Song x false then Song b"]);
 }
 
+/// The songs of `wanted`, each found here under its id with "-dz" behind it.
+fn all_found(wanted: Vec<Wanted>) -> Vec<(Wanted, Found)> {
+    let found = |w: Wanted| {
+        let hit = hit(&format!("{}-dz", &w.song().name["Song ".len()..]));
+        (w, hit)
+    };
+    wanted.into_iter().map(found).collect()
+}
+
+/// In a session that plays x of Spotify, with b to e to come: x to d were
+/// found here and play, and e is still looked for.
+fn with_e_looked_for() -> (Listening, UnboundedReceiver<Request>, Vec<Wanted>) {
+    let idle = Here {
+        provider: "deezer",
+        ..Here::default()
+    };
+    let mut playing = state("x", "spotify", true, 10_000);
+    let upcoming = ["b", "c", "d", "e"].map(|id| carried(id, "spotify"));
+    playing["upcoming"] = upcoming.to_vec().into();
+    let (mut listening, sent) = joined(false, Some(playing), &idle);
+    let (first, _) = finds(&mut listening);
+    listening.found(all_found(first), "deezer", &idle);
+    let (e, _) = finds(&mut listening);
+    listening.carried_out(&here("x-dz", 10, &["b-dz", "c-dz", "d-dz"]));
+    (listening, sent, e)
+}
+
+#[test]
+fn a_song_found_late_joins_the_queue_here_and_leaves_what_plays_alone() {
+    let loading = |id, at, ahead: &[&str]| Here {
+        loading: true,
+        ..here(id, at, ahead)
+    };
+    let over = Here {
+        ends: 1,
+        ..here("b-dz", 1, &["c-dz", "d-dz"])
+    };
+    for (mut now, queue, told) in [
+        // While x loads here, while b does, which this app moved the
+        // session to and which it hears as paused until then, and once the
+        // copy of x here was over before the host's.
+        (
+            loading("x-dz", 10, &["b-dz", "c-dz", "d-dz"]),
+            "then Song b-dz, Song c-dz, Song d-dz, Song e-dz",
+            "Song x false then Song b, Song c, Song d, Song e",
+        ),
+        (
+            loading("b-dz", 0, &["c-dz", "d-dz"]),
+            "then Song c-dz, Song d-dz, Song e-dz",
+            "Song b false then Song c, Song d, Song e",
+        ),
+        (
+            over,
+            "then Song c-dz, Song d-dz, Song e-dz",
+            "Song b false then Song c, Song d, Song e",
+        ),
+    ] {
+        let (mut listening, mut sent, e) = with_e_looked_for();
+        listening.playback(&now);
+        shared(&mut sent);
+        listening.found(all_found(e), "deezer", &now);
+        assert_eq!(orders(&mut listening), [queue]);
+        // A pause here then leaves it in everyone's queue.
+        now.upcoming.push((song("e-dz"), false));
+        listening.carried_out(&now);
+        now.playing = false;
+        listening.playback(&now);
+        assert_eq!(shared(&mut sent), [told]);
+    }
+}
+
+#[test]
+fn a_song_found_while_the_last_one_plays_out_joins_the_queue_as_the_next_one_starts() {
+    let (mut listening, mut sent, e) = with_e_looked_for();
+    let now = here("x-dz", 198, &["b-dz", "c-dz", "d-dz"]);
+    let mut moved = state("b", "spotify", true, 0);
+    let upcoming = ["c", "d", "e"].map(|id| carried(id, "spotify"));
+    moved["upcoming"] = upcoming.to_vec().into();
+    listening.heard(says("them", 1, moved), &now);
+    listening.found(all_found(e), "deezer", &now);
+    assert!(orders(&mut listening).is_empty(), "x is left to end");
+    listening.playback(&here("b-dz", 0, &["c-dz", "d-dz"]));
+    assert_eq!(
+        orders(&mut listening),
+        ["then Song c-dz, Song d-dz, Song e-dz"]
+    );
+    let told = shared(&mut sent);
+    assert!(told.is_empty(), "nobody changed the queue: {told:?}");
+}
+
 #[test]
 fn moving_to_another_song_of_the_session_keeps_the_ones_missing_here() {
     // Playing x of a session on Spotify, with b, x again, u, d and u again

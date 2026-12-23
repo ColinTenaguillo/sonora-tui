@@ -674,15 +674,36 @@ impl Listening {
         let Some(shared) = self.shared.clone() else {
             return;
         };
-        // The session's upcoming songs just found join the queue here,
-        // unless this app is starting a track the session has not heard
-        // play yet.
-        let busy = self.starting || here.loading;
-        if fresh && self.waiting.is_none() && !busy {
-            self.waiting = Some(shared.clone());
+        if fresh && self.waiting.is_none() {
+            self.queue_found(&shared, here);
         }
         self.find(&shared, here);
         self.catch_up(here);
+    }
+
+    /// Puts the songs of `shared` just found in the queue here, at once: one
+    /// known here and not queued reads as one the listener took out, and
+    /// goes from everyone's queue with the next change made here. What
+    /// plays is left alone, as the session has a track that still loads
+    /// here as paused.
+    fn queue_found(&mut self, shared: &Shared, here: &Here) {
+        let (Some(room), Some(track)) = (&self.room, &here.track) else {
+            return;
+        };
+        let session = room.provider.as_str();
+        let plays = |carried: &Carried| {
+            let id = self.matches.here_id(carried, session, here.provider);
+            id.is_some() && id == track.id
+        };
+        let playing = shared.track.as_ref().filter(|carried| plays(carried));
+        // A song may be over here before the host moves the session on.
+        let ahead = || shared.moved_to(shared.upcoming.iter().position(plays)?);
+        let Some(state) = playing.map(|_| shared.clone()).or_else(ahead) else {
+            return;
+        };
+        if let Localised::Ready(local) = self.localise(&state, session, here) {
+            self.queue_up(&local, here);
+        }
     }
 
     /// Brings playback in step with the state waiting for it. Songs of
@@ -699,7 +720,6 @@ impl Listening {
             return;
         };
         self.find(&state, here);
-        let wanted = state.track.as_ref().map(|carried| carried.track.clone());
         // The host started another song here while the session's own was
         // held, or the sleep timer stopped the music here: that is what the
         // session plays now.
@@ -709,7 +729,7 @@ impl Listening {
             self.deferred = None;
             return self.share_here(here);
         }
-        let state = match self.matches.localise(&state, &session, here.provider) {
+        let local = match self.localise(&state, &session, here) {
             Localised::Ready(local) => local,
             Localised::Pending(track) => {
                 self.stop_for(&track, Held::Looking, here);
@@ -730,7 +750,7 @@ impl Listening {
                 return;
             }
         };
-        let failed = state.track.as_ref().filter(|carried| {
+        let failed = local.track.as_ref().filter(|carried| {
             let id = carried.id.as_ref();
             id.is_some_and(|id| self.unplayable.contains(id))
         });
@@ -741,11 +761,10 @@ impl Listening {
         }
         self.hold = None;
         self.told = None;
-        if let (Some(wanted), Some(playing)) = (&wanted, &state.track) {
+        if let (Some(wanted), Some(playing)) = (&state.track, &local.track) {
             self.tell_clean(wanted, playing);
         }
-        let state = with_public_covers(state, here.public_art);
-        self.apply(state, here);
+        self.apply(local, state, here);
     }
 
     /// Whether the host asked for another song here while the session's own
@@ -851,11 +870,22 @@ impl Listening {
         }
     }
 
+    /// `state` as it can play here, with the songs found here for those of
+    /// other services and only the covers this app may fetch.
+    fn localise(&self, state: &Shared, session: &str, here: &Here) -> Localised {
+        match self.matches.localise(state, session, here.provider) {
+            Localised::Ready(local) => Localised::Ready(with_public_covers(local, here.public_art)),
+            held => held,
+        }
+    }
+
     /// Plays what `state` says, from where the session is now. Only what
     /// differs is touched, so a pause from another member does not load the
-    /// track again here. A file is passed over: no member shares one, and
-    /// the server would have this app open any path it names.
-    fn apply(&mut self, state: Shared, here: &Here) {
+    /// track again here. A move that has to wait is kept as the session has
+    /// it, `shared`, as more of its songs may be found here meanwhile. A
+    /// file is passed over: no member shares one, and the server would have
+    /// this app open any path it names.
+    fn apply(&mut self, state: Shared, shared: Shared, here: &Here) {
         let playing = state.track.as_deref().filter(|track| shareable(track));
         let Some(track) = playing.cloned() else {
             return;
@@ -864,7 +894,7 @@ impl Listening {
             return;
         };
         if self.waits(&state, &id, here) {
-            self.waiting = Some(state);
+            self.waiting = Some(shared);
             return;
         }
         self.deferred = None;
@@ -907,13 +937,18 @@ impl Listening {
         over
     }
 
-    /// Brings the track playing here, the session's, in step with `state`:
-    /// what is to come, play or pause, and where it is, `at`.
-    fn keep_in_step(&mut self, state: &Shared, at: Duration, here: &Here) {
+    /// Makes what is to come here what is to come in `state`.
+    fn queue_up(&mut self, state: &Shared, here: &Here) {
         let upcoming = state.upcoming_marked();
         if ids(&upcoming) != ids(&here.upcoming) {
             self.orders.push(Order::Upcoming(upcoming));
         }
+    }
+
+    /// Brings the track playing here, the session's, in step with `state`:
+    /// what is to come, play or pause, and where it is, `at`.
+    fn keep_in_step(&mut self, state: &Shared, at: Duration, here: &Here) {
+        self.queue_up(state, here);
         let toggled = state.playing != here.playing;
         if toggled {
             self.orders.push(match state.playing {

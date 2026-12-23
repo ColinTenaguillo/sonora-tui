@@ -10948,6 +10948,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_session_joined_while_it_is_paused_keeps_all_its_songs_once_played_here() {
+        // More than one lookup asks for, on a service that has them all.
+        let song = |n: usize| music::Track {
+            id: Some(n.to_string().as_str().into()),
+            name: format!("Song {n}"),
+            artists: "The Band".into(),
+            playable: true,
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some((0..7).map(song).collect()),
+            ..Default::default()
+        };
+        let theirs = |n: usize| {
+            let mut song = carried(&format!("sp-{n}"), &format!("Song {n}"), "spotify");
+            song["artists"] = "The Band".into();
+            song
+        };
+        let state = serde_json::json!({
+            "track": theirs(0), "upcoming": (1..7).map(theirs).collect::<Vec<_>>(),
+            "playing": false, "position": 0, "at": crate::listening::link::now(),
+        });
+        let mut server = SessionServer::start().await;
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        looped.app.config.sessions.server = server.url.clone();
+        looped.key(KeyCode::Char('U')).await;
+        looped.key(KeyCode::Enter).await;
+        let joined = session_joined(false, Some(state));
+        looped.hears(&server, joined).await;
+        assert_eq!(server.asked(1).await, [r#"create as "Sam" on "sample""#]);
+        looped.key(KeyCode::Esc).await;
+        let coming = ["Song 1", "Song 2", "Song 3", "Song 4", "Song 5", "Song 6"];
+        assert_eq!(queue_drawn(&mut looped, &coming).await, coming);
+        looped.press(' ').await;
+        let told = format!("Song 0 false then {}", coming.join(", "));
+        assert_eq!(server.asked(1).await, [told]);
+    }
+
+    #[tokio::test]
     async fn quitting_in_a_session_leaves_it_so_the_others_are_not_left_waiting() {
         let mut server = SessionServer::start().await;
         let mut looped = beside_soloist(false).await;
