@@ -360,9 +360,12 @@ fn render_bar<F>(
     // centred in what is left, and a fixed strip on the right for the badge
     // and its neighbours.
     let right_width = 24.min(inner.width / 3);
-    let left_width = (inner.width / 4)
-        .max(20)
-        .min(inner.width.saturating_sub(right_width));
+    let left_width = match draw_cover {
+        Some(_) => (inner.width / 4)
+            .max(20)
+            .min(inner.width.saturating_sub(right_width)),
+        None => 0,
+    };
     let left = Rect {
         width: left_width,
         ..inner
@@ -608,6 +611,12 @@ fn render_transport(
     let bar_w = (PROGRESS_WIDTH_PCT.min(100) as u32 * full.width as u32 / 100) as u16;
     // The times hang outside the bar, so the whole group has to fit.
     let bar_w = bar_w.min(full.width.saturating_sub((time_w + TIME_GUTTER) * 2));
+    // Clear of the album's name too, with a blank between it and the time:
+    // the track block, up to where `area` starts, ends in two. The bar being
+    // centred, as much is left on the right of it. A window too narrow for
+    // all three, under 58 columns, still has a bar.
+    let beside = area.x.saturating_sub(full.x + 1) + time_w + TIME_GUTTER;
+    let bar_w = bar_w.min(full.width.saturating_sub(beside * 2).max(8));
     // Round to an even width. Centring an odd run in an even field leaves
     // the midpoint half a cell off, which is visible as a lean once the bar
     // is this long; an even one lands on centre exactly.
@@ -1480,6 +1489,44 @@ mod tests {
                 geometry::text(&buf)
             );
         }
+    }
+
+    #[test]
+    fn the_elapsed_time_never_covers_the_album() {
+        // The bar is centred on the window and the time hangs left of it: in
+        // a narrow window it was written over the end of the album's name.
+        use crate::shell::geometry;
+        let state = NowPlaying {
+            track: Some(crate::domain::Track {
+                album: "good kid, m.A.A.d city".into(),
+                ..track()
+            }),
+            position: Duration::from_secs(108),
+            playing: true,
+            ..Default::default()
+        };
+        let height = crate::shell::layout::NOW_PLAYING_HEIGHT;
+        let drawn = |width| {
+            geometry::draw(width, height, |f, area, p| {
+                render(f, area, p, &state, Modes::default())
+            })
+        };
+        for width in [60, 64, 70, 72] {
+            let buf = drawn(width);
+            let elapsed = geometry::find(&buf, "1:48").expect("the elapsed time");
+            let row = geometry::row(&buf, elapsed.row);
+            assert!(row.contains("good kid… "), "at {width}: {row:?}");
+        }
+        // With no room left for a bar, a short one is kept and the times
+        // with it, rather than none.
+        let buf = drawn(50);
+        assert!(geometry::find(&buf, "6:27").is_some());
+        // Zen has no album under its cover to leave room for.
+        let buf = geometry::draw(60, height, |f, area, p| {
+            render_transport_only(f, area, p, &state, Modes::default())
+        });
+        let bar = find_progress(&buf, &Palette::detect()).expect("a progress bar");
+        assert_eq!(bar.width(), 20, "{}", geometry::text(&buf));
     }
 
     #[test]
