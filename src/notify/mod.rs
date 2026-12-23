@@ -92,8 +92,7 @@ async fn picture_of(
     if let Some(path) = cover.strip_prefix("file://") {
         return Some(PathBuf::from(path));
     }
-    let answer = http.get(cover).timeout(COVER_WAIT).send().await.ok()?;
-    let bytes = answer.bytes().await.ok()?;
+    let bytes = crate::config::picture(http, cover, COVER_WAIT).await?;
     write_first(picture_paths(runtime, "cover", &bytes), &bytes).await
 }
 
@@ -417,6 +416,21 @@ mod tests {
             picture_of(&http, None, &cover),
         );
         assert_eq!(given_up.await, Ok(None));
+    }
+
+    #[tokio::test]
+    async fn a_cover_past_the_limit_is_left_out_of_the_notification() {
+        use crate::config::tests::{scan, TOO_LARGE};
+        let folder =
+            std::env::temp_dir().join(format!("sonora-tui-notify-scan-{}", std::process::id()));
+        let http = crate::config::http();
+        let mut written = Vec::new();
+        for side in [8, TOO_LARGE] {
+            let picture = picture_of(&http, Some(&folder), &scan(side)).await;
+            written.push(picture.is_some());
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(written, [true, false]);
     }
 
     #[tokio::test]

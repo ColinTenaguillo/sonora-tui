@@ -486,6 +486,33 @@ pub fn http() -> reqwest::Client {
     builder.build().unwrap_or_default()
 }
 
+/// The most that is read of a picture: the scan of a cover can weigh tens
+/// of megabytes.
+pub(crate) const LARGEST_PICTURE: usize = 64 * 1024 * 1024;
+
+/// The picture at `url`, as it came, or nothing when it cannot be had in
+/// `wait` or is larger than [`LARGEST_PICTURE`].
+///
+/// A server, or another member of a Session, chooses the address, so what
+/// comes is counted as it is read, once unpacked: a few kilobytes of a
+/// compressed answer can hold gigabytes, and fill the memory long before the
+/// wait is over.
+pub(crate) async fn picture(
+    http: &reqwest::Client,
+    url: &str,
+    wait: std::time::Duration,
+) -> Option<Vec<u8>> {
+    let mut answer = http.get(url).timeout(wait).send().await.ok()?;
+    let mut picture = Vec::new();
+    while let Some(chunk) = answer.chunk().await.ok()? {
+        if picture.len() + chunk.len() > LARGEST_PICTURE {
+            return None;
+        }
+        picture.extend_from_slice(&chunk);
+    }
+    Some(picture)
+}
+
 /// Chooses the TLS crypto provider every connection of the process goes
 /// through, sonora's included: aws-lc-rs, which offers post-quantum key
 /// exchange first. Done once, before any client is built; a second call
@@ -913,7 +940,7 @@ pub fn make_owner_only() {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1134,6 +1161,53 @@ mod tests {
             proxy("http:proxy.example:3128"),
             "http://proxy.example:3128/"
         );
+    }
+
+    /// The address of a server on this machine that answers one request, with
+    /// these headers and `body`.
+    fn answering(headers: &str, body: Vec<u8>) -> String {
+        use std::io::{Read as _, Write as _};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let address = server.local_addr().expect("its address");
+        let head = format!("HTTP/1.1 200 OK\r\n{headers}\r\n\r\n");
+        std::thread::spawn(move || {
+            let Ok((mut client, _)) = server.accept() else {
+                return;
+            };
+            let _ = client.read(&mut [0; 4096]);
+            // Neither goes through once it is hung up on midway.
+            let _ = client.write_all(head.as_bytes());
+            let _ = client.write_all(&body);
+        });
+        format!("http://{address}/cover")
+    }
+
+    /// The side of a [`scan`] just past what is read of one.
+    pub(crate) const TOO_LARGE: usize = (LARGEST_PICTURE / 3).isqrt() + 1;
+
+    /// The address of a black square, `side` pixels wide, three bytes each.
+    pub(crate) fn scan(side: usize) -> String {
+        let mut file = format!("P6 {side} {side} 255\n").into_bytes();
+        file.resize(file.len() + 3 * side * side, 0);
+        answering(&format!("Content-Length: {}", file.len()), file)
+    }
+
+    #[tokio::test]
+    async fn a_picture_is_counted_once_unpacked_and_given_up_on_past_the_limit() {
+        let read = async |headers: &str, body: &[u8]| {
+            let url = answering(headers, body.to_vec());
+            let wait = std::time::Duration::from_secs(60);
+            let read = picture(&http(), &url, wait).await;
+            read.map(|picture| picture.len())
+        };
+        assert_eq!(read("Content-Length: 1000", &[7; 1000]).await, Some(1000));
+        // 64 MiB of zeros and one more, as brotli packs them.
+        let packed =
+            b"\xcf\xff\xff\x7f\xf8\x27\x00\xe2\xb1\x40\x20\xf7\xfe\x9f\xff\xff\xff\xf0\x4f\
+            \x00\xc4\x61\x01\x80\xee\xfd\x3f\xff\xff\xff\xe1\x9f\x00\x88\xc3\x22\x00\xdd\xfb\x7f\
+            \xfe\xff\xff\xc3\x3f\x01\x10\x87\x05\x00\xba\xf7\xff\x00\x00\x08\x00\x03";
+        let headers = format!("Content-Encoding: br\r\nContent-Length: {}", packed.len());
+        assert_eq!(read(&headers, packed).await, None);
     }
 
     #[test]

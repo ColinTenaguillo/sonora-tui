@@ -42,7 +42,12 @@ impl std::fmt::Debug for Loaded {
 
 enum Entry {
     /// A request is in flight; do not start another for the same URL.
-    Loading,
+    Loading {
+        /// Alone in a set, which stops it once the entry is let go of.
+        _task: tokio::task::JoinSet<()>,
+        /// The last frame that drew it.
+        drawn: usize,
+    },
     Ready(Ready),
     /// The fetch or the decode failed. Remembered so we stop retrying it every
     /// frame — at ~30fps a failing URL would otherwise hammer the network.
@@ -171,7 +176,7 @@ pub struct Artwork {
     tx: UnboundedSender<Loaded>,
     /// The cover Zen shows, by its address, and the larger pictures of it,
     /// best first: none until they were looked up. Those of one cover only,
-    /// as each is several megabytes once decoded and nothing else leaves
+    /// as each is several megabytes once decoded and no other picture leaves
     /// the cache.
     larger: Option<(String, Vec<String>)>,
 }
@@ -339,7 +344,7 @@ impl Artwork {
         if area.width == 0 || area.height == 0 {
             return false;
         }
-        self.request_shaped(url, shape);
+        self.request_shaped(url, shape, frame.count());
         let picker = self.picker.clone();
         let stencil = shape == Shape::Round
             && picker.protocol_type() == ratatui_image::picker::ProtocolType::Halfblocks;
@@ -575,18 +580,38 @@ fn square_cols(rows: u16, cell: ratatui_image::FontSize) -> u16 {
     ((rows * cell.height) / cell.width).max(1)
 }
 
+/// How many covers are on their way at once: about a page of them, which
+/// still comes in one go. A server, or another member of a Session, can name
+/// new ones for every frame, each worth a connection and up to
+/// [`crate::config::LARGEST_PICTURE`] of memory.
+const AT_ONCE: usize = 32;
+
 impl Artwork {
-    /// Start a fetch if this URL has never been seen in this shape.
-    fn request_shaped(&mut self, url: &str, shape: Shape) {
+    /// Start a fetch if this URL has never been seen in this shape. With
+    /// [`AT_ONCE`] on their way, the next frame that draws it asks again.
+    fn request_shaped(&mut self, url: &str, shape: Shape, frame: usize) {
         let key = (url.to_string(), shape);
-        if self.cache.contains_key(&key) {
+        if let Some(entry) = self.cache.get_mut(&key) {
+            if let Entry::Loading { drawn, .. } = entry {
+                *drawn = frame;
+            }
             return;
         }
-        self.cache.insert(key, Entry::Loading);
+        let loading = |entry: &&Entry| matches!(entry, Entry::Loading { .. });
+        if self.cache.values().filter(loading).count() >= AT_ONCE {
+            // Those the last frame did not draw make room: the covers of a
+            // server that never answers would hold up every page after theirs.
+            self.cache.retain(|_, entry| match entry {
+                Entry::Loading { drawn, .. } => *drawn + 1 >= frame,
+                _ => true,
+            });
+            return;
+        }
         let picker = self.picker.clone();
         let (url, http, tx) = (url.to_string(), self.http.clone(), self.tx.clone());
 
-        tokio::spawn(async move {
+        let mut task = tokio::task::JoinSet::new();
+        task.spawn(async move {
             let decoded = fetch_and_decode(&http, &picker, &url, shape).await;
             if decoded.is_none() {
                 tracing::debug!("no cover from {url}");
@@ -597,6 +622,11 @@ impl Artwork {
                 decoded,
             });
         });
+        let entry = Entry::Loading {
+            _task: task,
+            drawn: frame,
+        };
+        self.cache.insert(key, entry);
     }
 
     /// Encode every cover again, so the next frame sends each picture to
@@ -644,6 +674,10 @@ impl Artwork {
     }
 }
 
+/// How long a cover may take to come, as a server can send one slowly for
+/// ever: enough for the largest that is read, at two megabits a second.
+const COVER_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// The picture at `url`, as it came: an address, asked for at a size worth
 /// drawing, or `file://` and a path.
 pub async fn cover_bytes(http: &reqwest::Client, url: &str) -> Option<Vec<u8>> {
@@ -651,12 +685,14 @@ pub async fn cover_bytes(http: &reqwest::Client, url: &str) -> Option<Vec<u8>> {
         // The local provider's covers: the file beside the album, or the
         // tag's picture written out to the cache.
         Some(path) => tokio::fs::read(path).await.ok(),
-        None => {
-            let answer = http.get(sized(url).as_ref()).send().await.ok()?;
-            Some(answer.bytes().await.ok()?.to_vec())
-        }
+        None => crate::config::picture(http, &sized(url), COVER_WAIT).await,
     }
 }
+
+/// Turns at decoding a cover. Few of them, as a small file can hold a picture
+/// of half a gigabyte, the most the decoder takes; a page needs no more, one
+/// cover taking a few milliseconds.
+static DECODING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
 async fn fetch_and_decode(
     http: &reqwest::Client,
@@ -666,9 +702,12 @@ async fn fetch_and_decode(
 ) -> Option<image::DynamicImage> {
     let bytes = cover_bytes(http, url).await?;
     let picker = picker.clone();
+    let turn = DECODING.acquire().await;
 
     // Decoding is CPU-bound and would stall the runtime's worker otherwise.
     tokio::task::spawn_blocking(move || {
+        // Until it is over: letting go of the cover does not stop it.
+        let _turn = turn;
         let image = capped(squared(image::load_from_memory(&bytes).ok()?));
         let image = match shape {
             Shape::Square => image,
@@ -803,6 +842,137 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(sides, [(1500, 1500), (1280, 1280)]);
+    }
+
+    /// Whether a frame shows the cover at `url`, asked for if it is not here.
+    fn shown(art: &mut Artwork, url: &str) -> bool {
+        let mut shown = false;
+        crate::shell::geometry::draw(16, 8, |frame, area, _| {
+            shown = art.render_shaped(frame, area, url, Shape::Square);
+        });
+        shown
+    }
+
+    #[tokio::test]
+    async fn a_cover_past_the_limit_is_not_drawn_and_one_within_it_is() {
+        use crate::config::tests::{scan, TOO_LARGE};
+        let mut drawn = Vec::new();
+        for side in [8, TOO_LARGE] {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut art = Artwork::with_picker(Picker::halfblocks(), tx);
+            let url = scan(side);
+            assert!(!shown(&mut art, &url), "on its way");
+            art.insert(rx.recv().await.expect("an answer"));
+            drawn.push(shown(&mut art, &url));
+        }
+        assert_eq!(drawn, [true, false]);
+    }
+
+    #[tokio::test]
+    async fn a_cover_whose_server_stops_midway_is_given_up_on() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/cover", server.local_addr().unwrap());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut art = Artwork::with_picker(Picker::halfblocks(), tx);
+        assert!(!shown(&mut art, &url));
+        let (mut client, _) = server.accept().await.unwrap();
+        let _ = client.read(&mut [0; 4096]).await;
+        // More than the connection holds, so sent only once it is being read.
+        let half = vec![0; 16 * 1024 * 1024];
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+            2 * half.len()
+        );
+        client.write_all(head.as_bytes()).await.unwrap();
+        client.write_all(&half).await.unwrap();
+
+        tokio::time::pause();
+        let hour = std::time::Duration::from_secs(3600);
+        let answer = tokio::time::timeout(hour, rx.recv()).await;
+        let answer = answer.expect("given up on").expect("an answer");
+        assert!(answer.decoded.is_none());
+    }
+
+    /// Draw a frame with each of these covers on a row of its own.
+    fn page(
+        term: &mut ratatui::Terminal<ratatui::backend::TestBackend>,
+        art: &mut Artwork,
+        covers: &[String],
+    ) {
+        term.draw(|frame| {
+            for (y, url) in (0..).zip(covers) {
+                art.render_shaped(frame, Rect::new(0, y, 2, 1), url, Shape::Square);
+            }
+        })
+        .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn covers_past_those_loaded_at_once_are_asked_for_as_the_others_come() {
+        use ratatui::{backend::TestBackend, Terminal};
+        // All on one page, as the songs another member of a Session puts in
+        // its queue are. None is there to be read, which is an answer too.
+        let covers: Vec<_> = (0..AT_ONCE + 8)
+            .map(|i| format!("file:///none/{i}.jpg"))
+            .collect();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut art = Artwork::with_picker(Picker::halfblocks(), tx);
+        let mut term = Terminal::new(TestBackend::new(2, covers.len() as u16)).unwrap();
+        let mut most = 0;
+        for _ in &covers {
+            page(&mut term, &mut art, &covers);
+            let loading = |entry: &&Entry| matches!(entry, Entry::Loading { .. });
+            most = most.max(art.cache.values().filter(loading).count());
+            let minute = std::time::Duration::from_secs(60);
+            let answer = tokio::time::timeout(minute, rx.recv()).await;
+            art.insert(answer.expect("one was asked for").expect("an answer"));
+        }
+        assert_eq!(most, AT_ONCE);
+        assert_eq!(art.cache.len(), covers.len(), "each was asked for");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_covers_of_a_page_that_was_left_make_room_for_those_of_the_next() {
+        use ratatui::{backend::TestBackend, Terminal};
+        // It takes the requests and answers none, as a server that hangs.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let left: Vec<_> = (0..AT_ONCE)
+            .map(|i| format!("http://{address}/{i}.jpg"))
+            .collect();
+        let next = ["file:///none/next.jpg".to_owned()];
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut art = Artwork::with_picker(Picker::halfblocks(), tx);
+        let mut term = Terminal::new(TestBackend::new(2, AT_ONCE as u16)).unwrap();
+        let second = std::time::Duration::from_secs(1);
+        page(&mut term, &mut art, &left);
+        tokio::time::sleep(second).await;
+        for _ in 0..3 {
+            page(&mut term, &mut art, &next);
+        }
+        let answer = tokio::time::timeout(second, rx.recv()).await;
+        let answer = answer.expect("asked for at once").expect("an answer");
+        assert_eq!(answer.url, next[0]);
+        // Each cover on its way holds a sender, beside the one kept here.
+        assert_eq!(art.tx.strong_count(), 1, "the others were stopped");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cover_waits_for_its_turn_to_be_decoded() {
+        let path = std::env::temp_dir().join(format!("sonora-tui-turn-{}.png", std::process::id()));
+        image::RgbImage::new(8, 8).save(&path).unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut art = Artwork::with_picker(Picker::halfblocks(), tx);
+        let turns = DECODING.acquire_many(4).await;
+        assert!(!shown(&mut art, &format!("file://{}", path.display())));
+        let minute = std::time::Duration::from_secs(60);
+        let early = tokio::time::timeout(minute, rx.recv()).await;
+        drop(turns);
+        let _ = std::fs::remove_file(&path);
+        assert!(early.is_err(), "decoded with every turn taken");
+        let answer = rx.recv().await.expect("an answer");
+        assert!(answer.decoded.is_some());
     }
 
     #[test]
@@ -1011,8 +1181,8 @@ mod tests {
 
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
-            art.request_shaped("https://example.invalid/cover.jpg", Shape::Square);
-            art.request_shaped("https://example.invalid/cover.jpg", Shape::Square);
+            art.request_shaped("https://example.invalid/cover.jpg", Shape::Square, 0);
+            art.request_shaped("https://example.invalid/cover.jpg", Shape::Square, 0);
         });
 
         assert_eq!(art.cache.len(), 1, "the same URL must be recorded once");
@@ -1268,15 +1438,20 @@ mod tests {
 
     #[test]
     fn the_larger_pictures_of_a_cover_are_let_go_of_at_the_next_one_even_those_still_coming() {
-        // Nothing else leaves the cache: a song an album's large cover each
+        // No other picture leaves the cache: a song an album's large cover each
         // would fill the memory by several megabytes at every track.
         let mut art = Artwork::holding(kitty(), "small", image::DynamicImage::new_rgb8(8, 8));
         assert!(art.start_larger("small"));
         assert!(!art.start_larger("small"), "looked up once");
         art.larger_found("small", vec!["original".into(), "large".into()]);
         art.hold("large", image::DynamicImage::new_rgb8(8, 8));
-        art.cache
-            .insert(("original".into(), Shape::Square), Entry::Loading);
+        art.cache.insert(
+            ("original".into(), Shape::Square),
+            Entry::Loading {
+                _task: tokio::task::JoinSet::new(),
+                drawn: 0,
+            },
+        );
 
         assert!(art.start_larger("next"));
         assert!(!held(&art, "large") && !held(&art, "original"));
@@ -1329,8 +1504,8 @@ mod tests {
         };
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
-            art.request_shaped("https://example.invalid/a.jpg", Shape::Square);
-            art.request_shaped("https://example.invalid/a.jpg", Shape::Round);
+            art.request_shaped("https://example.invalid/a.jpg", Shape::Square, 0);
+            art.request_shaped("https://example.invalid/a.jpg", Shape::Round, 0);
         });
         assert_eq!(art.cache.len(), 2, "one URL, two shapes, two entries");
     }
@@ -1351,13 +1526,13 @@ mod tests {
         // one and only check what it recorded.
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
-            art.request_shaped("https://example.invalid/a.jpg", Shape::Square);
+            art.request_shaped("https://example.invalid/a.jpg", Shape::Square, 0);
         });
         assert!(
             matches!(
                 art.cache
                     .get(&("https://example.invalid/a.jpg".to_string(), Shape::Square)),
-                Some(Entry::Loading)
+                Some(Entry::Loading { .. })
             ),
             "a cover must be fetched, not written off"
         );
