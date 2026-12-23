@@ -5,8 +5,10 @@
 //!
 //! The cursor walks the song, the songs of its album, then its credits:
 //! enter plays the first two and opens the artist page of the last. Past
-//! the last of them, `j` reads on down the page.
+//! the last of them, `j` reads on down the page, and between two further
+//! apart than the pane is tall `j` and `k` read on a pane at a time.
 
+use std::ops::Range;
 use std::time::Duration;
 
 use ratatui::layout::Rect;
@@ -117,10 +119,13 @@ pub struct Open {
     width: u16,
     /// Lines of the page under its heading scrolled off the top.
     scroll: usize,
+    /// The lines of it the last frame showed: none before it is drawn.
+    seen: Range<usize>,
     /// Whether the next frame scrolls to the cursor: after the cursor
-    /// moved, and not after `j` read on past it.
+    /// moved, and not after a key read on past it.
     follow: bool,
-    /// The line the cursor's item was drawn on, under the heading.
+    /// The line the cursor's item was drawn on, under the heading: none for
+    /// the song and its waveform, which bring the page back to its top.
     drawn_at: Option<usize>,
 }
 
@@ -263,20 +268,82 @@ impl Open {
     }
 
     /// `j` and `k`: down what the cursor stops on, then on down the page;
-    /// and back up, to the cursor first where it was read past.
+    /// and back up, or down again, to the cursor first where it was read
+    /// past.
     pub fn step(&mut self, down: bool) {
-        let last = self.items().len().saturating_sub(1);
-        let read_past = self.drawn_at.is_some_and(|line| line < self.scroll);
-        self.follow = true;
+        let (from, last) = (self.cursor, self.items().len().saturating_sub(1));
         self.let_go();
         match down {
-            true if self.cursor < last => self.cursor += 1,
+            _ if self.read_past(down) => {}
+            true if from < last => self.cursor += 1,
             true => {
                 self.scroll += 1;
                 self.follow = false;
+                return;
             }
-            false if read_past => {}
-            false => self.cursor = self.cursor.saturating_sub(1),
+            false => self.cursor = from.saturating_sub(1),
+        }
+        self.go(from, down);
+    }
+
+    /// Whether the cursor is out of sight on the way `down` the page, or up
+    /// it: never before the page is drawn.
+    fn read_past(&self, down: bool) -> bool {
+        let (line, rows) = (self.drawn_at.unwrap_or_default(), self.seen.len());
+        let past = match down {
+            true => line >= self.scroll + rows,
+            false => line < self.scroll,
+        };
+        rows > 0 && past
+    }
+
+    /// Scrolls the page to the cursor, which went `down` it, or up, from
+    /// `from`. Where lines between would go by unseen, the page goes a pane
+    /// that way instead, and the cursor back to `from`.
+    fn go(&mut self, from: usize, down: bool) {
+        let (seen, rows) = (self.seen.clone(), self.seen.len());
+        if seen.is_empty() {
+            self.follow = true;
+            return;
+        }
+        let line = self.line();
+        let to = self.reach(line, rows);
+        let skips = match down {
+            true => to > seen.end,
+            false => to + rows < seen.start,
+        };
+        if !skips {
+            (self.scroll, self.drawn_at, self.follow) = (to, line, true);
+            return;
+        }
+        (self.cursor, self.follow) = (from, false);
+        // A pane from what the last frame showed, however many steps come
+        // before the next one: half a screen is several.
+        let pane = (rows - 1).max(1);
+        self.scroll = match down {
+            true => self.scroll.max(seen.start + pane),
+            false => self.scroll.min(seen.start - pane),
+        };
+    }
+
+    /// The line the cursor's item is on, the page laid out as last drawn.
+    fn line(&self) -> Option<usize> {
+        // Neither the time nor the colours move a line.
+        let clock = Clock {
+            now: 0,
+            played: None,
+        };
+        let page = self.page.as_ref()?;
+        body_lines(self, page, self.width, clock, &Palette::default()).lit
+    }
+
+    /// Where the page scrolls to for `line`, the cursor's, to be among the
+    /// `rows` in sight: no further than it takes, and back to its top for
+    /// what stands above it.
+    fn reach(&self, line: Option<usize>, rows: usize) -> usize {
+        match line {
+            Some(line) => (self.scroll.min(line)).max((line + 1).saturating_sub(rows)),
+            None => 0,
         }
     }
 
@@ -443,14 +510,10 @@ pub fn render<F>(
     let total = drawn.lines.len();
     let most = total.saturating_sub(height);
     if open.follow {
-        // The cursor's row in sight, scrolled no further than it takes;
-        // the song, above the page, brings it back to its top.
-        open.scroll = match drawn.lit {
-            Some(line) => open.scroll.min(line).max((line + 1).saturating_sub(height)),
-            None => 0,
-        };
+        open.scroll = open.reach(drawn.lit, height);
     }
     open.scroll = open.scroll.min(most);
+    open.seen = open.scroll..open.scroll + height;
     open.drawn_at = drawn.lit;
     let scroll = u16::try_from(open.scroll).unwrap_or(u16::MAX);
     frame.render_widget(Paragraph::new(drawn.lines).scroll((scroll, 0)), body);

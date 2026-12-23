@@ -889,6 +889,36 @@ fn the_song_s_fans_are_ranked_under_its_credits_each_board_under_what_it_ranks()
 }
 
 #[test]
+fn the_fans_between_the_last_credit_and_the_songs_like_it_are_passed_over_on_one_column() {
+    use songview::Item;
+    let mut app = on_its_page();
+    let board = |name: &str| -> Vec<Fan> {
+        let fan = |n| Fan {
+            name: format!("{name} {n}."),
+            plays: 4,
+            verified: false,
+        };
+        (1..=10).map(fan).collect()
+    };
+    let audience = Audience {
+        top_fans: board("Most"),
+        first_fans: board("First"),
+        first_days: 7,
+        ..Default::default()
+    };
+    let fans = audience.top_fans.iter().chain(&audience.first_fans);
+    let names: Vec<String> = fans.map(|fan| fan.name.clone()).collect();
+    heard(&mut app, audience);
+    app.song.like = songs_like(&["Delta"]);
+    let size = (70, 20);
+    shown_on_the_way(&mut app, Item::Credit(1), size, pressing('j'));
+    for (code, to) in [('j', Item::Like(0)), ('k', Item::Credit(1))] {
+        let shown = shown_on_the_way(&mut app, to, size, pressing(code));
+        assert_eq!(unseen(&names, &shown), Vec::<&str>::new(), "on {code}");
+    }
+}
+
+#[test]
 fn a_song_on_no_album_that_names_one_shows_the_label_it_names_as_its_own() {
     let mut app = on_its_page();
     let own = Audience {
@@ -1067,6 +1097,113 @@ fn a_description_past_six_lines_shows_six_until_enter_on_show_all_and_folds_agai
     // The credits fold apart from it.
     down(&mut app, 1);
     assert_eq!(lit(&mut app).trim(), "Miles Davis");
+}
+
+/// Every screen drawn, `width` by `height`, as `pressed` goes on until the
+/// cursor is on `to`: the one there was, then one after each key.
+fn shown_on_the_way(
+    app: &mut App,
+    to: songview::Item,
+    (width, height): (u16, u16),
+    pressed: impl Fn(&mut App),
+) -> String {
+    let mut shown = drawn_in(app, width, height);
+    for _ in 0..40 {
+        if app.song.on() == to {
+            return shown;
+        }
+        pressed(app);
+        shown += &drawn_in(app, width, height);
+    }
+    panic!("still on {:?}, not {to:?}", app.song.on());
+}
+
+/// Presses the key `code` each time it is called.
+fn pressing(code: char) -> impl Fn(&mut App) {
+    move |app| press(app, KeyCode::Char(code))
+}
+
+/// The page with a description of sixty lines, all of it shown and the
+/// cursor on "Show less" under it, drawn on a screen of `size`; and its lines.
+fn with_a_long_description(size: (u16, u16)) -> (App, Vec<String>) {
+    let mut app = on_its_page();
+    let lines: Vec<String> = (1..=60).map(|n| format!("Line {n}.")).collect();
+    described(&mut app, &lines.join("\n"));
+    shown_on_the_way(&mut app, songview::Item::ReadOn, size, pressing('j'));
+    press(&mut app, KeyCode::Enter);
+    let screen = drawn_in(&mut app, size.0, size.1);
+    assert!(screen.contains("Show less"), "{screen}");
+    (app, lines)
+}
+
+/// Those of `lines` that no screen of `shown` has.
+fn unseen<'a>(lines: &'a [String], shown: &str) -> Vec<&'a str> {
+    let unseen = lines.iter().filter(|line| !shown.contains(*line));
+    unseen.map(String::as_str).collect()
+}
+
+#[test]
+fn every_line_of_a_long_description_is_passed_over_going_up_and_down() {
+    use songview::Item;
+    let size = (120, 30);
+    let (mut app, lines) = with_a_long_description(size);
+    for (code, to) in [('k', Item::Song), ('j', Item::ReadOn)] {
+        let shown = shown_on_the_way(&mut app, to, size, pressing(code));
+        assert_eq!(unseen(&lines, &shown), Vec::<&str>::new(), "on {code}");
+    }
+    // The credits stand beside it from the top of the page, not under it: a
+    // key goes to the first of them, and one comes back.
+    press(&mut app, KeyCode::Char('j'));
+    assert!(drawn_in(&mut app, 120, 30).contains("Miles Davis"));
+    assert_eq!(app.song.on(), Item::Credit(0));
+    press(&mut app, KeyCode::Char('k'));
+    assert!(drawn_in(&mut app, 120, 30).contains("Show less"));
+    assert_eq!(app.song.on(), Item::ReadOn);
+}
+
+#[test]
+fn half_a_screen_up_or_down_the_page_passes_over_every_line_too() {
+    use songview::Item;
+    // One column, and more under it than half a screen of keys goes through.
+    let size = (70, 30);
+    let (mut app, lines) = with_a_long_description(size);
+    let titles: Vec<String> = (1..=20).map(|n| format!("Other {n}")).collect();
+    let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+    app.song.like = songs_like(&titles);
+    for (letter, to) in [('u', Item::Song), ('d', Item::Like(19)), ('u', Item::Song)] {
+        let half = |app: &mut App| {
+            let action = super::picks::ctrl(app, letter).expect("half a screen");
+            app.update(action);
+        };
+        let shown = shown_on_the_way(&mut app, to, size, half);
+        assert_eq!(unseen(&lines, &shown), Vec::<&str>::new(), "on ^{letter}");
+    }
+}
+
+#[test]
+fn a_page_read_away_from_the_cursor_goes_back_to_it_on_the_key_the_other_way() {
+    use songview::Item;
+    let size = (120, 30);
+    let (mut app, _) = with_a_long_description(size);
+    let selection = app.palette.selection;
+    let lit = |app: &mut App| painted_in(app, 120, 30, |cell| cell.bg == selection);
+    assert_eq!(lit(&mut app), "Show less");
+    // The next stop up is more than a pane away: the page goes up a pane,
+    // and the cursor waits under it.
+    press(&mut app, KeyCode::Char('k'));
+    assert_eq!((lit(&mut app).as_str(), app.song.on()), ("", Item::ReadOn));
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(lit(&mut app), "Show less");
+    // The same from the song over it, down.
+    shown_on_the_way(&mut app, Item::OnAlbum(2), size, pressing('k'));
+    assert!(lit(&mut app).contains("Cut 3"));
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(
+        (lit(&mut app).as_str(), app.song.on()),
+        ("", Item::OnAlbum(2))
+    );
+    press(&mut app, KeyCode::Char('k'));
+    assert!(lit(&mut app).contains("Cut 3"));
 }
 
 #[test]
@@ -1313,6 +1450,7 @@ fn credits_unfolded_once_read_on_past_scroll_back_to_what_unfolded_them() {
     // To "Show all", the last stop, then on down the page.
     while app.song.on() != songview::Item::Fold {
         down(&mut app, 1);
+        drawn_in(&mut app, width, height);
     }
     down(&mut app, 30);
     let screen = drawn_in(&mut app, width, height);
