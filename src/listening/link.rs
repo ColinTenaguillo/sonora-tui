@@ -87,15 +87,17 @@ pub fn now() -> u64 {
     epoch + start.elapsed().as_millis() as u64
 }
 
-/// The WebSocket at `url`, opened over HTTP by the client every service is
-/// asked with, so it goes through the proxy the config names and trusts the
-/// certificates they do.
+/// The WebSocket at `url`, opened over HTTP by a client that goes through
+/// the proxy the config names and trusts the system's certificates, as the
+/// one every service is asked with does.
 async fn connect(url: &str) -> Result<WebSocketStream<reqwest::Upgraded>> {
     let url = over_http(reqwest::Url::parse(url)?)?;
     let key = generate_key();
-    let builder = music::tls::preconfigure(reqwest::Client::builder());
-    // HTTP/2 has no upgrade to a WebSocket.
-    let asked = builder.http1_only().build()?.get(url);
+    // Not over the setup of `music::tls`: it offers HTTP/2, which has no
+    // upgrade to a WebSocket, whatever `http1_only` says. reqwest's own
+    // panics where no TLS provider is installed, as in a test.
+    crate::config::install_tls_provider();
+    let asked = reqwest::Client::builder().http1_only().build()?.get(url);
     let answer = asked
         .header("Connection", "Upgrade")
         .header("Upgrade", "websocket")
@@ -257,6 +259,33 @@ mod tests {
         assert!(asked
             .iter()
             .any(|a| a.starts_with(r#"{"type":"ping","t":"#)));
+    }
+
+    #[tokio::test]
+    async fn a_secure_link_offers_http_1_alone_which_a_websocket_needs() {
+        use tokio::io::AsyncReadExt as _;
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+        let url = format!("wss://{}/ws", listener.local_addr().expect("an address"));
+        let (_link, _heard) = Link::open(url, Request::Leave);
+        // What a TLS client says first, in the clear: a header that ends with
+        // the length of the rest.
+        let hello = async {
+            let (mut stream, _) = listener.accept().await.expect("a client");
+            let mut header = [0; 5];
+            stream.read_exact(&mut header).await.expect("a header");
+            let mut hello = vec![0; u16::from_be_bytes([header[3], header[4]]).into()];
+            stream.read_exact(&mut hello).await.expect("the rest");
+            hello
+        };
+        let hello = tokio::time::timeout(CONNECT, hello).await.expect("in time");
+        // The protocols offered, the whole extension: its type and lengths,
+        // then each name after its own length.
+        let alone = b"\x00\x10\x00\x0b\x00\x09\x08http/1.1";
+        assert!(
+            hello.windows(alone.len()).any(|part| part == alone),
+            "{}",
+            hello.escape_ascii()
+        );
     }
 
     #[tokio::test]
