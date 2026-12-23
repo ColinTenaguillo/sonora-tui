@@ -63,6 +63,7 @@ async fn the_player_appears_on_the_bus_and_its_commands_reach_the_app() {
                 album: "An Album".into(),
                 duration: Duration::from_secs(200),
                 cover: None,
+                private_art: false,
                 tags: Vec::new(),
                 added: None,
                 explicit: false,
