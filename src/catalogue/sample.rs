@@ -216,6 +216,8 @@ pub struct Shelf {
     pub shelves: Option<HashMap<String, music::GenreDetail>>,
     /// The rows of the home page, after the tracks played lately.
     pub feed: Vec<music::GenreSection>,
+    /// The genres the Explore page lists.
+    pub genres: Vec<music::Genre>,
     /// The service plays stations of its own, as Apple Music does: each is
     /// the shelf's tracks under "station {id}", then "station {id} {n}",
     /// as a radio's stretches are.
@@ -817,6 +819,9 @@ impl MusicApi for Sample {
                 .unwrap_or_default(),
             ..Default::default()
         })
+    }
+    async fn genres(&self) -> Result<Vec<music::Genre>> {
+        Ok(self.on_shelf(|s| &s.genres))
     }
 }
 
