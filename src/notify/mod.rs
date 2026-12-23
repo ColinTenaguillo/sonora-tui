@@ -186,19 +186,7 @@ fn for_terminal_notifier(text: &str) -> String {
 
 #[cfg(target_os = "macos")]
 fn through_applescript(notice: &Notice) -> Result<(), String> {
-    // The texts are arguments rather than spliced into the script, so a
-    // title with a quote in it is still a title.
-    let output = std::process::Command::new("osascript")
-        .args([
-            "-e",
-            "on run argv",
-            "-e",
-            "display notification (item 2 of argv) with title (item 1 of argv)",
-            "-e",
-            "end run",
-            &notice.title,
-            &notice.body(),
-        ])
+    let output = applescript(notice)
         .output()
         .map_err(|error| error.to_string())?;
     if output.status.success() {
@@ -209,6 +197,27 @@ fn through_applescript(notice: &Notice) -> Result<(), String> {
             String::from_utf8_lossy(&output.stderr).trim()
         ))
     }
+}
+
+#[cfg(target_os = "macos")]
+fn applescript(notice: &Notice) -> std::process::Command {
+    // The texts are arguments rather than spliced into the script, so a
+    // title with a quote in it is still a title. After `--`, or osascript
+    // takes one that opens with a dash for an option of its own, and runs
+    // the rest of a title in `-e` as a line of the script.
+    let mut command = std::process::Command::new("osascript");
+    command.args([
+        "-e",
+        "on run argv",
+        "-e",
+        "display notification (item 2 of argv) with title (item 1 of argv)",
+        "-e",
+        "end run",
+        "--",
+        &notice.title,
+        &notice.body(),
+    ]);
+    command
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -339,6 +348,26 @@ mod tests {
         assert_eq!(for_terminal_notifier("\"Heroes\""), "\\\"Heroes\"");
         assert_eq!(for_terminal_notifier("Song [Live]"), "Song [Live]");
         assert_eq!(for_terminal_notifier(""), "");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_title_that_opens_with_a_dash_is_not_an_option_of_osascript() {
+        let notice = Notice {
+            title: "-eproperty x : 1".into(),
+            ..notice("Someone", "Album")
+        };
+        let command = applescript(&notice);
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(
+            args[args.len() - 4..],
+            [
+                "end run",
+                "--",
+                "-eproperty x : 1",
+                "Someone \u{2014} Album"
+            ]
+        );
     }
 
     #[tokio::test]
