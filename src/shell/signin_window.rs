@@ -533,17 +533,16 @@ mod tests {
     }
 
     #[test]
-    fn checks_are_served_once_the_session_resumed_and_never_behind_a_proxy() {
+    fn checks_are_served_before_the_kept_sign_in_is_resumed_and_never_behind_a_proxy() {
         // `run` needs a terminal to start, so this reads the source. A
-        // check met while the session resumes, before the first frame,
-        // would hold the screen and the keys until answered: it fails
-        // instead, and Enter tries again with the app running. A Windows
-        // checkout ends its lines in "\r\n", which the pattern does not.
+        // check met before it is served fails, and the resume with it. A
+        // Windows checkout ends its lines in "\r\n", which the pattern
+        // does not.
         let source = include_str!("run.rs").replace("\r\n", "\n");
         let serve =
             source.find("if !app.behind_proxy() {\n        super::signin_window::serve_checks();");
-        let resume = source.find("resume_session(&mut app, &config).await");
-        assert!(resume.expect("the session resumes") < serve.expect("checks are served"));
+        let resume = source.find("resume_session(&mut app, &config, &action_tx);");
+        assert!(serve.expect("checks are served") < resume.expect("the sign-in is resumed"));
     }
 
     #[test]

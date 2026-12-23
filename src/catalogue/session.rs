@@ -220,6 +220,13 @@ impl Session {
         Arc::new(Self::open(provider, Sample::shelved(shelf)))
     }
 
+    /// A service that keeps the sign-in to `shelf`, for what a launch makes
+    /// of it.
+    #[doc(hidden)]
+    pub fn sample_kept(shelf: Arc<super::Shelf>) -> Arc<dyn Provider> {
+        Arc::new(super::sample::Sample::over(shelf))
+    }
+
     /// The same, signed in through `provider`, for what a session takes
     /// from the provider itself.
     #[doc(hidden)]

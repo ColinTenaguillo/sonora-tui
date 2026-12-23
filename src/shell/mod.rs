@@ -133,8 +133,8 @@ pub enum Action {
     /// The password typed for the Subsonic or Jellyfin server the config
     /// names.
     Connect(login::Secret),
-    /// The sign-in kept for the server could not be resumed: its password
-    /// is asked for instead.
+    /// The sign-in kept gave no session: a server's password is asked for
+    /// instead, and any other service waits for Enter to sign in anew.
     AskPassword,
     /// Tab on the sign-in screen: the next service in the list, as the
     /// Settings row would pick it, without going through Settings -- which
@@ -5249,9 +5249,10 @@ impl App {
     }
 
     fn ask_password(&mut self) {
-        if let Some(server) = self.config.provider.kind.server() {
-            self.login = self.server_prompt(server);
-        }
+        self.login = match self.config.provider.kind.server() {
+            Some(server) => self.server_prompt(server),
+            None => login::LoginState::Idle,
+        };
     }
 
     /// A session opening, ending or changing service.

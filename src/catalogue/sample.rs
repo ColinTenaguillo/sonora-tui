@@ -509,10 +509,10 @@ impl MusicProvider for Sample {
         vec![SignIn::Default]
     }
     fn stored(&self) -> bool {
-        false
+        self.shelf.is_some()
     }
     async fn restore(&self) -> Result<Option<ProviderSession>> {
-        Ok(None)
+        Ok(self.shelf.clone().map(Self::shelved))
     }
     /// Folders read again, as a scan does: the same shelf, as its tags
     /// are now.
