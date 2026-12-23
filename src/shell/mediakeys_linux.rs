@@ -29,6 +29,9 @@ struct Player {
     state: StateReceiver,
     /// The last cover fetched.
     art: tokio::sync::watch::Receiver<Art>,
+    /// Hashes the track ids, by a key drawn at random: none can be told from
+    /// its hash, even by trying likely ones.
+    ids: RandomState,
 }
 
 /// A cover, after the address it was fetched from.
@@ -178,10 +181,13 @@ impl PlayerInterface for Player {
         metadata.set_album(Some(track.album));
         metadata.set_length(Time::from_micros(track.duration.as_micros() as i64).into());
         metadata.set_art_url(track.cover.and_then(|cover| self.art_url(&cover)));
-        // The spec wants an object path; the id is what makes it unique.
-        if let Ok(id) = TrackId::try_from(format!("/dev/sonora_tui/track/{}", track.id.0.clone())) {
-            metadata.set_trackid(Some(id));
-        }
+        // The spec wants an object path, which takes letters, digits and `_`
+        // alone: not a file's path, nor the hyphen of a YouTube id. The hash
+        // of an id is as unique, and says nothing of a station's, which is
+        // its address and may carry the listener's token.
+        let id = self.ids.hash_one(&track.id);
+        let path = format!("/dev/sonora_tui/track/{id:016x}");
+        metadata.set_trackid(TrackId::try_from(path).ok());
         Ok(metadata)
     }
 
@@ -254,6 +260,7 @@ pub fn spawn(actions: tokio::sync::mpsc::UnboundedSender<Action>, state: StateRe
             actions,
             state,
             art,
+            ids: RandomState::new(),
         };
         let server = match Server::new(BUS_NAME, player).await {
             Ok(server) => server,

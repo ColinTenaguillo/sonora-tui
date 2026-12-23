@@ -236,6 +236,38 @@ async fn a_jump_is_signalled_and_playing_on_is_not() {
     assert_eq!(position, Ok(1_000_000_i64), "paused");
 }
 
+#[tokio::test]
+async fn every_track_has_a_path_of_its_own_whatever_its_id_is_made_of() {
+    let of = |id: &str| {
+        playing(Track {
+            id: TrackId::from(id),
+            ..a_track()
+        })
+    };
+    let file = "local:/music/a-b.flac";
+    let station = "station:https://radio.test/live?token=s3cret";
+    let Some(mut desktop) = Desktop::finding(of(file)).await else {
+        return;
+    };
+    let mut paths = Vec::new();
+    for id in [file, "a-b_c1D2e3F", station, file] {
+        if !paths.is_empty() {
+            desktop.plays(of(id));
+        }
+        let mut told = desktop.hears_of().await;
+        let path = told.remove("mpris:trackid").map(zbus::ObjectPath::try_from);
+        let path = path.expect("an id").expect("a path").to_string();
+        assert!(path.starts_with("/dev/sonora_tui/track/"), "{path}");
+        assert!(!path.contains("music") && !path.contains("s3cret"));
+        paths.push(path);
+    }
+    assert_eq!(paths[0], paths[3], "the same track again");
+    paths.truncate(3);
+    paths.sort();
+    paths.dedup();
+    assert_eq!(paths.len(), 3, "{paths:?}");
+}
+
 /// A music server on this machine: its address, each request it is sent, and
 /// where to hand it the picture it answers that one with.
 fn music_server() -> (
