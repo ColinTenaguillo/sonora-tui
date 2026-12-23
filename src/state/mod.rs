@@ -199,6 +199,18 @@ mod tests {
     }
 
     #[test]
+    fn a_state_that_cannot_be_written_leaves_the_last_one() {
+        let path = scratch("unwritten");
+        // A folder in the place of the new file, written beside it first.
+        std::fs::create_dir_all(path.with_extension("json.tmp")).unwrap();
+        std::fs::write(&path, r#"{"cards": "list"}"#).unwrap();
+        assert!(State::default().save(&path).is_err());
+        let left = State::load(&path).unwrap();
+        assert_eq!(left.cards, CardLayout::List);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
     fn each_list_s_sort_is_kept_until_it_is_back_in_its_own_order() {
         use crate::domain::sorting::{Column, Order};
         let path = scratch("sorting");

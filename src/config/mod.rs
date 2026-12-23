@@ -1151,6 +1151,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_config_that_cannot_be_written_is_left_as_it_was() {
+        let dir = std::env::temp_dir().join(format!("sonora-tui-unwritten-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        // A folder in the place of the new file, written beside it first.
+        std::fs::create_dir_all(path.with_extension("toml.new")).expect("a folder");
+        let text = "[keys]\ndown = \"J\"\n";
+        std::fs::write(&path, text).expect("a config");
+        let mut config = Config::default();
+        config.audio.volume = 0.4;
+        let saved = config.save_over(&Config::default(), &path);
+        let left = std::fs::read_to_string(&path).expect("a config");
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(saved.is_err());
+        assert_eq!(left, text);
+    }
+
+    #[test]
     fn local_folders_expand_the_tilde_and_skip_blanks() {
         let home = std::env::home_dir().expect("a home");
         let local = LocalConfig {

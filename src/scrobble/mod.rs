@@ -1185,6 +1185,21 @@ mod tests {
     }
 
     #[test]
+    fn accounts_that_cannot_be_written_leave_the_last_ones() {
+        let dir = std::env::temp_dir().join(format!("sonora-tui-accounts-{}", std::process::id()));
+        let file = dir.join("scrobble.json");
+        // A folder in the place of the new file, written beside it first.
+        std::fs::create_dir_all(file.with_extension("tmp")).expect("a folder");
+        let kept = r#"{"lastfm":{"session":"s","enabled":true}}"#;
+        std::fs::write(&file, kept).expect("a file");
+        let saved = save(&file, &[]);
+        let left = std::fs::read_to_string(&file).expect("a file");
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(saved.is_err());
+        assert_eq!(left, kept);
+    }
+
+    #[test]
     fn a_service_approved_in_the_browser_is_linked_after_those_that_answer_at_once() {
         let config = ScrobbleConfig {
             lastfm: Some(ApiKeys {
