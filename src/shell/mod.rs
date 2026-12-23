@@ -1026,9 +1026,7 @@ impl App {
                 .cloned(),
             Showing::Artist => {
                 let page = self.artist.page.as_ref()?;
-                if artistview::Section::from_index(self.artist.section)
-                    == artistview::Section::Tracks
-                {
+                if self.artist.lit() == Some(artistview::Section::Tracks) {
                     tracklist::visible(
                         &page.top_tracks,
                         &self.artist.tracks,
@@ -1091,9 +1089,7 @@ impl App {
                 let Some(page) = self.artist.page.as_ref() else {
                     return (Vec::new(), 0);
                 };
-                if artistview::Section::from_index(self.artist.section)
-                    == artistview::Section::Tracks
-                {
+                if self.artist.lit() == Some(artistview::Section::Tracks) {
                     (
                         tracklist::visible(
                             &page.top_tracks,
@@ -1150,11 +1146,8 @@ impl App {
             Showing::Tracks => &self.tracks,
             // An album is drawn as an artist's page is.
             Showing::Artist => {
-                let section = artistview::Section::from_index(self.artist.section);
-                let page = self.artist.page.as_ref();
-                &page
-                    .filter(|_| section == artistview::Section::Tracks)?
-                    .top_tracks
+                let on_tracks = self.artist.lit() == Some(artistview::Section::Tracks);
+                &self.artist.page.as_ref().filter(|_| on_tracks)?.top_tracks
             }
             _ => return None,
         };
@@ -2760,10 +2753,10 @@ impl App {
 
     /// The filter text of whichever view is showing.
     pub fn filter_text(&self) -> &str {
-        if self.on_grid() {
-            &self.grid_state(self.sidebar.section()).filter
-        } else if self.on_page_tracks() {
+        if self.on_artist() {
             &self.artist.tracks.filter
+        } else if self.on_grid() {
+            &self.grid_state(self.sidebar.section()).filter
         } else {
             &self.tracklist.filter
         }
@@ -2772,22 +2765,23 @@ impl App {
     /// Set it, and pull the selection back into what is left — a filter that
     /// shrinks the list under a stale index selects nothing at all.
     pub fn set_filter(&mut self, text: String) {
-        if self.on_grid() {
-            let section = self.sidebar.section();
-            let len = grid::filter(&self.grid_cards(section), &text).len();
-            let state = self.grid_state_mut(section);
-            state.filter = text;
-            state.clamp(len);
-        } else if self.on_page_tracks() {
+        if self.on_artist() {
             // A page's list is `top_tracks`, read through the page's own
             // state: the Tracks section's filter was written here before,
-            // and the page never read it.
+            // and the page never read it. Nor is it a grid's: with a card
+            // of the page lit, that would be the section's behind it.
             self.artist.tracks.filter = text;
             let len = self.artist.page.as_ref().map_or(0, |p| {
                 tracklist::visible(&p.top_tracks, &self.artist.tracks, &self.favourites.tracks)
                     .len()
             });
             self.artist.tracks.clamp(len);
+        } else if self.on_grid() {
+            let section = self.sidebar.section();
+            let len = grid::filter(&self.grid_cards(section), &text).len();
+            let state = self.grid_state_mut(section);
+            state.filter = text;
+            state.clamp(len);
         } else {
             self.tracklist.filter = text;
             let len = self.list_len();
@@ -2873,10 +2867,8 @@ impl App {
         match self.showing() {
             Showing::Artist => {
                 let page = self.artist.page.as_ref()?;
-                let section = artistview::Section::from_index(self.artist.section);
-                if section == artistview::Section::Tracks {
-                    return None;
-                }
+                let lit = self.artist.lit();
+                let section = lit.filter(|s| *s != artistview::Section::Tracks)?;
                 let cards = artistview::cards(page, section);
                 let row = &self.artist.rows[section.index()];
                 return cards.get(row.selected).cloned();
@@ -4469,7 +4461,7 @@ impl App {
     /// sort keys act on that list then, not on the Tracks section's.
     fn on_page_tracks(&self) -> bool {
         matches!(self.showing(), Showing::Artist)
-            && artistview::Section::from_index(self.artist.section) == artistview::Section::Tracks
+            && self.artist.lit() == Some(artistview::Section::Tracks)
     }
 
     /// The tracks the list shows once the filter box has had its say. The
@@ -5008,9 +5000,10 @@ impl App {
         // album, once for search.
         match self.showing() {
             // An artist page's card sections are grids; its track list is not.
-            Showing::Artist => {
-                artistview::Section::from_index(self.artist.section) != artistview::Section::Tracks
-            }
+            Showing::Artist => self
+                .artist
+                .lit()
+                .is_some_and(|s| s != artistview::Section::Tracks),
             // Top is a grid while the selection is on one of its card rows
             // and a list while it is in the tracks — the keys follow what is
             // highlighted, not what the tab is called.
@@ -6576,7 +6569,7 @@ impl App {
         if self.artist.bio_open {
             return;
         }
-        let selected = artistview::Section::from_index(self.artist.section);
+        let selected = self.artist.lit().unwrap_or_default();
         let present = artistview::Section::present(page);
         let at = present.iter().position(|s| *s == selected).unwrap_or(0);
         // Never back up, where the sections above would fit again: they bring
@@ -7271,16 +7264,7 @@ impl App {
         // opens what is held rather than asking for it again. Top
         // Tracks alone is cut, and the rest of it is asked for.
         let page = self.artist.page.as_ref()?;
-        // The section the selection is actually in: an artist with
-        // no top tracks starts on a section they do not have, and
-        // asking for its cards gave an empty list.
-        let present = artistview::Section::present(page);
-        let wanted = artistview::Section::from_index(self.artist.section);
-        let section = if present.contains(&wanted) {
-            wanted
-        } else {
-            *present.first()?
-        };
+        let section = self.artist.lit()?;
         let heading = format!("{} — {}", page.name, section.heading(page.kind));
         if section == artistview::Section::Tracks {
             if !artistview::tracks_cut(page.kind) {
@@ -8713,16 +8697,10 @@ impl App {
             };
             return;
         }
-        let present = artistview::Section::present(page);
-        if present.is_empty() {
+        let Some(current) = self.artist.lit() else {
             return;
-        }
-        let current = artistview::Section::from_index(self.artist.section);
-        let current = if present.contains(&current) {
-            current
-        } else {
-            present[0]
         };
+        let present = artistview::Section::present(page);
         let at = present.iter().position(|s| *s == current).unwrap_or(0);
         // The rows the renderer gives the list at this size, so the keys
         // scroll it where it is drawn.

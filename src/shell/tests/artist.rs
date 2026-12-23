@@ -236,6 +236,35 @@ fn a_similar_artist_opens_their_own_page() {
 }
 
 #[test]
+fn a_page_without_tracks_opens_on_its_first_card() {
+    // A page starts on its tracks, and a service may have none to give of
+    // an artist: no card was lit, and Enter did nothing until j or k.
+    let mut app = with_artist_open();
+    app.update(Action::ArtistLoaded {
+        request: open_request(&app),
+        page: Box::new(crate::library::ArtistPage {
+            top_tracks: Vec::new(),
+            ..an_artist_page()
+        }),
+    });
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 40)).unwrap();
+    terminal.draw(|f| draw(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let lit = |card: &str| {
+        let at = geometry::find(buf, card).unwrap_or_else(|| panic!("{card} is drawn"));
+        buf[(at.start, at.row)].bg == app.palette.selection
+    };
+    assert!(lit("Album 0"), "{}", geometry::text(buf));
+    assert!(!lit("Album 1") && !lit("Similar 0"));
+    press(&mut app, KeyCode::Enter);
+    let opened = app.open.as_ref().and_then(|open| open.target.clone());
+    assert!(
+        matches!(&opened, Some(Collection::Album(id)) if id == "0"),
+        "{opened:?}"
+    );
+}
+
+#[test]
 fn opening_another_artist_clears_the_last_ones_page() {
     // Left behind, it would show under the new artist's name until
     // their own reply arrived.

@@ -196,6 +196,20 @@ fn a_deleted_file_leaves_the_search_results_and_the_artist_page_held() {
 }
 
 #[test]
+fn a_page_whose_last_track_is_deleted_lights_its_first_card() {
+    let mut app = with_artist_open();
+    let only = file("a", "Alpha");
+    let page = app.artist.page.as_mut().expect("the artist page");
+    page.top_tracks = vec![only.clone()];
+    app.update(Action::FileDeleted {
+        id: only.id,
+        title: only.title,
+    });
+    let lit = app.selected_card().map(|card| card.title);
+    assert_eq!(lit.as_deref(), Some("Album 0"));
+}
+
+#[test]
 fn a_deleted_file_leaves_the_cards_of_the_home_page_and_of_a_page_gone_back_from() {
     let mut app = on_files(0);
     let row = |tracks: Vec<crate::domain::Track>| home::Row {
