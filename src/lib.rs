@@ -43,6 +43,18 @@ fn tests_away_from_home() {
     }
 }
 
+/// No unit test follows what the shell that runs it exports: a Sessions
+/// server, asked in place of the one the test starts; a log filter, which
+/// leaves out lines it reads; a proxy, asked for the servers it runs on this
+/// machine.
+#[cfg(test)]
+#[ctor::ctor(unsafe)]
+fn tests_deaf_to_the_shell() {
+    std::env::remove_var(listening::server::VARIABLE);
+    std::env::remove_var("RUST_LOG");
+    std::env::set_var("NO_PROXY", "127.0.0.1");
+}
+
 /// The two times `round` takes, each the shortest of three rounds, as a busy
 /// machine can hold up any of them.
 #[cfg(test)]
@@ -80,5 +92,31 @@ mod tests {
         // The runtime folder, where a notification's cover goes, follows
         // no HOME: gone, so the cover falls back on the temporary folder.
         assert_eq!(crate::config::paths::runtime_dir(), None);
+    }
+
+    /// A test that reads the log, one that asks a server on this machine and
+    /// one that reads the Sessions server's address, run again from a shell
+    /// that exports what would fail each.
+    #[test]
+    fn the_tests_do_not_follow_the_variables_of_the_shell() {
+        let readers = [
+            "config::log::tests::a_line_with_nothing_to_hide_is_written_as_it_is",
+            "listening::link::tests::the_link_asks_hears_and_says_when_the_server_hangs_up",
+            "shell::tests::session::the_sessions_server_row_takes_an_address_and_refuses_what_is_not_one",
+        ];
+        let run = std::process::Command::new(std::env::current_exe().expect("this binary"))
+            .arg("--exact")
+            .args(readers)
+            .env("RUST_LOG", "off")
+            .env("SONORA_SESSION_SERVER", "ws://127.0.0.1:9/ws")
+            .env("HTTP_PROXY", "http://127.0.0.1:9")
+            // Set in this process by now, and handed down otherwise.
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy")
+            .output()
+            .expect("run again");
+        let said = String::from_utf8_lossy(&run.stdout);
+        // Counted: one renamed is passed over without a word.
+        assert!(run.status.success() && said.contains("3 passed"), "{said}");
     }
 }
