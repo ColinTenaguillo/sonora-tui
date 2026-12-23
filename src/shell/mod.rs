@@ -4156,8 +4156,9 @@ impl App {
     /// over it opened the same radio over itself, reloading the list and
     /// losing the place in it.
     fn radio_is_open(&self, seed: &crate::domain::TrackId) -> bool {
+        let open = self.in_sight(self.open.as_ref());
         matches!(
-            self.open.as_ref().and_then(|o| o.target.as_ref()),
+            open.and_then(|o| o.target.as_ref()),
             Some(Collection::Radio(open)) if open == seed
         )
     }
@@ -4702,14 +4703,14 @@ impl App {
     /// A view still loading counts: `a` held down on an artist's row
     /// opened their page once per repeat, each a level and a request.
     fn already_showing(&self, target: &Collection, title: &str) -> bool {
-        let opened = self.open.as_ref().is_some_and(|open| {
+        let opened = self.in_sight(self.open.as_ref()).is_some_and(|open| {
             // A song's page is headed by the song's title, which a title
             // track shares with its album and a song can share with its
             // band: that page is told by its target alone.
             let titled = !matches!(open.target, Some(Collection::Song(_)));
             open.target.as_ref() == Some(target) || (titled && open.title == title)
         });
-        let page = self.artist.page.as_ref();
+        let page = self.in_sight(self.artist.page.as_ref());
         opened || page.is_some_and(|page| page_shows(page, target, title))
     }
 
@@ -9748,7 +9749,8 @@ impl App {
             return None;
         }
         let target = Collection::Song(track.id.clone());
-        let shown = self.open.as_ref().and_then(|open| open.target.as_ref()) == Some(&target);
+        let open = self.in_sight(self.open.as_ref());
+        let shown = open.and_then(|open| open.target.as_ref()) == Some(&target);
         (!shown).then_some(Action::OpenSong)
     }
 
