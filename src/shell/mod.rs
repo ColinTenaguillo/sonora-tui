@@ -6479,7 +6479,7 @@ impl App {
     }
 
     /// The window of the page's track list about to be drawn over its
-    /// cursor.
+    /// cursor, and the page scrolled to the section the selection is in.
     fn settle_page_window(&mut self) {
         let Some(page) = self.artist.page.as_ref() else {
             return;
@@ -6489,6 +6489,28 @@ impl App {
         let compact = compacthead::fits(self.last_main_width)
             .then(|| self.page_list_rows_under(artistview::Head::Compact));
         (self.artist.tracks).settle_under(len, (whole, compact), self.filtering);
+
+        // Under an open bio no section is drawn: they wait where they were.
+        if self.artist.bio_open {
+            return;
+        }
+        let selected = artistview::Section::from_index(self.artist.section);
+        let present = artistview::Section::present(page);
+        let at = present.iter().position(|s| *s == selected).unwrap_or(0);
+        // Never back up, where the sections above would fit again: they bring
+        // the whole header back in place of the compact one, and what fitted
+        // under that may not under it. The page would jump with each frame.
+        while at >= self.artist.scroll + self.page_sections_in_view(page, len).max(1) {
+            self.artist.scroll += 1;
+        }
+    }
+
+    /// The sections of `page` drawn whole from its scroll, under a list of
+    /// `shown` tracks.
+    fn page_sections_in_view(&self, page: &crate::library::ArtistPage, shown: usize) -> usize {
+        let (width, height) = (self.last_main_width, self.last_main_height);
+        let head = self.artist.head(width, height);
+        artistview::sections_in_view(page, shown, self.artist.scroll, head, width, height)
     }
 
     /// How many of its tracks `page`'s list shows.
@@ -8602,14 +8624,7 @@ impl App {
         // Asked of the same function the renderer draws from, so a section
         // added to one is not missed by the other.
         let cards = artistview::cards(page, current).len();
-        let in_view = artistview::sections_in_view(
-            page,
-            shown,
-            self.artist.scroll,
-            self.artist.head(width, height),
-            width,
-            height,
-        );
+        let in_view = self.page_sections_in_view(page, shown);
         let moved = Self::move_in_stack(
             Stacked {
                 count: present.len(),
