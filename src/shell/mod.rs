@@ -945,6 +945,10 @@ enum Dir {
 /// How far `.` and `,` move along the track.
 const SEEK_STEP: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How many tracks in a row may fail to load before the music stops, as in
+/// Sonora: with the connection down, all of the queue would.
+const FAILURE_LIMIT: u8 = 3;
+
 /// How long a change to the folders the service took is played over its
 /// readings before they are believed: Apple Music lists one within about
 /// five minutes, Sonora found, and keeps it for fifteen.
@@ -2287,6 +2291,9 @@ pub struct App {
     /// The queue ran out before autoplay landed: what it brings has to be
     /// started, since nothing is playing that would move on to it.
     pub ran_dry: bool,
+    /// What the last track to fail to load gave way to, and how many in a
+    /// row had failed by then: at `FAILURE_LIMIT` the music stops.
+    pub gave_way: Option<(crate::domain::TrackId, u8)>,
     /// The cards of an opened row that holds albums or playlists rather than
     /// tracks. A row of covers cannot be shown as a track list, so it gets
     /// the card grid instead — the same one the collection views use.
@@ -7545,12 +7552,31 @@ impl App {
         // that never started sit there looking exactly like one
         // that is playing. Only if it is still the same track —
         // a later choice has already replaced it.
-        if self.now_playing.track.as_ref().is_some_and(|t| t.id == id) {
-            self.now_playing = nowplaying::NowPlaying::default();
-            self.unloaded = true;
+        let Some(failed) = self.now_playing.track.take_if(|t| t.id == id) else {
+            self.say(message);
+            return None;
+        };
+        let playing = std::mem::take(&mut self.now_playing).playing;
+        self.unloaded = true;
+        let run = self.gave_way.take().filter(|(to, _)| *to == id);
+        let failures = run.map_or(1, |(_, failures)| failures + 1);
+        // One paused as it loaded was to stay quiet, the sleep timer set to
+        // the end of the track lets none follow it, and a Session waits on
+        // its song for the others to move on.
+        let goes_on = playing
+            && self.sleep != Some(Sleep::EndOfTrack)
+            && !self.listening.active()
+            && failures < FAILURE_LIMIT;
+        // `next`, as `advance` stays on the same one with repeat-one on.
+        let next = goes_on && self.move_to_playable(true, |queue| queue.next().is_some());
+        // Said last, and with its title: the bar shows another by now, and a
+        // track passed over on the way there said why.
+        self.say(format!("{} — {message}", failed.title));
+        if !next {
+            return None;
         }
-        self.say(message);
-        None
+        self.gave_way = self.queue.current().map(|t| (t.id.clone(), failures));
+        Some(Action::PlayQueued)
     }
 
     /// Play or pause. With nothing loaded there is nothing to pause or
@@ -7721,6 +7747,12 @@ impl App {
                 self.show_now_playing();
                 Some(Action::PlaybackFailed { id, message })
             }
+            // The next track would be turned down as well: the music stops, as
+            // at the last of a run of failures.
+            PlaybackEvent::Throttled { id, message } => {
+                self.gave_way = Some((id.clone(), FAILURE_LIMIT));
+                self.on_engine_trouble(PlaybackEvent::Failed { id, message })
+            }
             PlaybackEvent::SessionExpired => Some(Action::SessionExpired),
             PlaybackEvent::OutputChanged { heard } => {
                 // What the output had played beats the clock, which kept
@@ -7883,6 +7915,7 @@ impl App {
     ) -> Option<Action> {
         self.show_stream(bit_depth, sample_rate, delivered);
         self.ran_dry = false;
+        self.gave_way = None;
         self.starting = None;
         self.listen_from_start();
         // A new track: the lyrics pane follows it from the

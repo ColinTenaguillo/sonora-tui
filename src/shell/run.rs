@@ -4599,6 +4599,97 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_song_that_fails_to_load_gives_way_to_the_next_until_three_in_a_row_fail() {
+        let mut looped = playing(&["1", "2", "3", "4", "5"]).await;
+        let ended = crate::playback::PlaybackEvent::Finished;
+        looped.carry_out(Action::Playback(ended)).await;
+        assert_eq!(told(&looped), ["play 2"]);
+        gives_up(&mut looped, "2").await;
+        assert_eq!(told(&looped), ["play 3"]);
+        assert!(looped.bar().contains("Song 3"), "{}", looped.bar());
+        let said = looped.app.status.as_deref();
+        assert_eq!(said, Some("Song 2 — no answer"));
+        gives_up(&mut looped, "3").await;
+        assert_eq!(told(&looped), ["play 4"]);
+
+        gives_up(&mut looped, "4").await;
+        assert!(told(&looped).is_empty(), "three in a row: no fourth");
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Nothing playing"), "{drawn}");
+        // Play tries the last one again, and what follows it.
+        looped.press(' ').await;
+        assert_eq!(told(&looped), ["play 4"]);
+        gives_up(&mut looped, "4").await;
+        assert_eq!(told(&looped), ["play 5"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_that_starts_or_is_chosen_ends_the_run_of_failures() {
+        let mut looped = playing(&["1", "2", "3", "4", "5"]).await;
+        looped.press('n').await;
+        gives_up(&mut looped, "2").await;
+        looped.started().await;
+        // Song 3 started, so it is the first of a new run to fail.
+        gives_up(&mut looped, "3").await;
+        let _ = told(&looped);
+        gives_up(&mut looped, "4").await;
+        assert_eq!(told(&looped), ["play 5"]);
+        // So is Song 1, chosen while Song 5 was loading.
+        looped.press_code(KeyCode::Enter).await;
+        assert_eq!(told(&looped), ["play 1"]);
+        gives_up(&mut looped, "1").await;
+        assert_eq!(told(&looped), ["play 2"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_on_repeat_that_fails_to_load_gives_way_to_the_next() {
+        let mut looped = playing(&["1", "2"]).await;
+        while looped.app.queue.repeat != crate::playback::Repeat::One {
+            looped.press('r').await;
+        }
+        let ended = crate::playback::PlaybackEvent::Finished;
+        looped.carry_out(Action::Playback(ended)).await;
+        assert_eq!(told(&looped).last().map(String::as_str), Some("play 1"));
+        gives_up(&mut looped, "1").await;
+        assert_eq!(told(&looped), ["play 2"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_paused_as_it_loads_or_turned_down_for_now_does_not_give_way_to_the_next() {
+        let mut looped = playing(&["1", "2", "3"]).await;
+        looped.press('n').await;
+        looped.press(' ').await;
+        let _ = told(&looped);
+        gives_up(&mut looped, "2").await;
+        assert!(told(&looped).is_empty(), "paused, it stays quiet");
+        looped.press(' ').await;
+        assert_eq!(told(&looped), ["play 2"]);
+
+        // Asked too much of, the service would turn down the next one too.
+        let throttled = crate::playback::PlaybackEvent::Throttled {
+            id: "2".into(),
+            message: "try again shortly".into(),
+        };
+        looped.carry_out(Action::Playback(throttled)).await;
+        assert!(told(&looped).is_empty());
+        let said = looped.app.status.as_deref();
+        assert_eq!(said, Some("Song 2 — try again shortly"));
+        looped.press(' ').await;
+        assert_eq!(told(&looped), ["play 2"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_that_fails_under_the_end_of_track_timer_is_the_last_one() {
+        let mut looped = playing(&["1", "2"]).await;
+        while looped.app.sleep != Some(crate::shell::Sleep::EndOfTrack) {
+            looped.press('S').await;
+        }
+        let _ = told(&looped);
+        gives_up(&mut looped, "1").await;
+        assert!(told(&looped).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_song_of_the_history_played_on_another_service_is_not_played_nor_starred_by_its_id() {
         let elsewhere = crate::domain::Track {
             id: "655911".into(),
@@ -9728,7 +9819,7 @@ mod tests {
         };
         looped.carry_out(Action::Playback(failed)).await;
         assert!(server.asked(0).await.is_empty());
-        looped.played();
+        assert!(looped.played().is_empty(), "the Session moves on, not it");
 
         // Another member's song plays here from where they are, and is not
         // sent back.
