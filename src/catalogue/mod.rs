@@ -175,6 +175,12 @@ fn local_files() -> local::LocalProvider {
     )
 }
 
+/// The address of the Subsonic server sonora keeps a sign-in to, whatever
+/// the service in use.
+pub fn kept_subsonic_server() -> Option<String> {
+    subsonic::SubsonicProvider::new().location()
+}
+
 /// What plays an internet radio station, whatever the service: sonora's
 /// engine of files and stations, which needs no sign-in.
 pub fn station_engine() -> Option<Arc<dyn music::PlaybackFactory>> {

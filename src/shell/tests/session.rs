@@ -662,6 +662,69 @@ fn a_server_moved_in_settings_offers_to_keep_the_password_it_was_signed_in_with(
 }
 
 #[test]
+fn the_history_lets_go_of_the_covers_of_an_address_the_server_is_no_longer_at() {
+    // A whole request, with what signs in to the account until its password
+    // is changed: drawing the row sends it.
+    let signed = "http://m.example.org/rest/getCoverArt?u=me&t=s3cret&s=salt&id=1";
+    let streamed = "https://i.scdn.co/image/ab67616d0000b273";
+    let on_disk = "file:///music/cover.jpg";
+    let file = std::env::temp_dir().join(format!("moved-{}.json", std::process::id()));
+    // Whether the first keeps its cover: read back at start, then signed in
+    // with the config naming `server` and sonora keeping a sign-in to the
+    // one at `kept`, at once or from another service.
+    let keeps = |server: &str, kept: Option<&str>, switched: bool| {
+        let played = [signed, streamed, on_disk].map(|cover| {
+            let mut song = crate::domain::Track::sample("Song", "Someone", Duration::ZERO);
+            song.cover = Some(cover.into());
+            song
+        });
+        crate::playback::save_history(&file, played.iter());
+        let mut app = App {
+            history_file: Some(file.clone()),
+            subsonic_kept_at: kept.map(str::to_owned),
+            ..App::default()
+        };
+        app.config.subsonic.server = server.into();
+        let read = crate::playback::load_history(&file);
+        app.queue.restore_history(read);
+        if switched {
+            app.update(Action::SwitchProvider);
+        }
+        app.update(Action::SessionOpened(sample_session()));
+        let covers: Vec<_> = app.queue.history().map(|song| song.cover.clone()).collect();
+        assert_eq!(covers.len(), 3, "{server:?}: every song is still listed");
+        assert_eq!(covers[1].as_deref(), Some(streamed), "{server:?}");
+        assert_eq!(covers[2].as_deref(), Some(on_disk), "{server:?}");
+        let saved = std::fs::read_to_string(&file).expect("the file");
+        let shown = covers[0].is_some();
+        assert_eq!(saved.contains("s3cret"), shown, "{server:?}: on disk");
+        shown
+    };
+    for (server, kept, stays) in [
+        ("http://m.example.org", None, true),
+        ("m.example.org/", None, true),
+        ("https://m.example.org", None, false),
+        ("http://new.example.org", None, false),
+        ("https://m.example.org", Some("http://m.example.org"), false),
+        // Without the scheme it says nothing of a move to https, made in
+        // the Sonora app.
+        ("m.example.org", Some("http://m.example.org"), true),
+        ("m.example.org", Some("https://m.example.org"), false),
+        // The config names none: signed in to in the Sonora app, or not a
+        // server the listener has any more.
+        ("", Some("http://m.example.org"), true),
+        ("", Some("https://m.example.org"), false),
+        ("", None, false),
+    ] {
+        for switched in [false, true] {
+            let shown = keeps(server, kept, switched);
+            assert_eq!(shown, stays, "{server:?}, {kept:?}, {switched}");
+        }
+    }
+    let _ = std::fs::remove_file(&file);
+}
+
+#[test]
 fn an_empty_password_is_sent_for_a_server_that_takes_none() {
     let mut app = App::default();
     app.config.provider.kind = crate::config::ProviderKind::Jellyfin;

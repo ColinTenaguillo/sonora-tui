@@ -569,6 +569,8 @@ async fn resumed(provider: std::sync::Arc<dyn crate::catalogue::Provider>) -> Ac
 /// start: a track heard yesterday is one the user may want to name.
 fn restore_history(app: &mut App) {
     app.history_file = crate::config::paths::history_file();
+    // Tells which of its covers are at an address their server has left.
+    app.subsonic_kept_at = crate::catalogue::kept_subsonic_server();
     if let Some(path) = &app.history_file {
         app.queue
             .restore_history(crate::playback::load_history(path));
@@ -4508,6 +4510,81 @@ mod tests {
         let played: Vec<_> = played.collect();
         let here = Some("sample");
         assert_eq!(played, [("Song 2", here), ("Song 1", here)]);
+    }
+
+    /// A cover on a server at an http address, with what signs in to it.
+    const OVER_HTTP: &str = "http://m.example.org/rest/getCoverArt?u=me&t=s3cret&s=salt&id=1";
+
+    /// Signed in to that server and playing the first of two of its songs.
+    async fn playing_over_http() -> Looped {
+        let song = |id: &str| music::Track {
+            id: Some(id.into()),
+            name: format!("Song {id}"),
+            cover: Some(OVER_HTTP.into()),
+            playable: true,
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(["1", "2"].map(song).to_vec()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        looped.press_code(KeyCode::Enter).await;
+        looped
+    }
+
+    impl Looped {
+        /// `address` typed for the Subsonic server in Settings, the session
+        /// then ended by `left`, and the server signed in to there.
+        fn moved_to(&mut self, address: &str, left: Action) {
+            use crate::shell::settings::Setting;
+            let setting = Setting::ServerAddress(crate::config::Server::Subsonic);
+            (self.app).update(Action::SettingTyped(setting, address.into()));
+            self.app.update(left);
+            let shelf = std::sync::Arc::clone(&self.shelf);
+            let session = crate::catalogue::Session::sample_with(shelf);
+            self.app.update(Action::SessionOpened(session));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn h_draws_no_cover_from_the_address_a_server_had_once_it_is_signed_in_to_at_another() {
+        let mut looped = playing_over_http().await;
+        let mut picker = ratatui_image::picker::Picker::halfblocks();
+        picker.set_protocol_type(ratatui_image::picker::ProtocolType::Kitty);
+        let picture = image::DynamicImage::new_rgb8(8, 8);
+        let art = crate::shell::artwork::Artwork::holding(picker, OVER_HTTP, picture);
+        looped.app.artwork = Some(art);
+
+        let mut pictured = Vec::new();
+        for address in ["http://m.example.org", "https://m.example.org"] {
+            looped.moved_to(address, Action::SwitchProvider);
+            looped.key(KeyCode::Char('H')).await;
+            let app = &mut looped.app;
+            app.artwork.as_mut().expect("artwork").resend();
+            let buf = crate::shell::geometry::draw(100, 30, |f, _, _| crate::shell::draw(f, app));
+            let drawn = crate::shell::geometry::text(&buf);
+            assert!(drawn.contains("Song 1"), "{drawn}");
+            let sent = |cell: &ratatui::buffer::Cell| cell.symbol().contains("\x1b_G");
+            pictured.push(buf.content().iter().any(sent));
+        }
+        assert_eq!(pictured, [true, false], "with its picture");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_queue_that_outlives_its_session_saves_no_cover_of_the_address_its_server_left() {
+        let mut looped = playing_over_http().await;
+        let file = std::env::temp_dir().join(format!("outlived-{}.json", std::process::id()));
+        looped.app.history_file = Some(file.clone());
+        looped.moved_to("https://m.example.org", Action::SessionExpired);
+        let bar = looped.app.now_playing.track.clone().expect("it plays on");
+        assert_eq!((&*bar.title, bar.cover), ("Song 1", None));
+        looped.press('n').await;
+        let saved = std::fs::read_to_string(&file).expect("the history");
+        let _ = std::fs::remove_file(&file);
+        assert!(saved.contains("Song 2"), "{saved}");
+        assert!(!saved.contains("s3cret"), "{saved}");
     }
 
     #[tokio::test(start_paused = true)]

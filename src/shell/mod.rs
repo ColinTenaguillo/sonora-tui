@@ -2354,6 +2354,11 @@ pub struct App {
     /// Where the history is kept between runs. Set by `run` alone, so a
     /// test that plays a track writes nothing to the user's cache.
     pub history_file: Option<std::path::PathBuf>,
+    /// The address of the Subsonic server sonora keeps a sign-in to, which
+    /// the config may leave out, as after a sign-in made in the Sonora app,
+    /// or name without its scheme. Set by `run` alone, so that no test reads
+    /// the user's own sign-ins.
+    pub subsonic_kept_at: Option<String>,
     /// How often each song was played, over every run.
     pub plays: crate::playback::Plays,
     pub playlists: Vec<crate::library::Playlist>,
@@ -3229,6 +3234,7 @@ impl App {
             last_main_width: kept.last_main_width,
             last_main_height: kept.last_main_height,
             history_file: kept.history_file,
+            subsonic_kept_at: kept.subsonic_kept_at,
             plays: kept.plays,
             equalizer: kept.equalizer,
             presence: kept.presence,
@@ -3864,6 +3870,7 @@ impl App {
         self.unlisted.clear();
         self.folders_writing = false;
         self.session = Some(session);
+        self.forget_moved_covers();
         // What `x` took out of the last account's playlists and the
         // service had yet to hear of is not this one's to take out.
         self.removing.clear();
@@ -3873,6 +3880,36 @@ impl App {
         self.status = None;
         self.status_since = None;
         self.say_held();
+    }
+
+    /// Lets go of the covers a Subsonic server gave at an address it has
+    /// left since, http before https for one. Such a cover's address is a
+    /// request with what signs in to the account until its password is
+    /// changed, and drawing the history would send it there again, in clear
+    /// where it is http. The songs stay, each with no picture until it is
+    /// played again from the library. Jellyfin's addresses sign in to
+    /// nothing, and Plex's are all https.
+    fn forget_moved_covers(&mut self) {
+        use crate::config::same_address;
+        let named = self.config.subsonic.server.trim();
+        let kept = self.subsonic_kept_at.as_deref();
+        let kept = kept.filter(|at| named.is_empty() || same_address(named, at));
+        let server = kept.unwrap_or(named);
+        let left = |cover: &str| match cover.split_once("/rest/getCoverArt?") {
+            Some((at, _)) => !same_address(server, at),
+            None => false,
+        };
+        let mut any = false;
+        let playing = self.now_playing.track.as_mut();
+        for track in self.queue.copies().chain(playing) {
+            if track.cover.as_deref().is_some_and(left) {
+                track.cover = None;
+                any = true;
+            }
+        }
+        if let (true, Some(path)) = (any, &self.history_file) {
+            crate::playback::save_history(path, self.queue.history());
+        }
     }
 
     /// The oldest held notice, when there is a session to say it on and
