@@ -39,7 +39,10 @@ where
     let done = finished.clone();
     std::thread::spawn(move || {
         match tokio::runtime::Runtime::new() {
-            Ok(runtime) => runtime.block_on(app()),
+            Ok(runtime) => {
+                runtime.block_on(app());
+                super::close_runtime(runtime, super::LAST_WAIT);
+            }
             Err(e) => eprintln!("could not start the runtime: {e}"),
         }
         done.store(true, Ordering::Release);

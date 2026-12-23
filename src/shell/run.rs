@@ -2359,7 +2359,7 @@ fn export(
     if let Some(session) = &app.session {
         let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
         let (uuid, title, path) = (uuid.to_owned(), title.to_owned(), path.to_owned());
-        tokio::spawn(async move {
+        spawn_write(async move {
             let done = client.export_playlist(&uuid, &path).await;
             let written = Action::PlaylistExported { title, path };
             let _ = tx.send(answered(&client, done, written));
@@ -2378,7 +2378,7 @@ fn delete_file(
     if let Some(session) = &app.session {
         let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
         let (id, title) = (id.clone(), title.to_owned());
-        tokio::spawn(async move {
+        spawn_write(async move {
             let done = client.delete_track_file(&id).await;
             let deleted = done.is_ok();
             let _ = tx.send(answered(&client, done, Action::FileDeleted { id, title }));
@@ -2458,7 +2458,7 @@ fn write_tags(
     let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
     let held = app.albums_listing(id);
     let (id, title, tags) = (id.clone(), title.to_owned(), tags.clone());
-    tokio::spawn(async move {
+    spawn_write(async move {
         let done = client.set_track_tags(&id, tags, keep_dates).await;
         // Before the folders are read again, which can take a while.
         let _ = tx.send(save_answered(request, &done));
@@ -3425,6 +3425,25 @@ fn seek_to(app: &mut App, to: Duration, cmd_tx: &std::sync::mpsc::Sender<crate::
     app.presence_shown = None;
 }
 
+/// How long quitting waits at most for what is still under way: for what
+/// goes out as the app shuts down, then for what its threads are doing once
+/// the terminal is back.
+pub const LAST_WAIT: Duration = Duration::from_secs(3);
+
+/// Shared with each write to the user's own files while it goes on.
+static WRITING: std::sync::LazyLock<std::sync::Arc<()>> =
+    std::sync::LazyLock::new(std::sync::Arc::default);
+
+/// `write` carried out off the loop, on the user's own files: once it has
+/// begun, quitting waits for it, however long it takes.
+fn spawn_write(write: impl std::future::Future<Output = ()> + Send + 'static) {
+    let writing = std::sync::Arc::clone(&WRITING);
+    tokio::spawn(async move {
+        write.await;
+        drop(writing);
+    });
+}
+
 async fn shut_down(app: &mut App) {
     if let Some(presence) = &app.presence {
         let _ = presence.send(crate::presence::Presence::Off);
@@ -3443,13 +3462,25 @@ async fn shut_down(app: &mut App) {
         }
     };
     let listens = futures::future::join(futures::future::join_all(sending), heard);
-    let brief = Duration::from_secs(3);
-    let listens = tokio::time::timeout(brief, listens);
+    let listens = tokio::time::timeout(LAST_WAIT, listens);
     // Cut short apart: a listen has its backlog file, a row taken out
     // has only the log to say it is in the playlist still.
-    let held = tokio::time::timeout(brief, write_held_back(app));
+    let held = tokio::time::timeout(LAST_WAIT, write_held_back(app));
     if futures::future::join(listens, held).await.1.is_err() {
         tracing::warn!("closed before the service took out every track x removed");
+    }
+}
+
+/// End the app's runtime, whose threads get `limit` to finish what they are
+/// in the middle of: a folder scanned, a name looked up, an output opened.
+/// Dropped, it would wait for all of it, and the shell's prompt with it.
+pub fn close_runtime(runtime: tokio::runtime::Runtime, limit: Duration) {
+    runtime.shutdown_timeout(limit);
+    // What is on its way into the user's files is let through all the same:
+    // the process ending there would leave a song half copied, or half
+    // written where its folder takes no copy.
+    while std::sync::Arc::strong_count(&WRITING) > 1 {
+        std::thread::sleep(FRAME);
     }
 }
 
@@ -13677,6 +13708,79 @@ mod tests {
         key(&mut looped, KeyCode::Char('x')).await;
         super::shut_down(&mut looped.app).await;
         assert_eq!(looped.edits(), ["remove 1 from mine"]);
+    }
+
+    #[test]
+    fn closing_the_runtime_does_not_wait_for_blocking_work_that_goes_on() {
+        // A folder being scanned, or a name looked up on a dead network.
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (begun, begins) = std::sync::mpsc::channel();
+        let (done, ends) = std::sync::mpsc::channel();
+        let (over, test_over) = std::sync::mpsc::channel::<()>();
+        runtime.spawn_blocking(move || {
+            let _ = begun.send(());
+            // Not for good, or a close that waits for it would hang here
+            // rather than fail.
+            let _ = test_over.recv_timeout(Duration::from_secs(10));
+            let _ = done.send(());
+        });
+        begins.recv().unwrap();
+        super::close_runtime(runtime, Duration::ZERO);
+        assert!(ends.try_recv().is_err(), "it waited for the work to end");
+        drop(over);
+    }
+
+    #[test]
+    fn closing_the_runtime_waits_for_what_is_being_written_to_the_user_s_files() {
+        type Write = fn(&App, &tokio::sync::mpsc::UnboundedSender<Action>);
+        let writes: [(&str, Write); 3] = [
+            ("tags song", |app, tx| {
+                let (request, tags) = Default::default();
+                super::write_tags(app, request, &"song".into(), "Song", &tags, tx)
+            }),
+            ("export mine", |app, tx| {
+                super::export(app, "mine", "Mine", "mine.m3u8".as_ref(), tx)
+            }),
+            ("delete song", |app, tx| {
+                super::delete_file(app, &"song".into(), "Song", tx)
+            }),
+        ];
+        for (what, write) in writes {
+            let shelf = std::sync::Arc::new(crate::catalogue::Shelf {
+                files: true,
+                ..Default::default()
+            });
+            let app = App {
+                session: Some(crate::catalogue::Session::sample_with(shelf.clone())),
+                ..App::default()
+            };
+            // A disk that takes its time.
+            let (begun, begins) = std::sync::mpsc::channel();
+            let disk = shelf.clone();
+            std::thread::spawn(move || {
+                let busy = disk.edits.lock().unwrap();
+                let _ = begun.send(());
+                std::thread::sleep(Duration::from_millis(50));
+                drop(busy);
+            });
+            begins.recv().unwrap();
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .unwrap();
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            runtime.block_on(async { write(&app, &tx) });
+            // Taken up by the one thread there is.
+            while runtime.metrics().global_queue_depth() > 0 {
+                std::thread::yield_now();
+            }
+            super::close_runtime(runtime, Duration::ZERO);
+            let Ok(written) = shelf.edits.try_lock() else {
+                panic!("{what}: cut short");
+            };
+            assert!(written[0].starts_with(what), "{written:?}");
+        }
     }
 
     #[tokio::test(start_paused = true)]

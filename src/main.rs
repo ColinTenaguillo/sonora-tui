@@ -176,11 +176,15 @@ fn app() -> anyhow::Result<()> {
     let result = tokio::task::block_in_place(|| {
         tokio::runtime::Handle::current().block_on(sonora_tui::shell::run(&mut terminal, picker))
     });
+    // A folder still being scanned is left at the next file, and read from
+    // its start again another time: the shell's prompt would wait for all of
+    // them otherwise.
+    music::progress::cancel();
     ratatui::restore();
     // Shut down first: what the libraries print on the way out still goes
     // to the log, not under the shell prompt.
     #[cfg(not(target_os = "macos"))]
-    drop(runtime);
+    sonora_tui::shell::close_runtime(runtime, sonora_tui::shell::LAST_WAIT);
     if let Some(diverted) = diverted {
         diverted.restore();
     }
