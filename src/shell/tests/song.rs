@@ -145,6 +145,27 @@ fn a_file_on_disk_is_shown_in_its_folder_from_its_page_and_no_other_song_is() {
     );
 }
 
+#[tokio::test]
+async fn a_song_a_server_names_as_a_file_is_not_offered_in_its_folder_and_a_file_is() {
+    let hostile = music::TrackId::Provider("local:/etc/passwd".into());
+    let file = music::TrackId::Local("/music/a.flac".into());
+    for (id, offered) in [(hostile, false), (file, true)] {
+        let song = music::Track {
+            id: Some(id),
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            song_pages: [("1".to_owned(), song)].into(),
+            ..Default::default()
+        };
+        let session = crate::catalogue::Session::sample_with(std::sync::Arc::new(shelf));
+        let page = session.song(&"1".into()).await.expect("its page");
+        let mut app = on_its_page();
+        app.song.page = Some(page);
+        assert_eq!(drawn(&mut app).contains("Show in folder"), offered);
+    }
+}
+
 #[test]
 fn yours_stands_between_the_credits_and_the_fans_with_every_playlist_holding_the_song() {
     let mut app = with_credits(2);

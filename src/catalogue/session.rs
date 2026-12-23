@@ -851,9 +851,15 @@ pub fn session_track(track: music::Track) -> Track {
 }
 
 /// sonora's id as the shell keeps it: its text form, which is also what
-/// every request to the service names a track by.
+/// every request to the service names a track by. An id a server writes
+/// that reads back as a file or a station is none: the app would open the
+/// path or the address the server put in it.
 fn track_id(id: music::TrackId) -> TrackId {
-    TrackId(id.to_string())
+    let local = |text: &str| music::TrackId::from(text).plays_locally();
+    TrackId(match id.provider().is_some_and(local) {
+        true => String::new(),
+        false => id.to_string(),
+    })
 }
 
 fn album(a: music::Album) -> Album {
@@ -4582,6 +4588,22 @@ mod tests {
             "for a scrobbler"
         );
         assert_eq!(coded.plays, Some(42), "for the plays column");
+    }
+
+    #[test]
+    fn a_song_whose_id_a_server_writes_as_a_file_or_a_station_is_kept_without_one() {
+        let kept = |id| {
+            let song = music::Track {
+                id: Some(id),
+                ..a_track("")
+            };
+            track(song).id.0
+        };
+        for id in ["local:/etc/passwd", "station:http://192.168.1.1/"] {
+            assert_eq!(kept(music::TrackId::Provider(id.into())), "");
+            // The folder of files and the app's own stations keep theirs.
+            assert_eq!(kept(id.into()), id);
+        }
     }
 
     #[test]

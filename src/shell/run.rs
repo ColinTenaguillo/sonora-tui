@@ -589,9 +589,7 @@ fn show_in_folder(file: std::path::PathBuf) {
     tokio::task::spawn_blocking(move || {
         // What it prints is kept, or it would be written over the screen.
         #[cfg(target_os = "macos")]
-        let shown = std::process::Command::new("open")
-            .arg("-R")
-            .arg(&file)
+        let shown = in_finder(&file)
             .output()
             .and_then(|done| match done.status.success() {
                 true => Ok(()),
@@ -616,6 +614,15 @@ fn show_in_folder(file: std::path::PathBuf) {
             tracing::warn!("could not show {} in its folder: {e}", file.display());
         }
     });
+}
+
+/// What picks `file` out in the Finder. After `--`, or `open` takes a path
+/// that starts with a dash for one of its options.
+#[cfg(target_os = "macos")]
+fn in_finder(file: &std::path::Path) -> std::process::Command {
+    let mut command = std::process::Command::new("open");
+    command.args(["-R", "--"]).arg(file);
+    command
 }
 
 /// How the views were left, from beside the config. Here and not in
@@ -3739,6 +3746,14 @@ mod tests {
         assert!(
             matches!(&refused, Action::Shared { link: Err(why), .. } if why.contains("no link"))
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_path_that_opens_with_a_dash_is_not_an_option_of_open() {
+        let command = super::in_finder(std::path::Path::new("-a/b.flac"));
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, ["-R", "--", "-a/b.flac"]);
     }
 
     #[test]
