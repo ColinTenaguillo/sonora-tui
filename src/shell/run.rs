@@ -539,8 +539,9 @@ fn resume_session(
 /// The sign-in `provider` keeps, resumed in its own task with the login
 /// screen up meanwhile: a server that is down may never answer, and Esc or
 /// Tab gives up on it. With none kept, that screen asks for one, as it does
-/// where the config now names another server: the one changed in the file
-/// would go on being read, and sent its token, at the old address.
+/// where the config now names another server or another user: the account
+/// changed in the file would go on being opened, and its old address sent
+/// its token.
 fn resume_kept(
     app: &mut App,
     provider: std::sync::Arc<dyn crate::catalogue::Provider>,
@@ -548,15 +549,13 @@ fn resume_kept(
 ) {
     let name = provider.label();
     app.provider = Some(std::sync::Arc::clone(&provider));
-    // With no address in the config, what is kept is a sign-in made in the
-    // Sonora app, which is this app's too.
-    let moved = app.config.provider.kind.server().is_some_and(|server| {
-        let named = app.config.server(server);
-        let kept = provider.location();
-        !named.server.trim().is_empty() && kept.is_some_and(|at| !named.is_at(&at))
-    });
-    if moved || !provider.stored() {
-        let whose = if moved { "another server's" } else { "no" };
+    let stored = provider.stored();
+    let resumes = match app.config.provider.kind.server() {
+        Some(_) => app.resumes_kept_sign_in(),
+        None => stored,
+    };
+    if !resumes {
+        let whose = if stored { "another account's" } else { "no" };
         tracing::info!("{whose} stored {name} session; showing the login screen");
         app.login = app.login_prompt();
         return;
@@ -13597,29 +13596,42 @@ mod tests {
         assert!(screen.contains("~/Music"), "{screen}");
     }
 
+    /// The screen a launch opens on, with colin's sign-in to
+    /// `http://jf.example.org` kept and the config naming `user` at `server`.
+    fn opens_on(server: &str, user: &str) -> String {
+        let mut app = App::default();
+        app.config.provider.kind = crate::config::ProviderKind::Jellyfin;
+        app.config.jellyfin.server = server.into();
+        app.config.jellyfin.username = user.into();
+        let at = "http://jf.example.org";
+        let held = crate::shell::tests::HeldSignIn { at };
+        launched(&mut app, std::sync::Arc::new(held));
+        drawn(&mut app)
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_server_changed_in_the_file_is_not_answered_by_the_session_kept_for_the_old_one() {
-        let opens_on = |server: &str| {
-            let mut app = App::default();
-            app.config.provider.kind = crate::config::ProviderKind::Jellyfin;
-            app.config.jellyfin.server = server.into();
-            app.config.jellyfin.username = "colin".into();
-            let at = "http://jf.example.org";
-            let held = crate::shell::tests::HeldSignIn { at };
-            launched(&mut app, std::sync::Arc::new(held));
-            drawn(&mut app)
-        };
         for server in ["https://jf.example.org", "https://new.example.org"] {
-            let screen = opens_on(server);
+            let screen = opens_on(server, "colin");
             let asked = screen.contains("Leave it empty to keep the password");
             assert!(asked, "{server}: {screen}");
         }
         // The same server, with no scheme; and none named, for a sign-in
         // made in the Sonora app.
         for server in ["jf.example.org", ""] {
-            let screen = opens_on(server);
+            let screen = opens_on(server, "colin");
             assert!(screen.contains("Contacting Jellyfin"), "{server}: {screen}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_user_changed_in_the_file_is_not_answered_by_the_session_kept_for_the_old_one() {
+        let screen = opens_on("jf.example.org", "sam");
+        assert!(screen.contains("as sam"), "{screen}");
+        assert!(screen.contains("password:"), "{screen}");
+        // None named, for one signed in by Quick Connect.
+        let screen = opens_on("jf.example.org", "");
+        assert!(screen.contains("Contacting Jellyfin"), "{screen}");
     }
 
     #[tokio::test(start_paused = true)]
