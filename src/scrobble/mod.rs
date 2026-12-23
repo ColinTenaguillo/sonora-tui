@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use music::Report;
-use scrobbling::{Account, Play, Secret, Service, Threshold};
+use scrobbling::{Account, Link, Play, Secret, Service, Threshold};
 
 use crate::catalogue::Session;
 use crate::config::{same_address, ScrobbleConfig};
@@ -131,12 +131,11 @@ pub fn configured(config: &ScrobbleConfig) -> bool {
 
 /// The accounts kept from the last run for the services the config names,
 /// those that still stand: they take listens with nothing to wait for.
-/// `fresh` is as [`link`] takes it.
-pub fn kept(config: &ScrobbleConfig, file: Option<&Path>, fresh: Option<&str>) -> Vec<Linked> {
+pub fn kept(config: &ScrobbleConfig, file: Option<&Path>) -> Vec<Linked> {
     let stored = file.map(load).unwrap_or_default();
     let standing = |service: Arc<dyn Service>| {
         let secret = secret_for(config, service.id())?;
-        let kept = still_linked(&stored, service.id(), &secret, fresh)?.clone();
+        let kept = still_linked(&stored, service.id(), &secret)?.clone();
         Some(Linked {
             service,
             account: kept.account,
@@ -147,55 +146,55 @@ pub fn kept(config: &ScrobbleConfig, file: Option<&Path>, fresh: Option<&str>) -
     services.filter_map(standing).collect()
 }
 
-/// The services the config names, linked: from the account file where one
-/// is kept, by `connect` otherwise -- which for Last.fm and Libre.fm opens
-/// the browser and waits for the approval, one after the other, since both
-/// listen on the same port for it. The accounts are written back.
+/// The services the config names that `linked` lacks. Those approved in the
+/// browser come last, as the others would wait behind them.
+pub fn unlinked(config: &ScrobbleConfig, linked: &[Linked]) -> Vec<&'static str> {
+    let mut services: Vec<_> = scrobbling::services().iter().map(|s| s.id()).collect();
+    services.retain(|id| {
+        let known = linked.iter().any(|l| l.service.id() == *id);
+        !known && secret_for(config, id).is_some()
+    });
+    services.sort_by_key(|id| approved_in_browser(id));
+    services
+}
+
+/// Whether linking the service `id` waits for the browser, five minutes at
+/// most, where the others answer at once.
+pub fn approved_in_browser(id: &str) -> bool {
+    let services = scrobbling::services();
+    let service = services.iter().find(|s| s.id() == id);
+    service.is_some_and(|s| matches!(s.link(), Link::Keys | Link::Browser))
+}
+
+/// The service `id` linked with what the config gives it, by `connect`,
+/// which for Last.fm and Libre.fm opens the browser and waits for the
+/// approval; or nothing when the config does not name it.
 ///
-/// `fresh` is the one service a Settings row just changed: only it goes
-/// through `connect`, and the others come from the file or wait for the
-/// next start. Without it, Enter on the Last.fm row sent an unapproved
-/// Libre.fm back to the browser first. At start it is `None`: every
-/// service is connected.
-///
-/// With the accounts come the refusals, in words for the status line: a
-/// token typed wrong in Settings showed "set" and nothing else, while the
-/// log alone knew it had been turned away.
-pub async fn link(
-    config: &ScrobbleConfig,
-    file: Option<&Path>,
-    fresh: Option<&str>,
-) -> (Vec<Linked>, Vec<String>) {
-    let mut linked = kept(config, file, fresh);
-    let mut refused = Vec::new();
-    for service in scrobbling::services() {
-        let Some(secret) = secret_for(config, service.id()) else {
-            continue;
-        };
-        let known = linked.iter().any(|l| l.service.id() == service.id());
-        if known || fresh.is_some_and(|id| id != service.id()) {
-            continue;
+/// A refusal comes in words for the status line: a token typed wrong in
+/// Settings showed "set" and nothing else, while the log alone knew it had
+/// been turned away.
+pub async fn link(config: &ScrobbleConfig, id: &str) -> Result<Option<Linked>, String> {
+    let service = scrobbling::services().into_iter().find(|s| s.id() == id);
+    let Some((service, secret)) = service.zip(secret_for(config, id)) else {
+        return Ok(None);
+    };
+    match service.connect(secret).await {
+        Ok(account) => {
+            tracing::info!("scrobbling: linked {id}");
+            Ok(Some(Linked {
+                service,
+                account,
+                enabled: true,
+            }))
         }
-        match service.connect(secret).await {
-            Ok(account) => {
-                tracing::info!("scrobbling: linked {}", service.id());
-                linked.push(Linked {
-                    service,
-                    account,
-                    enabled: true,
-                });
-            }
-            Err(error) => {
-                let why = format!("{error:#}");
-                let typed = config.tealfm.as_ref().filter(|_| service.id() == "tealfm");
-                let logged = unnamed(&why, typed.map_or("", |t| t.handle.as_str()));
-                tracing::warn!("scrobbling: could not link {}: {logged}", service.id());
-                refused.push(why);
-            }
+        Err(error) => {
+            let why = format!("{error:#}");
+            let typed = config.tealfm.as_ref().filter(|_| id == "tealfm");
+            let logged = unnamed(&why, typed.map_or("", |t| t.handle.as_str()));
+            tracing::warn!("scrobbling: could not link {id}: {logged}");
+            Err(why)
         }
     }
-    store(file, &linked);
-    (linked, refused)
 }
 
 /// `said`, why a service could not be linked, for the log: without the
@@ -220,23 +219,29 @@ fn unnamed(said: &str, handle: &str) -> String {
 }
 
 /// The account kept from the last run for the service `id`, while it still
-/// stands: not when a Settings row of the service just changed, which links
-/// it again with what was typed, nor for a ListenBrainz or Maloja account
-/// linked with another token or key, or to another server, than the config
-/// now names, nor for a teal.fm account linked with another app password:
-/// one revoked and replaced in the file by hand would otherwise be sent for
-/// ever, and the listens would go on to the old server.
+/// stands: not a ListenBrainz or Maloja account linked with another token or
+/// key, or to another server, than the config now names, nor a teal.fm one
+/// linked with another app password: one revoked and replaced in the file by
+/// hand would otherwise be sent for ever, and the listens would go on to the
+/// old server.
 fn still_linked<'a>(
     stored: &'a HashMap<String, Kept>,
     id: &str,
     secret: &Secret,
-    fresh: Option<&str>,
 ) -> Option<&'a Kept> {
-    if fresh == Some(id) {
-        return None;
-    }
     let kept = stored.get(id).filter(|k| k.account.linked())?;
-    let account = &kept.account;
+    linked_with(&kept.account, secret).then_some(kept)
+}
+
+/// Whether the account of `l` is one the config still names: a Settings row
+/// may have changed since it was linked.
+pub fn stands(config: &ScrobbleConfig, l: &Linked) -> bool {
+    let secret = secret_for(config, l.service.id());
+    secret.is_some_and(|secret| linked_with(&l.account, &secret))
+}
+
+/// Whether `account` was linked with `secret`.
+fn linked_with(account: &Account, secret: &Secret) -> bool {
     // The address is kept as sonora rewrote it: with a scheme, and without
     // the `/1` ListenBrainz's API is under.
     let at = |server: &str| {
@@ -244,19 +249,17 @@ fn still_linked<'a>(
         same_address(server.strip_suffix("/1").unwrap_or(server), &account.server)
     };
     match secret {
-        Secret::Token { token, server } if account.session != token.trim() || !at(server) => None,
-        Secret::Server { url, key }
-            if account.session != key.trim() || !same_address(url, &account.server) =>
-        {
-            None
+        Secret::Token { token, server } => account.session == token.trim() && at(server),
+        Secret::Server { url, key } => {
+            account.session == key.trim() && same_address(url, &account.server)
         }
         // sonora keeps the app password as the session, trimmed, the DID
         // as the key and the handle as the name.
         Secret::Password {
             identifier,
             password,
-        } if account.session != password.trim() || !names(account, identifier) => None,
-        _ => Some(kept),
+        } => account.session == password.trim() && names(account, identifier),
+        _ => true,
     }
 }
 
@@ -632,11 +635,11 @@ impl Outbox {
     }
 
     /// What waits in the backlog goes with the next drain, new listens or
-    /// not: the accounts it goes to are linked. One that still refuses it
-    /// is worth saying again.
-    pub fn send_waiting(&mut self) {
+    /// not: the account it goes to on the service `id` is linked. That it
+    /// still refuses it is worth saying again.
+    pub fn send_waiting(&mut self, id: &str) {
         self.resend = true;
-        self.refusing.clear();
+        self.refusing.remove(id);
     }
 
     /// Whether the answer of the service `id` is the first to refuse the
@@ -1021,7 +1024,7 @@ mod tests {
     use crate::config::{ApiKeys, MalojaConfig, TealfmConfig};
 
     #[test]
-    fn a_kept_account_stands_until_its_row_changes_or_its_token_or_server_does() {
+    fn a_kept_listenbrainz_account_stands_until_the_config_names_another_token_or_server() {
         let token = |token: &str, server: &str| Secret::Token {
             token: token.into(),
             server: server.into(),
@@ -1036,32 +1039,24 @@ mod tests {
         };
         let stored: HashMap<String, Kept> = [("listenbrainz".to_owned(), account(""))].into();
         let lb = "listenbrainz";
-        assert!(still_linked(&stored, lb, &token("t", ""), None).is_some());
+        assert!(still_linked(&stored, lb, &token("t", "")).is_some());
         assert!(
-            still_linked(&stored, lb, &token("t", ""), Some(lb)).is_none(),
-            "its row just changed"
-        );
-        assert!(
-            still_linked(&stored, lb, &token("t", ""), Some("maloja")).is_some(),
-            "another's row changed"
-        );
-        assert!(
-            still_linked(&stored, lb, &token("u", ""), None).is_none(),
+            still_linked(&stored, lb, &token("u", "")).is_none(),
             "another token"
         );
         assert!(
-            still_linked(&stored, lb, &token("t", "https://lb.example.org"), None).is_none(),
+            still_linked(&stored, lb, &token("t", "https://lb.example.org")).is_none(),
             "a server now"
         );
         let own: HashMap<String, Kept> =
             [("listenbrainz".to_owned(), account("https://lb.example.org"))].into();
         assert!(
-            still_linked(&own, lb, &token("t", ""), None).is_none(),
+            still_linked(&own, lb, &token("t", "")).is_none(),
             "none now"
         );
-        assert!(still_linked(&own, lb, &token("t", "lb.example.org/1/"), None).is_some());
+        assert!(still_linked(&own, lb, &token("t", "lb.example.org/1/")).is_some());
         assert!(
-            still_linked(&own, lb, &token("t", "https://lb.example.org/other"), None).is_none(),
+            still_linked(&own, lb, &token("t", "https://lb.example.org/other")).is_none(),
             "another server of the same host"
         );
 
@@ -1069,10 +1064,10 @@ mod tests {
         let plain: HashMap<String, Kept> =
             [("listenbrainz".to_owned(), account("http://lb.example.org"))].into();
         assert!(
-            still_linked(&plain, lb, &token("t", "https://lb.example.org"), None).is_none(),
+            still_linked(&plain, lb, &token("t", "https://lb.example.org")).is_none(),
             "https now"
         );
-        assert!(still_linked(&plain, lb, &token("t", "lb.example.org/1/"), None).is_some());
+        assert!(still_linked(&plain, lb, &token("t", "lb.example.org/1/")).is_some());
     }
 
     #[test]
@@ -1092,7 +1087,7 @@ mod tests {
                 url: url.into(),
                 key: key.into(),
             };
-            still_linked(&stored, "maloja", &secret, None).is_some()
+            still_linked(&stored, "maloja", &secret).is_some()
         };
         assert!(stands("http://m.example.org/", " k "));
         assert!(stands("m.example.org", "k"), "with no scheme");
@@ -1129,9 +1124,40 @@ mod tests {
             listenbrainz: Some("t".into()),
             ..ScrobbleConfig::default()
         };
-        let next_run = super::kept(&config, Some(&file), None);
+        let next_run = super::kept(&config, Some(&file));
         let _ = std::fs::remove_dir_all(dir);
         assert!(matches!(next_run.as_slice(), [l] if !l.enabled), "and read");
+    }
+
+    #[test]
+    fn a_service_approved_in_the_browser_is_linked_after_those_that_answer_at_once() {
+        let config = ScrobbleConfig {
+            lastfm: Some(ApiKeys {
+                key: "k".into(),
+                secret: "s".into(),
+            }),
+            librefm: true,
+            listenbrainz: Some("t".into()),
+            tealfm: Some(TealfmConfig {
+                handle: "alice.bsky.social".into(),
+                password: "p".into(),
+            }),
+            ..ScrobbleConfig::default()
+        };
+        assert_eq!(
+            unlinked(&config, &[]),
+            ["listenbrainz", "tealfm", "lastfm", "librefm"]
+        );
+        let lastfm = Linked {
+            service: scrobbling::services().remove(0),
+            account: Account::default(),
+            enabled: false,
+        };
+        assert_eq!(
+            unlinked(&config, &[lastfm]),
+            ["listenbrainz", "tealfm", "librefm"],
+            "linked already, off or not"
+        );
     }
 
     #[test]
@@ -1163,10 +1189,10 @@ mod tests {
         let secret = secret_for(&config, "tealfm").expect("a secret");
         let stored: HashMap<String, Kept> =
             [("tealfm".to_owned(), kept("abcd-efgh-ijkl-mnop"))].into();
-        assert!(still_linked(&stored, "tealfm", &secret, None).is_some());
+        assert!(still_linked(&stored, "tealfm", &secret).is_some());
         let revoked: HashMap<String, Kept> = [("tealfm".to_owned(), kept("old"))].into();
         assert!(
-            still_linked(&revoked, "tealfm", &secret, None).is_none(),
+            still_linked(&revoked, "tealfm", &secret).is_none(),
             "another app password in the config links the account again"
         );
         let with = |handle: &str| {
@@ -1177,12 +1203,12 @@ mod tests {
             secret_for(&config, "tealfm").expect("a secret")
         };
         assert!(
-            still_linked(&stored, "tealfm", &with(" @Alice.bsky.social "), None).is_some(),
+            still_linked(&stored, "tealfm", &with(" @Alice.bsky.social ")).is_some(),
             "the same handle, written as one is shown"
         );
-        assert!(still_linked(&stored, "tealfm", &with("did:plc:alice"), None).is_some());
+        assert!(still_linked(&stored, "tealfm", &with("did:plc:alice")).is_some());
         assert!(
-            still_linked(&stored, "tealfm", &with("bob.example"), None).is_none(),
+            still_linked(&stored, "tealfm", &with("bob.example")).is_none(),
             "another account in the config links that one"
         );
 
@@ -1793,16 +1819,16 @@ mod tests {
         };
         let file = log::tests::Sink::default();
         let logging = tracing::subscriber::set_default(log::to(file.clone()));
-        let (linked, refused) = link(&config, None, None).await;
+        let linked = link(&config, "listenbrainz").await;
         drop(logging);
         answering.join().expect("answered");
-        assert!(refused.is_empty(), "{refused:?}");
-        assert_eq!(linked[0].account.name, "colin-lb", "Settings shows it");
+        let linked = linked.expect("the token is right").expect("it is named");
+        assert_eq!(linked.account.name, "colin-lb", "Settings shows it");
         let written = file.text();
         assert!(written.contains("linked listenbrainz"), "{written}");
         assert!(!written.contains("colin-lb"), "{written}");
         // The actions that carry one are logged as this, at debug level.
-        assert_eq!(format!("{:?}", linked[0]), "listenbrainz");
+        assert_eq!(format!("{linked:?}"), "listenbrainz");
     }
 
     #[tokio::test]
@@ -1819,10 +1845,10 @@ mod tests {
         };
         let file = log::tests::Sink::default();
         let logging = tracing::subscriber::set_default(log::to(file.clone()));
-        let (_, refused) = link(&config, None, None).await;
+        let refused = link(&config, "tealfm").await.err();
         drop(logging);
         let why = "teal.fm cannot use the identity ";
-        assert_eq!(refused, [format!("{why}did:key:Jo Smith")]);
+        assert_eq!(refused, Some(format!("{why}did:key:Jo Smith")));
         let written = file.text();
         let logged = format!("could not link tealfm: {why}<user>");
         assert!(written.contains(&logged), "{written}");
@@ -2171,7 +2197,7 @@ mod tests {
             backlog: Backlog::kept_in(file.clone()),
             ..Outbox::default()
         };
-        outbox.send_waiting();
+        outbox.send_waiting("fake");
         send(&linked, &mut outbox);
         assert_eq!(*fake.filed.lock().expect("lock"), ["One"]);
         let left = std::fs::read_to_string(&file).unwrap_or_default();
@@ -2246,10 +2272,10 @@ mod tests {
         send(&[as_named("alice")], &mut outbox);
         *fake.refuse.lock().expect("lock") = None;
 
-        outbox.send_waiting();
+        outbox.send_waiting("fake");
         send(&[as_named("bob")], &mut outbox);
         assert!(fake.filed.lock().expect("lock").is_empty(), "not Bob's");
-        outbox.send_waiting();
+        outbox.send_waiting("fake");
         send(&[as_named("alice")], &mut outbox);
         assert_eq!(*fake.filed.lock().expect("lock"), ["Alice's"]);
     }

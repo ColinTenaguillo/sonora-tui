@@ -6,25 +6,33 @@ fn a_scrobbler_that_refused_its_token_is_said_in_the_status_line() {
     // refusal went to the log, which nobody typing a token is reading.
     let mut app = App {
         session: Some(sample_session()),
+        // Libre.fm may wait minutes for the browser: this is said before.
+        linking: vec!["listenbrainz", "librefm"],
         ..App::default()
     };
-    app.update(Action::ScrobblersLinked(
-        Vec::new(),
-        vec!["listenbrainz refused the token".to_string()],
-    ));
+    let refused = Err("listenbrainz refused the token".to_string());
+    app.update(Action::ScrobblerLinked("listenbrainz", refused));
     assert_eq!(
         app.status.as_deref(),
         Some("listenbrainz refused the token"),
         "the refusal is said even when nothing was linked before"
     );
-    // Nothing refused and nothing linked, at start: nothing said.
+    // Nothing refused and nothing linked: nothing said.
     let mut quiet = App {
         session: Some(sample_session()),
         ..App::default()
     };
-    quiet.update(Action::ScrobblersLinked(Vec::new(), Vec::new()));
+    quiet.update(Action::ScrobblerLinked("listenbrainz", Ok(None)));
     quiet.update(Action::Tick);
     assert_eq!(quiet.status, None);
+    // Nor that scrobbling is off where the one account was off already.
+    quiet.scrobblers = vec![crate::scrobble::Linked {
+        enabled: false,
+        ..linked_with("librefm", "x")
+    }];
+    let down = Err("maloja is down".to_string());
+    quiet.update(Action::ScrobblerLinked("maloja", down));
+    assert_eq!(quiet.status.as_deref(), Some("maloja is down"));
 }
 
 #[test]
@@ -33,10 +41,8 @@ fn a_notice_said_while_signing_in_is_up_once_the_session_opens() {
     // password was said under the sign-in screen, then wiped the moment
     // the session opened: nothing on screen said teal.fm was off.
     let mut app = App::default();
-    app.update(Action::ScrobblersLinked(
-        Vec::new(),
-        vec!["teal.fm refused the app password".to_string()],
-    ));
+    let refused = Err("teal.fm refused the app password".to_string());
+    app.update(Action::ScrobblerLinked("tealfm", refused));
     // However long the sign-in takes, and over a change of service.
     app.status_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(30));
     app.update(Action::Tick);
@@ -1447,13 +1453,17 @@ fn the_service_row_picks_a_service_and_enter_switches_to_it() {
     app.state.cards = crate::state::CardLayout::List;
     app.state_path = Some(kept.clone());
     app.scrobble_file = Some(kept.clone());
+    app.linking = vec!["librefm"];
+    app.link_refusals = vec!["maloja is down".into()];
     let next = app.update(Action::SwitchProvider);
     assert_eq!(
         (app.state.cards, app.state_path.as_ref()),
         (crate::state::CardLayout::List, Some(&kept)),
         "how the views were left is the app's, not the service's"
     );
-    assert_eq!(app.scrobble_file, Some(kept), "and so are the scrobblers");
+    let kept = (Some(kept), vec!["librefm"], vec!["maloja is down".into()]);
+    let scrobblers = (app.scrobble_file, app.linking, app.link_refusals);
+    assert_eq!(scrobblers, kept, "and so are the scrobblers");
     assert!(
         app.requests >= 7,
         "the request counter survives the switch: the loop drops any open stamped below what it last fetched"
@@ -1742,8 +1752,16 @@ fn a_scrobbler_that_refuses_the_listens_is_said_once_until_it_takes_one() {
     send_listens(&mut app);
     assert_eq!(app.status, None, "not again with every track");
 
+    // Nor with what another service answers.
+    let down = Err("maloja is down".to_owned());
+    app.update(Action::ScrobblerLinked("maloja", down));
+    send_listens(&mut app);
+    let said = "scrobbling to Last.fm; maloja is down";
+    assert_eq!(read_out(&mut app), [said]);
+
     // Linked again, as with another token: what it answers now is news.
-    app.update(Action::ScrobblersLinked(app.scrobblers.clone(), Vec::new()));
+    let again = app.scrobblers.first().cloned();
+    app.update(Action::ScrobblerLinked("lastfm", Ok(again)));
     send_listens(&mut app);
     assert_eq!(read_out(&mut app), ["scrobbling to Last.fm", refused]);
 
@@ -1801,7 +1819,7 @@ fn settings_says_why_a_scrobbler_refuses_the_listens_while_it_does() {
     app.scrobblers[0].enabled = false;
     assert_eq!(told(&mut app), 0);
     read_out(&mut app);
-    app.scrobble_outbox.send_waiting();
+    app.scrobble_outbox.send_waiting("listenbrainz");
     refuse(&mut app, &old, why);
     assert_eq!(app.status, None, "nor is a late answer worth a word");
     app.scrobblers[0].enabled = true;
@@ -1809,7 +1827,8 @@ fn settings_says_why_a_scrobbler_refuses_the_listens_while_it_does() {
     // An answer still on its way when another token was linked is not
     // that token's.
     let new = linked_with("listenbrainz", "new");
-    app.update(Action::ScrobblersLinked(vec![new.clone()], Vec::new()));
+    let linked = Ok(Some(new.clone()));
+    app.update(Action::ScrobblerLinked("listenbrainz", linked));
     assert_eq!(told(&mut app), 0);
     refuse(&mut app, &old, why);
     assert_eq!(told(&mut app), 0);
