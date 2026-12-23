@@ -354,8 +354,10 @@ fn run_loop_tests_start_on_a_paused_clock() {
 fn workflow(path: &Path) -> (String, Vec<String>) {
     let text = std::fs::read_to_string(path)
         .expect("the workflow is read")
-        // As a Windows checkout ends its lines.
-        .replace("\r\n", "\n");
+        // As a Windows checkout ends its lines, and as dist, which writes
+        // release.yml, quotes its permissions.
+        .replace("\r\n", "\n")
+        .replace('"', "");
     let (head, rest) = text.split_once("\njobs:\n").expect("it has jobs");
     let mut jobs: Vec<String> = Vec::new();
     for line in rest.lines() {
@@ -395,6 +397,38 @@ fn the_weekly_sonora_build_holds_no_write_token() {
             "a job that builds leaves its token in the checkout:\n{job}"
         );
     }
+}
+
+#[test]
+fn actions_given_a_write_token_are_pinned_to_a_commit() {
+    // Whoever owns an action can move its tag to other code, and the next
+    // run hands that code the token. GitHub's own are trusted with it.
+    let files = std::fs::read_dir(".github/workflows").expect("the workflows are listed");
+    let mut seen = 0;
+    for path in files.flatten().map(|file| file.path()) {
+        let (head, jobs) = workflow(&path);
+        // A job's own permissions stand in for the workflow's.
+        let may_write = |job: &&String| match job.contains("\n    permissions:") {
+            true => job.contains(": write"),
+            false => head.contains(": write"),
+        };
+        for line in jobs.iter().filter(may_write).flat_map(|job| job.lines()) {
+            let Some((_, action)) = line.split_once("uses: ") else {
+                continue;
+            };
+            if action.starts_with("actions/") {
+                continue;
+            }
+            let pin = action.split(['@', ' ']).nth(1).unwrap_or_default();
+            assert!(
+                pin.len() == 40 && pin.bytes().all(|b| b.is_ascii_hexdigit()),
+                "{} gives a write token to {action}: name a commit, not {pin:?}",
+                path.display()
+            );
+            seen += 1;
+        }
+    }
+    assert!(seen > 0, "no workflow gives anyone's action a write token");
 }
 
 // The guard needs its own guard. A stripper that silently swallows the rest of
