@@ -721,8 +721,20 @@ impl Queue {
     /// queued by hand. The session shares only the next stretch of a list:
     /// the rest of the list here past the last of it plays on after it,
     /// what autoplay added included. A session plays the order it shares,
-    /// so the shuffle is dropped.
+    /// so the shuffle is dropped. A stretch with songs this queue lacks is
+    /// of another list, and nothing says where that one is from.
     pub fn follow(&mut self, now: Option<(Track, Option<usize>)>, upcoming: Vec<(Track, bool)>) {
+        let known = self.list.iter().filter(|e| e.source != Source::User);
+        let known: std::collections::HashMap<_, _> =
+            known.map(|e| (&e.track.id, e.source)).collect();
+        let source = |(track, queued): &(Track, bool)| match queued {
+            true => Some(Source::User),
+            false => known.get(&track.id).copied(),
+        };
+        let sources: Vec<Option<Source>> = upcoming.iter().map(source).collect();
+        if sources.contains(&None) {
+            self.origin = None;
+        }
         let mut list: Vec<Option<Entry>> = self.list.drain(..).map(Some).collect();
         let played = match self.order.is_empty() {
             true => 0,
@@ -737,10 +749,9 @@ impl Queue {
             None => {}
         }
         let tail = beyond_shared(coming, &upcoming);
-        let shared = upcoming.into_iter().map(|(track, queued)| match queued {
-            true => Entry::new(track, Source::User),
-            false => Entry::new(track, Source::Context),
-        });
+        let shared = upcoming.into_iter().zip(sources);
+        let shared =
+            shared.map(|((track, _), source)| Entry::new(track, source.unwrap_or(Source::Context)));
         self.at = behind.len().saturating_sub(1);
         self.list = behind.into_iter().chain(shared).chain(tail).collect();
         self.order = (0..self.list.len()).collect();
@@ -1278,6 +1289,55 @@ mod tests {
 
         q.start_context(tracks(1), 0, None);
         assert_eq!(of(&q, 0), None, "another context");
+    }
+
+    #[test]
+    fn a_session_s_songs_from_elsewhere_name_no_playlist_and_the_listener_s_own_still_do() {
+        let road = Context::Collection(Collection::Playlist("pl-9".into()));
+        let on_the_road = || {
+            let mut q = Queue::default();
+            let from = Some(Origin {
+                from: road.clone(),
+                whole: true,
+            });
+            q.start_context(tracks(3), 0, from);
+            q
+        };
+        let elsewhere = || vec![(named("Y", 71), false)];
+        let y = TrackId::from(71);
+        // Behind a song the list here does not have, and behind one it does.
+        let mut q = on_the_road();
+        q.follow(Some((named("X", 70), None)), elsewhere());
+        q.follow(Some((named("Y", 71), Some(0))), Vec::new());
+        assert_eq!(q.context_of(&y), None);
+        let mut q = on_the_road();
+        q.follow(None, elsewhere());
+        q.next();
+        assert_eq!(q.context_of(&y), None);
+        // Moved on inside the playlist, then back, with a song queued by
+        // hand on the way.
+        let mut q = on_the_road();
+        let [first, second, third] = [0, 1, 2].map(|n| tracks(3).remove(n));
+        let ahead = vec![(named("By hand", 72), true), (third.clone(), false)];
+        q.follow(Some((second.clone(), Some(0))), ahead);
+        assert_eq!(q.context_of(&second.id), Some(&road));
+        q.follow(
+            Some((first, None)),
+            vec![(second.clone(), false), (third, false)],
+        );
+        q.next();
+        assert_eq!(q.context_of(&second.id), Some(&road));
+        // Near its end, with what autoplay added shared behind it.
+        let mut q = on_the_road();
+        let radio = named("Radio", 73);
+        q.append_autoplay(vec![radio.clone()]);
+        let last = tracks(3).split_off(1);
+        let ahead = last.into_iter().chain([radio.clone()]);
+        q.follow(None, ahead.map(|track| (track, false)).collect());
+        q.next();
+        assert_eq!(q.context_of(&second.id), Some(&road));
+        q.jump_to(3);
+        assert_eq!(q.context_of(&radio.id), None);
     }
 
     /// The queue as a service's player is told of it: the tracks played,
