@@ -5,36 +5,35 @@
 
   outputs = { self, nixpkgs }:
     let
-      systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
+      # Not macOS: the crates behind its media keys run `swift build`, and
+      # there is no Swift here.
+      systems = [ "x86_64-linux" "aarch64-linux" ];
       forAll = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      manifest = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package;
+      # The Rust Cargo.toml asks for, by its number: nixpkgs carries a new one
+      # for weeks before it becomes its default.
+      rust = "rustPackages_" + builtins.replaceStrings [ "." ] [ "_" ] manifest.rust-version;
     in {
       packages = forAll (pkgs: rec {
         default = sonora-tui;
-        sonora-tui = pkgs.rustPlatform.buildRustPackage {
+        sonora-tui = (pkgs.${rust} or pkgs.rustPackages).rustPlatform.buildRustPackage {
           pname = "sonora-tui";
-          version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package.version;
+          version = manifest.version;
           src = self;
 
           cargoLock = {
             lockFile = ./Cargo.lock;
-            outputHashes = {
-              "librespot-audio-0.8.0" = "sha256-M8zbz6WSXJnz6ESo1e9TZ6m3p9mUdQdCWYR1MlAl3gM=";
-              "librespot-core-0.8.0" = "sha256-M8zbz6WSXJnz6ESo1e9TZ6m3p9mUdQdCWYR1MlAl3gM=";
-              "librespot-metadata-0.8.0" = "sha256-M8zbz6WSXJnz6ESo1e9TZ6m3p9mUdQdCWYR1MlAl3gM=";
-              "librespot-oauth-0.8.0" = "sha256-M8zbz6WSXJnz6ESo1e9TZ6m3p9mUdQdCWYR1MlAl3gM=";
-              "librespot-playback-0.8.0" = "sha256-M8zbz6WSXJnz6ESo1e9TZ6m3p9mUdQdCWYR1MlAl3gM=";
-              "librespot-protocol-0.8.0" = "sha256-M8zbz6WSXJnz6ESo1e9TZ6m3p9mUdQdCWYR1MlAl3gM=";
-              "music-0.43.0" = "sha256-xbVK46IYhnkggey/+jvokZL2TIf1TNOJQJDmQo44Vrs=";
-              "storage-0.43.0" = "sha256-xbVK46IYhnkggey/+jvokZL2TIf1TNOJQJDmQo44Vrs=";
-              "widevine-0.43.0" = "sha256-xbVK46IYhnkggey/+jvokZL2TIf1TNOJQJDmQo44Vrs=";
-              "rodio-0.22.2" = "sha256-9UocC1oWKBviaPsLWXvt53qBFasZonYArzThxIiJFSE=";
-              "ytmusic-0.1.0" = "sha256-WsZleHDO/O7f8e5dtQpOtu+oToxx7POWdsOZ/3I5JHQ=";
-            };
+            # The lockfile names the commit of each git crate. A hash copied
+            # here is that of one commit, and stale at the next sonora pin.
+            allowBuiltinFetchGit = true;
           };
 
           # cmake for the bundled Opus decoder and aws-lc, pkg-config for ALSA.
           nativeBuildInputs = [ pkgs.pkg-config pkgs.cmake ];
-          buildInputs = pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.alsa-lib ];
+          buildInputs = [ pkgs.alsa-lib ];
+          # The aws-lc and SQLite the crates bring, as in every other build of
+          # this: nixpkgs would have them link its own.
+          dontCargoUseSystemLibs = true;
 
           # The tests drive a terminal and, on Linux, a D-Bus session.
           doCheck = false;

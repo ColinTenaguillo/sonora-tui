@@ -14,7 +14,8 @@ keywords = ["tui", "music", "player", "streaming", "ratatui"]
 categories = ["command-line-utilities", "multimedia::audio"]
 # The floor our dependencies set: sonora's workspace pins 1.100.0 and its
 # crates use what that release brought. Raise this only after checking
-# that pin again.
+# that pin again, and run `nix flake update` with it: the flake builds with
+# this version, which its nixpkgs has to carry.
 rust-version = "1.100"
 # The README's screenshot. crates.io rewrites the relative link to GitHub, so
 # the crate need not carry the PNG.

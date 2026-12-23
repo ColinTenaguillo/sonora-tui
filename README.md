@@ -144,7 +144,7 @@ brew install ColinTenaguillo/tap/sonora-tui
 
 ### Nix
 
-The flake builds on the four macOS and Linux platforms above:
+The flake builds on Linux (x86_64, aarch64):
 
 ```sh
 nix run github:ColinTenaguillo/sonora-tui
