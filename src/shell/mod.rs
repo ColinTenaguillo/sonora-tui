@@ -1072,7 +1072,7 @@ impl App {
     /// Playing a track queues the list it came from, which is what makes an
     /// album play on. Same source as `selected_track`, so the two cannot
     /// disagree about which list is on screen.
-    fn selected_list(&self) -> (Vec<crate::domain::Track>, usize, Option<String>) {
+    fn selected_list(&self) -> (Vec<crate::domain::Track>, usize) {
         // Read from what is drawn, as `selected_track` is, and for the same
         // reason: this knew three lists and nothing else, so a track played
         // from a row of cards on the home page went with no context at all
@@ -1080,11 +1080,11 @@ impl App {
         // nowhere to go.
         match self.showing() {
             // Enter is the list's own key there, and never reaches this.
-            Showing::Queue | Showing::History | Showing::Zen => (Vec::new(), 0, None),
+            Showing::Queue | Showing::History | Showing::Zen => (Vec::new(), 0),
             Showing::Song => self.song.queued(),
             Showing::Artist => {
                 let Some(page) = self.artist.page.as_ref() else {
-                    return (Vec::new(), 0, None);
+                    return (Vec::new(), 0);
                 };
                 if artistview::Section::from_index(self.artist.section)
                     == artistview::Section::Tracks
@@ -1099,7 +1099,6 @@ impl App {
                         .cloned()
                         .collect(),
                         self.artist.tracks.selected,
-                        Some(page.name.clone()),
                     )
                 } else {
                     self.selected_card_list()
@@ -1107,7 +1106,7 @@ impl App {
             }
             Showing::Search(tab) => {
                 let Some(state) = self.search.as_ref() else {
-                    return (Vec::new(), 0, None);
+                    return (Vec::new(), 0);
                 };
                 let in_tracks = state.in_tracks(tab);
                 if in_tracks {
@@ -1120,7 +1119,6 @@ impl App {
                             .cloned()
                             .collect(),
                         state.tracks.selected,
-                        Some("Search".to_string()),
                     )
                 } else {
                     self.selected_card_list()
@@ -1132,13 +1130,6 @@ impl App {
                     .cloned()
                     .collect(),
                 self.tracklist.selected,
-                // Named after the view it came from, so the queue can say
-                // where it is playing from rather than leaving the user to
-                // work out which album this is.
-                self.open
-                    .as_ref()
-                    .map(|o| o.title.clone())
-                    .or_else(|| Some(self.sidebar.section().label().to_string())),
             ),
             Showing::Rows | Showing::Cards | Showing::Loading | Showing::Section(_) => {
                 self.selected_card_list()
@@ -1176,13 +1167,12 @@ impl App {
     }
 
     /// The tracks of the row the selected card sits in, and where the card
-    /// is among them: a row of new tracks plays on like an album does, and
-    /// the queue shows it under the row's own heading. A track card that is
-    /// not in such a row is a list of itself; a card that is not a track is
-    /// no list at all.
-    fn selected_card_list(&self) -> (Vec<crate::domain::Track>, usize, Option<String>) {
+    /// is among them: a row of new tracks plays on like an album does. A
+    /// track card that is not in such a row is a list of itself; a card
+    /// that is not a track is no list at all.
+    fn selected_card_list(&self) -> (Vec<crate::domain::Track>, usize) {
         let Some(track) = self.selected_card_track() else {
-            return (Vec::new(), 0, None);
+            return (Vec::new(), 0);
         };
         if self.on_home() {
             if let Some(row) = self.rows_on_screen().current_row() {
@@ -1198,11 +1188,11 @@ impl App {
                     .filter(|c| is_track(c))
                     .count();
                 if at < tracks.len() {
-                    return (tracks, at, Some(row.heading.clone()));
+                    return (tracks, at);
                 }
             }
         }
-        (vec![track], 0, None)
+        (vec![track], 0)
     }
 
     /// Move the selection in whichever view the active search tab is.
@@ -7689,24 +7679,6 @@ impl App {
         }
     }
 
-    /// What the album or playlist `origin` is called, for the queue's
-    /// heading over `track` and the rest of it.
-    pub fn name_of(
-        &self,
-        origin: &music::connect::Collection,
-        track: &crate::domain::Track,
-    ) -> Option<String> {
-        match origin {
-            music::connect::Collection::Playlist(id) => {
-                let listed = self.playlists.iter().find(|p| p.uuid == *id)?;
-                Some(listed.title.clone())
-            }
-            music::connect::Collection::Album(_) => Some(track.album.clone()),
-            music::connect::Collection::Saved => Some(sidebar::Section::Tracks.label().into()),
-            _ => None,
-        }
-    }
-
     /// What went wrong under the track: an engine error, a track it could
     /// not play, a session the service refused, an output that went away.
     fn on_engine_trouble(&mut self, event: crate::playback::PlaybackEvent) -> Option<Action> {
@@ -10232,7 +10204,7 @@ impl App {
         self.say(format!("{name}, shuffled"));
         let rng = &mut crate::playback::clock_rng();
         let lit = self.queue.uid_at(self.queue_list.selected);
-        self.queue.start_shuffled(tracks, Some(name), rng);
+        self.queue.start_shuffled(tracks, rng);
         // Whatever the shuffle put first, the list opens on what may play.
         let plays = self.move_to_playable(true, |_| true);
         self.follow_queue_cursor(lit, self.queue.position());
@@ -10938,7 +10910,6 @@ impl App {
             selected = self.queue_list.selected,
             offset = self.queue_list.offset,
             visible,
-            context = ?self.queue.context_name(),
             "queue opened"
         );
         None

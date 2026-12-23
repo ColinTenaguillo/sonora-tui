@@ -115,7 +115,7 @@ fn enter_plays_the_search_row_the_sort_put_under_the_selection() {
             .position(|l| l.contains('▐'))
             .unwrap_or_else(|| panic!("{tab}: a lit row:\n{screen}"));
         let title = |row: &str| row.find("Track ").map(|i| row[i..i + 7].to_string());
-        let (list, at, _) = app.selected_list();
+        let (list, at) = app.selected_list();
         let queued = |i: usize| Some(list[i].title.clone());
         assert_eq!(
             queued(at),

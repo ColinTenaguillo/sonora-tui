@@ -392,7 +392,7 @@ fn r_in_the_queue_starts_the_radio_of_the_selected_entry() {
     a.id = crate::domain::TrackId::from(1);
     let mut b = crate::domain::Track::sample("Queued", "B", std::time::Duration::from_secs(1));
     b.id = crate::domain::TrackId::from(2);
-    app.queue.start_context(vec![a.clone(), b], 0, None, None);
+    app.queue.start_context(vec![a.clone(), b], 0, None);
     app.now_playing.track = Some(a);
     app.last_main_height = 40;
     key(&mut app, KeyCode::Char('Q'));
@@ -661,7 +661,7 @@ fn z_on_a_playlist_shuffles_it_and_leaves_every_other_song_to_come() {
     let mut app = signed_in(sidebar::Section::Tracks);
     let titles: Vec<String> = (100..300).map(|n| format!("T{n}")).collect();
     let songs = some_tracks(&titles.iter().map(String::as_str).collect::<Vec<_>>());
-    app.queue.start_context(songs, 0, None, None);
+    app.queue.start_context(songs, 0, None);
 
     let shuffle = key(&mut app, KeyCode::Char('z')).expect("z shuffles");
     app.update(shuffle);
@@ -960,7 +960,7 @@ fn the_queue_is_a_list_the_keys_work_in() {
 #[test]
 fn the_lyrics_and_the_help_open_over_the_queue_take_the_keys_that_move_them() {
     let mut app = signed_in(sidebar::Section::Tracks);
-    (app.queue).start_context(some_tracks(&["A", "B", "C"]), 0, None, None);
+    (app.queue).start_context(some_tracks(&["A", "B", "C"]), 0, None);
     key(&mut app, KeyCode::Char('Q'));
     app.update(Action::ToggleLyrics);
     key(&mut app, KeyCode::Char('j'));
@@ -1100,14 +1100,13 @@ fn playing_from_a_row_of_track_cards_queues_the_row() {
     }];
     app.home.row = 0;
 
-    let (list, at, named) = app.selected_list();
+    let (list, at) = app.selected_list();
     assert_eq!(
         list.iter().map(|t| t.id.0.clone()).collect::<Vec<_>>(),
         vec!["1", "2", "3"],
         "the row's tracks, and only its tracks"
     );
     assert_eq!(at, 2, "the third track, not the fourth card");
-    assert_eq!(named.as_deref(), Some("New Tracks"), "named after the row");
 
     // On the card that is not a track there is nothing to play.
     app.home.rows[0].state.selected = 2;
@@ -1140,7 +1139,7 @@ fn a_track_played_from_a_card_is_the_whole_track_the_page_gave() {
         state: Default::default(),
     }];
     app.home.row = 0;
-    let (list, at, _) = app.selected_list();
+    let (list, at) = app.selected_list();
     assert_eq!(list.get(at), Some(&track), "what plays");
     // Its album opens at once: there is no track to look up first.
     let open = key(&mut app, KeyCode::Char('c')).expect("c on the card");
@@ -2422,7 +2421,7 @@ fn the_queue_moves_past_a_blocked_track_when_the_one_before_ends() {
     let mut c = crate::domain::Track::sample("After", "C", secs(1));
     c.id = crate::domain::TrackId::from(3);
     app.queue
-        .start_context(vec![a.clone(), b.clone(), c], 0, None, None);
+        .start_context(vec![a.clone(), b.clone(), c], 0, None);
     app.now_playing.track = Some(a);
 
     let next = app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
@@ -2444,7 +2443,7 @@ fn the_queue_moves_past_a_blocked_track_when_the_one_before_ends() {
     let mut d = crate::domain::Track::sample("Also explicit", "D", secs(1));
     d.id = crate::domain::TrackId::from(4);
     d.explicit = true;
-    app.queue.start_context(vec![b, d], 0, None, None);
+    app.queue.start_context(vec![b, d], 0, None);
     let next = app.update(Action::Playback(crate::playback::PlaybackEvent::Finished));
     assert!(next.is_none(), "got {next:?}");
     assert!(!app.now_playing.playing);
@@ -2503,7 +2502,7 @@ fn r_does_nothing_inside_the_radio_it_would_open() {
     let secs = |n| std::time::Duration::from_secs(n);
     let mut seed = crate::domain::Track::sample("Seed", "A", secs(1));
     seed.id = crate::domain::TrackId::from(1);
-    app.queue.start_context(vec![seed.clone()], 0, None, None);
+    app.queue.start_context(vec![seed.clone()], 0, None);
     app.now_playing.track = Some(seed.clone());
     app.update(Action::PlayTrackRadio);
     assert!(
@@ -2769,7 +2768,7 @@ fn a_track_whose_stream_broke_is_left_for_the_next_as_a_skip_is() {
         track
     };
     app.queue
-        .start_context(vec![track("Broke"), track("Next")], 0, None, None);
+        .start_context(vec![track("Broke"), track("Next")], 0, None);
     app.now_playing.track = Some(track("Broke"));
     app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
         bit_depth: None,
@@ -3250,7 +3249,7 @@ fn a_track_of_no_known_length_that_runs_out_played_out_where_it_got() {
         (cause, stop)
     };
     for queued in [vec![track("Pick"), track("Next")], vec![track("Pick")]] {
-        app.queue.start_context(queued, 0, None, None);
+        app.queue.start_context(queued, 0, None);
         app.now_playing.track = Some(track("Pick"));
         app.update(started());
         hear(&mut app, 0, 150);

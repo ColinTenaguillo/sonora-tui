@@ -357,6 +357,7 @@ fn the_tracks_read_play_shuffled_with_every_one_ahead_and_an_answer_not_awaited_
 
     let play = app.update(gathered(request));
     assert!(matches!(play, Some(Action::PlayQueued)), "{play:?}");
+    assert_eq!(app.status.as_deref(), Some("Moods, shuffled"));
     let mut heard = vec![app.queue.current().expect("playing").title.clone()];
     while let Some(next) = app.queue.next() {
         heard.push(next.title.clone());
@@ -364,7 +365,6 @@ fn the_tracks_read_play_shuffled_with_every_one_ahead_and_an_answer_not_awaited_
     assert_ne!(heard, titles, "shuffled");
     heard.sort();
     assert_eq!(heard, titles, "every one of them ahead");
-    assert_eq!(app.queue.context_name(), Some("Moods"));
     assert!(app.queue.shuffled(), "shuffle on, as for any list shuffled");
 
     // Taken: the same answer again plays nothing, and z asks anew.

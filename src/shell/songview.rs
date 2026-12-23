@@ -420,17 +420,14 @@ impl Open {
     /// so the queue runs on as it would from the album's own page; the
     /// songs like it from the one the cursor is on, as its radio; else
     /// the page's song alone, as Sonora's play button starts it.
-    pub fn queued(&self) -> (Vec<Track>, usize, Option<String>) {
+    pub fn queued(&self) -> (Vec<Track>, usize) {
         let Some(page) = &self.page else {
-            return (Vec::new(), 0, None);
+            return (Vec::new(), 0);
         };
         match (self.on(), &page.place) {
-            (Item::OnAlbum(at), Some(place)) => (place.tracks.clone(), at, page.album.clone()),
-            (Item::Like(at), _) => {
-                let radio = format!("{} Radio", page.track.title);
-                (self.like.clone(), at, Some(radio))
-            }
-            _ => (vec![page.track.clone()], 0, Some(page.track.title.clone())),
+            (Item::OnAlbum(at), Some(place)) => (place.tracks.clone(), at),
+            (Item::Like(at), _) => (self.like.clone(), at),
+            _ => (vec![page.track.clone()], 0),
         }
     }
 

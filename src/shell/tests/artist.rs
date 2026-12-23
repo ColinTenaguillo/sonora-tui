@@ -877,7 +877,7 @@ fn o_sorts_an_album_page_by_title_and_keeps_track_order_until_then() {
     key(&mut app, KeyCode::Char('I'));
     assert_eq!(first(&app), "Gamma", "I reverses it");
     // Enter plays from the same order the screen shows.
-    let (list, at, _) = app.selected_list();
+    let (list, at) = app.selected_list();
     assert_eq!(list[at].title, "Gamma");
 }
 

@@ -730,7 +730,7 @@ fn the_open_queue_keeps_its_cursor_on_its_track_as_an_album_goes_in() {
     let mut app = with_albums(1);
     let songs: Vec<String> = (1..=8).map(|i| format!("Song {i}")).collect();
     let songs: Vec<&str> = songs.iter().map(String::as_str).collect();
-    app.queue.start_context(some_tracks(&songs), 0, None, None);
+    app.queue.start_context(some_tracks(&songs), 0, None);
     app.queue.set_shuffled(true, &mut |n| n / 2);
     let request = ask_to_queue(&mut app, KeyCode::Char('e'));
     press(&mut app, KeyCode::Char('Q'));
@@ -765,7 +765,7 @@ fn e_on_a_track_under_shuffle_keeps_the_shuffle_and_every_song_to_come() {
     app.tracks = titled(&["Single"]);
     let songs: Vec<String> = (1..=8).map(|i| format!("Song {i}")).collect();
     let songs = titled(&songs.iter().map(String::as_str).collect::<Vec<_>>());
-    app.queue.start_context(songs, 0, None, None);
+    app.queue.start_context(songs, 0, None);
     app.queue.set_shuffled(true, &mut |n| n / 2);
     press(&mut app, KeyCode::Char('n'));
     let playing = app.queue.current().cloned().expect("a song");
@@ -812,7 +812,7 @@ fn e_on_an_album_or_a_playlist_queues_all_its_tracks_and_shift_e_after_the_rest(
     let mut app = with_albums(2);
     app.tracks = some_tracks(&["Single"]);
     app.queue
-        .start_context(some_tracks(&["Playing", "Later"]), 0, None, None);
+        .start_context(some_tracks(&["Playing", "Later"]), 0, None);
     app.queue.play_next(crate::domain::Track::sample(
         "Asked for",
         "Someone",
@@ -876,7 +876,7 @@ fn e_on_an_album_or_a_playlist_queues_all_its_tracks_and_shift_e_after_the_rest(
     let mut app = signed_in(sidebar::Section::Playlists);
     app.playlists = vec![crate::library::Playlist::sample("Road", 3)];
     app.queue
-        .start_context(some_tracks(&["Playing", "Later"]), 0, None, None);
+        .start_context(some_tracks(&["Playing", "Later"]), 0, None);
     let uuid = app.playlists[0].uuid.clone();
     let asked = key(&mut app, KeyCode::Char('E'));
     assert!(matches!(
