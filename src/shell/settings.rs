@@ -952,9 +952,9 @@ fn value_of(
             server if server.is_empty() => "listenbrainz.org".to_string(),
             server => server,
         },
-        Setting::LastfmLink => match config.scrobble.lastfm.is_some() {
-            false => "set the key and secret first".to_string(),
-            true => linked_as("lastfm").unwrap_or_else(|| "not linked".to_string()),
+        Setting::LastfmLink => match crate::scrobble::secret_for(&config.scrobble, "lastfm") {
+            None => "set the key and secret first".to_string(),
+            Some(_) => linked_as("lastfm").unwrap_or_else(|| "not linked".to_string()),
         },
         Setting::Librefm => match (config.scrobble.librefm, linked_as("librefm")) {
             (false, _) => "Off".to_string(),
@@ -1326,6 +1326,11 @@ mod tests {
         assert_eq!(
             config.scrobble.lastfm.as_ref().map(|k| k.key.as_str()),
             Some("abc")
+        );
+        assert_eq!(
+            value_of(&config, Setting::LastfmLink, &[]),
+            "set the key and secret first",
+            "the key alone links nothing"
         );
         set_text(&mut config, Setting::LastfmSecret, "s3");
         assert_eq!(
