@@ -404,9 +404,6 @@ fn load_track(
     if app.refused(&track) {
         return;
     }
-    // Never unmarked: a server's song played from the history on a public
-    // service still has the server's cover.
-    track.private_art |= app.session.as_ref().is_some_and(|s| !s.public_art());
     let service = app.session.as_ref().map(|s| s.slug().to_owned());
     track.service = service.filter(|_| !crate::catalogue::Session::is_station(&track.id));
     // Remembered as it starts rather than as it ends: a track skipped half
@@ -2621,14 +2618,15 @@ async fn search_for(
     query: String,
     t: tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
-    let shown = t.clone();
-    let show = move |found| {
-        let _ = shown.send(Action::SearchPreview(Box::new(found)));
+    let send = |found| {
+        let (from, answer) = (std::sync::Arc::clone(&client), Box::new(found));
+        let _ = t.send(Action::SearchAnswered { from, answer });
     };
+    let show = |found| send(Action::SearchPreview(Box::new(found)));
     match client.search(&query, show).await {
         Ok((results, trouble)) => {
             tracing::info!("search {query:?}: {} results", results.total());
-            let _ = t.send(Action::SearchLoaded(Box::new(results)));
+            send(Action::SearchLoaded(Box::new(results)));
             if let Some(trouble) = trouble {
                 tracing::warn!("search {query:?}: {trouble}");
                 let _ = t.send(Action::Error(trouble));
@@ -7292,6 +7290,65 @@ mod tests {
         assert!(!drawn.contains("Searching"), "{drawn}");
     }
 
+    /// A service with one song, which any search finds.
+    fn holding(name: &str) -> crate::catalogue::Shelf {
+        let song = music::Track {
+            name: name.into(),
+            ..Default::default()
+        };
+        crate::catalogue::Shelf {
+            all_tracks: Some(vec![song]),
+            ..Default::default()
+        }
+    }
+
+    /// "blue" sent to the service with "Blue in Green", which has yet to
+    /// answer.
+    async fn searching_blue() -> Looped {
+        let mut looped = Looped::signed_in(holding("Blue in Green"), Section::Music).await;
+        looped.press('s').await;
+        typed(&mut looped, "blue");
+        let search = looped.app.on_key(KeyCode::Enter.into());
+        super::settle(&mut looped.app, search, &looped.out, &mut looped.fetched);
+        looped
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_search_the_service_left_answers_late_is_not_shown_for_the_same_words_on_the_next() {
+        let mut looped = searching_blue().await;
+        looped.app.update(Action::SwitchProvider);
+        let next = crate::catalogue::Session::sample_with(holding("Blue Monday").into());
+        looped.app.update(Action::SessionOpened(next));
+        looped.app.update(Action::BeginSearch);
+        typed(&mut looped, "blue");
+        looped.carry_out(Action::Tick).await;
+        let drawn = self::screen(&mut looped);
+        assert!(!drawn.contains("Blue in Green"), "{drawn}");
+        looped.press_code(KeyCode::Enter).await;
+        let drawn = self::screen(&mut looped);
+        assert!(drawn.contains("Blue Monday"), "{drawn}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_search_answered_under_another_session_on_its_service_is_shown_all_the_same() {
+        // The folders read again after tags are written, or a sign-in that
+        // ran out, the answer landing before the next.
+        for expired in [false, true] {
+            let mut looped = searching_blue().await;
+            let session = looped.app.session.clone().expect("signed in");
+            if expired {
+                looped.app.update(Action::SessionExpired);
+                looped.carry_out(Action::Tick).await;
+            }
+            let again = session.rescanned(Vec::new()).await.expect("read again");
+            looped.app.session = Some(again.into());
+            looped.carry_out(Action::Tick).await;
+            let drawn = self::screen(&mut looped);
+            assert!(drawn.contains("Blue in Green"), "{expired}: {drawn}");
+            assert!(!drawn.contains("Searching"), "{expired}: {drawn}");
+        }
+    }
+
     fn typed(looped: &mut Looped, text: &str) {
         for c in text.chars() {
             let pressed = KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
@@ -9375,12 +9432,9 @@ mod tests {
         assert!(server.asked().is_empty());
     }
 
-    /// Signed in to `service`, on a list of one song.
-    async fn listing(
-        service: std::sync::Arc<crate::catalogue::Session>,
-        name: &str,
-        cover: Option<&str>,
-    ) -> Looped {
+    /// Signed in to a public service or to a server of the listener's own,
+    /// on its list of one song.
+    async fn listing(public: bool, name: &str, cover: Option<&str>) -> Looped {
         let song = music::Track {
             id: Some(name.into()),
             name: name.into(),
@@ -9394,28 +9448,30 @@ mod tests {
             ..Default::default()
         };
         let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
-        looped.app.session = Some(service);
+        // Read again there: a song is marked by the service that lists it.
+        if public {
+            let shelf = std::sync::Arc::clone(&looped.shelf);
+            looped.app.session = Some(crate::catalogue::Session::sample_streaming(shelf));
+            looped.carry_out(Action::LoadFavourites).await;
+        }
         looped
     }
 
     /// The covers a Session is told of for a song with `cover` that played
-    /// on `service`: in a later run, on a public service, H and Enter queue
-    /// it again behind the song playing there, and then it plays.
-    async fn shared_from_the_history(
-        service: std::sync::Arc<crate::catalogue::Session>,
-        cover: &str,
-    ) -> [Option<String>; 2] {
-        let file = format!("played-{}-{}", service.public_art(), std::process::id());
+    /// on a public service or on a server: in a later run, on a public
+    /// service, H and Enter queue it again behind the song playing there,
+    /// and then it plays.
+    async fn shared_from_the_history(public: bool, cover: &str) -> [Option<String>; 2] {
+        let file = format!("played-{public}-{}", std::process::id());
         let file = std::env::temp_dir().join(file).with_extension("json");
-        let mut looped = listing(service, "Song a", Some(cover)).await;
+        let mut looped = listing(public, "Song a", Some(cover)).await;
         looped.app.history_file = Some(file.clone());
         looped.key(KeyCode::Enter).await;
         let history = crate::playback::load_history(&file);
         let _ = std::fs::remove_file(&file);
         assert_eq!(history[0].cover.as_deref(), Some(cover), "drawn here");
 
-        let public = crate::catalogue::Session::sample_public(music::features::ServiceIds::Page);
-        let mut looped = listing(public, "Song b", None).await;
+        let mut looped = listing(true, "Song b", None).await;
         looped.app.queue.restore_history(history);
         // Song b plays, over Song a in the history.
         for key in [
@@ -9439,17 +9495,54 @@ mod tests {
     async fn a_song_of_a_servers_history_goes_to_a_session_on_a_public_service_without_its_cover() {
         // The address signs in to the server.
         let signed = "https://nd.test/rest/getCoverArt?u=me&t=token&s=salt";
-        let server = crate::catalogue::Session::sample();
-        let shared = shared_from_the_history(server, signed).await;
+        let shared = shared_from_the_history(false, signed).await;
         assert_eq!(shared, [None, None], "neither to come nor playing");
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_public_services_cover_brought_back_from_the_history_is_still_shared() {
         let open = "https://i.scdn.co/image/ab67616d0000b273";
-        let public = crate::catalogue::Session::sample_public(music::features::ServiceIds::Page);
-        let shared = shared_from_the_history(public, open).await;
+        let shared = shared_from_the_history(true, open).await;
         assert_eq!(shared, [Some(open.to_owned()), Some(open.to_owned())]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_of_a_server_only_queued_there_gives_its_cover_to_no_one_on_a_public_service() {
+        use crate::presence::Presence;
+        // The address signs in to the server.
+        let signed = "https://nd.test/rest/getCoverArt?u=me&t=token&s=salt";
+        let song = |name: &str| music::Track {
+            id: Some(name.into()),
+            name: name.into(),
+            cover: Some(signed.into()),
+            playable: true,
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(["Song a", "Song b"].map(song).to_vec()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        // The first plays; the second is queued and has yet to.
+        for key in [KeyCode::Enter, KeyCode::Down, KeyCode::Char('e')] {
+            looped.key(key).await;
+        }
+        let public = crate::catalogue::Session::sample_public(music::features::ServiceIds::Page);
+        looped.app.session = Some(public);
+        let (told, discord) = std::sync::mpsc::channel();
+        looped.app.presence = Some(told);
+
+        let queued = looped.app.session_here().upcoming.remove(0).0;
+        looped.key(KeyCode::Char('n')).await;
+        let playing = looped.app.session_here().track.expect("it plays");
+        assert_eq!([&*queued.name, &*playing.name], ["Song b"; 2]);
+        looped.app.tell_presence();
+        let Some(Presence::On(status)) = discord.try_iter().last() else {
+            panic!("Discord is told of the song");
+        };
+        let given = [queued.cover, playing.cover, status.image.map(Into::into)];
+        assert_eq!(given, [None, None, None], "to come, playing, on Discord");
     }
 
     /// Tracks "Song a" to "Song d" on a service with a player of its own,

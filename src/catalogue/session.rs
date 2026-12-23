@@ -270,6 +270,14 @@ impl Session {
         ))
     }
 
+    /// The same, on a public streaming service answering from `shelf`.
+    #[doc(hidden)]
+    pub fn sample_streaming(shelf: Arc<super::Shelf>) -> Arc<Self> {
+        use super::sample::Sample;
+        let provider = Arc::new(Sample::streaming());
+        Arc::new(Self::open(provider, Sample::shelved(shelf)))
+    }
+
     /// The same, on a service with no radio at all.
     #[doc(hidden)]
     pub fn sample_without_radio() -> Arc<Self> {
@@ -405,6 +413,35 @@ impl Session {
         self.provider.public_art()
     }
 
+    /// The songs this service listed, as the app keeps them.
+    fn tracks(&self, listed: impl IntoIterator<Item = music::Track>) -> Vec<Track> {
+        let mut tracks: Vec<Track> = listed.into_iter().map(track).collect();
+        self.mark_art(&mut tracks);
+        tracks
+    }
+
+    /// Marks each of `tracks`, read from this service, with whether its
+    /// cover may go to others. As they are read, and not as they play or are
+    /// told of: by then another service may be the one signed in to.
+    fn mark_art<'a>(&self, tracks: impl IntoIterator<Item = &'a mut Track>) {
+        let private = !self.public_art();
+        for track in tracks {
+            track.private_art = private;
+        }
+    }
+
+    /// The rows of a page this service gave, its songs marked as those of
+    /// any of its lists.
+    fn rows(&self, sections: Vec<GenreSection>) -> Home {
+        let mut home = rows(sections);
+        let cards = home.rows.iter_mut().flat_map(|row| &mut row.cards);
+        self.mark_art(cards.filter_map(|card| match &mut card.target {
+            Some(Target::Track(track)) => Some(&mut **track),
+            _ => None,
+        }));
+        home
+    }
+
     /// Looks for the songs of a Sonora Session on this service.
     pub async fn find_for_session(
         &self,
@@ -440,7 +477,7 @@ impl Session {
             .map_err(error)?;
         // A station is what plays, as Sonora keeps it.
         let playable = tracks.into_iter().filter(|t| t.playable);
-        Ok(playable.map(track).collect())
+        Ok(self.tracks(playable))
     }
 
     /// What listeners made of the song `id`: its counts, who of the
@@ -544,7 +581,7 @@ impl Session {
         let marks = marks.as_deref();
         let (tracks, next) = sifted(marks, None, &stretch).await.map_err(error)?;
         let tracks = topped_up(tracks, next, |from| sifted(marks, Some(from), &stretch)).await;
-        Ok(tracks.into_iter().map(track).collect())
+        Ok(self.tracks(tracks))
     }
 }
 
@@ -740,10 +777,6 @@ fn ids<T>(kind: &str, listed: anyhow::Result<Vec<T>>, id: fn(T) -> String) -> Op
         .map(|items| items.into_iter().map(id).collect())
 }
 
-fn tracks(found: anyhow::Result<Vec<music::Track>>) -> Result<Vec<Track>> {
-    Ok(found.map_err(error)?.into_iter().map(track).collect())
-}
-
 /// How long a song's credits are waited for, as Sonora waits: a service
 /// can take its time over them, and the page shows without.
 const CREDITS_DEADLINE: Duration = Duration::from_secs(10);
@@ -763,6 +796,8 @@ fn credits(refs: &[music::ArtistRef]) -> Vec<Credit> {
         .collect()
 }
 
+/// A song as the service lists it. Its cover counts as one no one else may
+/// fetch until the session it was read on says otherwise: see `mark_art`.
 pub(super) fn track(t: music::Track) -> Track {
     let artists = credits(&t.artist_refs);
     Track {
@@ -772,7 +807,7 @@ pub(super) fn track(t: music::Track) -> Track {
         album: t.album.to_string(),
         duration: t.duration,
         cover: t.cover.as_deref().map(str::to_owned),
-        private_art: false,
+        private_art: true,
         tags: t.meta.tags.clone(),
         added: t.added_at.map(iso_time),
         explicit: t.explicit,
@@ -845,9 +880,13 @@ pub fn shared_track(track: &Track) -> music::Track {
     shared
 }
 
-/// A track a Sonora Session handed over, as the app keeps it.
+/// A track a Sonora Session handed over, as the app keeps it: with a cover
+/// anyone may fetch, as any other was taken off it on its way here.
 pub fn session_track(track: music::Track) -> Track {
-    self::track(track)
+    Track {
+        private_art: false,
+        ..self::track(track)
+    }
 }
 
 /// sonora's id as the shell keeps it: its text form, which is also what
@@ -2174,7 +2213,8 @@ impl Session {
     pub async fn favourite_tracks(&self) -> Result<(Vec<Track>, Option<Vec<TrackId>>)> {
         let ids = |tracks: &[Track]| tracks.iter().map(|t| t.id.clone()).collect();
         if !self.whole() {
-            let saved = tracks(self.api.saved_tracks().await)?;
+            let saved = self.api.saved_tracks().await.map_err(error)?;
+            let saved = self.tracks(saved);
             self.note_liked(&saved);
             let favourites = Some(ids(&saved));
             return Ok((saved, favourites));
@@ -2182,9 +2222,11 @@ impl Session {
         // The two song walks one after the other: on Apple Music each goes
         // through the whole library, and both at once can run into its rate
         // limit, which would drop the stars.
-        let all = tracks(self.api.all_tracks().await)?;
-        let saved = match tracks(self.api.saved_tracks().await) {
+        let all = self.api.all_tracks().await.map_err(error)?;
+        let all = self.tracks(all);
+        let saved = match self.api.saved_tracks().await.map_err(error) {
             Ok(saved) => {
+                let saved = self.tracks(saved);
                 self.note_liked(&saved);
                 Some(ids(&saved))
             }
@@ -2354,7 +2396,7 @@ impl Session {
 
     async fn read_playlist(&self, uuid: &str) -> Result<Vec<Track>> {
         let tracks = self.api.playlist_tracks(uuid).await.map_err(error)?;
-        Ok(tracks.into_iter().map(track).collect())
+        Ok(self.tracks(tracks))
     }
 
     /// Whether pages of `kind` are cheap enough to read while the cursor
@@ -2411,13 +2453,13 @@ impl Session {
     /// services follow their popular songs with the rest of the catalogue.
     pub async fn artist_tracks(&self, id: &str) -> Result<Vec<Track>> {
         let tracks = self.api.artist_tracks(id).await.map_err(error)?;
-        Ok(self.on_disk(tracks.into_iter().map(track).collect()))
+        Ok(self.on_disk(self.tracks(tracks)))
     }
 
     /// The album's tracks alone, without the rail a page of it draws.
     pub async fn album_tracks(&self, id: &str) -> Result<Vec<Track>> {
         let tracks = self.api.album_tracks(id).await.map_err(error)?;
-        Ok(self.on_disk(tracks.into_iter().map(track).collect()))
+        Ok(self.on_disk(self.tracks(tracks)))
     }
 
     /// The album's tracks, and under them the rail the service draws:
@@ -2443,7 +2485,7 @@ impl Session {
             id: id.to_owned(),
             about: Some(super::song::about_album(&detail.album, detail.tracks.len())),
             picture: detail.album.cover_large.or(detail.album.cover),
-            top_tracks: self.on_disk(detail.tracks.into_iter().map(track).collect()),
+            top_tracks: self.on_disk(self.tracks(detail.tracks)),
             appears_on: rail.also_like.into_iter().map(album).collect(),
             similar: rail.similar.into_iter().map(artist).collect(),
             ..ArtistPage::default()
@@ -2483,12 +2525,15 @@ impl Session {
             }
             page.appears_on = more.appears_on.into_iter().map(album).collect();
         }
+        self.mark_art(&mut page.top_tracks);
         page.top_tracks = self.on_disk(page.top_tracks);
         Ok(page)
     }
 
     pub async fn track(&self, id: &TrackId) -> Result<Track> {
-        Ok(track(self.api.track(&id.0).await.map_err(error)?))
+        let mut song = track(self.api.track(&id.0).await.map_err(error)?);
+        self.mark_art([&mut song]);
+        Ok(song)
     }
 
     /// A song's own page, read as Sonora's song page reads it: the song
@@ -2519,7 +2564,10 @@ impl Session {
             }
         };
         let album = self.album_around(&song).await;
-        Ok(super::song::song_page(song, &credits, album.as_ref()))
+        let mut page = super::song::song_page(song, &credits, album.as_ref());
+        let around = page.place.iter_mut().flat_map(|place| &mut place.tracks);
+        self.mark_art(around.chain([&mut page.track]));
+        Ok(page)
     }
 
     /// The album `song` is on, without the files deleted since it was read.
@@ -2622,7 +2670,7 @@ impl Session {
         Results {
             query: query.to_owned(),
             artists: pictured(shown_artists(&found), portraits),
-            tracks: self.on_disk(found.tracks.into_iter().map(track).collect()),
+            tracks: self.on_disk(self.tracks(found.tracks)),
             albums: found.albums.into_iter().map(album).collect(),
             playlists: found.playlists.into_iter().map(playlist).collect(),
         }
@@ -2663,7 +2711,7 @@ impl Session {
             );
         }
         let sections = self.with_portraits(sections).await;
-        Ok(rows(self.items_on_disk(sections)))
+        Ok(self.rows(self.items_on_disk(sections)))
     }
 
     /// The station as the playlist the service keeps it as, when it keeps
@@ -2680,7 +2728,7 @@ impl Session {
         if let Some(marks) = self.marks(skip_ai) {
             drop_marked(&*marks, &mut tracks).await;
         }
-        let tracks: Vec<Track> = tracks.into_iter().map(track).collect();
+        let tracks = self.tracks(tracks);
         Ok((!tracks.is_empty()).then_some((tracks, playlist)))
     }
 
@@ -2731,7 +2779,7 @@ impl Session {
             more: None,
         };
         let sections = std::iter::once(featured).chain(page.sections).collect();
-        let mut home = rows(self.with_portraits(sections).await);
+        let mut home = self.rows(self.with_portraits(sections).await);
         // With none featured, there are no badges to put on the first row;
         // a pick filed under none keeps its year.
         if let Some(row) = home.rows.first_mut() {
@@ -4727,6 +4775,117 @@ mod tests {
             (None, None),
             "nought is a number the service does not know"
         );
+    }
+
+    /// The songs of each kind of list, by the list they are read from, on a
+    /// service whose covers anyone can fetch or on a server of the
+    /// listener's own.
+    async fn songs_of_every_list(public: bool) -> Result<Vec<(&'static str, Vec<Track>)>> {
+        use crate::catalogue::{sample::Sample, Shelf};
+        let open = |shelf: Shelf| {
+            let provider = match public {
+                true => Sample::streaming(),
+                false => Sample::default(),
+            };
+            let signed_in = Sample::shelved(Arc::new(shelf));
+            let mut session = Session::open(Arc::new(provider), signed_in);
+            session.extras = Arc::new(Radio);
+            session
+        };
+        let two = || songs(&["tr-1", "tr-2"]);
+        let row = GenreSection {
+            title: "Songs".into(),
+            items: two().into_iter().map(GenreItem::Track).collect(),
+            more: None,
+        };
+        let held = [
+            "al-1",
+            "ar-1",
+            "pl-1",
+            "mix:1",
+            "radio of tr-1",
+            "station st-1",
+        ];
+        let whole = open(Shelf {
+            all_tracks: Some(two()),
+            tracks: held.map(|id| (id.to_owned(), two())).into(),
+            own_stations: true,
+            picks: Some(music::GenreDetail {
+                sections: vec![row],
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let starred = open(Shelf {
+            saved_tracks: Some(two()),
+            ..Default::default()
+        });
+        let on_cards = |page: Home| {
+            let cards = page.rows.into_iter().flat_map(|row| row.cards);
+            let songs = cards.filter_map(|card| match card.target {
+                Some(Target::Track(song)) => Some(*song),
+                _ => None,
+            });
+            songs.collect::<Vec<_>>()
+        };
+        let id = TrackId::from("tr-1");
+        let mut so_far = Vec::new();
+        let search = whole.search("so what", |found| so_far = found.tracks);
+        let found = search.await?.0.tracks;
+        let page = whole.song(&id).await?;
+        Ok(vec![
+            ("every track", whole.favourite_tracks().await?.0),
+            ("the stars", starred.favourite_tracks().await?.0),
+            ("a search under way", so_far),
+            ("a search", found),
+            ("the home page", on_cards(whole.home().await?)),
+            ("a page of rows", on_cards(whole.editors_picks().await?)),
+            ("an album", whole.album_tracks("al-1").await?),
+            (
+                "an album's page",
+                whole.album_page("al-1", "").await?.top_tracks,
+            ),
+            ("an artist's songs", whole.artist_tracks("ar-1").await?),
+            (
+                "an artist's page",
+                whole.artist_page("ar-1").await?.top_tracks,
+            ),
+            ("a playlist", whole.playlist_tracks("pl-1").await?),
+            ("a radio", whole.track_radio(&id, false).await?),
+            (
+                "a radio kept as a playlist",
+                whole.radio(&id, false).await?.0,
+            ),
+            ("a station", whole.station("st-1", false).await?),
+            ("a song", vec![whole.track(&id).await?]),
+            ("a song's page", vec![page.track]),
+            (
+                "the album on it",
+                page.place.map_or(Vec::new(), |p| p.tracks),
+            ),
+        ])
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_says_from_the_list_it_is_read_in_whether_others_may_fetch_its_cover() {
+        // A server's cover address signs in to it, and what a song came from
+        // is not known later: it may play on once another service is signed
+        // in to.
+        for public in [false, true] {
+            let mut wrong = songs_of_every_list(public).await.expect("every list");
+            wrong.retain(|(_, songs)| {
+                songs.is_empty() || songs.iter().any(|song| song.private_art == public)
+            });
+            let wrong: Vec<_> = wrong.into_iter().map(|(list, _)| list).collect();
+            assert!(wrong.is_empty(), "public: {public}, wrong in {wrong:?}");
+        }
+    }
+
+    #[test]
+    fn a_song_another_member_of_a_session_shared_goes_on_with_its_cover() {
+        let song = session_track(a_track("tr-1"));
+        let shared = shared_track(&song);
+        assert_eq!(shared.cover.as_deref(), Some("https://x/c.jpg"));
     }
 
     #[test]

@@ -659,6 +659,12 @@ pub enum Action {
     /// What a query has found so far, the kinds that landed ahead of the
     /// rest: shown while the search is still out.
     SearchPreview(Box<crate::search::Results>),
+    /// One of those two, from the service of `from`: dropped where another
+    /// is signed in to by now, as the same words may have been typed there.
+    SearchAnswered {
+        from: std::sync::Arc<crate::catalogue::Session>,
+        answer: Box<Action>,
+    },
     /// Leave search and go back to what was showing.
     CloseSearch,
     /// Move to the next tab of the search results.
@@ -5052,6 +5058,7 @@ impl App {
             | Action::RunSearch(..)
             | Action::SearchLoaded(..)
             | Action::SearchPreview(..)
+            | Action::SearchAnswered { .. }
             | Action::CloseSearch
             | Action::NextSearchTab) => self.on_search_action(a),
             a @ (Action::QueueNext
@@ -5728,6 +5735,10 @@ impl App {
             Action::RunSearch(_) => self.search_sent(),
             Action::SearchLoaded(results) => self.on_search_landed(*results, false),
             Action::SearchPreview(results) => self.on_search_landed(*results, true),
+            // Signed out, the search waits behind the sign-in screen.
+            Action::SearchAnswered { from, answer } => (self.session.as_ref())
+                .is_none_or(|session| session.same_service(&from))
+                .then_some(*answer),
             Action::CloseSearch => {
                 self.search = None;
                 None
