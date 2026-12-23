@@ -877,25 +877,6 @@ fn escape_steps_back_like_the_bracket_and_never_quits() {
 }
 
 #[test]
-fn back_returns_to_where_escape_was_pressed() {
-    // Escape is a step in the history like any other, so the arrow
-    // returns to the view it left.
-    let mut app = with_albums(3);
-    app.update(Action::ActivateSelection);
-    let title = app.open.as_ref().expect("open").title.clone();
-
-    app.update(Action::GoHome);
-    assert!(app.open.is_none());
-
-    app.update(Action::GoBack);
-    assert_eq!(
-        app.open.as_ref().map(|o| o.title.as_str()),
-        Some(title.as_str()),
-        "back returns to the album escape left"
-    );
-}
-
-#[test]
 fn an_album_card_on_the_home_page_opens_too() {
     // Enter means the same thing wherever there are cards; it used to
     // work only in the Albums grid.

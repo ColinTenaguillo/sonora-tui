@@ -361,8 +361,6 @@ pub enum Action {
     /// and one step forward again.
     GoBack,
     GoForward,
-    /// Straight back to the home page, from wherever the user is.
-    GoHome,
     /// Straight to one nav entry, by its number.
     GoToSection(sidebar::Section),
     /// Put the selected track next, ahead of the rest of the queue.
@@ -5179,7 +5177,6 @@ impl App {
             a @ (Action::FetchTrackAlbum(..)
             | Action::FetchTrackArtist(..)
             | Action::GoToSection(..)
-            | Action::GoHome
             | Action::GoBack
             | Action::GoForward
             | Action::PlayTrackRadio
@@ -5852,7 +5849,7 @@ impl App {
         }
     }
 
-    /// Going somewhere: a section, home, back, forward, a track's album, artist or radio.
+    /// Going somewhere: a section, back, forward, a track's album, artist or radio.
     fn on_navigation_action(&mut self, action: Action) -> Option<Action> {
         match action {
             // The pane is taken now, under the name the row knows, rather
@@ -5864,13 +5861,6 @@ impl App {
             Action::PlayTrackRadio => self.play_track_radio(),
             Action::PlayCollectionRadio => self.play_collection_radio(),
             Action::GoToSection(section) => self.go_to(section),
-            Action::GoHome => {
-                // A step in the history like any other, so `[` returns to
-                // whatever the user pressed escape from.
-                self.leave_for_a_new_place();
-                self.sidebar.select(sidebar::Section::Music);
-                self.load_if_needed()
-            }
             Action::GoBack => {
                 self.go_back();
                 self.load_if_needed()
