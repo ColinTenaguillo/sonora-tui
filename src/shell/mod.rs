@@ -2315,6 +2315,9 @@ pub struct App {
     /// Where the settings are written. `None` in tests, which must not
     /// touch the real file — one that did left this machine on LOW.
     pub config_path: Option<std::path::PathBuf>,
+    /// The settings as that file last had them, read or written: what
+    /// `config` has different is what a save writes there.
+    pub config_saved: crate::config::Config,
     /// How the views were last left, kept between starts apart from the
     /// settings.
     pub state: crate::state::State,
@@ -3077,15 +3080,24 @@ impl App {
             .collect()
     }
 
-    /// Write the config where it was read from. Nowhere in a test, which
-    /// has no file.
-    fn save_config(&mut self) {
+    /// Write what changed in the config where it was read from, and whether
+    /// that could be done. Nowhere in a test, which has no file.
+    fn save_config(&mut self) -> bool {
         if let Some(path) = self.config_path.as_ref() {
-            if let Err(e) = self.config.save_to(path) {
+            if let Err(e) = self.config.save_over(&self.config_saved, path) {
                 tracing::warn!("the settings could not be saved: {e}");
-                self.say(format!("could not save settings: {e}"));
+                let why = format!("could not save settings: {e}");
+                // Held too: the sign-in screen may be over it, or what was
+                // changed have a word of its own to say in its place.
+                if !self.held.contains(&why) {
+                    self.held.push_back(why.clone());
+                }
+                self.say(why);
+                return false;
             }
+            self.config_saved = self.config.clone();
         }
+        true
     }
 
     /// Write the state where it was read from, the same way.
@@ -3230,6 +3242,7 @@ impl App {
         *self = App {
             config: kept.config,
             config_path: kept.config_path,
+            config_saved: kept.config_saved,
             state: kept.state,
             state_path: kept.state_path,
             keymap: kept.keymap,
@@ -6721,12 +6734,8 @@ impl App {
 
     fn toggle_autoplay(&mut self) -> Option<Action> {
         self.config.playback.autoplay = !self.config.playback.autoplay;
-        if let Some(path) = self.config_path.as_ref() {
-            if let Err(e) = self.config.save_to(path) {
-                tracing::warn!("the settings could not be saved: {e}");
-                self.say(format!("could not save settings: {e}"));
-                return None;
-            }
+        if !self.save_config() {
+            return None;
         }
         self.say(if self.config.playback.autoplay {
             "autoplay on"
