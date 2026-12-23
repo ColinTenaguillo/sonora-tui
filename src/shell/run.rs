@@ -1212,13 +1212,14 @@ fn told(app: &App, action: &Action) -> String {
     let told = match action {
         Action::Key(key) if secret && matches!(key.code, KeyCode::Char(_)) => "Key(\u{2022})",
         // Up to the first text in quotes: what follows is what was typed,
-        // or who the user's channels, a Session's members and the makers
-        // of the playlists are.
+        // or who the user's channels, a Session's members, the makers of
+        // the playlists and an account that was not linked are.
         Action::Answer(_)
         | Action::SettingTyped(..)
         | Action::Typed(..)
         | Action::ChannelsListed(_)
         | Action::SessionHeard { .. }
+        | Action::ScrobblersLinked(..)
         | Action::PlaylistsLoaded(_) => whole.split('"').next().unwrap_or_default(),
         _ => &whole,
     };
@@ -10989,10 +10990,15 @@ mod tests {
         let heard = crate::listening::Heard::Reply(Box::new(members));
         let mut mine = crate::library::Playlist::sample("Mix", 12);
         mine.creator = "Jo".into();
+        let refused = vec!["cannot resolve the handle jo@example.org".into()];
         let lists = [
             ("ChannelsListed", Action::ChannelsListed(channels)),
             ("Members", Action::SessionHeard { link: 0, heard }),
             ("PlaylistsLoaded", Action::PlaylistsLoaded(vec![mine])),
+            (
+                "ScrobblersLinked",
+                Action::ScrobblersLinked(vec![], refused),
+            ),
         ];
         for (what, action) in lists {
             let log = logged(&mut App::default(), [action]);

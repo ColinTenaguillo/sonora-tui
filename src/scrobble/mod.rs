@@ -176,13 +176,37 @@ pub async fn link(
                 });
             }
             Err(error) => {
-                tracing::warn!("scrobbling: could not link {}: {error:#}", service.id());
-                refused.push(format!("{error:#}"));
+                let why = format!("{error:#}");
+                let typed = config.tealfm.as_ref().filter(|_| service.id() == "tealfm");
+                let logged = unnamed(&why, typed.map_or("", |t| t.handle.as_str()));
+                tracing::warn!("scrobbling: could not link {}: {logged}", service.id());
+                refused.push(why);
             }
         }
     }
     store(file, &linked);
     (linked, refused)
+}
+
+/// `said`, why a service could not be linked, for the log: without the
+/// teal.fm `handle` typed, which can be an e-mail address, or the identity
+/// it stands for. What writes the log hides a name it finds in an address,
+/// not one in plain words.
+fn unnamed(said: &str, handle: &str) -> String {
+    let typed = handle.trim().trim_start_matches('@');
+    let mut told = said.to_owned();
+    // sonora says a handle in lower case.
+    for name in [typed, &typed.to_lowercase()] {
+        if !name.is_empty() {
+            told = told.replace(name, "<user>");
+        }
+    }
+    // An identity reads `did:plc:...`, on its own or in an address.
+    let words = told.split(' ').map(|word| match word.contains("did:") {
+        true => "<user>",
+        false => word,
+    });
+    words.collect::<Vec<_>>().join(" ")
 }
 
 /// The account kept from the last run for the service `id`, while it still
@@ -1763,6 +1787,56 @@ mod tests {
         assert!(!written.contains("colin-lb"), "{written}");
         // The actions that carry one are logged as this, at debug level.
         assert_eq!(format!("{:?}", linked[0]), "listenbrainz");
+    }
+
+    #[tokio::test]
+    async fn a_tealfm_account_that_cannot_be_linked_is_logged_without_naming_it() {
+        use crate::config::log;
+        // An identity teal.fm has no use for is refused before the network
+        // is asked anything. The surname goes only with all that was typed.
+        let config = ScrobbleConfig {
+            tealfm: Some(TealfmConfig {
+                handle: "did:key:Jo Smith".into(),
+                password: "p".into(),
+            }),
+            ..Default::default()
+        };
+        let file = log::tests::Sink::default();
+        let logging = tracing::subscriber::set_default(log::to(file.clone()));
+        let (_, refused) = link(&config, None, None).await;
+        drop(logging);
+        let why = "teal.fm cannot use the identity ";
+        assert_eq!(refused, [format!("{why}did:key:Jo Smith")]);
+        let written = file.text();
+        let logged = format!("could not link tealfm: {why}<user>");
+        assert!(written.contains(&logged), "{written}");
+        assert!(!written.contains("Smith"), "{written}");
+    }
+
+    #[test]
+    fn neither_the_tealfm_handle_typed_nor_its_identity_is_in_the_logged_reason() {
+        let typed = " @Jo@Example.org ";
+        for (said, logged) in [
+            // As sonora says it, and as it was typed.
+            (
+                "cannot resolve the handle jo@example.org: the atproto server refused",
+                "cannot resolve the handle <user>: the atproto server refused",
+            ),
+            ("no such account: Jo@Example.org", "no such account: <user>"),
+            (
+                "the did document of did:plc:abc names no pds",
+                "the did document of <user> names no pds",
+            ),
+            (
+                "error sending request for url (https://plc.directory/did:plc:abc)",
+                "error sending request for url <user>",
+            ),
+        ] {
+            assert_eq!(unnamed(said, typed), logged);
+        }
+        // Another service's, which names no teal.fm account.
+        let maloja = "cannot reach the maloja server";
+        assert_eq!(unnamed(maloja, ""), maloja);
     }
 
     #[test]
