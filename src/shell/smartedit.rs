@@ -18,7 +18,7 @@ use music::{
     RuleGroup, RuleVocabulary, SmartPlaylist, SmartPlaylistUpdate, SmartRules,
 };
 
-use super::playlistedit::{inside, typing_end};
+use super::playlistedit::{inside, note_lines, typing_end};
 use super::theme::Palette;
 
 /// One line of the editor, top to bottom. A path is the rule's place
@@ -42,7 +42,7 @@ pub enum Outcome {
     Kept,
     /// It went, nothing saved.
     Closed,
-    /// It stays up, and the status says why the key did nothing.
+    /// It stays up, and says why the key did nothing.
     Refused(String),
     /// A new smart playlist, named and filled from rules.
     Create { name: String, rules: SmartRules },
@@ -73,6 +73,8 @@ pub struct SmartForm {
     at: usize,
     /// What is being typed into the row lit, or none while moving.
     typing: Option<String>,
+    /// Why the last key did nothing, until the next one.
+    pub refused: Option<String>,
 }
 
 impl SmartForm {
@@ -89,6 +91,7 @@ impl SmartForm {
             vocabulary,
             at: 0,
             typing: Some(String::new()),
+            refused: None,
         }
     }
 
@@ -116,14 +119,20 @@ impl SmartForm {
             vocabulary,
             at: 0,
             typing: None,
+            refused: None,
         }
     }
 
     pub fn on_key(&mut self, code: KeyCode) -> Outcome {
-        match self.typing.take() {
+        let outcome = match self.typing.take() {
             Some(typed) => self.on_typing_key(typed, code),
             None => self.on_row_key(code),
-        }
+        };
+        self.refused = match &outcome {
+            Outcome::Refused(why) => Some(why.clone()),
+            _ => None,
+        };
+        outcome
     }
 
     fn on_typing_key(&mut self, mut typed: String, code: KeyCode) -> Outcome {
@@ -164,6 +173,11 @@ impl SmartForm {
             _ => {}
         }
         Outcome::Kept
+    }
+
+    /// The rows and the note, which give the box its height.
+    pub fn shape(&self) -> (usize, String) {
+        (self.rows().len(), note(self))
     }
 
     fn rows(&self) -> Vec<Row> {
@@ -604,12 +618,16 @@ const LABEL: usize = 10;
 /// A field's column and a test's, wide enough for most.
 const FIELD: usize = 13;
 const TEST: usize = 21;
-/// The lines around the rows: the frame, the gaps, the note and the help.
-const AROUND: usize = 2 + 3 + 1 + 2;
+/// The lines around the rows but the note's: the frame, the gaps and the
+/// help.
+const AROUND: usize = 2 + 3 + 2;
 
 pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, form: &SmartForm) {
-    let room = usize::from(area.height).saturating_sub(AROUND).max(1);
-    let mut lines = row_lines(form, room, inside(area, WIDTH), palette);
+    let inside = inside(area, WIDTH);
+    let note = note_lines(&note(form), inside, palette);
+    let around = AROUND + note.len();
+    let room = usize::from(area.height).saturating_sub(around).max(1);
+    let mut lines = row_lines(form, room, inside, palette);
     let help = match form.typing {
         Some(_) => ["Enter keeps what is typed, Esc leaves it as it was.", ""],
         None => [
@@ -617,12 +635,9 @@ pub fn render(frame: &mut Frame, area: Rect, palette: &Palette, form: &SmartForm
             "s save  Esc leave",
         ],
     };
-    lines.extend([
-        Line::from(""),
-        Line::styled(note(form), palette.subtitle()),
-        Line::styled(help[0], palette.subtitle()),
-        Line::styled(help[1], palette.subtitle()),
-    ]);
+    lines.push(Line::from(""));
+    lines.extend(note);
+    lines.extend(help.map(|line| Line::styled(line, palette.subtitle())));
     let modal = super::layout::centred(area, WIDTH, lines.len() as u16 + 2);
     frame.render_widget(Clear, modal);
     frame.render_widget(
@@ -679,9 +694,12 @@ fn type_over(row: &mut Vec<Span<'static>>, typed: &str, inside: usize) {
     row.push(bold(format!("{end}_")));
 }
 
-/// What the server would refuse first, else a warning of a sync that may
-/// undo the edit.
+/// Why the last key did nothing, else what the server would refuse first,
+/// else a warning of a sync that may undo the edit.
 fn note(form: &SmartForm) -> String {
+    if let Some(why) = &form.refused {
+        return why.clone();
+    }
     match form.rules.problems().first() {
         Some(broken) => broken.problem.to_string(),
         None if form.synced => "It syncs from a file: the server's next scan may undo this.".into(),

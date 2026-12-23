@@ -9753,6 +9753,42 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_refusal_of_the_rules_editor_is_said_in_its_box_which_covers_the_status_line() {
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(smart(true), Section::Playlists).await;
+        // Eleven conditions, which take every row of a short terminal.
+        keys(&mut looped, &[KeyCode::Char('G'), KeyCode::Enter]).await;
+        keys(&mut looped, &[KeyCode::Char('a'); 10]).await;
+        key(&mut looped, KeyCode::Char('s')).await;
+        let drawn = screen_of(&mut looped, 24);
+        assert!(drawn.contains("a smart playlist needs a name"), "{drawn}");
+        // Named, they lack a value: a refusal longer than the box is wide,
+        // whose second line takes its room from the rows, not the help.
+        keys(&mut looped, &[KeyCode::Up; 12]).await;
+        key(&mut looped, KeyCode::Enter).await;
+        typed(&mut looped, "Fresh");
+        keys(&mut looped, &[KeyCode::Enter, KeyCode::Char('s')]).await;
+        let drawn = screen_of(&mut looped, 24);
+        for shown in ["nothing to test yet", "│ d ", "s save  Esc leave"] {
+            assert!(drawn.contains(shown), "{shown}:\n{drawn}");
+        }
+        // The next key takes it down, and what the box no longer covers is
+        // written again: a cover there is a cell the diff skips.
+        looped.app.repaint = crate::shell::Repaint::default();
+        key(&mut looped, KeyCode::Enter).await;
+        let drawn = screen_of(&mut looped, 24);
+        assert!(!drawn.contains("nothing to test yet"), "{drawn}");
+        assert!(looped.app.repaint == crate::shell::Repaint::Redraw);
+        // So it is for a condition taken out, and not for a letter typed,
+        // which would send every cover under the box again.
+        looped.app.repaint = crate::shell::Repaint::default();
+        typed(&mut looped, "n");
+        assert!(looped.app.repaint == crate::shell::Repaint::None);
+        keys(&mut looped, &[KeyCode::Esc, KeyCode::Char('d')]).await;
+        assert!(looped.app.repaint == crate::shell::Repaint::Redraw);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn g_and_shift_g_say_why_where_the_service_fills_no_such_playlist() {
         let _plain = crate::shell::icons::Fixed::at(false);
         let status = |looped: &mut Looped, code| {
