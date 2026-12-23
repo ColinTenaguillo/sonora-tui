@@ -158,6 +158,29 @@ impl Ready {
         }
         self.cut.as_ref().map(|(_, p)| p)
     }
+
+    /// Draw this cover into `area`, cut where that is short of `whole`.
+    ///
+    /// Returns the square a round one's circle is cut from: `whole` for a
+    /// cut cover, whose circle goes on past the area, and what the library
+    /// fills otherwise, as a picture keeps its proportions and can stop
+    /// short of the area.
+    fn draw(&mut self, frame: &mut Frame, area: Rect, whole: Size, picker: &Picker) -> Size {
+        if area.height < whole.height || area.width < whole.width {
+            if let Some(p) = self.cut(area.height, area.width, whole, picker) {
+                frame.render_widget(ratatui_image::Image::new(p), area);
+                return whole;
+            }
+        }
+        let protocol = self.whole(area.into(), picker);
+        let size = protocol.size_for(cover_resize(), area.into());
+        frame.render_stateful_widget(
+            StatefulImage::default().resize(cover_resize()),
+            area,
+            protocol,
+        );
+        size
+    }
 }
 
 impl std::fmt::Debug for Artwork {
@@ -372,26 +395,7 @@ impl Artwork {
         };
         match self.cache.get_mut(&(url.to_string(), shape)) {
             Some(Entry::Ready(ready)) => {
-                // What the cover fills, for the mask below: the library's
-                // own answer, since `Fit` never scales a picture up and a
-                // small one fills less than the area.
-                let mut drawn = None;
-                if area.height < whole.height || area.width < whole.width {
-                    if let Some(p) = ready.cut(area.height, area.width, whole, &picker) {
-                        frame.render_widget(ratatui_image::Image::new(p), area);
-                        drawn = Some(whole);
-                    }
-                }
-                let drawn = drawn.unwrap_or_else(|| {
-                    let protocol = ready.whole(area.into(), &picker);
-                    let size = protocol.size_for(cover_resize(), area.into());
-                    frame.render_stateful_widget(
-                        StatefulImage::default().resize(cover_resize()),
-                        area,
-                        protocol,
-                    );
-                    size
-                });
+                let drawn = ready.draw(frame, area, whole, &picker);
                 // Half blocks carry no alpha, so the circle is cut out of
                 // the cells rather than the pixels: a fixed stencil, the
                 // same for every cover of this size.
@@ -1042,8 +1046,6 @@ mod tests {
         use ratatui::backend::TestBackend;
         use ratatui::Terminal;
 
-        // Larger than the area, or `Fit` leaves it alone and both renders
-        // come out the same however the size was worked out.
         let mut img = image::RgbImage::new(640, 640);
         for (x, y, px) in img.enumerate_pixels_mut() {
             *px = image::Rgb([(x / 3) as u8, (y / 3) as u8, 128]);
@@ -1375,11 +1377,9 @@ mod tests {
         use ratatui::style::Color;
         use ratatui::Terminal;
 
-        // As large as a real cover: `Fit` never scales up, so a small
-        // picture would fill a corner of the area rather than the area.
         let red = image::RgbaImage::from_pixel(320, 320, image::Rgba([255, 0, 0, 255]));
         let picker = Picker::halfblocks();
-        let draw = |shape: Shape| {
+        let draw = |shape: Shape, rows: u16| {
             // Both shapes from the square picture: that is what the
             // half-block decode keeps, the circle being cut afterwards.
             let image = image::DynamicImage::ImageRgba8(red.clone());
@@ -1402,13 +1402,13 @@ mod tests {
                         .style(ratatui::style::Style::default().bg(Color::Blue)),
                     f.area(),
                 );
-                assert!(art.render_shaped(f, f.area(), "u", shape));
+                assert!(art.render_shaped(f, Rect::new(0, 0, 16, rows), "u", shape));
             })
             .unwrap();
             term.backend().buffer().clone()
         };
 
-        let round = draw(Shape::Round);
+        let round = draw(Shape::Round, 8);
         let corner = &round[(0, 0)];
         assert_eq!(corner.symbol(), " ", "the corner is empty, not black");
         assert_eq!(
@@ -1429,7 +1429,14 @@ mod tests {
             "an edge cell holds pure red, not red mixed with black: {edge:?}"
         );
 
-        let square = draw(Shape::Square);
+        // Cut at the fold, a cover shows the top of that same circle, not
+        // another one squashed into the rows that are left.
+        let cut = draw(Shape::Round, 5);
+        for (x, y) in (0..5).flat_map(|y| (0..16).map(move |x| (x, y))) {
+            assert_eq!(cut[(x, y)], round[(x, y)], "row {y} column {x}");
+        }
+
+        let square = draw(Shape::Square, 8);
         assert_eq!(
             square[(0, 0)].bg,
             Color::Rgb(255, 0, 0),
