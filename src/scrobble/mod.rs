@@ -60,9 +60,10 @@ struct Kept {
     enabled: bool,
 }
 
+/// Without the name of the account, as this is logged.
 impl std::fmt::Debug for Linked {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} as {}", self.service.id(), self.account.name)
+        f.write_str(self.service.id())
     }
 }
 
@@ -167,7 +168,7 @@ pub async fn link(
         }
         match service.connect(secret).await {
             Ok(account) => {
-                tracing::info!("scrobbling: linked {} as {}", service.id(), account.name);
+                tracing::info!("scrobbling: linked {}", service.id());
                 linked.push(Linked {
                     service,
                     account,
@@ -1697,19 +1698,28 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_page_where_the_answer_should_be_is_a_refusal_and_a_closed_port_is_not() {
+    /// A server on this machine that answers one request, then is gone:
+    /// its address, and the thread it runs on.
+    fn answers_once(
+        status: &'static str,
+        page: &'static str,
+    ) -> (String, std::thread::JoinHandle<()>) {
         use std::io::{Read, Write};
-        crate::config::install_tls_provider();
         let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
         let address = format!("http://{}", server.local_addr().expect("address"));
         let answering = std::thread::spawn(move || {
             let (mut client, _) = server.accept().expect("a request");
             let _ = client.read(&mut [0; 1024]);
-            let page = "<html>Sign in</html>";
-            let head = format!("HTTP/1.1 403 Forbidden\r\nContent-Length: {}", page.len());
+            let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}", page.len());
             write!(client, "{head}\r\nConnection: close\r\n\r\n{page}").expect("answered");
         });
+        (address, answering)
+    }
+
+    #[tokio::test]
+    async fn a_page_where_the_answer_should_be_is_a_refusal_and_a_closed_port_is_not() {
+        crate::config::install_tls_provider();
+        let (address, answering) = answers_once("403 Forbidden", "<html>Sign in</html>");
         let client = reqwest::Client::builder()
             .no_proxy()
             .build()
@@ -1728,6 +1738,31 @@ mod tests {
         let closed = client.get(&address).send().await;
         let closed = anyhow::Error::new(closed.expect_err("nobody listens"));
         assert_eq!(refusal(&closed), None);
+    }
+
+    #[tokio::test]
+    async fn a_linked_account_is_logged_without_the_name_of_its_user() {
+        use crate::config::log;
+        crate::config::install_tls_provider();
+        let valid = r#"{"valid":true,"user_name":"colin-lb"}"#;
+        let (address, answering) = answers_once("200 OK", valid);
+        let config = ScrobbleConfig {
+            listenbrainz: Some("t".into()),
+            listenbrainz_server: Some(address),
+            ..Default::default()
+        };
+        let file = log::tests::Sink::default();
+        let logging = tracing::subscriber::set_default(log::to(file.clone()));
+        let (linked, refused) = link(&config, None, None).await;
+        drop(logging);
+        answering.join().expect("answered");
+        assert!(refused.is_empty(), "{refused:?}");
+        assert_eq!(linked[0].account.name, "colin-lb", "Settings shows it");
+        let written = file.text();
+        assert!(written.contains("linked listenbrainz"), "{written}");
+        assert!(!written.contains("colin-lb"), "{written}");
+        // The actions that carry one are logged as this, at debug level.
+        assert_eq!(format!("{:?}", linked[0]), "listenbrainz");
     }
 
     #[test]
