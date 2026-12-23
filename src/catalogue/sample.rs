@@ -35,7 +35,8 @@ pub(super) struct Sample {
 /// under an album's or a playlist's id, and every edit it was asked for,
 /// in order, written down as "create
 /// {name}", "add {track} to {playlist}" -- each track a call sends, apart
-/// by spaces -- "rename {playlist} to {name}", "delete {playlist}",
+/// by spaces -- "reorder {playlist} from {tracks} to {tracks}", "rename
+/// {playlist} to {name}", "delete {playlist}",
 /// "{playlist} public: {bool}", "{track} saved: {bool}", "album {album}
 /// saved: {bool}", "playlist {playlist} saved: {bool}" or
 /// "{artist} followed: {bool}"; and what its server
@@ -1402,8 +1403,9 @@ impl PlaylistFiles for Sample {
 
 #[async_trait]
 impl PlaylistOrder for Sample {
-    async fn reorder_playlist(&self, id: &str, _: &[String], wanted: &[String]) -> Result<()> {
-        self.note(format!("order {id}: {}", wanted.join(" ")))
+    async fn reorder_playlist(&self, id: &str, seen: &[String], wanted: &[String]) -> Result<()> {
+        let (seen, wanted) = (seen.join(" "), wanted.join(" "));
+        self.note(format!("reorder {id} from {seen} to {wanted}"))
     }
 }
 
