@@ -2159,7 +2159,7 @@ fn boxes() -> Vec<(&'static str, Open)> {
             app.channel_pick = Some(channelpick::new(channels()));
         }),
         ("a session", |app| {
-            app.session_box = Some(sessionview::SessionBox::default());
+            app.session_box = Some(sessionview::SessionBox::new(&app.listening));
         }),
         ("Widevine", |app| app.cdm = drmview::Cdm::Wanted),
         ("a setting", |app| {
@@ -2433,7 +2433,7 @@ fn a_newer_release_is_said_with_the_command_that_installs_it() {
 #[test]
 fn a_digit_is_a_key_like_another_in_the_session_box_until_a_code_is_typed() {
     let mut app = bound(in_session(), &[("down", "2"), ("quit", "0")]);
-    app.session_box = Some(sessionview::SessionBox::default());
+    app.session_box = Some(sessionview::SessionBox::new(&app.listening));
     key(&mut app, KeyCode::Char('2'));
     key(&mut app, KeyCode::Enter);
     key(&mut app, KeyCode::Char('2'));
@@ -2443,6 +2443,32 @@ fn a_digit_is_a_key_like_another_in_the_session_box_until_a_code_is_typed() {
     key(&mut app, KeyCode::Esc);
     key(&mut app, KeyCode::Char('0'));
     assert!(app.session_box.is_none(), "0 closes it, as q did");
+}
+
+#[test]
+fn the_session_box_s_cursor_stays_on_copy_code_when_a_member_leaves() {
+    let mut app = in_session();
+    let link = app.session_link;
+    let hosting = joined(true, "sample", None);
+    app.update(Action::SessionHeard {
+        link,
+        heard: hosting,
+    });
+    app.session_box = Some(sessionview::SessionBox::new(&app.listening));
+    // Down past Sam and Kim, and then Kim leaves.
+    key(&mut app, KeyCode::Char('j'));
+    key(&mut app, KeyCode::Char('j'));
+    let alone = heard(serde_json::json!({
+        "type": "members", "needs": ["cross-provider"],
+        "members": [{"id": "me", "name": "Sam", "host": true, "provider": "sample"}],
+    }));
+    app.update(Action::SessionHeard { link, heard: alone });
+    let buf = geometry::draw(100, 30, |f, _, _| draw(f, &mut app));
+    let lit = geometry::text_on(&buf, app.palette.selection);
+    assert_eq!(lit, "Copy code", "{}", geometry::text(&buf));
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.clipboard.as_deref(), Some("123456"));
+    assert!(app.listening.room().is_some(), "the Session goes on");
 }
 
 #[test]
@@ -2457,7 +2483,7 @@ fn the_session_box_names_the_key_that_removes_someone_only_where_one_does() {
         let heard = joined(true, "sample", None);
         let link = app.session_link;
         app.update(Action::SessionHeard { link, heard });
-        app.session_box = Some(sessionview::SessionBox::default());
+        app.session_box = Some(sessionview::SessionBox::new(&app.listening));
         let text = drawn_at(&mut app, 130);
         assert!(text.contains(hint), "{remove}: {text}");
     }

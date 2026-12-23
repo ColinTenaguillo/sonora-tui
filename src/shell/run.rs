@@ -9732,6 +9732,13 @@ mod tests {
             crate::shell::geometry::text(&buf)
         }
 
+        /// What is highlighted on the screen, as drawn.
+        fn lit(&mut self) -> String {
+            let app = &mut self.app;
+            let buf = crate::shell::geometry::draw(100, 30, |f, _, _| crate::shell::draw(f, app));
+            crate::shell::geometry::text_on(&buf, app.palette.selection)
+        }
+
         /// What the engine was told to play since last asked.
         fn played(&self) -> Vec<String> {
             use crate::playback::Cmd;
@@ -9887,6 +9894,11 @@ mod tests {
         assert!(looped.screen().contains("Code: 123-456"));
         looped.key(KeyCode::Enter).await;
         assert_eq!(server.asked(1).await, [r#"join "123456" as "Sam""#]);
+        // The cursor is on Cancel, the one row while it connects, and stays
+        // there through a key. It does not go on to Leave Session from it.
+        let lit = looped.lit();
+        assert!(lit.contains("Cancel"), "{lit:?}");
+        looped.key(KeyCode::Char('j')).await;
 
         let state = serde_json::json!({
             "track": carried("sp-z", "Gone", "spotify"),
@@ -9896,6 +9908,8 @@ mod tests {
         looped
             .hears(&server, session_joined(false, Some(state)))
             .await;
+        let lit = looped.lit();
+        assert!(lit.contains("Sam  You · sample"), "{lit:?}");
         let said = "Gone is not on this service. Playback pauses here until the Session moves on.";
         assert_eq!(looped.app.status.as_deref(), Some(said));
         let shown = looped.screen();

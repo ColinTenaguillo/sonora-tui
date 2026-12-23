@@ -48,6 +48,12 @@ pub fn text(buf: &Buffer) -> String {
         .join("\n")
 }
 
+/// What is drawn over `background`, such as the row a list highlights.
+pub fn text_on(buf: &Buffer, background: ratatui::style::Color) -> String {
+    let cells = buf.content().iter().filter(|cell| cell.bg == background);
+    cells.map(|cell| cell.symbol()).collect()
+}
+
 /// Where a run of `needle` sits: the columns of its first and last cell.
 ///
 /// Returned as a half-open span so `width()` and `centre()` are the obvious

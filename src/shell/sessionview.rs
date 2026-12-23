@@ -12,12 +12,23 @@ use super::listbox::{self, ListBox};
 use super::theme::Palette;
 use crate::listening::{service_name, Listening, Room, CODE_LENGTH};
 
-/// The box, and the row highlighted. `code` is what was typed of a
-/// friend's code, while it is being typed.
-#[derive(Debug, Clone, Default)]
+/// The box, and the row highlighted as of the last key: which one it is, as
+/// members come and go over it. `code` is what was typed of a friend's
+/// code, while it is being typed.
+#[derive(Debug, Clone)]
 pub struct SessionBox {
-    pub selected: usize,
+    selected: Option<Row>,
     pub code: Option<String>,
+}
+
+impl SessionBox {
+    /// The box as it opens, on its first row.
+    pub fn new(listening: &Listening) -> Self {
+        Self {
+            selected: rows(listening).into_iter().next(),
+            code: None,
+        }
+    }
 }
 
 /// What a row does.
@@ -25,6 +36,8 @@ pub struct SessionBox {
 enum Row {
     Start,
     Join,
+    /// Gives up on a start or join on its way.
+    Cancel,
     /// A member: the host may remove them.
     Member(String),
     Copy,
@@ -49,9 +62,23 @@ fn rows(listening: &Listening) -> Vec<Row> {
             let members = room.members.iter().map(|m| Row::Member(m.id.clone()));
             members.chain([Row::Copy, Row::Leave]).collect()
         }
-        None if listening.asking() => vec![Row::Leave],
+        None if listening.asking() => vec![Row::Cancel],
         None => vec![Row::Start, Row::Join],
     }
+}
+
+/// Where the row highlighted is among `rows`. Once it is gone, that is where
+/// a key meant for it does least: on the listener's own row, or out of a
+/// session on the last one, Join, which only asks for a code.
+fn cursor(open: &SessionBox, listening: &Listening, rows: &[Row]) -> usize {
+    let own = |room: &Room| room.members.iter().position(|m| room.is_you(m));
+    let gone = || match listening.room() {
+        Some(room) => own(room).unwrap_or(0),
+        None => rows.len().saturating_sub(1),
+    };
+    let selected = open.selected.as_ref();
+    let at = rows.iter().position(|row| Some(row) == selected);
+    at.unwrap_or_else(gone)
 }
 
 /// Every key is the box's while it is up: one let through would act on
@@ -65,15 +92,15 @@ pub fn on_key(open: &mut SessionBox, listening: &Listening, code: KeyCode) -> Ou
         return outcome.unwrap_or(Outcome::Kept);
     }
     let rows = rows(listening);
-    let last = rows.len().saturating_sub(1);
-    open.selected = open.selected.min(last);
-    match code {
-        KeyCode::Char('j') | KeyCode::Down => open.selected = (open.selected + 1).min(last),
-        KeyCode::Char('k') | KeyCode::Up => open.selected = open.selected.saturating_sub(1),
+    let at = cursor(open, listening, &rows);
+    let at = match code {
+        KeyCode::Char('j') | KeyCode::Down => (at + 1).min(rows.len().saturating_sub(1)),
+        KeyCode::Char('k') | KeyCode::Up => at.saturating_sub(1),
         KeyCode::Esc | KeyCode::Char('q') => return Outcome::Closed,
-        _ => return on_row(open, listening, rows.get(open.selected), code),
-    }
-    Outcome::Kept
+        _ => at,
+    };
+    open.selected = rows.get(at).cloned();
+    on_row(open, listening, rows.get(at), code)
 }
 
 /// What a key does to the row highlighted: Enter acts on it, and `x`
@@ -91,7 +118,7 @@ fn on_row(
             open.code = Some(String::new());
             Outcome::Kept
         }
-        (KeyCode::Enter, Some(Row::Leave)) => Outcome::Leave,
+        (KeyCode::Enter, Some(Row::Cancel | Row::Leave)) => Outcome::Leave,
         (KeyCode::Enter, Some(Row::Copy)) => {
             room.map_or(Outcome::Kept, |room| Outcome::Copy(room.code.clone()))
         }
@@ -156,15 +183,13 @@ pub fn render(
     // Enter and Esc do their own here, and an action may have no key.
     let removes = !["enter", "esc", "–"].contains(&remove);
     let hosting_hint = format!("Enter on a row, {remove} to remove someone, Esc to close.");
+    let rows = rows(listening);
     let list = ListBox {
         title: " Session ",
         heading: &heading,
         search: detail.map(Line::from),
-        rows: rows(listening)
-            .iter()
-            .map(|row| said(row, listening))
-            .collect(),
-        selected: open.selected,
+        rows: rows.iter().map(|row| said(row, listening)).collect(),
+        selected: cursor(open, listening, &rows),
         hint: match hosting && removes {
             true => &hosting_hint,
             false => "Enter on a row, Esc to close.",
@@ -197,8 +222,8 @@ fn said(row: &Row, listening: &Listening) -> String {
     match row {
         Row::Start => "Start a Session".to_owned(),
         Row::Join => "Join a Session…".to_owned(),
+        Row::Cancel => "Cancel".to_owned(),
         Row::Copy => "Copy code".to_owned(),
-        Row::Leave if listening.room().is_none() => "Cancel".to_owned(),
         Row::Leave if hosting => "End Session".to_owned(),
         Row::Leave => "Leave Session".to_owned(),
         Row::Member(id) => {
@@ -260,7 +285,7 @@ mod tests {
         use KeyCode::{Char, Enter};
         for hosting in [true, false] {
             let listening = in_session(hosting);
-            let mut open = SessionBox::default();
+            let mut open = SessionBox::new(&listening);
             // On themselves, then on Kim, then on Copy code.
             let keys = [Char('x'), Char('j'), Char('x'), Char('j'), Enter];
             let kicked = match hosting {
@@ -281,11 +306,56 @@ mod tests {
         }
     }
 
+    /// The server lists `members`, among them the listener, "me", who hosts.
+    fn lists(listening: &mut Listening, members: &[&str]) {
+        let member = |id| serde_json::json!({"id": id, "name": id, "host": id == &"me"});
+        let members: Vec<_> = members.iter().map(member).collect();
+        let reply = serde_json::json!({"type": "members", "members": members});
+        let reply = serde_json::from_value(reply).expect("a reply");
+        listening.heard(Heard::Reply(Box::new(reply)), &Here::default());
+    }
+
+    #[test]
+    fn x_removes_the_member_the_cursor_was_put_on_or_no_one_once_they_left() {
+        use KeyCode::{Char, Enter};
+        let mut listening = in_session(true);
+        lists(&mut listening, &["ana", "me", "kim", "lee"]);
+        let mut open = SessionBox::new(&listening);
+        pressed(&mut open, &listening, &[Char('j'), Char('j')]);
+        lists(&mut listening, &["me", "kim", "lee"]);
+        let removed = on_key(&mut open, &listening, Char('x'));
+        assert_eq!(removed, Outcome::Kick("kim".into()));
+        lists(&mut listening, &["ana", "me", "lee"]);
+        let gone = pressed(&mut open, &listening, &[Char('x'), Enter]);
+        assert_eq!(gone, [Outcome::Kept, Outcome::Kept]);
+        // Nor whoever comes first now, in a box opened on the one before.
+        let mut open = SessionBox::new(&listening);
+        lists(&mut listening, &["lee", "me"]);
+        assert_eq!(on_key(&mut open, &listening, Char('x')), Outcome::Kept);
+    }
+
+    #[test]
+    fn enter_pressed_again_as_a_session_ends_does_not_start_or_leave_another() {
+        use KeyCode::{Char, Enter};
+        let (none, session) = (Listening::default(), in_session(true));
+        let mut open = SessionBox::new(&session);
+        let to_the_last = [Char('j'), Char('j'), Char('j'), Enter];
+        let ended = pressed(&mut open, &session, &to_the_last);
+        assert_eq!(ended[3], Outcome::Leave);
+        assert_eq!(on_key(&mut open, &none, Enter), Outcome::Kept);
+        assert_eq!(open.code.as_deref(), Some(""), "a code to type");
+        // Nor is it on End Session in the next one, joined from there.
+        let code = "123456".chars().map(Char).chain([Enter]);
+        let joined = pressed(&mut open, &none, &code.collect::<Vec<_>>());
+        assert_eq!(joined.last(), Some(&Outcome::Join("123456".into())));
+        assert_eq!(on_key(&mut open, &session, Enter), Outcome::Kept);
+    }
+
     #[test]
     fn a_code_is_typed_in_digits_and_joins_once_it_is_whole() {
         use KeyCode::{Backspace, Char, Enter, Esc};
         let listening = Listening::default();
-        let mut open = SessionBox::default();
+        let mut open = SessionBox::new(&listening);
         assert_eq!(on_key(&mut open, &listening, Enter), Outcome::Start);
         pressed(&mut open, &listening, &[Char('j'), Enter]);
         assert_eq!(open.code.as_deref(), Some(""));

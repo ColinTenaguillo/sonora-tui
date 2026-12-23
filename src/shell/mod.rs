@@ -8820,7 +8820,7 @@ impl App {
             Action::ToggleSession => {
                 self.session_box = match self.session_box.take() {
                     Some(_) => None,
-                    None => Some(sessionview::SessionBox::default()),
+                    None => Some(sessionview::SessionBox::new(&self.listening)),
                 };
                 self.repaint = self.repaint.max(Repaint::Redraw);
             }
