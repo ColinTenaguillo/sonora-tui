@@ -8593,7 +8593,7 @@ impl App {
     /// Whatever has the keyboard is asked first, in this order; each takes
     /// the key or lets it through to the next, and the commands come last.
     fn asked_by(&mut self, key: KeyEvent) -> Option<Action> {
-        if let Some(taken) = self.on_modal_key(key) {
+        if let Some(taken) = self.on_modal_key(unheld(key)) {
             return taken;
         }
         if let Some(taken) = self.on_ctrl_key(key) {
@@ -8642,14 +8642,15 @@ impl App {
 
     /// The boxes over everything, each owning the keyboard while it is
     /// up. What is typed into a playlist prompt or a setting is text, `q`
-    /// included, and the keymap does not apply to it.
-    fn on_modal_key(&mut self, key: KeyEvent) -> Option<Option<Action>> {
+    /// included, and the keymap does not apply to it. A letter held with
+    /// Ctrl is theirs too, as no key at all: let through, ctrl-d would
+    /// scroll the page behind the box.
+    fn on_modal_key(&mut self, code: KeyCode) -> Option<Option<Action>> {
         // The rules' editor is drawn over every box, as its rules can arrive
         // while another is up; it takes the keys until it is left.
         if self.smart_form.is_some() {
-            return Some(self.on_smart_form_key(key));
+            return Some(self.on_smart_form_key(code));
         }
-        let code = key.code;
         // Next, as it is drawn over the rest: it can come up over one when
         // its tags arrive.
         if self.tag_form.is_some() {
@@ -8906,16 +8907,8 @@ impl App {
 
     /// A key into the rules' editor. What it cannot take is said, and the
     /// editor stays up to put it right.
-    fn on_smart_form_key(&mut self, key: KeyEvent) -> Option<Action> {
-        // The editor's letters change the rules, and ctrl-d is how a page
-        // is scrolled: a ctrl key pressed out of habit there does nothing.
-        let held = key
-            .modifiers
-            .contains(crossterm::event::KeyModifiers::CONTROL);
-        if held {
-            return None;
-        }
-        let edit = match self.smart_form.as_mut()?.on_key(key.code) {
+    fn on_smart_form_key(&mut self, code: KeyCode) -> Option<Action> {
+        let edit = match self.smart_form.as_mut()?.on_key(code) {
             smartedit::Outcome::Kept => return None,
             smartedit::Outcome::Refused(why) => {
                 self.say(why);
@@ -9011,13 +9004,14 @@ impl App {
             KeyCode::Char('d') if command => Some(Some(Action::HalfPage { down: true })),
             KeyCode::Char('u') if command => Some(Some(Action::HalfPage { down: false })),
             // Every row of a track list picked, as Sonora's own Ctrl+A.
-            // Anywhere else the key is read on, as it was before.
             KeyCode::Char('a') if command && self.pick_target().is_some() => {
                 let listed = self.listed_tracks();
                 self.pick_target()?.pick_all(&listed);
                 Some(None)
             }
-            _ => None,
+            // Any other letter held with Ctrl does nothing: it is not that
+            // letter.
+            _ => (unheld(key) != key.code).then_some(None),
         }
     }
 
@@ -11339,6 +11333,19 @@ fn album_of(track: &crate::domain::Track) -> Option<(Collection, String)> {
         Collection::Album(track.album_id.clone()?),
         track.album.clone(),
     ))
+}
+
+/// The key pressed, or none where it is a letter held with Ctrl, which is
+/// not that letter. Windows alone says AltGr as Ctrl with Alt, and that
+/// types an `@` or a bracket.
+fn unheld(key: KeyEvent) -> KeyCode {
+    use crossterm::event::KeyModifiers;
+    let altgr = cfg!(windows) && key.modifiers.contains(KeyModifiers::ALT);
+    let held = key.modifiers.contains(KeyModifiers::CONTROL) && !altgr;
+    match key.code {
+        KeyCode::Char(_) if held => KeyCode::Null,
+        code => code,
+    }
 }
 
 /// `.` and `,`: along the track, or back.
