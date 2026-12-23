@@ -14,7 +14,9 @@
 //! main thread's [`Host`] opens it, pumps its events and polls it.
 //! On Linux `webview` runs GTK on a thread of its own, so a plain thread
 //! opens the window and polls it; without webkit2gtk it fails to open, and
-//! the pasted header stays the way in.
+//! the pasted header stays the way in. On Windows WebView2 runs on the
+//! thread that opens the window, and answers by messages sent to it: that
+//! thread is set up for it, and delivers them between two polls.
 
 /// How a sign-in window ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,7 +164,17 @@ fn window(target: webview::Target) -> Option<tokio::sync::oneshot::Receiver<Outc
     let (reply, outcome) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
         .name("sign-in window".into())
-        .spawn(move || drive(target, reply))
+        .spawn(move || {
+            #[cfg(windows)]
+            win::apartment(|| {
+                drive(target, reply);
+                // A page closes by messages too: its window at once, and a
+                // browser that was still starting when it has started.
+                win::pump(std::time::Duration::from_secs(10));
+            });
+            #[cfg(not(windows))]
+            drive(target, reply);
+        })
         .ok()?;
     Some(outcome)
 }
@@ -183,7 +195,57 @@ fn drive(target: webview::Target, reply: tokio::sync::oneshot::Sender<Outcome>) 
             let _ = reply.send(outcome);
             return;
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        let wait = std::time::Duration::from_millis(100);
+        #[cfg(windows)]
+        win::pump(wait);
+        #[cfg(not(windows))]
+        std::thread::sleep(wait);
+    }
+}
+
+/// What WebView2 asks of the thread its window is on.
+#[cfg(windows)]
+mod win {
+    use std::time::{Duration, Instant};
+
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, MsgWaitForMultipleObjects, PeekMessageW, TranslateMessage, MSG,
+        PM_REMOVE, QS_ALLINPUT,
+    };
+
+    /// Runs `drive` with this thread a single-threaded apartment, the only
+    /// kind WebView2 opens on. Where it cannot be made one, the page does
+    /// not open and says why.
+    pub(super) fn apartment(drive: impl FnOnce()) {
+        let entered = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        drive();
+        if entered.is_ok() {
+            unsafe { CoUninitialize() };
+        }
+    }
+
+    /// Delivers what this thread's windows are sent for the whole of `wait`,
+    /// as it comes: the page's setup and its cookies, the clicks, the keys
+    /// and the close button.
+    pub(super) fn pump(wait: Duration) {
+        let until = Instant::now() + wait;
+        loop {
+            let mut message = MSG::default();
+            while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+                unsafe {
+                    let _ = TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            // Rounded up: the last millisecond is waited for, not spun.
+            let left = left.as_millis() as u32 + 1;
+            unsafe { MsgWaitForMultipleObjects(None, false, left, QS_ALLINPUT) };
+        }
     }
 }
 
@@ -543,6 +605,53 @@ mod tests {
             source.find("if !app.behind_proxy() {\n        super::signin_window::serve_checks();");
         let resume = source.find("resume_session(&mut app, &config, &action_tx);");
         assert!(serve.expect("checks are served") < resume.expect("the sign-in is resumed"));
+    }
+
+    /// WebView2 calls back by messages to the window's thread, as Windows
+    /// calls a timer's function.
+    #[cfg(windows)]
+    #[test]
+    fn the_window_s_thread_is_called_back_while_it_waits_for_the_next_poll() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+        use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::SetTimer};
+        static CALLED: AtomicBool = AtomicBool::new(false);
+        unsafe extern "system" fn call(_: HWND, _: u32, _: usize, _: u32) {
+            CALLED.store(true, Ordering::Relaxed);
+        }
+        let (began, wait) = (Instant::now(), Duration::from_millis(100));
+        unsafe { SetTimer(None, 0, 1, Some(call)) };
+        super::win::pump(wait);
+        assert!(CALLED.load(Ordering::Relaxed));
+        // What a poll asks for comes back as a message too: a wait cut short
+        // by it would poll again and again without a rest.
+        assert!(began.elapsed() >= wait);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_window_s_thread_is_one_webview2_takes_and_closes_the_window_when_asked() {
+        use windows::core::w;
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::System::Com::{
+            CoGetApartmentType, APTTYPE_MAINSTA, APTTYPE_MTA, APTTYPE_STA,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, IsWindow, PostMessageW, WM_CLOSE,
+        };
+        let (mut kind, mut left) = (APTTYPE_MTA, true);
+        super::win::apartment(|| unsafe {
+            CoGetApartmentType(&mut kind, &mut Default::default()).expect("COM is set up");
+            let (ex, class, style) = (Default::default(), w!("STATIC"), Default::default());
+            let made = CreateWindowExW(ex, class, None, style, 0, 0, 0, 0, None, None, None, None);
+            let window = made.expect("a window");
+            // All `webview` does to close its own.
+            PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)).expect("asked to close");
+            super::win::pump(std::time::Duration::ZERO);
+            left = IsWindow(Some(window)).as_bool();
+        });
+        assert!([APTTYPE_STA, APTTYPE_MAINSTA].contains(&kind), "{kind:?}");
+        assert!(!left);
     }
 
     #[test]

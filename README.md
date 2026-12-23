@@ -210,7 +210,8 @@ In practice the service's own sign-in page opens in a window instead: sign
 in there and it closes itself, handing the cookies over. It keeps its own
 throwaway session, so your browser's session is not shared and does not
 rotate the cookies away. On Linux the window needs WebKitGTK
-(`libwebkit2gtk-4.1`, or 4.0), loaded at runtime; on macOS "Continue with
+(`libwebkit2gtk-4.1`, or 4.0), loaded at runtime, and on Windows the
+WebView2 runtime, which Windows 11 comes with; on macOS "Continue with
 Google" and the like work in it too. Close the window to paste the header
 instead, out of the browser's devtools (Network, any request, Request
 Headers, the `Cookie` line); Enter on the empty box opens the window
