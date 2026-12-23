@@ -3890,6 +3890,8 @@ impl App {
         // What one account was told is asked of the next again, and an ask
         // the last one left waiting is never answered.
         self.ai_marks = Default::default();
+        // So is a radio autoplay was refused as the last session expired.
+        self.queue.forget_dead_ends();
         // Each account's picks are its country's.
         self.picks = Default::default();
         self.picks_read = None;
@@ -4002,7 +4004,8 @@ impl App {
     ///
     /// Only with autoplay on, only when the queue is nearly out, only once
     /// per fetch, and never when the queue repeats -- it has no end to
-    /// follow on from. Seeded from the last track queued rather than the
+    /// follow on from -- nor signed out, where no answer would ever end the
+    /// wait for that fetch. Seeded from the last track queued rather than the
     /// one playing: what follows the end of the queue is what the end of
     /// the queue sounds like. TIDAL's own "continue with similar content"
     /// does the same.
@@ -4014,6 +4017,7 @@ impl App {
 
         if !self.config.playback.autoplay
             || self.autoplay_fetching
+            || self.session.is_none()
             || self.queue.repeat == crate::playback::Repeat::All
             || self
                 .queue
