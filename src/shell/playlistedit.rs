@@ -800,14 +800,20 @@ fn question(prompt: &Prompt, palette: &Palette) -> Vec<Line<'static>> {
             Line::styled(typing_end(file, FIELD), bold),
             Line::from(""),
             Line::from("It cannot be brought back, and leaves every playlist."),
-            Line::styled("y to delete it, anything else to keep it.", palette.subtitle()),
+            Line::styled(
+                "y to delete it, anything else to keep it.",
+                palette.subtitle(),
+            ),
         ],
         Prompt::RemoveStation { name, .. } => vec![
             Line::from(format!("Remove \"{name}\"?")),
             Line::from(""),
             Line::from("The server forgets the station."),
             Line::from(""),
-            Line::styled("y to remove it, anything else to keep it.", palette.subtitle()),
+            Line::styled(
+                "y to remove it, anything else to keep it.",
+                palette.subtitle(),
+            ),
         ],
         Prompt::Import { path } => vec![
             Line::from("A new playlist from a file"),
@@ -825,23 +831,33 @@ fn question(prompt: &Prompt, palette: &Palette) -> Vec<Line<'static>> {
             path,
             replacing,
             ..
-        } => vec![
-            Line::from(format!("Write \"{title}\" to a file")),
-            Line::from(""),
-            field("file", path),
-            Line::from(""),
-            Line::styled(
-                match replacing {
-                    true => "A file is there already: y to write over it, any other key to change the path.",
-                    false => "Enter to write it as M3U8, Esc to close.",
-                },
-                palette.subtitle(),
-            ),
-        ],
+        } => {
+            let [there, keys] = export_hint(*replacing);
+            vec![
+                Line::from(format!("Write \"{title}\" to a file")),
+                Line::from(""),
+                field("file", path),
+                Line::styled(there, palette.subtitle()),
+                Line::styled(keys, palette.subtitle()),
+            ]
+        }
         Prompt::Cover {
             title, path, kept, ..
         } => cover_question(title, path, *kept, palette),
         Prompt::AddTo { .. } => unreachable!("drawn by render_list"),
+    }
+}
+
+/// The two lines under the path of an export: the box cuts a longer one.
+/// The first is blank rather than missing when no file would be written
+/// over, as a box that shrinks leaves its border on a cover beneath.
+fn export_hint(replacing: bool) -> [&'static str; 2] {
+    match replacing {
+        true => [
+            "A file is there already.",
+            "y to write over it, any other key to change the path.",
+        ],
+        false => ["", "Enter to write it as M3U8, Esc to close."],
     }
 }
 
@@ -1297,10 +1313,19 @@ mod tests {
             crate::shell::geometry::text(&buf)
         };
         assert!(matches!(on_key(&mut p, KeyCode::Enter, &[]), Outcome::Kept));
-        assert!(draw(&p).contains("A file is there already"), "{}", draw(&p));
+        let asked = draw(&p);
+        for line in [
+            "A file is there already.",
+            "y to write over it, any other key to change the path.",
+        ] {
+            assert!(asked.contains(line), "{line}: {asked}");
+        }
         // Anything but y goes back to the path, which is kept to change.
         assert!(matches!(on_key(&mut p, KeyCode::Esc, &[]), Outcome::Kept));
-        assert!(!draw(&p).contains("already"));
+        let back = draw(&p);
+        assert!(!back.contains("already"), "{back}");
+        let rows = |text: &str| text.lines().filter(|l| l.contains('│')).count();
+        assert_eq!(rows(&asked), rows(&back), "the box keeps its height");
         on_key(&mut p, KeyCode::Enter, &[]);
         let sent = on_key(&mut p, KeyCode::Char('y'), &[]);
         std::fs::remove_file(&there).expect("removed");
