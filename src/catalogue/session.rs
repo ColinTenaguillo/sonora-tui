@@ -2781,7 +2781,8 @@ impl Session {
             more: None,
         };
         let sections = std::iter::once(featured).chain(page.sections).collect();
-        let mut home = self.rows(self.with_portraits(sections).await);
+        let sections = self.with_portraits(sections).await;
+        let mut home = self.rows(self.items_on_disk(sections));
         // With none featured, there are no badges to put on the first row;
         // a pick filed under none keeps its year.
         if let Some(row) = home.rows.first_mut() {
@@ -3553,10 +3554,19 @@ mod tests {
             ..a_track(id)
         };
         let all = || [gone, kept, locked].map(on_album).to_vec();
+        let genre = super::GenreSection {
+            title: "Songs".into(),
+            items: all().into_iter().map(super::GenreItem::Track).collect(),
+            more: None,
+        };
         let shelf = Arc::new(super::super::Shelf {
             files: true,
             all_tracks: Some(all()),
             tracks: [("al-1".to_owned(), all()), ("ar-1".to_owned(), all())].into(),
+            picks: Some(music::GenreDetail {
+                sections: vec![genre],
+                ..Default::default()
+            }),
             ..Default::default()
         });
         let session = super::Session::sample_with(Arc::clone(&shelf));
@@ -3564,13 +3574,15 @@ mod tests {
         let ids = |tracks: Vec<super::Track>| -> Vec<String> {
             tracks.into_iter().map(|t| t.id.0).collect()
         };
-        let lists = || async {
-            let home = session.home().await.expect("the home page");
-            let cards = home.rows.into_iter().flat_map(|row| row.cards);
-            let picks = cards.filter_map(|card| match card.target {
+        let songs = |page: super::Home| {
+            let cards = page.rows.into_iter().flat_map(|row| row.cards);
+            let tracks = cards.filter_map(|card| match card.target {
                 Some(super::Target::Track(track)) => Some(*track),
                 _ => None,
             });
+            ids(tracks.collect())
+        };
+        let lists = || async {
             [
                 ids(session.favourite_tracks().await.expect("every track").0),
                 ids(session.album_tracks("al-1").await.expect("the album")),
@@ -3591,7 +3603,9 @@ mod tests {
                     .expect("found")
                     .0
                     .tracks),
-                ids(picks.collect()),
+                songs(session.home().await.expect("the home page")),
+                // Read as a genre's page in Explore is.
+                songs(session.editors_picks().await.expect("a page of rows")),
                 ids(session
                     .song(&super::TrackId(kept.into()))
                     .await
@@ -3602,7 +3616,7 @@ mod tests {
             ]
         };
         let listing =
-            |each: &[&str]| vec![each.iter().map(|id| id.to_string()).collect::<Vec<_>>(); 8];
+            |each: &[&str]| vec![each.iter().map(|id| id.to_string()).collect::<Vec<_>>(); 9];
         assert_eq!(lists().await.to_vec(), listing(&[gone, kept, locked]));
         let deleted = session
             .delete_track_file(&super::TrackId(gone.into()))
