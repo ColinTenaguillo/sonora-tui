@@ -5780,8 +5780,10 @@ impl App {
         match action {
             Action::ToggleShuffle => {
                 let on = !self.queue.shuffled();
+                let lit = self.queue.uid_at(self.queue_list.selected);
                 self.queue
                     .set_shuffled(on, &mut crate::playback::clock_rng());
+                self.follow_queue_cursor(lit, self.queue_list.selected);
                 // No message: the transport row lights the button, which
                 // says it better than a notice that covers the view.
                 None
@@ -5879,32 +5881,23 @@ impl App {
             Err(why) => return format!("{title} could not be queued: {}", music::redact(&why)),
         };
         let count = tracks.len();
-        let cursor = self.queue_cursor_track();
-        let at = if next {
-            self.queue.play_next_all(tracks)
+        let lit = self.queue.uid_at(self.queue_list.selected);
+        if next {
+            self.queue.play_next_all(tracks);
         } else {
-            self.queue.play_last_all(tracks)
-        };
-        self.follow_queue_cursor(cursor, at, count);
+            self.queue.play_last_all(tracks);
+        }
+        self.follow_queue_cursor(lit, self.queue_list.selected);
         queued_said(title, next, whole, count)
     }
 
-    /// The track the open queue's cursor is on, by its place in the list.
-    fn queue_cursor_track(&self) -> Option<usize> {
-        let open = self.list == Some(List::Queue);
-        open.then(|| self.queue.track_at_row(self.queue_list.selected))
-            .flatten()
-    }
-
-    /// The open queue's cursor back on its `track` once `count` tracks went
-    /// in at `at`, and in sight. Its row now shows another track, and `x`
-    /// and enter act on the row.
-    fn follow_queue_cursor(&mut self, track: Option<usize>, at: usize, count: usize) {
-        let Some(track) = track else {
-            return;
-        };
-        let moved = if track >= at { track + count } else { track };
-        self.queue_list.selected = self.queue.row_of_track(moved);
+    /// The queue's cursor back on the track `lit` names, its row having
+    /// moved, and in sight: `x` and enter act on the row. On the row `gone`
+    /// where that track has left the queue.
+    fn follow_queue_cursor(&mut self, lit: Option<String>, gone: usize) {
+        let row = lit.and_then(|uid| self.queue.row_of(&uid));
+        let last = self.queue.len().saturating_sub(1);
+        self.queue_list.selected = row.unwrap_or(gone).min(last);
         let visible = self.over_list_visible();
         self.queue_list.scroll_into_view(visible);
     }
@@ -6822,7 +6815,11 @@ impl App {
         // it by itself. The one exception is a queue that ran out
         // before this landed -- then nothing is playing, and the
         // first of these has to be started by hand.
+        let lit = self.queue.uid_at(self.queue_list.selected);
         self.queue.append_autoplay(tracks);
+        // What autoplay found and was heard has left: from there the cursor
+        // goes to the track playing.
+        self.follow_queue_cursor(lit, self.queue.position());
         if self.queue_end().is_some_and(|end| end.id == seed) {
             // A station of what was already heard leaves the end of the
             // queue where it was: asked again, it answers the same.
@@ -7586,9 +7583,9 @@ impl App {
 
     fn on_queue_taken(&mut self, request: RequestId, upcoming: Vec<crate::playback::Wanted>) {
         if self.sharing.edits(request) {
+            let lit = self.queue.uid_at(self.queue_list.selected);
             self.queue.rearrange(self.sharing.told(), upcoming);
-            let last = self.queue.len().saturating_sub(1);
-            self.queue_list.selected = self.queue_list.selected.min(last);
+            self.follow_queue_cursor(lit, self.queue_list.selected);
         }
     }
 
@@ -10084,10 +10081,12 @@ impl App {
         }
         self.say(format!("{name}, shuffled"));
         let rng = &mut crate::playback::clock_rng();
+        let lit = self.queue.uid_at(self.queue_list.selected);
         self.queue.start_shuffled(tracks, Some(name), rng);
         // Whatever the shuffle put first, the list opens on what may play.
-        self.move_to_playable(true, |_| true)
-            .then_some(Action::PlayQueued)
+        let plays = self.move_to_playable(true, |_| true);
+        self.follow_queue_cursor(lit, self.queue.position());
+        plays.then_some(Action::PlayQueued)
     }
 
     /// The album or playlist card selected, which has tracks of its own; an

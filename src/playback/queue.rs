@@ -361,26 +361,24 @@ impl Queue {
         self.play_last_all(vec![track]);
     }
 
-    /// Put several tracks next, in their order, and say where the first
-    /// went. In one go: one at a time, a playlist of thousands moved the
-    /// rest of the queue and rebuilt its order once for each.
-    pub fn play_next_all(&mut self, tracks: Vec<Track>) -> usize {
-        self.put_next(queued(tracks, Source::User))
+    /// Put several tracks next, in their order. In one go: one at a time, a
+    /// playlist of thousands moved the rest of the queue and rebuilt its
+    /// order once for each.
+    pub fn play_next_all(&mut self, tracks: Vec<Track>) {
+        self.put_next(queued(tracks, Source::User));
     }
 
-    fn put_next(&mut self, entries: Vec<Entry>) -> usize {
+    fn put_next(&mut self, entries: Vec<Entry>) {
         let at = self.insert_point();
         let mut place = (self.at + 1).min(self.order.len());
         while self.source_at(place) == Some(Source::User) {
             place += 1;
         }
         self.insert_by_hand(at, place, entries);
-        at
     }
 
-    /// Put several tracks last, in their order, and say where the first
-    /// went.
-    pub fn play_last_all(&mut self, tracks: Vec<Track>) -> usize {
+    /// Put several tracks last, in their order.
+    pub fn play_last_all(&mut self, tracks: Vec<Track>) {
         let place = self.end_of_asked_for();
         // In the list, which is the order once shuffle is off, behind the
         // one playing as well: autoplay may have found that one.
@@ -390,7 +388,6 @@ impl Queue {
         let last = self.list.iter().enumerate().rposition(ahead);
         let at = last.map_or(0, |i| i + 1);
         self.insert_by_hand(at, place, queued(tracks, Source::User));
-        at
     }
 
     /// The gap in play order right after the last track to come that was
@@ -666,6 +663,13 @@ impl Queue {
     pub fn row_of(&self, uid: &str) -> Option<usize> {
         let named = |i: &usize| self.list.get(*i).is_some_and(|e| e.uid.to_string() == uid);
         self.order.iter().position(named)
+    }
+
+    /// What the track at `row` of play order is told of as: `row_of` finds
+    /// it by that once the rows have moved.
+    pub fn uid_at(&self, row: usize) -> Option<String> {
+        let entry = self.list.get(*self.order.get(row)?)?;
+        Some(entry.uid.to_string())
     }
 
     /// What is to come, put in the order another app gave it: `wanted`, in
@@ -1006,16 +1010,6 @@ impl Queue {
     }
 
     /// Where a track index sits in the current order.
-    /// The track a row of the queue shows, by its place in the list.
-    pub fn track_at_row(&self, row: usize) -> Option<usize> {
-        self.order.get(row).copied()
-    }
-
-    /// The row a track of the list is shown at.
-    pub fn row_of_track(&self, track: usize) -> usize {
-        self.position_of_track(track)
-    }
-
     fn position_of_track(&self, track: usize) -> usize {
         self.order.iter().position(|i| *i == track).unwrap_or(0)
     }
@@ -1607,8 +1601,8 @@ mod tests {
     #[test]
     fn several_tracks_go_next_or_last_in_one_go_and_in_their_order() {
         let mut q = Queue::new(tracks(3), 1);
-        assert_eq!(q.play_next_all(vec![named("A", 90), named("B", 91)]), 2);
-        assert_eq!(q.play_last_all(vec![named("C", 92)]), 5);
+        q.play_next_all(vec![named("A", 90), named("B", 91)]);
+        q.play_last_all(vec![named("C", 92)]);
 
         let titles: Vec<&str> = q.entries().iter().map(|(t, _)| t.title.as_str()).collect();
         assert_eq!(titles, ["Track 0", "Track 1", "A", "B", "Track 2", "C"]);
