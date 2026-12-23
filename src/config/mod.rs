@@ -1288,6 +1288,16 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_readme_shows_every_key_of_the_audio_table_at_its_default() {
+        // The one place that lists what the table takes.
+        let readme = include_str!("../../README.md");
+        let block = (readme.split("[audio]").nth(1)).and_then(|s| s.split("```").next());
+        let shown: toml::Table = toml::from_str(block.unwrap()).unwrap();
+        let ours = toml::Table::try_from(AudioConfig::default()).unwrap();
+        assert_eq!(shown, ours);
+    }
+
+    #[test]
     fn partial_config_fills_missing_fields_from_defaults() {
         // A user editing one key must not have to restate everything. The
         // `[auth]` table is one earlier versions read, for TIDAL's client
