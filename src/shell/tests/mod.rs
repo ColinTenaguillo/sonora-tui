@@ -71,6 +71,18 @@ fn assert_clear_of_the_bar(app: &mut App, height: u16, what: &str) {
     }
 }
 
+/// Draw `app` and check the player bar shows shuffle and repeat as on.
+#[track_caller]
+fn assert_shuffle_and_repeat_lit(app: &mut App, when: &str) {
+    let buf = geometry::draw(100, 30, |f, _, _| draw(f, app));
+    for button in [icons::shuffle(), icons::repeat()] {
+        let at = geometry::find(&buf, button).expect("the button");
+        let lit = buf[(at.start, at.row)].fg;
+        let text = geometry::text(&buf);
+        assert_eq!(lit, app.palette.accent, "{button} {when}:\n{text}");
+    }
+}
+
 /// The account of `token` on the service of this id, switched on.
 pub(super) fn linked_with(id: &str, token: &str) -> crate::scrobble::Linked {
     let mut services = scrobbling::services().into_iter();
