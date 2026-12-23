@@ -757,6 +757,16 @@ fn showing(answer: &str) -> Vec<(String, bool)> {
         .collect()
 }
 
+/// The clock the loop redraws by, about thirty times a second. A missed
+/// tick is skipped, as nothing counts them: tokio makes up for each one
+/// otherwise, and after a night asleep on Windows, where its clock runs on,
+/// that is near a million frames drawn back to back.
+fn ticker() -> tokio::time::Interval {
+    let mut ticker = tokio::time::interval(Duration::from_millis(33));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    ticker
+}
+
 /// Everything the loop waits on for its next action.
 struct Inputs {
     events: EventStream,
@@ -881,8 +891,7 @@ pub async fn run(
 
     let mut inputs = Inputs {
         events: EventStream::new(),
-        // ~30fps ceiling: a burst of scroll events coalesces into one frame.
-        ticker: tokio::time::interval(Duration::from_millis(33)),
+        ticker: ticker(),
         action_rx,
         playback_rx,
         art_rx,
@@ -3867,6 +3876,22 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_clock_ticks_once_after_a_long_gap_and_not_for_every_tick_missed() {
+        // A terminal that stopped reading for an hour, or a laptop asleep,
+        // had a hundred thousand frames drawn at once to make up for it.
+        let mut ticker = super::ticker();
+        ticker.tick().await;
+        tokio::time::advance(Duration::from_secs(3600)).await;
+        let back = tokio::time::Instant::now();
+        // The one that is due, then two at their usual pace.
+        for _ in 0..3 {
+            ticker.tick().await;
+        }
+        let took = back.elapsed();
+        assert!(took >= Duration::from_millis(33), "{took:?}");
     }
 
     #[test]
