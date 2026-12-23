@@ -132,7 +132,7 @@ async fn tell(mut watch: StateReceiver, http: reqwest::Client) {
     let mut told: Option<(State, std::time::Instant)> = None;
     loop {
         let now = watch.borrow_and_update().clone();
-        let wanted = Cover::of(&now);
+        let wanted = now.cover();
         if cover.of != wanted {
             let reading = wanted
                 .clone()
@@ -206,12 +206,6 @@ impl Drop for Cover {
 }
 
 impl Cover {
-    /// The track playing and where its cover is, when it has one.
-    fn of(state: &State) -> Option<CoverOf> {
-        let track = state.track.as_ref()?;
-        Some((track.id.clone(), track.cover.clone()?))
-    }
-
     async fn read(http: &reqwest::Client, url: &str) -> Option<Artwork> {
         let read = tokio::time::timeout(COVER_WAIT, super::artwork::cover_bytes(http, url));
         let bytes = read.await.ok()??;

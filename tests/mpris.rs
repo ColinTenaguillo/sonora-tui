@@ -6,11 +6,14 @@
 //! starts a private session bus and does exactly that.
 #![cfg(target_os = "linux")]
 
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::{Stream, StreamExt as _};
 use sonora_tui::domain::{Track, TrackId};
 use sonora_tui::shell::mediakeys::{State, StateSender};
+use zbus::OwnedVariant;
 
 /// How long anything here may take before the test gives up on it.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -27,6 +30,9 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// test at a time has one.
 struct PrivateBus {
     daemon: std::process::Child,
+    /// Where the app writes in the meantime, rather than in the user's own
+    /// folders.
+    home: PathBuf,
     _turn: tokio::sync::MutexGuard<'static, ()>,
 }
 
@@ -37,6 +43,8 @@ impl PrivateBus {
         let turn = TURN.lock().await;
         let mut daemon = std::process::Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address"])
+            // Where it would keep a folder of its own.
+            .env_remove("XDG_RUNTIME_DIR")
             .stdout(std::process::Stdio::piped())
             .spawn()
             .ok()?;
@@ -47,8 +55,18 @@ impl PrivateBus {
         // Read by zbus when the connection is made, so it has to be set
         // before the player registers.
         std::env::set_var("DBUS_SESSION_BUS_ADDRESS", address.trim());
+        let home = std::env::temp_dir().join(format!("sonora-tui-mpris-{}", std::process::id()));
+        for folder in [
+            "HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_RUNTIME_DIR",
+        ] {
+            std::env::set_var(folder, &home);
+        }
         Some(Self {
             daemon,
+            home,
             _turn: turn,
         })
     }
@@ -58,8 +76,11 @@ impl Drop for PrivateBus {
     fn drop(&mut self) {
         let _ = self.daemon.kill();
         let _ = self.daemon.wait();
+        let _ = std::fs::remove_dir_all(&self.home);
     }
 }
+
+type Metadata = HashMap<String, OwnedVariant>;
 
 /// The player on a bus of its own, between the app and a desktop.
 struct Desktop {
@@ -69,7 +90,8 @@ struct Desktop {
     asked: tokio::sync::mpsc::UnboundedReceiver<sonora_tui::shell::Action>,
     /// The player, as the desktop finds it under its name.
     player: zbus::Proxy<'static>,
-    _bus: PrivateBus,
+    metadata: zbus::proxy::PropertyStream<'static, Metadata>,
+    bus: PrivateBus,
 }
 
 impl Desktop {
@@ -108,8 +130,9 @@ impl Desktop {
         Some(Self {
             states,
             asked,
+            metadata: player.receive_property_changed("Metadata").await,
             player,
-            _bus: bus,
+            bus,
         })
     }
 
@@ -123,6 +146,13 @@ impl Desktop {
         std::iter::from_fn(|| self.asked.try_recv().ok())
             .map(|action| format!("{action:?}"))
             .collect()
+    }
+
+    /// The metadata as the desktop next hears of it: what is there first,
+    /// then each change the player announces.
+    async fn hears_of(&mut self) -> Metadata {
+        let metadata = next(&mut self.metadata).await;
+        metadata.get().await.expect("the metadata")
     }
 }
 
@@ -204,4 +234,115 @@ async fn a_jump_is_signalled_and_playing_on_is_not() {
     });
     let position = next(&mut seeked).await.body().deserialize();
     assert_eq!(position, Ok(1_000_000_i64), "paused");
+}
+
+/// A music server on this machine: its address, each request it is sent, and
+/// where to hand it the picture it answers that one with.
+fn music_server() -> (
+    String,
+    std::sync::mpsc::Receiver<String>,
+    std::sync::mpsc::Sender<Vec<u8>>,
+) {
+    use std::io::{Read as _, Write as _};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let address = format!("http://{}", server.local_addr().expect("its address"));
+    let (heard, requests) = std::sync::mpsc::channel();
+    let (answer, answers) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        for mut client in server.incoming().flatten() {
+            let mut request = [0; 4096];
+            let read = client.read(&mut request).unwrap_or_default();
+            let _ = heard.send(String::from_utf8_lossy(&request[..read]).into_owned());
+            let Ok(picture) = answers.recv() else {
+                return;
+            };
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                picture.len()
+            );
+            let _ = client.write_all(&[head.as_bytes(), &picture].concat());
+        }
+    });
+    (address, requests, answer)
+}
+
+/// A picture `side` pixels wide, so that two of them differ.
+fn picture(side: u32) -> Vec<u8> {
+    let mut file = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(side, side)
+        .write_to(&mut file, image::ImageFormat::Png)
+        .expect("a png");
+    file.into_inner()
+}
+
+/// Where the desktop is told the cover is, once checked that nothing it is
+/// told would let it in to the server.
+fn cover(told: &Metadata) -> Option<String> {
+    let text = format!("{told:?}");
+    assert!(text.contains("A Track"), "{text}");
+    assert!(!text.contains("s3cret"), "{text}");
+    let address = told.get("mpris:artUrl")?;
+    Some(address.try_clone().ok()?.try_into().expect("an address"))
+}
+
+#[tokio::test]
+async fn a_cover_is_published_as_a_file_and_never_as_the_address_that_carries_the_sign_in() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (server, requests, answer) = music_server();
+    let track = |id: u64, cover: u64| {
+        playing(Track {
+            id: TrackId::from(id),
+            cover: Some(format!(
+                "{server}/rest/getCoverArt?u=me&t=s3cret&s=salt&id={cover}"
+            )),
+            ..a_track()
+        })
+    };
+    let Some(mut desktop) = Desktop::finding(track(1, 1)).await else {
+        return;
+    };
+
+    // The title is not held back until the server answers.
+    assert_eq!(cover(&desktop.hears_of().await), None);
+    answer.send(picture(1)).expect("asked for");
+    let first = cover(&desktop.hears_of().await).expect("a cover");
+    let file = first.strip_prefix("file://").map(Path::new);
+    let file = file.expect("a file").to_owned();
+    assert!(file.starts_with(&desktop.bus.home), "{first}");
+    assert_eq!(std::fs::read(&file).ok(), Some(picture(1)));
+    let mode = std::fs::metadata(&file).expect("there").permissions();
+    assert_eq!(mode.mode() & 0o777, 0o600, "its owner's alone");
+
+    // The album's next track has the same one at once, and the one after it
+    // another, which takes its place.
+    desktop.plays(track(2, 1));
+    assert_eq!(cover(&desktop.hears_of().await), Some(first.clone()));
+    desktop.plays(track(3, 3));
+    assert_eq!(cover(&desktop.hears_of().await), None);
+    answer.send(picture(3)).expect("asked for");
+    let last = cover(&desktop.hears_of().await).expect("a cover");
+    assert_ne!(last, first);
+    assert!(!file.exists(), "nothing shows it any more");
+    let asked: Vec<String> = requests.try_iter().collect();
+    assert_eq!(asked.len(), 2, "each cover once: {asked:?}");
+
+    // One already on disk is told where it is.
+    let on_disk = "file:///music/album/cover.jpg";
+    desktop.plays(playing(Track {
+        cover: Some(on_disk.into()),
+        ..a_track()
+    }));
+    assert_eq!(cover(&desktop.hears_of().await).as_deref(), Some(on_disk));
+
+    // The app closed, it leaves nothing behind.
+    drop(desktop.states);
+    let folder = file.parent().expect("a folder");
+    let left = || std::fs::read_dir(folder).expect("read").count();
+    let cleared = async {
+        while left() > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let cleared = tokio::time::timeout(PATIENCE, cleared).await;
+    assert_eq!(cleared, Ok(()), "{last} is still there");
 }

@@ -869,12 +869,15 @@ impl Config {
     }
 }
 
-/// Writes `text` to a new file only its owner can read: the config holds
-/// the scrobbling services' keys, secrets and tokens, and the history the
-/// covers of a server, whose addresses can sign in to it. A file already
+/// Writes `contents` to a new file only its owner can read: the config
+/// holds the scrobbling services' keys, secrets and tokens, and the history
+/// the covers of a server, whose addresses can sign in to it. A file already
 /// there is removed first, since a mode is only given to a file as it is
 /// created.
-pub(crate) fn write_owner_only(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_owner_only(
+    path: &std::path::Path,
+    contents: impl AsRef<[u8]>,
+) -> std::io::Result<()> {
     use std::io::Write as _;
     match std::fs::remove_file(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
@@ -887,7 +890,7 @@ pub(crate) fn write_owner_only(path: &std::path::Path, text: &str) -> std::io::R
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    options.open(path)?.write_all(text.as_bytes())
+    options.open(path)?.write_all(contents.as_ref())
 }
 
 #[cfg(test)]
