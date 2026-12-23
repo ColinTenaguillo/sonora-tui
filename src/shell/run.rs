@@ -3186,24 +3186,46 @@ pub(crate) fn choose_output(audio: &crate::config::AudioConfig) {
 
 /// Opens the output the config names, off the loop since CoreAudio can
 /// take ten seconds to give up on a device, and plays on it once it has
-/// opened. The stream it opened is held a moment, for the engine starting
-/// again to join rather than open the device a second time.
-fn use_output(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
+/// opened.
+fn use_output(app: &mut App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
     let id = Some(app.config.audio.output.clone()).filter(|id| !id.is_empty());
     let label = settings::output_label(&app.config.audio.output, &app.outputs);
-    let tx = action_tx.clone();
-    tokio::spawn(async move {
-        let wanted = id.clone();
-        let opened = tokio::task::spawn_blocking(move || music::output::open(wanted.as_deref()))
+    let wanted = id.clone();
+    let opening = async move {
+        tokio::task::spawn_blocking(move || music::output::open(wanted.as_deref()))
             .await
             .map_err(anyhow::Error::from)
-            .and_then(|opened| opened);
-        match opened {
+            .and_then(|opened| opened)
+    };
+    open_output(app, (id, label), opening, action_tx);
+}
+
+/// Plays on the output `opening` opens, in place of another chosen before
+/// it and still opening.
+fn open_output<T: Send + 'static>(
+    app: &mut App,
+    (id, label): (Option<String>, String),
+    opening: impl std::future::Future<Output = anyhow::Result<T>> + Send + 'static,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    match &app.output_task {
+        // Opened a second time, it would only answer later.
+        Some((earlier, task)) if *earlier == id && !task.is_finished() => return,
+        Some((_, task)) => task.abort(),
+        None => {}
+    }
+    let (chosen, tx) = (id.clone(), action_tx.clone());
+    let task = tokio::spawn(async move {
+        match opening.await {
             Ok(held) => {
-                music::output::choose_device(id);
+                music::output::choose_device(chosen);
                 let _ = tx.send(Action::OutputOpened(Ok(label)));
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                drop(held);
+                // Held a moment, for the engine starting again to join it
+                // rather than open the device a second time.
+                tokio::spawn(async {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    drop(held);
+                });
             }
             Err(error) => {
                 let _ = tx.send(Action::OutputOpened(Err(format!(
@@ -3212,6 +3234,7 @@ fn use_output(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>)
             }
         }
     });
+    app.output_task = Some((id, task.abort_handle()));
 }
 
 /// A fresh engine on the same session, picking the track back up where
@@ -11475,6 +11498,57 @@ mod tests {
         let unchecked = std::sync::atomic::AtomicBool::new(false);
         super::update_once(&unchecked, async { Ok(false) }, &tx).await;
         assert!(rx.try_recv().is_err(), "the build there is");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_output_chosen_while_another_still_opens_is_the_only_one_played_on() {
+        for switched in [false, true] {
+            let mut app = App::default();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let slowly = async {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                Ok(())
+            };
+            let airplay = (Some("airplay".into()), "AirPlay".into());
+            super::open_output(&mut app, airplay, slowly, &tx);
+            tokio::task::yield_now().await;
+            // An output is not the service's: it goes on opening past it.
+            if switched {
+                app.update(Action::SwitchProvider);
+            }
+            let default = (None, "System default".into());
+            super::open_output(&mut app, default, async { Ok(()) }, &tx);
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            let mut said = Vec::new();
+            while let Ok(action) = rx.try_recv() {
+                app.update(action);
+                said.extend(app.status.take());
+            }
+            assert_eq!(said, ["Playing on System default"], "switched: {switched}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_output_chosen_again_is_left_to_open_and_is_opened_anew_once_it_answered() {
+        for opens in [false, true] {
+            let mut app = App::default();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut answered = Vec::new();
+            // Enter every five and a half seconds, three times, on an output
+            // that takes ten to open or to refuse.
+            for press in 0..4 {
+                let opening = async move {
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    opens.then_some(()).ok_or(anyhow::anyhow!("busy"))
+                };
+                if press < 3 {
+                    super::open_output(&mut app, (None, "Speakers".into()), opening, &tx);
+                }
+                tokio::time::sleep(Duration::from_millis(5500)).await;
+                answered.push(rx.try_recv().is_ok());
+            }
+            assert_eq!(answered, [false, true, false, true], "opens: {opens}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
