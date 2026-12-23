@@ -1071,25 +1071,14 @@ impl Listening {
         let Some(session) = self.room.as_ref().map(|room| room.provider.clone()) else {
             return;
         };
-        let Some(shared) = self.shared.clone() else {
+        let Some(next) = self.shared.as_ref().and_then(|shared| shared.moved_to(0)) else {
             return self.share_here(here);
         };
-        let mut upcoming = shared.upcoming;
-        let Some(track) = (!upcoming.is_empty()).then(|| upcoming.remove(0)) else {
-            return self.share_here(here);
-        };
-        let queued = shared
-            .queued
-            .iter()
-            .filter_map(|at| at.checked_sub(1))
-            .collect();
         let mut state = Shared {
-            track: Some(track),
-            upcoming,
-            queued,
             playing: true,
             position: 0,
             at: 0,
+            ..next
         };
         // The list here reaches past what the session knows of it, and
         // those songs play on after the session's own.
@@ -1222,13 +1211,7 @@ impl Listening {
     /// track the session carries it as.
     fn snapshot(&self, here: &Here) -> Shared {
         let (track, sent) = self.carried(self.shared.as_ref(), here);
-        let sent = match (&self.shared, &self.room) {
-            (Some(shared), Some(room)) => {
-                self.matches
-                    .keep_unfound(sent, shared, &room.provider, here.provider)
-            }
-            _ => sent,
-        };
+        let sent = self.with_unfound(track.as_ref(), sent, here);
         let (upcoming, queued): (Vec<_>, Vec<_>) = sent.into_iter().unzip();
         Shared {
             track,
@@ -1238,6 +1221,69 @@ impl Listening {
             position: here.position.as_millis() as u64,
             at: 0,
         }
+    }
+
+    /// `sent`, what is to come here behind `track`, with the session's songs
+    /// this service lacks still among it. Moving to another song of the
+    /// session changes where its queue is and not what is in it, so what
+    /// follows a song here is held against what follows it there. One the
+    /// session has more than once is the copy after which both go on alike.
+    fn with_unfound(
+        &self,
+        track: Option<&Carried>,
+        mut sent: Vec<(Carried, bool)>,
+        here: &Here,
+    ) -> Vec<(Carried, bool)> {
+        let (Some(shared), Some(room)) = (&self.shared, &self.room) else {
+            return sent;
+        };
+        let session = room.provider.as_str();
+        let same = |a: Option<&Carried>, b: &Carried| {
+            a.is_some_and(|a| a.id == b.id && a.from(session) == b.from(session))
+        };
+        let was = shared.track.as_ref();
+        let playing = track
+            .filter(|track| same(was, track))
+            .map(|_| shared.clone());
+        // Ahead, unless nothing the session has left plays here and yet songs
+        // follow: they are another list's, which opens with this song.
+        let plays = |next: &Carried| self.matches.here_id(next, session, here.provider).is_some();
+        let ahead = (0..shared.upcoming.len())
+            .filter(|n| same(track, &shared.upcoming[*n]))
+            .filter_map(|n| shared.moved_to(n))
+            .filter(|state| sent.is_empty() || state.upcoming.iter().any(plays));
+        // Back before the session's song, which plays again on the way, so
+        // less of what follows it is shared where the list goes on.
+        let back = (1..=sent.len())
+            .filter(|from| same(was, &sent[*from - 1].0))
+            .map(|from| {
+                let left = match goes_on(&here.upcoming) {
+                    true => sent.len() - from,
+                    false => usize::MAX,
+                };
+                let seen = self.matches.as_far_as(left, shared, session, here.provider);
+                (from, seen)
+            });
+        // Or the song here is none of the session's and what follows it is,
+        // as where the host goes back from a song missing here.
+        let own = std::iter::once((0, shared.clone()));
+        let on = playing.into_iter().chain(ahead).map(|state| (0, state));
+        let mut places = on.chain(back).chain(own);
+        let alike = |(from, state): &(usize, Shared)| {
+            let tail = self
+                .matches
+                .tail(&sent[*from..], state, session, here.provider);
+            tail.is_some()
+        };
+        let Some((from, state)) = places.find(alike) else {
+            return sent;
+        };
+        let after = sent.split_off(from);
+        let after = self
+            .matches
+            .keep_unfound(after, &state, session, here.provider);
+        sent.extend(after);
+        sent
     }
 
     /// What plays and what is queued here, each as the session's own copy
@@ -1333,6 +1379,12 @@ pub fn shared_upcoming(upcoming: impl Iterator<Item = (Track, bool)>) -> Vec<(Tr
         *queued || listed <= WINDOW
     };
     upcoming.take_while(within).take(UPCOMING).collect()
+}
+
+/// Whether the queue may go on past `upcoming`, what a session sees of it.
+fn goes_on(upcoming: &[(Track, bool)]) -> bool {
+    let listed = upcoming.iter().filter(|(_, queued)| !queued).count();
+    listed == WINDOW || upcoming.len() == UPCOMING
 }
 
 /// The capabilities of `needs` this app knows.

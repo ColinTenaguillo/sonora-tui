@@ -281,10 +281,27 @@ impl Matches {
         listed(shared).chain(tail).collect()
     }
 
+    /// `shared` without the upcoming tracks this provider has past the first `count` of them. The
+    /// queue here still holds those, while the ones not found here are kept nowhere else and stay.
+    pub fn as_far_as(&self, count: usize, shared: &Shared, session: &str, here: &str) -> Shared {
+        let mut found = 0;
+        let left = listed(shared).filter(|(carried, _)| {
+            let playable = self.here_id(carried, session, here).is_some();
+            found += usize::from(playable);
+            !playable || found <= count
+        });
+        let (upcoming, queued): (Vec<_>, Vec<_>) = left.unzip();
+        Shared {
+            upcoming,
+            queued: super::marked(queued),
+            ..shared.clone()
+        }
+    }
+
     /// The tracks of `sent` that play on after the session's upcoming ones, as the collection
     /// here reaches past what the session knows of it. `None` when `sent` no longer opens with
     /// the session's upcoming songs this provider has, which means the queue here was changed.
-    fn tail(
+    pub fn tail(
         &self,
         sent: &[(Carried, bool)],
         shared: &Shared,

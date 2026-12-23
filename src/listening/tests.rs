@@ -320,6 +320,119 @@ fn a_song_from_another_service_is_looked_for_here_and_held_for_until_found() {
 }
 
 #[test]
+fn moving_to_another_song_of_the_session_keeps_the_ones_missing_here() {
+    // Playing x of a session on Spotify, with b, x again, u, d and u again
+    // to come, and no u on the service here.
+    let in_step = || {
+        let now = here("a", 30, &[]);
+        let mut playing = state("x", "spotify", true, 10_000);
+        let upcoming = ["b", "x", "u", "d", "u"].map(|id| carried(id, "spotify"));
+        playing["upcoming"] = upcoming.to_vec().into();
+        let (mut listening, sent) = joined(false, Some(playing), &now);
+        let (wanted, _) = finds(&mut listening);
+        let found = wanted.into_iter().map(|w| {
+            let found = match w.song().name.as_str() {
+                "Song u" => Found::Missing,
+                name => hit(&format!("{}-dz", &name["Song ".len()..])),
+            };
+            (w, found)
+        });
+        listening.found(found.collect(), "deezer", &now);
+        listening.orders();
+        listening.carried_out(&here("x-dz", 10, &["b-dz", "x-dz", "d-dz"]));
+        (listening, sent)
+    };
+    for (now, told) in [
+        // The next song, the one after it, which is x again, and the last.
+        (
+            here("b-dz", 0, &["x-dz", "d-dz"]),
+            "Song b true then Song x, Song u, Song d, Song u",
+        ),
+        (
+            here("x-dz", 0, &["d-dz"]),
+            "Song x true then Song u, Song d, Song u",
+        ),
+        (here("d-dz", 0, &[]), "Song d true then Song u"),
+        // One played here before the session's, and the one before that.
+        (
+            here("a", 0, &["x-dz", "b-dz", "x-dz", "d-dz"]),
+            "Song a true then Song x, Song b, Song x, Song u, Song d, Song u",
+        ),
+        (
+            here("z", 0, &["a", "x-dz", "b-dz", "x-dz", "d-dz"]),
+            "Song z true then Song a, Song x, Song b, Song x, Song u, Song d, Song u",
+        ),
+        // Over a queue changed here as well: by another list, after a song
+        // more are to follow and after the last, then by one that stops at b.
+        (here("b-dz", 0, &["e"]), "Song b true then Song e"),
+        (here("d-dz", 0, &["e"]), "Song d true then Song e"),
+        (
+            here("a", 0, &["x-dz", "b-dz"]),
+            "Song a true then Song x, Song b",
+        ),
+    ] {
+        let (mut listening, mut sent) = in_step();
+        listening.playback(&now);
+        assert_eq!(shared(&mut sent), [told]);
+    }
+}
+
+#[test]
+fn going_back_in_a_queue_longer_than_the_session_is_told_of_keeps_the_ones_missing_here() {
+    let list: Vec<String> = (0..WINDOW).map(|n| n.to_string()).collect();
+    let list: Vec<&str> = list.iter().map(String::as_str).collect();
+    let now = here("x", 10, &list);
+    // A friend on another service queued u before the list of this one, and
+    // v comes after it. Neither is here.
+    let mut playing = state("x", "deezer", true, 10_000);
+    let ours = list.iter().map(|id| carried(id, "deezer"));
+    let queued = std::iter::once(carried("u", "spotify"));
+    let last = std::iter::once(carried("v", "spotify"));
+    playing["upcoming"] = queued.chain(ours).chain(last).collect();
+    playing["queued"] = serde_json::json!([0]);
+    let (mut listening, mut sent) = joined(false, Some(playing), &now);
+    let (wanted, _) = finds(&mut listening);
+    let missing = wanted.into_iter().map(|w| (w, Found::Missing));
+    listening.found(missing.collect(), "deezer", &now);
+    listening.carried_out(&now);
+    // The song before, with x and one song less of the list to come. It is
+    // told of again as it starts.
+    let ahead: Vec<&str> = std::iter::once("x").chain(list).take(WINDOW).collect();
+    let mut back = here("a", 0, &ahead);
+    for loading in [true, false] {
+        back.loading = loading;
+        listening.playback(&back);
+        let told = shared(&mut sent);
+        let start = format!("Song a {} then Song x, Song u, Song 0, Song 1,", !loading);
+        assert!(told[0].starts_with(&start), "{told:?}");
+        let end = format!("Song {}, Song v", WINDOW - 2);
+        assert!(told[0].ends_with(&end), "{told:?}");
+    }
+}
+
+#[test]
+fn a_host_going_back_from_a_song_missing_here_keeps_the_others_in_the_queue() {
+    // b waits here while the session plays x, which is not here.
+    let mut now = here("b", 0, &["d"]);
+    now.playing = false;
+    let mut playing = state("x", "spotify", true, 10_000);
+    let upcoming = [("b", "deezer"), ("u", "spotify"), ("d", "deezer")];
+    playing["upcoming"] = upcoming.map(|(id, on)| carried(id, on)).to_vec().into();
+    let (mut listening, mut sent) = joined(true, Some(playing), &now);
+    let (wanted, _) = finds(&mut listening);
+    let missing = wanted.into_iter().map(|w| (w, Found::Missing));
+    listening.found(missing.collect(), "deezer", &now);
+    listening.orders();
+    let mut back = here("a", 0, &["b", "d"]);
+    back.starts = 1;
+    listening.playback(&back);
+    assert_eq!(
+        shared(&mut sent),
+        ["Song a true then Song b, Song u, Song d"]
+    );
+}
+
+#[test]
 fn a_song_missing_here_holds_playback_and_says_so_once() {
     let now = here("a", 30, &[]);
     let (mut listening, _sent) = joined(false, Some(state("x", "spotify", true, 10_000)), &now);
