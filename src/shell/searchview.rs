@@ -209,16 +209,15 @@ pub fn render<F>(
         view.query,
         view.typing,
     );
-    render_tabs(
-        frame,
-        Rect {
-            y: area.y + under_box,
-            height: 1,
-            ..area
-        },
-        palette,
-        view.tab,
-    );
+    // Cut at the pane's edge, as the box is: a pane too low for this row has
+    // the player bar where it would be.
+    let tab_row = Rect {
+        y: area.y + under_box,
+        height: 1,
+        ..area
+    }
+    .intersection(area);
+    render_tabs(frame, tab_row, palette, view.tab);
     // While the previous results are still up, the wait for the next
     // shows at the end of the tab row; with none up, the body says it.
     if view.pending && !view.results.is_empty() {
@@ -228,11 +227,7 @@ pub fn render<F>(
                 palette.subtitle(),
             ))
             .alignment(ratatui::layout::Alignment::Right),
-            Rect {
-                y: area.y + under_box,
-                height: 1,
-                ..area
-            },
+            tab_row,
         );
     }
 
@@ -1098,7 +1093,7 @@ mod tests {
         // The pane ends where the now-playing bar begins: anything drawn
         // below it is on the bar, or hidden under it.
         for scroll in 0..3 {
-            for height in HEADER_ROWS..60 {
+            for height in 1..60 {
                 let buf = draw_over(100, height, 20, scroll);
                 let past = (height..height + 20).find(|y| geometry::occupied(&buf, *y).is_some());
                 let text = geometry::text(&buf);
