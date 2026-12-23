@@ -2224,9 +2224,10 @@ pub struct App {
     pub equalizer: Equaliser,
     /// The sleep timer, when one is set.
     pub sleep: Option<Sleep>,
-    /// The track in the bar waits paused with nothing loaded behind it, as
-    /// the end of the queue leaves the last, or the end-of-track sleep timer
-    /// the next: play loads it, and there is nothing to pause or seek in.
+    /// Nothing is loaded behind the bar, as the end of the queue leaves the
+    /// last track, the end-of-track sleep timer the next, or a load that
+    /// failed the one asked for: play loads it, and there is nothing to
+    /// pause or seek in.
     pub unloaded: bool,
     /// What the service's player was told of the queue, where it has a use
     /// for it.
@@ -7546,13 +7547,14 @@ impl App {
         // a later choice has already replaced it.
         if self.now_playing.track.as_ref().is_some_and(|t| t.id == id) {
             self.now_playing = nowplaying::NowPlaying::default();
+            self.unloaded = true;
         }
         self.say(message);
         None
     }
 
     /// Play or pause. With nothing loaded there is nothing to pause or
-    /// resume: play loads the track waiting in the bar.
+    /// resume: play loads the track the queue is on.
     fn toggle_pause(&mut self) -> Option<Action> {
         if self.unloaded {
             return Some(Action::PlayQueued);
@@ -7693,9 +7695,12 @@ impl App {
                 self.tally.fails += 1;
                 self.tally.failed = self.now_playing.track.as_ref().map(|t| t.id.clone());
                 // A refusal the engine stops on: what played before it is
-                // over, however far it got.
+                // over, however far it got, and play loads the track from
+                // its top.
                 self.settle_listen(self.now_playing.position, music::Cause::Listener);
+                self.now_playing.place(std::time::Duration::ZERO);
                 self.now_playing.playing = false;
+                self.unloaded = true;
                 self.show_now_playing();
                 None
             }

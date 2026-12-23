@@ -5173,6 +5173,50 @@ mod tests {
         assert_eq!(told(&looped), ["load 1 paused"]);
     }
 
+    /// The engine gives up on the song `id`.
+    async fn gives_up(looped: &mut Looped, id: &str) {
+        let failed = crate::playback::PlaybackEvent::Failed {
+            id: id.into(),
+            message: "no answer".into(),
+        };
+        looped.carry_out(Action::Playback(failed)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn play_loads_again_a_song_that_failed_to_load() {
+        let mut looped = playing(&["1", "2"]).await;
+        let ended = crate::playback::PlaybackEvent::Finished;
+        looped.carry_out(Action::Playback(ended)).await;
+        assert_eq!(told(&looped), ["play 2"]);
+        gives_up(&mut looped, "2").await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Nothing playing"), "{drawn}");
+
+        looped.press(' ').await;
+        assert_eq!(told(&looped), ["play 2"]);
+        assert!(looped.bar().contains("Song 2"), "{}", looped.bar());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn play_loads_again_from_the_top_a_song_the_engine_refused() {
+        use crate::playback::PlaybackEvent;
+        let mut looped = playing(&["1", "2"]).await;
+        let at = PlaybackEvent::Position(Duration::from_secs(83));
+        looped.carry_out(Action::Playback(at)).await;
+        assert!(looped.bar().contains("1:23"), "{}", looped.bar());
+        let _ = told(&looped);
+        let refused = PlaybackEvent::Error("no keys".into());
+        looped.carry_out(Action::Playback(refused)).await;
+        let bar = looped.bar();
+        assert!(bar.contains("Song 1") && !bar.contains("1:23"), "{bar}");
+        // An engine started again, for another output, is not handed it.
+        looped.carry_out(Action::RestartEngine).await;
+        assert!(told(&looped).is_empty());
+
+        looped.press(' ').await;
+        assert_eq!(told(&looped), ["play 1"]);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn the_track_repeated_waits_after_the_end_of_track_timer_with_nothing_lined_up() {
         let mut looped = playing(&["1", "2"]).await;
@@ -11891,12 +11935,10 @@ mod tests {
             [Cmd::Reload(_, at)] if at.as_secs() == 15
         ));
         app.starting = None;
-        // Paused, and its listen settled by an engine that gave up on it:
-        // still where it was, and loaded paused, so nothing is heard.
-        app.update(Action::Playback(crate::playback::PlaybackEvent::Error(
-            "refused".into(),
-        )));
-        assert!(app.listen.is_none() && !app.now_playing.playing);
+        // Paused, and its listen settled: still where it was, and loaded
+        // paused, so nothing is heard.
+        app.settle_listen(app.now_playing.position, music::Cause::Listener);
+        app.now_playing.playing = false;
         super::reload_track(&mut app, &tx);
         assert!(matches!(
             told().as_slice(),
