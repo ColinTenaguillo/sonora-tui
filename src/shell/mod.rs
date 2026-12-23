@@ -6551,7 +6551,12 @@ impl App {
                 playlist.cover_origin = held.cover_origin.clone();
             }
         }
+        let before = self.playlists_taking_tracks();
         self.playlists = playlists;
+        let now = self.playlists_taking_tracks();
+        if let Some(prompt) = &mut self.prompt {
+            playlistedit::keep_lit(prompt, &before, &now);
+        }
         self.clamp_playlists();
         self.refresh_collection_home();
         None

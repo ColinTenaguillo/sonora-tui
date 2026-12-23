@@ -224,6 +224,25 @@ fn shown<'a>(takers: &'a [Playlist], filter: &str) -> Vec<&'a Playlist> {
         .collect()
 }
 
+/// The playlist lit in `P`'s list stays lit as those listed go from
+/// `before` to `now`: another in its row would take what the next Enter
+/// adds. One no longer listed leaves lit the row that creates one: Enter
+/// there only asks for a name.
+pub fn keep_lit(prompt: &mut Prompt, before: &[Playlist], now: &[Playlist]) {
+    let Prompt::AddTo {
+        selected, filter, ..
+    } = prompt
+    else {
+        return;
+    };
+    let row = selected.checked_sub(1);
+    let Some(lit) = row.and_then(|at| shown(before, filter).into_iter().nth(at)) else {
+        return;
+    };
+    let at = shown(now, filter).iter().position(|p| p.uuid == lit.uuid);
+    *selected = at.map_or(0, |at| at + 1);
+}
+
 /// One key into the prompt. `takers` is the playlists that take tracks,
 /// the ones `AddTo` lists.
 pub fn on_key(prompt: &mut Prompt, key: KeyCode, takers: &[Playlist]) -> Outcome {

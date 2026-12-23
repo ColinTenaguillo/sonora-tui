@@ -2406,6 +2406,39 @@ fn the_playlist_keys_open_their_prompts_and_x_takes_a_track_out() {
 }
 
 #[test]
+fn the_playlist_lit_in_p_s_list_stays_lit_as_the_playlists_are_read_again() {
+    // The playlist made for the last song lands while the next one's is
+    // being chosen, at the top, as TIDAL lists the newest first.
+    let mine = |titles: &[&str]| -> Vec<_> {
+        let own = |title: &&str| owned_playlist(title, title, true);
+        titles.iter().map(own).collect()
+    };
+    let added_to = |keys: &[KeyCode], read: &[&str]| {
+        let mut app = signed_in(sidebar::Section::Tracks);
+        app.tracks = some_tracks(&["A Song"]);
+        app.playlists = mine(&["Rain", "Road", "Moon"]);
+        keys.iter().for_each(|code| press(&mut app, *code));
+        app.update(Action::PlaylistsLoaded(mine(read)));
+        match key(&mut app, KeyCode::Enter) {
+            Some(Action::Edit(playlistedit::Edit::AddTo { uuid, .. })) => uuid,
+            None => drawn(&mut app),
+            other => panic!("neither an add nor a question: {other:?}"),
+        }
+    };
+    let (p, down) = (KeyCode::Char('P'), KeyCode::Down);
+    let read = ["New", "Rain", "Road", "Moon"];
+    assert_eq!(added_to(&[p, down, down], &read), "Road");
+    // Among those a search found, where another one lands before it.
+    let ro = ['/', 'r', 'o'].map(KeyCode::Char);
+    let searched = [&[p], &ro[..], &[down]].concat();
+    assert_eq!(added_to(&searched, &["Roma", "Moon", "Road"]), "Road");
+    // Gone from the library, the cursor is on the first row, which only
+    // asks for a name.
+    let asked = added_to(&[p, down], &["Road", "Moon"]);
+    assert!(asked.contains("A new playlist for \"A Song\""), "{asked}");
+}
+
+#[test]
 fn the_queue_moves_past_a_blocked_track_when_the_one_before_ends() {
     // Explicit content turned off, and such a track in the middle of
     // the queue: the queue used to stop dead on it, since the refused
