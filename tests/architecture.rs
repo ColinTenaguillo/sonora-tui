@@ -350,6 +350,53 @@ fn run_loop_tests_start_on_a_paused_clock() {
     }
 }
 
+/// A workflow cut into what stands above its jobs, and the text of each.
+fn workflow(path: &Path) -> (String, Vec<String>) {
+    let text = std::fs::read_to_string(path)
+        .expect("the workflow is read")
+        // As a Windows checkout ends its lines.
+        .replace("\r\n", "\n");
+    let (head, rest) = text.split_once("\njobs:\n").expect("it has jobs");
+    let mut jobs: Vec<String> = Vec::new();
+    for line in rest.lines() {
+        // A job's name stands two spaces in, and what it holds further in.
+        let named = line.strip_prefix("  ").and_then(|l| l.chars().next());
+        if named.is_some_and(char::is_alphabetic) {
+            jobs.push(String::new());
+        }
+        if let Some(job) = jobs.last_mut() {
+            *job += line;
+            *job += "\n";
+        }
+    }
+    (head.to_owned(), jobs)
+}
+
+#[test]
+fn the_weekly_sonora_build_holds_no_write_token() {
+    // It builds and runs whatever sonora's main is that morning, which
+    // nobody here has read. Given a write token in the same job, that code
+    // could replace the files of a release.
+    let (head, jobs) = workflow(Path::new(".github/workflows/update-music.yml"));
+    assert!(
+        !head.contains(": write"),
+        "every job of update-music.yml is given a write token:\n{head}"
+    );
+    let builds = |job: &&String| job.contains("cargo build") || job.contains("cargo test");
+    let builds: Vec<&String> = jobs.iter().filter(builds).collect();
+    assert!(!builds.is_empty(), "no job of update-music.yml builds");
+    for job in builds {
+        assert!(
+            !job.contains(": write"),
+            "a job that builds is given a write token:\n{job}"
+        );
+        assert!(
+            job.contains("persist-credentials: false"),
+            "a job that builds leaves its token in the checkout:\n{job}"
+        );
+    }
+}
+
 // The guard needs its own guard. A stripper that silently swallows the rest of
 // a file makes every test above pass no matter what the code does, so these
 // pin the two failure modes that have actually bitten: truncating at the marker,
