@@ -195,6 +195,9 @@ pub enum Edit {
 #[derive(Debug)]
 pub enum Outcome {
     Kept,
+    /// The path typed cannot work, and why: said while the prompt stays up
+    /// on it, to be put right.
+    Refused(&'static str),
     Closed,
     Done(Edit),
     /// A write to the folders, which no playlist edit is.
@@ -283,11 +286,7 @@ pub fn on_key(prompt: &mut Prompt, key: KeyCode, takers: &[Playlist]) -> Outcome
                 name: name.to_owned(),
             })
         }),
-        Prompt::Import { path } => field_key(path, key, |path| {
-            Outcome::Done(Edit::Import {
-                path: crate::config::home_path(path),
-            })
-        }),
+        Prompt::Import { path } => field_key(path, key, import),
         Prompt::Export {
             uuid,
             title,
@@ -328,6 +327,24 @@ fn new_playlist(name: &str, within: &Option<(String, String)>) -> Outcome {
     }
 }
 
+/// An import of the file or of the folder at `path`, when there is one.
+fn import(path: &str) -> Outcome {
+    let path = crate::config::home_path(path);
+    match missing(&path) {
+        true => Outcome::Refused("there is no such file or folder"),
+        false => Outcome::Done(Edit::Import { path }),
+    }
+}
+
+/// Whether nothing is at `path`. One that may not be looked at is left to
+/// the task that opens it, which says why it cannot.
+fn missing(path: &std::path::Path) -> bool {
+    matches!(path.try_exists(), Ok(false))
+}
+
+/// Said of a folder where a file is asked for.
+const A_FOLDER: &str = "that is a folder: add a file name";
+
 /// A key into the path of a cover. Enter with nothing typed takes the
 /// cover off when it `comes_off`, where any other field waits for
 /// something.
@@ -348,7 +365,12 @@ fn cover_key(
     match key {
         KeyCode::Enter if comes_off && path.trim().is_empty() => cover(None),
         _ => field_key(path, key, |path| {
-            cover(Some(crate::config::home_path(path)))
+            let picture = crate::config::home_path(path);
+            match (picture.is_dir(), missing(&picture)) {
+                (true, _) => Outcome::Refused(A_FOLDER),
+                (_, true) => Outcome::Refused("there is no such file"),
+                _ => cover(Some(picture)),
+            }
         }),
     }
 }
@@ -502,11 +524,23 @@ fn export_key(
     }
     field_key(path, key, |path| {
         *replacing = crate::config::home_path(path).is_file();
-        match *replacing {
-            true => Outcome::Kept,
-            false => to(path),
+        match (*replacing, no_place(path)) {
+            (true, _) => Outcome::Kept,
+            (false, Some(why)) => Outcome::Refused(why),
+            (false, None) => to(path),
         }
     })
+}
+
+/// Why no file can be made at `path`: it is a folder, or in one that is not
+/// there. A name alone is in the folder the app was started in.
+fn no_place(path: &str) -> Option<&'static str> {
+    if crate::config::home_path(path).is_dir() {
+        return Some(A_FOLDER);
+    }
+    let last = path.rfind(std::path::is_separator)?;
+    let folder = crate::config::home_path(&path[..=last]);
+    missing(&folder).then_some("there is no such folder to write it in")
 }
 
 /// `title` as the name of a file: no separator to make folders of it,
@@ -1185,14 +1219,30 @@ mod tests {
             before: Some("old".into()),
             kept: None,
         };
-        let mut p = cover("~/Pictures/sleeve.pn");
+        // `~` is a home folder of the tests' own, but on Windows the user's:
+        // the picture is in the temporary folder there.
+        let (typed, folder) = match cfg!(windows) {
+            true => (
+                std::env::temp_dir().display().to_string(),
+                std::env::temp_dir(),
+            ),
+            false => ("~".into(), std::env::home_dir().expect("a home")),
+        };
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let sleeve = folder.join(format!("sleeve-{}.png", std::process::id()));
+        std::fs::write(&sleeve, "").expect("a file");
+        let mut p = cover(&format!("{typed}/sleeve-{}.pn", std::process::id()));
         on_key(&mut p, KeyCode::Char('g'), &[]);
-        let wanted = crate::config::home_path("~/Pictures/sleeve.png");
-        assert!(matches!(
-            on_key(&mut p, KeyCode::Enter, &[]),
-            Outcome::Done(Edit::Cover { uuid, image: Some(at), before })
-                if uuid == "a" && at == wanted && before.as_deref() == Some("old")
-        ));
+        let set = on_key(&mut p, KeyCode::Enter, &[]);
+        std::fs::remove_file(&sleeve).expect("removed");
+        assert!(
+            matches!(
+                &set,
+                Outcome::Done(Edit::Cover { uuid, image: Some(at), before })
+                    if uuid == "a" && *at == sleeve && before.as_deref() == Some("old")
+            ),
+            "{set:?}"
+        );
         let mut p = cover(" x");
         on_key(&mut p, KeyCode::Backspace, &[]);
         assert!(matches!(
@@ -1235,7 +1285,11 @@ mod tests {
             assert!(text.contains(line), "{line}: {text}");
         }
         assert!(!text.contains("the cover goes"), "{text}");
-        on_key(&mut p, KeyCode::Char('x'), &[]);
+        // Any file will do: whether it is a picture is seen as it is read.
+        let there = std::env::current_exe().expect("a file");
+        for c in there.to_string_lossy().chars() {
+            on_key(&mut p, KeyCode::Char(c), &[]);
+        }
         let set = on_key(&mut p, KeyCode::Enter, &[]);
         let given = matches!(&set, Outcome::Done(Edit::Cover { image: Some(_), .. }));
         assert!(given, "a picture still replaces it: {set:?}");
@@ -1281,25 +1335,31 @@ mod tests {
     #[test]
     fn a_path_is_sent_with_the_home_folder_spelt_out_and_a_blank_one_is_not() {
         let home = std::env::home_dir().expect("a home");
+        // The tests have one of their own, which may not be made yet.
+        std::fs::create_dir_all(&home).expect("a home");
         // Spaces around it are not part of it: the ~ is still the home.
-        let mut p = Prompt::Import {
-            path: " ~/Music/".into(),
-        };
-        for c in "mix.m3u ".chars() {
+        let mut p = Prompt::Import { path: " ~".into() };
+        for c in "/ ".chars() {
             on_key(&mut p, KeyCode::Char(c), &[]);
         }
-        let wanted = home.join("Music/mix.m3u");
         assert!(matches!(
             on_key(&mut p, KeyCode::Enter, &[]),
-            Outcome::Done(Edit::Import { path }) if path == wanted
+            Outcome::Done(Edit::Import { path }) if path == home
         ));
-        let mut p = Prompt::export("a".into(), "Mine".into(), "/nowhere/Mine.m3u8".into());
-        on_key(&mut p, KeyCode::Backspace, &[]);
-        let wanted = std::path::PathBuf::from("/nowhere/Mine.m3u");
-        assert!(matches!(
-            on_key(&mut p, KeyCode::Enter, &[]),
-            Outcome::Export { uuid, title, path } if uuid == "a" && title == "Mine" && path == wanted
-        ));
+        // A name alone is a file where the app was started.
+        let file = format!("Mine-{}.m3u", std::process::id());
+        let named = [
+            (format!("~/{file}8"), home.join(&file)),
+            (format!("{file}8"), file.into()),
+        ];
+        for (typed, wanted) in named {
+            let mut p = Prompt::export("a".into(), "Mine".into(), typed);
+            on_key(&mut p, KeyCode::Backspace, &[]);
+            assert!(matches!(
+                on_key(&mut p, KeyCode::Enter, &[]),
+                Outcome::Export { uuid, title, path } if uuid == "a" && title == "Mine" && path == wanted
+            ));
+        }
         let mut p = Prompt::Import { path: " ".into() };
         assert!(matches!(on_key(&mut p, KeyCode::Enter, &[]), Outcome::Kept));
         assert!(matches!(on_key(&mut p, KeyCode::Esc, &[]), Outcome::Closed));
