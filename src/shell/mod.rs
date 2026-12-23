@@ -10940,10 +10940,13 @@ impl App {
             _ => self.list_kept_as(),
         };
         let list = self.sort_target()?;
-        if reverse {
-            list.reverse_sort();
-        } else {
-            list.next_sort(&list.sortable());
+        let columns = list.sortable();
+        match reverse {
+            true => list.reverse_sort(),
+            // None is drawn, as under a filter that finds nothing: there is
+            // no next one, and the sort it is in is not to be forgotten.
+            false if columns.is_empty() => return None,
+            false => list.next_sort(&columns),
         }
         let sorting = list.sorting();
         if let Some(key) = kept_as {
