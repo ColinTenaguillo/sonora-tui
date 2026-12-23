@@ -13272,6 +13272,21 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_track_moved_in_a_playlist_is_sent_as_the_order_the_service_has_then_the_one_wanted()
+    {
+        // Swapped, every move would be refused: the service checks the order
+        // it is said to have against its own.
+        let mut looped = mine_holding(&["1", "2", "3"]).await;
+        looped.press('>').await;
+        looped.press('<').await;
+        let sent = [
+            "reorder mine from 1 2 3 to 2 1 3",
+            "reorder mine from 2 1 3 to 1 2 3",
+        ];
+        assert_eq!(looped.edits(), sent);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn the_tracks_x_took_out_of_a_playlist_reach_the_service_in_one_write_once_their_word_has_gone(
     ) {
         let mut looped = mine_holding(&["1", "2", "3"]).await;
