@@ -179,6 +179,8 @@ pub struct Artwork {
     /// as each is several megabytes once decoded and no other picture leaves
     /// the cache.
     larger: Option<(String, Vec<String>)>,
+    /// Where a message is drawn over the page in this frame.
+    pub covered: Rect,
 }
 
 impl Artwork {
@@ -249,6 +251,7 @@ impl Artwork {
             http: crate::config::http(),
             tx,
             larger: None,
+            covered: Rect::ZERO,
         }
     }
 
@@ -345,6 +348,9 @@ impl Artwork {
             return false;
         }
         self.request_shaped(url, shape, frame.count());
+        if self.gives_way(area) {
+            return false;
+        }
         let picker = self.picker.clone();
         let stencil = shape == Shape::Round
             && picker.protocol_type() == ratatui_image::picker::ProtocolType::Halfblocks;
@@ -395,6 +401,21 @@ impl Artwork {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// Whether the terminal cannot draw both the cover at `area` and the
+    /// message over part of it, which is then read over a stand-in.
+    fn gives_way(&self, area: Rect) -> bool {
+        use ratatui_image::picker::ProtocolType;
+        match self.picker.protocol_type() {
+            // Cells like any other: the message takes some of them.
+            ProtocolType::Halfblocks => false,
+            // Those too, but for the first: the picture is sent in it, once.
+            ProtocolType::Kitty => self.covered.contains(area.as_position()),
+            // Painted whole from the first, over the letters. The others are
+            // never written, and would keep the letters once they are gone.
+            ProtocolType::Iterm2 | ProtocolType::Sixel => self.covered.intersects(area),
         }
     }
 }
@@ -1039,6 +1060,7 @@ mod tests {
                 http: crate::config::http(),
                 tx,
                 larger: None,
+                covered: Rect::ZERO,
             };
             art.cache.insert(
                 ("u".to_string(), Shape::Square),
@@ -1182,6 +1204,7 @@ mod tests {
             http: crate::config::http(),
             tx,
             larger: None,
+            covered: Rect::ZERO,
         };
 
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -1317,6 +1340,34 @@ mod tests {
     }
 
     #[test]
+    fn a_cover_gives_way_to_a_message_only_where_the_terminal_cannot_draw_both() {
+        use ratatui_image::picker::ProtocolType::{Halfblocks, Iterm2, Kitty, Sixel};
+        let cover = Rect::new(4, 0, 16, 8);
+        let (over_its_end, over_it_all) = (Rect::new(12, 0, 28, 1), Rect::new(0, 0, 40, 1));
+        let drawn = |protocol, covered| {
+            let mut picker = Picker::halfblocks();
+            picker.set_protocol_type(protocol);
+            let image = image::DynamicImage::ImageRgb8(image::RgbImage::new(64, 64));
+            let mut art = Artwork::holding(picker, "u", image);
+            art.covered = covered;
+            let mut drawn = false;
+            crate::shell::geometry::draw(40, 8, |f, _, _| {
+                drawn = art.render_shaped(f, cover, "u", Shape::Square);
+            });
+            drawn
+        };
+        for (protocol, both) in [
+            (Halfblocks, [true, true]),
+            (Kitty, [true, false]),
+            (Iterm2, [false, false]),
+            (Sixel, [false, false]),
+        ] {
+            let drawn = [over_its_end, over_it_all].map(|message| drawn(protocol, message));
+            assert_eq!(drawn, both, "{protocol:?}");
+        }
+    }
+
+    #[test]
     fn half_blocks_leave_the_corners_of_a_round_cover_empty() {
         // Half blocks carry no alpha, so the corners `round_off` cleared
         // came out black: a face in a black square, in a row of circles.
@@ -1339,6 +1390,7 @@ mod tests {
                 http: crate::config::http(),
                 tx,
                 larger: None,
+                covered: Rect::ZERO,
             };
             art.cache
                 .insert(("u".into(), shape), Entry::Ready(Ready::new(image)));
@@ -1506,6 +1558,7 @@ mod tests {
             http: crate::config::http(),
             tx,
             larger: None,
+            covered: Rect::ZERO,
         };
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
@@ -1526,6 +1579,7 @@ mod tests {
             http: crate::config::http(),
             tx,
             larger: None,
+            covered: Rect::ZERO,
         };
         // No runtime here, so the spawn would panic; drive `request` inside
         // one and only check what it recorded.
@@ -1571,6 +1625,7 @@ mod cut_alignment {
             http: crate::config::http(),
             tx,
             larger: None,
+            covered: Rect::ZERO,
         };
         art.cache.insert(
             ("u".to_string(), Shape::Square),

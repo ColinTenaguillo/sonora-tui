@@ -183,6 +183,16 @@ fn a_second_notice_gets_the_whole_time_to_itself() {
 }
 
 #[test]
+fn a_message_longer_than_the_pane_stops_above_the_bar() {
+    // An error may quote the whole page a server answered with.
+    let mut app = signed_in(sidebar::Section::Music);
+    let bar = |app: &mut App| -> String { drawn(app).lines().skip(24).collect() };
+    let was = bar(&mut app);
+    app.say("could not read that ".repeat(200));
+    assert_eq!(bar(&mut app), was);
+}
+
+#[test]
 fn a_terminal_attaching_to_the_tmux_session_is_sent_every_cover_again() {
     // Kitty keeps a picture sent once, and the app sends each one once.
     // A terminal attaching to the session later got the cells that place
@@ -221,4 +231,49 @@ fn a_terminal_attaching_to_the_tmux_session_is_sent_every_cover_again() {
         "the whole screen is written to the new terminal"
     );
     assert_eq!(sent(&mut app), [true, true], "with both pictures in it");
+}
+
+#[test]
+fn a_message_over_a_cover_is_drawn_whole_and_the_cover_again_once_it_goes() {
+    // A picture is sent in the first cell of its cover alone: it was painted
+    // over the message, or never sent when a letter took that cell.
+    use ratatui_image::picker::ProtocolType::{Iterm2, Kitty};
+    let mut album = with_artist_open();
+    let page = album.artist.page.as_mut().expect("a page");
+    (page.kind, page.picture) = (crate::library::PageKind::Album, Some("u".into()));
+    let mut music = home_with_a_carousel_row();
+    music.home.rows[0].cards[0].cover_url = Some("u".into());
+    for (mut app, words, row, protocol, pictures) in [
+        // On one row, over the right of the album's cover.
+        (album, 3, 0, Iterm2, ["1337;File="; 2]),
+        // On three, down to the home page's covers. Kitty keeps the picture
+        // it was sent, and is told where it goes from then on.
+        (music, 8, 2, Kitty, ["\x1b_G", "\u{10EEEE}"]),
+    ] {
+        let mut picker = ratatui_image::picker::Picker::halfblocks();
+        picker.set_protocol_type(protocol);
+        let image = image::DynamicImage::ImageRgb8(image::RgbImage::new(64, 64));
+        app.artwork = Some(artwork::Artwork::holding(picker, "u", image));
+
+        let size = ratatui::layout::Rect::new(0, 0, 80, 30);
+        let backend = ratatui::backend::TestBackend::new(size.width, size.height);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        let first = (layout::split(size).main.x, row);
+        let mut drawn = |app: &mut App| {
+            terminal.draw(|f| draw(f, app)).unwrap();
+            let buf = terminal.backend().buffer();
+            (geometry::text(buf), buf[first].symbol().to_owned())
+        };
+        for picture in pictures {
+            app.say(vec!["notification"; words].join(" "));
+            let (screen, cell) = drawn(&mut app);
+            assert_eq!(screen.matches("notification").count(), words, "{screen}");
+            assert!(!cell.contains(picture), "{screen}");
+
+            app.status_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(30));
+            app.update(Action::Tick);
+            let (screen, cell) = drawn(&mut app);
+            assert!(cell.contains(picture), "{screen}");
+        }
+    }
 }

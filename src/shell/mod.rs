@@ -79,7 +79,6 @@ use std::time::Duration;
 
 use crossterm::event::{Event, EventStream, KeyCode, KeyEvent};
 use futures::StreamExt as _;
-use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 
 use crate::domain::sorting::SortKey;

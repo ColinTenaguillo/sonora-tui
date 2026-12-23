@@ -133,6 +133,30 @@ fn a_link_had_goes_on_the_clipboard_and_is_shown_and_one_refused_says_why() {
 }
 
 #[test]
+fn a_link_too_long_for_the_corner_is_drawn_whole() {
+    // At 80 columns the words before it left the link a dozen letters, and
+    // a terminal that does not pass the clipboard on has only the screen.
+    let shown = |link: &str| {
+        let mut app = with_albums(3);
+        let (_, title, request) = asked(&mut app);
+        let link = Ok((title, link.to_owned()));
+        app.update(Action::Shared { request, link });
+        drawn_at(&mut app, 80)
+    };
+    let link = "https://tidal.com/browse/album/123456789";
+    let screen = shown(link);
+    assert!(screen.contains(link), "on a row of its own:\n{screen}");
+
+    // Wider than the pane beside the sidebar: over as many rows as it takes,
+    // with nothing left of the filter box under it.
+    let link = "https://open.spotify.com/album/0123456789abcdefghijkl";
+    let screen = shown(link);
+    let pane = |row: &str| row.chars().skip(28).collect::<String>().trim().to_owned();
+    let rows: String = screen.lines().skip(1).take(2).map(pane).collect();
+    assert_eq!(rows, link, "{screen}");
+}
+
+#[test]
 fn a_link_answering_an_earlier_y_than_the_last_is_dropped() {
     // A server makes a share on request, and a quick answer for the
     // second item could be overwritten by a slow one for the first.

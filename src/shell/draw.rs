@@ -98,9 +98,16 @@ pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
     let release = app.release_asked_about().map(str::to_owned);
     let asking = release.is_some() || app.cdm.asking();
     let covers = asking.then(|| app.artwork.take()).flatten();
+    let message = status_box(app, regions.main);
+    if let Some(art) = &mut app.artwork {
+        art.covered = message.as_ref().map(|(at, _)| *at).unwrap_or_default();
+    }
     draw_main(frame, app, showing, regions.main);
     draw_bar(frame, app, showing, regions.now_playing);
-    draw_status(frame, app, regions.main);
+    if let Some((at, said)) = message {
+        frame.render_widget(ratatui::widgets::Clear, at);
+        frame.render_widget(said, at);
+    }
     draw_overlays(frame, app, regions.main);
     // Over everything, as it takes the keys of everything under it.
     if let Some(tag) = release {
@@ -729,27 +736,35 @@ fn draw_bar(
     }
 }
 
-fn draw_status(frame: &mut ratatui::Frame, app: &App, main: ratatui::layout::Rect) {
-    if let Some(status) = &app.status {
-        // Tucked into the top right rather than laid across the whole line.
-        // Taking the line meant covering the tab strip that lives there:
-        // drawn over it the two read as one garbled line, and clearing it
-        // first hid the tabs for as long as the message stood.
-        let width = (status.chars().count() as u16 + 2).min(main.width);
-        let notice = ratatui::layout::Rect {
-            x: main.x + main.width - width,
-            y: main.y,
-            width,
-            height: 1,
-        };
-        frame.render_widget(
-            Paragraph::new(Line::styled(
-                format!(" {} ", waiting::animated(status)),
-                app.palette.notice(),
-            )),
-            notice,
-        );
-    }
+/// What `app` has to say, and where on the main pane it is said.
+fn status_box(
+    app: &App,
+    main: ratatui::layout::Rect,
+) -> Option<(ratatui::layout::Rect, Paragraph<'static>)> {
+    use ratatui::widgets::{Block, Padding, Wrap};
+
+    let status = app.status.as_deref()?;
+    // Tucked into the top right rather than laid across the whole line.
+    // Taking the line meant covering the tab strip that lives there:
+    // drawn over it the two read as one garbled line, and clearing it
+    // first hid the tabs for as long as the message stood. One too long
+    // for the line does take it, and those under it, for the seconds it is
+    // up: a link, the key that undoes or what to do about an error is what
+    // it ends with.
+    let width = (status.chars().count() as u16 + 2).min(main.width);
+    let said = Paragraph::new(waiting::animated(status).into_owned())
+        .style(app.palette.notice())
+        .wrap(Wrap { trim: true })
+        .block(Block::new().padding(Padding::horizontal(1)));
+    // Of the columns within the padding, which it would count in.
+    let rows = said.line_count(width.saturating_sub(2));
+    let at = ratatui::layout::Rect {
+        x: main.right() - width,
+        width,
+        height: rows.min(main.height.into()) as u16,
+        ..main
+    };
+    Some((at, said))
 }
 
 /// What opens over the page, each over those whose keys it takes first:
