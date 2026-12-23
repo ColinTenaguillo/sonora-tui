@@ -1408,19 +1408,107 @@ fn a_and_c_on_a_page_reached_through_a_track_know_it_by_its_kind_id_and_name() {
 
 #[test]
 fn c_on_a_track_of_the_album_shown_does_nothing_told_by_its_id_or_by_its_title() {
+    let does_nothing_on = |id: &str, name: &str| {
+        let mut app = on_a_page_named_weezer(crate::library::PageKind::Album, true);
+        let open = app.open.as_mut().expect("open");
+        (open.title, open.target) = (name.into(), Some(Collection::Album(id.into())));
+        let page = app.artist.page.as_mut().expect("landed");
+        (page.id, page.name) = (id.into(), name.into());
+        key(&mut app, KeyCode::Char('c')).is_none()
+    };
+    // Under a heading of its own, by its id.
+    assert!(does_nothing_on("al-1", "Weezer (Deluxe Edition)"));
+    // Opened by the id a track of SoundCloud gives, which the album's own
+    // tracks do not have, by its title.
+    assert!(does_nothing_on("track-album:1", "Weezer"));
+    // Neither: another album is shown.
+    assert!(!does_nothing_on("al-2", "Pinkerton"));
+}
+
+/// The page of Weezer, or of their album of that name, whose track names
+/// both, with their `ids` or without.
+fn on_a_page_named_weezer(up: crate::library::PageKind, ids: bool) -> App {
+    use crate::library::PageKind;
+    let mut track = super::playback::titled(&["Buddy Holly"]).remove(0);
+    (track.artist, track.album) = ("Weezer".into(), "Weezer".into());
+    if ids {
+        track.artists = credits(&[("42", "Weezer")]);
+        track.album_id = Some("al-1".into());
+    }
+    let (id, target) = match up {
+        PageKind::Artist => ("42", Collection::Artist("42".into())),
+        PageKind::Album => ("al-1", Collection::Album("al-1".into())),
+    };
+    let mut app = signed_in(sidebar::Section::Profiles);
+    app.open_for(Some(target), false, "Weezer".into(), String::new(), None);
+    app.update(Action::ArtistLoaded {
+        request: open_request(&app),
+        page: Box::new(crate::library::ArtistPage {
+            kind: up,
+            id: id.into(),
+            name: "Weezer".into(),
+            top_tracks: vec![track],
+            ..Default::default()
+        }),
+    });
+    app
+}
+
+#[test]
+fn a_self_titled_album_and_its_artist_open_from_each_other_s_page() {
+    // One name for two pages: each was taken for the other, and the key
+    // that opens it did nothing. Without ids, the track is looked up.
+    use crate::library::PageKind::{Album, Artist};
+    let track = crate::domain::TrackId("Buddy Holly".into());
+    let mut wrong = Vec::new();
+    for (up, ids, c, opens) in [
+        (Artist, true, 'a', None),
+        (Artist, false, 'a', None),
+        (Artist, true, 'c', Some(Collection::Album("al-1".into()))),
+        (
+            Artist,
+            false,
+            'c',
+            Some(Collection::TrackAlbum(track.clone())),
+        ),
+        (Album, true, 'c', None),
+        (Album, false, 'c', None),
+        (Album, true, 'a', Some(Collection::Artist("42".into()))),
+        (Album, false, 'a', Some(Collection::TrackArtist(track))),
+    ] {
+        let mut app = on_a_page_named_weezer(up, ids);
+        press(&mut app, KeyCode::Char(c));
+        let left = app.showing() != Showing::Artist;
+        let opened = app.open.take().and_then(|open| open.target);
+        let opened = opened.filter(|_| left);
+        if opened != opens {
+            wrong.push(format!("{c} on the {up:?}'s, ids {ids}: {opened:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn c_in_a_playlist_named_as_the_album_opens_the_album() {
     let mut app = signed_in(sidebar::Section::Tracks);
     let mut track = some_tracks(&["Aerodynamic"]).remove(0);
-    (track.album, track.album_id) = ("Discovery".into(), Some("al-1".into()));
+    (track.album, track.album_id) = ("Road".into(), Some("al-1".into()));
     app.tracks = vec![track];
-    // Under a heading of its own, by its id.
-    app.open = app.heading_only("Discovery (2001 edition)".into());
-    app.open.as_mut().expect("open").target = Some(Collection::Album("al-1".into()));
-    assert!(key(&mut app, KeyCode::Char('c')).is_none());
-    // Opened with no id to go by, by its title.
-    app.open = app.heading_only("Discovery".into());
-    assert!(key(&mut app, KeyCode::Char('c')).is_none());
-    // Neither: another album is shown.
-    app.open = app.heading_only("Homework".into());
+    with_open_playlist(&mut app, "mine");
     let c = key(&mut app, KeyCode::Char('c'));
     assert!(matches!(c, Some(Action::OpenTrackAlbum)), "{c:?}");
+}
+
+#[test]
+fn a_in_a_row_headed_as_the_artist_opens_their_page() {
+    // A row about an artist can have their name for a heading, and it is
+    // what heads the view the row is opened whole in.
+    let mut app = home_with_a_carousel_row();
+    let row = &mut app.home.rows[0];
+    row.heading = "Daft Punk".into();
+    row.cards[0].artists = credits(&[("42", "Daft Punk")]);
+    press(&mut app, KeyCode::Char('o'));
+    assert_eq!(app.showing(), Showing::Cards);
+    let a = key(&mut app, KeyCode::Char('a'));
+    assert!(matches!(a, Some(Action::OpenArtist)), "{a:?}");
 }
