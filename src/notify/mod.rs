@@ -12,6 +12,10 @@ use std::path::{Path, PathBuf};
 
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
+/// How long a cover may take to come: one task shows every notification, and
+/// the client has no limit of its own.
+const COVER_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The track that just started.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
@@ -73,7 +77,8 @@ async fn picture_of(
     if let Some(path) = cover.strip_prefix("file://") {
         return Some(PathBuf::from(path));
     }
-    let bytes = http.get(cover).send().await.ok()?.bytes().await.ok()?;
+    let answer = http.get(cover).timeout(COVER_WAIT).send().await.ok()?;
+    let bytes = answer.bytes().await.ok()?;
     write_first(picture_paths(runtime, &bytes), &bytes).await
 }
 
@@ -348,6 +353,20 @@ mod tests {
         assert_eq!(for_terminal_notifier("\"Heroes\""), "\\\"Heroes\"");
         assert_eq!(for_terminal_notifier("Song [Live]"), "Song [Live]");
         assert_eq!(for_terminal_notifier(""), "");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cover_whose_server_never_answers_is_given_up_on() {
+        // Takes the request and never answers it.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let port = server.local_addr().expect("its address").port();
+        let cover = format!("http://127.0.0.1:{port}/cover.jpg");
+        let http = crate::config::http();
+        let given_up = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            picture_of(&http, None, &cover),
+        );
+        assert_eq!(given_up.await, Ok(None));
     }
 
     #[cfg(target_os = "macos")]
