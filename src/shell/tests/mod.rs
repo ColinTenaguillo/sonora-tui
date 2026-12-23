@@ -71,6 +71,19 @@ fn assert_clear_of_the_bar(app: &mut App, height: u16, what: &str) {
     }
 }
 
+/// The account of `token` on the service of this id, switched on.
+pub(super) fn linked_with(id: &str, token: &str) -> crate::scrobble::Linked {
+    let mut services = scrobbling::services().into_iter();
+    crate::scrobble::Linked {
+        service: services.find(|s| s.id() == id).expect("a service"),
+        account: scrobbling::Account {
+            session: token.into(),
+            ..Default::default()
+        },
+        enabled: true,
+    }
+}
+
 /// A server provider that holds a sign-in to `at`, as sonora keeps one.
 pub(super) struct HeldSignIn {
     pub(super) at: &'static str,

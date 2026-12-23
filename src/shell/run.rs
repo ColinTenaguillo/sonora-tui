@@ -673,17 +673,22 @@ fn restore_state(app: &mut App, config: &crate::config::Config) {
     }
 }
 
-/// The scrobbling services, linked off the main thread: Last.fm and
-/// Libre.fm wait on the browser the first time.
+/// The scrobbling services the config names, as the app starts: the
+/// accounts kept from the last run take listens at once, and the others are
+/// linked off the main thread, as Last.fm and Libre.fm wait on the browser
+/// the first time.
 fn link_scrobblers(
     app: &mut App,
     config: &crate::config::Config,
     action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
     if crate::scrobble::configured(&config.scrobble) {
+        let file = app.scrobble_file.clone();
+        app.scrobblers = crate::scrobble::kept(&config.scrobble, file.as_deref(), None);
+        // What the last run could not send goes at once too.
+        app.scrobble_outbox.send_waiting();
         let (scrobble, tx) = (config.scrobble.clone(), action_tx.clone());
         let task = tokio::spawn(async move {
-            let file = crate::config::paths::scrobble_file();
             let (linked, refused) = crate::scrobble::link(&scrobble, file.as_deref(), None).await;
             let _ = tx.send(Action::ScrobblersLinked(linked, refused));
         });
@@ -898,6 +903,7 @@ pub async fn run(
     // Kept whether or not an account is linked yet: one linked later from
     // Settings takes what an earlier run left.
     app.scrobble_outbox.backlog = crate::scrobble::Backlog::kept();
+    app.scrobble_file = crate::config::paths::scrobble_file();
     let (action_tx, action_rx) = tokio::sync::mpsc::unbounded_channel::<Action>();
     // Before the kept sign-in is resumed: a check the service asks for on
     // the way fails at once while none is served. Never behind a proxy,
@@ -5791,6 +5797,76 @@ mod tests {
                 .chain([playing, nothing, playing, nothing])
                 .collect::<Vec<_>>()
         );
+    }
+
+    /// An app open on Settings whose config names Last.fm, its account kept
+    /// in `file` by the last run, and the Maloja server at `url`, which is
+    /// not linked yet.
+    fn linking(file: &std::path::Path, url: String) -> App {
+        let mut lastfm = crate::shell::tests::linked_with("lastfm", "x");
+        (lastfm.account.key, lastfm.account.secret) = ("k".into(), "s".into());
+        crate::scrobble::store(Some(file), &[lastfm]);
+        let mut app = App {
+            session: Some(crate::catalogue::Session::sample()),
+            scrobble_file: Some(file.to_owned()),
+            ..App::default()
+        };
+        app.sidebar.select(Section::Settings);
+        app.config.scrobble.lastfm = Some(crate::config::ApiKeys {
+            key: "k".into(),
+            secret: "s".into(),
+        });
+        app.config.scrobble.maloja = Some(crate::config::MalojaConfig {
+            url,
+            key: "m".into(),
+        });
+        app
+    }
+
+    /// The row of the Last.fm account, selected, as Settings draws it.
+    fn lastfm_row(app: &mut App) -> String {
+        use crate::shell::settings::Setting;
+        let at = Setting::ALL.iter().position(|s| *s == Setting::LastfmLink);
+        app.settings.selected = at.expect("the row");
+        let buf = crate::shell::geometry::draw(100, 30, |f, _, _| crate::shell::draw(f, app));
+        let drawn = crate::shell::geometry::text(&buf);
+        let row = drawn.lines().find(|l| l.contains("Last.fm account"));
+        row.expect("the row is drawn").to_owned()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_account_kept_from_the_last_run_takes_listens_while_another_waits_to_be_linked() {
+        let dir = std::env::temp_dir().join(format!("sonora-tui-kept-{}", std::process::id()));
+        let mut app = linking(&dir.join("scrobble.json"), "http://127.0.0.1:9".into());
+        // How many services are sent something, with `listens` more heard.
+        let sent = |app: &mut App, to: &[crate::scrobble::Linked], listens: usize| {
+            let track = crate::domain::Track::sample("Song", "Someone", Duration::from_secs(200));
+            let now = std::time::SystemTime::now();
+            let listened = crate::scrobble::Listened {
+                play: crate::scrobble::Listen::of(&track, None, now).play,
+                played: track.duration,
+                rule: Default::default(),
+            };
+            let heard = std::iter::repeat_n(listened, listens);
+            app.scrobble_outbox.finished.extend(heard);
+            crate::scrobble::drain(to, &mut app.scrobble_outbox).len()
+        };
+        // One the last run did not see through.
+        let lastfm =
+            crate::scrobble::kept(&app.config.scrobble, app.scrobble_file.as_deref(), None);
+        assert_eq!(sent(&mut app, &lastfm, 1), 1);
+
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let config = app.config.clone();
+        super::link_scrobblers(&mut app, &config, &tx);
+        // Maloja is yet to be asked, and never is.
+        app.link_task.take().expect("Maloja to link").abort();
+        let _ = std::fs::remove_dir_all(&dir);
+        let row = lastfm_row(&mut app);
+        assert!(row.contains("linked as Last.fm"), "{row}");
+        let linked = app.scrobblers.clone();
+        assert_eq!(sent(&mut app, &linked, 0), 1, "what the last run left");
+        assert_eq!(sent(&mut app, &linked, 1), 1, "and a listen of this one");
     }
 
     #[tokio::test(start_paused = true)]

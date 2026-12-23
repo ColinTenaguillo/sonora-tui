@@ -2462,6 +2462,9 @@ pub struct App {
     pub comments: commentsview::Pane,
     /// Where listens are reported, once the config's services are linked.
     pub scrobblers: Vec<crate::scrobble::Linked>,
+    /// Where their accounts are kept between runs. Set by `run` alone, so a
+    /// test that switches one off writes nothing over the user's own.
+    pub scrobble_file: Option<std::path::PathBuf>,
     /// The linking under way, to stop before another starts: Last.fm and
     /// Libre.fm wait up to five minutes on the browser, holding the
     /// callback port, so a second Enter on the row found it taken and
@@ -3278,6 +3281,7 @@ impl App {
             equalizer: kept.equalizer,
             presence: kept.presence,
             scrobblers: kept.scrobblers,
+            scrobble_file: kept.scrobble_file,
             scrobble_outbox: kept.scrobble_outbox,
             link_task: kept.link_task,
             held: kept.held,
@@ -8190,10 +8194,7 @@ impl App {
             true => format!("scrobbling to {} again", linked.label()),
             false => format!("{} off", linked.label()),
         };
-        crate::scrobble::store(
-            crate::config::paths::scrobble_file().as_deref(),
-            &self.scrobblers,
-        );
+        crate::scrobble::store(self.scrobble_file.as_deref(), &self.scrobblers);
         self.say(said);
         None
     }

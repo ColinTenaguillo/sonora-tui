@@ -1446,12 +1446,14 @@ fn the_service_row_picks_a_service_and_enter_switches_to_it() {
     let kept = std::env::temp_dir().join(format!("switch-{}.json", std::process::id()));
     app.state.cards = crate::state::CardLayout::List;
     app.state_path = Some(kept.clone());
+    app.scrobble_file = Some(kept.clone());
     let next = app.update(Action::SwitchProvider);
     assert_eq!(
         (app.state.cards, app.state_path.as_ref()),
         (crate::state::CardLayout::List, Some(&kept)),
         "how the views were left is the app's, not the service's"
     );
+    assert_eq!(app.scrobble_file, Some(kept), "and so are the scrobblers");
     assert!(
         app.requests >= 7,
         "the request counter survives the switch: the loop drops any open stamped below what it last fetched"
@@ -1699,19 +1701,6 @@ fn send_listens(app: &mut App) {
     }
 }
 
-/// The account of `token` on the service of this id, switched on.
-fn linked_with(id: &str, token: &str) -> crate::scrobble::Linked {
-    let mut services = scrobbling::services().into_iter();
-    crate::scrobble::Linked {
-        service: services.find(|s| s.id() == id).expect("a service"),
-        account: scrobbling::Account {
-            session: token.into(),
-            ..Default::default()
-        },
-        enabled: true,
-    }
-}
-
 /// `linked` answers that it takes none of the listens.
 fn refuse(app: &mut App, linked: &crate::scrobble::Linked, why: &str) {
     let answer = crate::scrobble::Answer::Refused(why.into());
@@ -1833,9 +1822,6 @@ fn settings_says_why_a_scrobbler_refuses_the_listens_while_it_does() {
     assert_eq!(told(&mut app), 0);
 }
 
-// Switching writes the accounts file, which only a unix test keeps away
-// from the user's own.
-#[cfg(unix)]
 #[test]
 fn a_scrobbler_switched_back_on_is_sent_at_once_what_it_was_owed() {
     let taker = std::sync::Arc::new(Taker::default());

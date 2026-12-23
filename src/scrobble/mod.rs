@@ -129,6 +129,24 @@ pub fn configured(config: &ScrobbleConfig) -> bool {
         .any(|s| secret_for(config, s.id()).is_some())
 }
 
+/// The accounts kept from the last run for the services the config names,
+/// those that still stand: they take listens with nothing to wait for.
+/// `fresh` is as [`link`] takes it.
+pub fn kept(config: &ScrobbleConfig, file: Option<&Path>, fresh: Option<&str>) -> Vec<Linked> {
+    let stored = file.map(load).unwrap_or_default();
+    let standing = |service: Arc<dyn Service>| {
+        let secret = secret_for(config, service.id())?;
+        let kept = still_linked(&stored, service.id(), &secret, fresh)?.clone();
+        Some(Linked {
+            service,
+            account: kept.account,
+            enabled: kept.enabled,
+        })
+    };
+    let services = scrobbling::services().into_iter();
+    services.filter_map(standing).collect()
+}
+
 /// The services the config names, linked: from the account file where one
 /// is kept, by `connect` otherwise -- which for Last.fm and Libre.fm opens
 /// the browser and waits for the approval, one after the other, since both
@@ -148,22 +166,14 @@ pub async fn link(
     file: Option<&Path>,
     fresh: Option<&str>,
 ) -> (Vec<Linked>, Vec<String>) {
-    let stored = file.map(load).unwrap_or_default();
-    let mut linked = Vec::new();
+    let mut linked = kept(config, file, fresh);
     let mut refused = Vec::new();
     for service in scrobbling::services() {
         let Some(secret) = secret_for(config, service.id()) else {
             continue;
         };
-        if let Some(kept) = still_linked(&stored, service.id(), &secret, fresh) {
-            linked.push(Linked {
-                service,
-                account: kept.account.clone(),
-                enabled: kept.enabled,
-            });
-            continue;
-        }
-        if fresh.is_some_and(|id| id != service.id()) {
+        let known = linked.iter().any(|l| l.service.id() == service.id());
+        if known || fresh.is_some_and(|id| id != service.id()) {
             continue;
         }
         match service.connect(secret).await {
@@ -1115,7 +1125,13 @@ mod tests {
         let again = load(&file);
         assert!(!again["listenbrainz"].enabled, "the switch is written back");
         assert_eq!(again["listenbrainz"].account.name, "me");
+        let config = ScrobbleConfig {
+            listenbrainz: Some("t".into()),
+            ..ScrobbleConfig::default()
+        };
+        let next_run = super::kept(&config, Some(&file), None);
         let _ = std::fs::remove_dir_all(dir);
+        assert!(matches!(next_run.as_slice(), [l] if !l.enabled), "and read");
     }
 
     #[test]
