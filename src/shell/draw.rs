@@ -378,6 +378,8 @@ fn draw_rows(
     section: sidebar::Section,
     area: ratatui::layout::Rect,
 ) {
+    app.rows_on_screen_mut()
+        .settle(area.height, scrollbar::content_width(area.width));
     let palette = app.palette;
     let (state, loaded) = match section {
         sidebar::Section::Explore => (&app.explore, app.explore_loaded),
