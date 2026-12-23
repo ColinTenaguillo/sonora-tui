@@ -203,6 +203,25 @@ async fn the_player_appears_on_the_bus_and_its_commands_reach_the_app() {
 }
 
 #[tokio::test]
+async fn play_while_playing_and_pause_or_stop_while_paused_do_nothing() {
+    let Some(mut desktop) = Desktop::finding(playing(a_track())).await else {
+        return;
+    };
+    let nothing: [&str; 0] = [];
+    assert_eq!(desktop.asks("Play").await, nothing);
+    assert_eq!(desktop.asks("Pause").await, ["TogglePause"]);
+    assert_eq!(desktop.asks("Stop").await, ["TogglePause"]);
+
+    desktop.plays(State {
+        playing: false,
+        ..playing(a_track())
+    });
+    assert_eq!(desktop.asks("Pause").await, nothing);
+    assert_eq!(desktop.asks("Stop").await, nothing);
+    assert_eq!(desktop.asks("Play").await, ["TogglePause"]);
+}
+
+#[tokio::test]
 async fn a_jump_is_signalled_and_playing_on_is_not() {
     let Some(mut desktop) = Desktop::finding(playing(a_track())).await else {
         return;
