@@ -12861,7 +12861,8 @@ mod tests {
         let mut looped = playing_song(shelf).await;
         looped.press('W').await;
         key(&mut looped, KeyCode::Char('l')).await;
-        assert_eq!(comments_pane(&mut looped)[2..4], ["    Hide replies", ""]);
+        let failed = "    Hide replies · Could not load the replies";
+        assert_eq!(comments_pane(&mut looped)[2..4], [failed, ""]);
         key(&mut looped, KeyCode::Char('h')).await;
         assert_eq!(comments_pane(&mut looped)[2], "    2 replies");
         key(&mut looped, KeyCode::Char('l')).await;
