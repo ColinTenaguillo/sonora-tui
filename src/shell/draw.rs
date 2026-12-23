@@ -743,7 +743,8 @@ fn status_box(
 ) -> Option<(ratatui::layout::Rect, Paragraph<'static>)> {
     use ratatui::widgets::{Block, Padding, Wrap};
 
-    let status = app.status.as_deref()?;
+    let said = waiting::animated(app.status.as_deref()?).into_owned();
+    let said = ratatui::text::Text::from(said);
     // Tucked into the top right rather than laid across the whole line.
     // Taking the line meant covering the tab strip that lives there:
     // drawn over it the two read as one garbled line, and clearing it
@@ -751,8 +752,8 @@ fn status_box(
     // for the line does take it, and those under it, for the seconds it is
     // up: a link, the key that undoes or what to do about an error is what
     // it ends with.
-    let width = (status.chars().count() as u16 + 2).min(main.width);
-    let said = Paragraph::new(waiting::animated(status).into_owned())
+    let width = (said.width() + 2).min(main.width.into()) as u16;
+    let said = Paragraph::new(said)
         .style(app.palette.notice())
         .wrap(Wrap { trim: true })
         .block(Block::new().padding(Padding::horizontal(1)));

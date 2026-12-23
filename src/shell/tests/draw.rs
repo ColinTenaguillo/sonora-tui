@@ -113,6 +113,41 @@ fn a_status_message_sits_in_the_corner() {
 }
 
 #[test]
+fn a_status_message_naming_a_japanese_title_is_drawn_whole() {
+    // Its letters are two columns wide each: a box as wide as they are many
+    // lost as many columns off the end of what is said.
+    let mut app = signed_in(sidebar::Section::Music);
+    app.say("夜に駆ける deleted from the disk");
+    let screen = drawn(&mut app);
+    let top = screen.lines().next().unwrap_or_default();
+    assert!(top.contains("deleted from the disk "), "{screen}");
+}
+
+#[test]
+fn a_waiting_message_shows_its_whole_spinner() {
+    // The dots are three columns wider than the ellipsis they stand for.
+    let mut app = signed_in(sidebar::Section::Music);
+    app.say("queueing Road…");
+    let screen = drawn(&mut app);
+    let top = screen.lines().next().unwrap_or_default();
+    let turning = ["●··", "·●·", "··●"].map(|dots| format!("queueing Road {dots} "));
+    assert!(turning.iter().any(|said| top.contains(said)), "{screen}");
+}
+
+#[test]
+fn a_message_of_several_lines_is_as_wide_as_the_longest() {
+    // What a server answered may break its lines: as wide as all of them
+    // end to end, the box took the heading beside it off.
+    let mut app = home_with_a_carousel_row();
+    let heading = app.home.rows[0].heading.clone();
+    app.say(["could not read the answer"; 3].join("\n"));
+    let screen = drawn(&mut app);
+    let top = screen.lines().next().unwrap_or_default();
+    assert!(top.contains(&heading), "{screen}");
+    assert_eq!(screen.matches("could not read the answer ").count(), 3);
+}
+
+#[test]
 fn a_theme_is_what_the_screen_is_actually_painted_in() {
     // The palette could be read from the config correctly and still
     // never reach the buffer -- a renderer holding its own colours
