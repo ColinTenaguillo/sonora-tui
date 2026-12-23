@@ -446,12 +446,14 @@ fn a_text_setting_is_typed_in_its_box_and_written_on_enter() {
         );
     }
     key(&mut app, KeyCode::Backspace);
+    app.take_repaint();
     let typed = match key(&mut app, KeyCode::Enter) {
         Some(Action::SettingTyped(settings::Setting::Discord, text)) => text,
         other => panic!("Enter sends the text, got {other:?}"),
     };
     assert_eq!(typed, "12");
     assert!(app.setting_edit.is_none());
+    assert_eq!(app.take_repaint(), Repaint::Wipe, "the box wiped off");
     let next = app.update(Action::SettingTyped(settings::Setting::Discord, typed));
     assert!(matches!(
         next,
@@ -1365,8 +1367,14 @@ fn a_protected_service_asks_for_the_module_and_the_keys_answer_it() {
         "searched once a run"
     );
 
+    app.take_repaint();
     app.update(Action::CdmFound(None));
     assert_eq!(app.cdm, drmview::Cdm::Wanted);
+    assert_eq!(
+        app.take_repaint(),
+        Repaint::Wipe,
+        "every cover goes as the question comes up"
+    );
     assert!(
         key(&mut app, KeyCode::Char('q')).is_none(),
         "the question takes every key"
@@ -2251,7 +2259,7 @@ fn the_release_question_waits_for_what_is_being_typed() {
 type Open = fn(&mut App);
 
 /// Every box that takes the keyboard, and how it comes up.
-fn boxes() -> Vec<(&'static str, Open)> {
+pub(super) fn boxes() -> Vec<(&'static str, Open)> {
     vec![
         ("a smart playlist", |app| {
             let vocabulary = music::RuleVocabulary::NAVIDROME;

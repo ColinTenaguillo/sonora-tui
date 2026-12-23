@@ -1320,17 +1320,32 @@ fn every_overlay_asks_for_a_repaint_when_it_closes() {
     // An overlay writes over cells the image protocols marked `Skip`.
     // The next frame marks them `Skip` again and writes nothing, so
     // whatever the modal put there stays on the artwork until a full
-    // repaint. The help remembered; the queue did not, and left a
-    // rectangle of itself over the covers.
-    // The help closes on any key; `z` is used by nothing else.
-    let mut app = signed_in(sidebar::Section::Music);
-    app.showing_help = true;
-    let _ = app.take_repaint();
-    app.on_key(KeyEvent::from(KeyCode::Char('z')));
-    assert!(
-        app.take_repaint() == Repaint::Wipe,
-        "closing the help leaves it on the artwork without one"
-    );
+    // repaint.
+    let mut overlays = super::session::boxes();
+    overlays.extend::<[(&str, fn(&mut App)); 3]>([
+        ("the help", |app| app.showing_help = true),
+        ("the lyrics", |app| app.lyrics.open = true),
+        ("the comments", |app| app.comments.open = true),
+    ]);
+    let up = |app: &App| app.keys_are_spoken_for() || app.list_is_covered();
+    let mut left = Vec::new();
+    for (name, open) in overlays {
+        let mut app = signed_in(sidebar::Section::Tracks);
+        open(&mut app);
+        // Twice at most: a new smart playlist opens on its name, which the
+        // first Esc only stops typing.
+        for _ in 0..2 {
+            if up(&app) {
+                app.take_repaint();
+                press(&mut app, KeyCode::Esc);
+            }
+        }
+        assert!(!up(&app), "Esc closes {name}");
+        if app.take_repaint() == Repaint::None {
+            left.push(name);
+        }
+    }
+    assert!(left.is_empty(), "left on the artwork: {left:?}");
 
     // The queue is a view now, and escape is a step back out of it.
     let mut app = signed_in(sidebar::Section::Music);
