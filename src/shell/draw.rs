@@ -274,7 +274,7 @@ fn draw_artist(frame: &mut ratatui::Frame, app: &mut App, area: ratatui::layout:
             following: app
                 .selected_favourable()
                 .is_some_and(|(what, _)| app.is_favourite(&what)),
-            section: artistview::Section::from_index(app.artist.section),
+            section: app.artist.lit().unwrap_or_default(),
             tracks: &app.artist.tracks,
             filtering: app.filtering,
             rows: &app.artist.rows,

@@ -53,6 +53,18 @@ pub enum Head {
 }
 
 impl Open {
+    /// The section the selection is in: the page's first where it is on one
+    /// the page has nothing for, as on its tracks, where every page starts.
+    /// None before the page has arrived, and on one with nothing at all.
+    pub fn lit(&self) -> Option<Section> {
+        let present = Section::present(self.page.as_ref()?);
+        let wanted = Section::from_index(self.section);
+        match present.contains(&wanted) {
+            true => Some(wanted),
+            false => present.first().copied(),
+        }
+    }
+
     /// How the header is drawn in a pane of this size: compact with the
     /// track list scrolled, as the list says, or scrolled away, unless the
     /// whole one is no taller, as that of an artist without a picture.

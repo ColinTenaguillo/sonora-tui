@@ -410,6 +410,29 @@ fn slash_on_a_page_without_tracks_leaves_the_keys_to_its_cards() {
 }
 
 #[test]
+fn a_filter_typed_over_the_wait_for_a_page_without_tracks_leaves_the_albums_behind_it() {
+    // The page has no box for the letters still to come, and one of its
+    // cards is lit, as one is among the albums it was opened from: in their
+    // filter, drawn nowhere, the letters would leave none of them.
+    let mut app = with_albums(3);
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('/'));
+    app.update(Action::ArtistLoaded {
+        request: open_request(&app),
+        page: Box::new(crate::library::ArtistPage {
+            kind: PageKind::Album,
+            top_tracks: Vec::new(),
+            ..an_artist_page()
+        }),
+    });
+    for code in [KeyCode::Char('z'), KeyCode::Enter, KeyCode::Esc] {
+        press(&mut app, code);
+    }
+    let screen = drawn(&mut app);
+    assert!(screen.contains("Artist 2"), "{screen}");
+}
+
+#[test]
 fn slash_over_an_open_bio_leaves_the_keys_to_it() {
     let mut app = an_album(5);
     press(&mut app, KeyCode::Char('b'));
