@@ -27,8 +27,8 @@ pub fn save_history<'a>(path: &Path, tracks: impl Iterator<Item = &'a Track>) {
     save(path, &tracks.collect::<Vec<_>>());
 }
 
-/// Write `kept` to `path`: beside the file and renamed over it, so a crash
-/// mid-write leaves the old one whole.
+/// Write `kept` to `path`, for its owner alone to read: beside the file and
+/// renamed over it, so a crash mid-write leaves the old one whole.
 pub(super) fn save<T: serde::Serialize>(path: &Path, kept: &T) {
     let text = match serde_json::to_string(kept) {
         Ok(t) => t,
@@ -38,7 +38,8 @@ pub(super) fn save<T: serde::Serialize>(path: &Path, kept: &T) {
         }
     };
     let staging = path.with_extension("json.tmp");
-    let written = std::fs::write(&staging, text).and_then(|()| std::fs::rename(&staging, path));
+    let written = crate::config::write_owner_only(&staging, &text)
+        .and_then(|()| std::fs::rename(&staging, path));
     if let Err(e) = written {
         tracing::warn!("could not save {}: {e}", path.display());
     }
@@ -80,6 +81,25 @@ mod tests {
             !path.with_extension("json.tmp").exists(),
             "the staging file is gone"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_history_is_written_readable_by_its_owner_alone_as_its_covers_can_sign_in() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = scratch("private");
+        // One an earlier version wrote, and a staging file a crash left, both
+        // readable by every account.
+        for left in [path.clone(), path.with_extension("json.tmp")] {
+            std::fs::write(&left, "[]").unwrap();
+            std::fs::set_permissions(&left, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let mut song = Track::sample("Now", "Band", Duration::from_secs(200));
+        song.cover = Some(SIGNED.into());
+        save_history(&path, std::iter::once(&song));
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+        assert_eq!(load_history(&path), [song], "with its cover");
     }
 
     #[test]
