@@ -49,29 +49,48 @@ fn fold_into(out: &mut String, s: &str) {
 fn fold_letter(out: &mut String, c: char) {
     for c in c.to_lowercase() {
         match c {
-            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => out.push('a'),
-            'ç' | 'ć' | 'č' => out.push('c'),
-            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ė' | 'ę' | 'ě' => out.push('e'),
-            'ì' | 'í' | 'î' | 'ï' | 'ī' | 'ı' => out.push('i'),
-            'ñ' | 'ń' | 'ň' => out.push('n'),
-            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ő' => out.push('o'),
-            'ù' | 'ú' | 'û' | 'ü' | 'ū' | 'ů' | 'ű' => out.push('u'),
-            'ý' | 'ÿ' => out.push('y'),
-            'š' | 'ś' | 'ş' => out.push('s'),
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' | 'ạ'..='ặ' => {
+                out.push('a')
+            }
+            'ç' | 'ć' | 'č' | 'ĉ' | 'ċ' => out.push('c'),
+            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ė' | 'ę' | 'ě' | 'ĕ' | 'ẹ'..='ệ' => {
+                out.push('e')
+            }
+            'ğ' | 'ģ' | 'ġ' | 'ĝ' => out.push('g'),
+            'ħ' | 'ĥ' => out.push('h'),
+            'ì' | 'í' | 'î' | 'ï' | 'ī' | 'ı' | 'ĩ' | 'ĭ' | 'į' | 'ỉ'..='ị' => {
+                out.push('i')
+            }
+            'ĵ' => out.push('j'),
+            'ķ' => out.push('k'),
+            'ñ' | 'ń' | 'ň' | 'ņ' => out.push('n'),
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ő' | 'ŏ' | 'ơ' | 'ọ'..='ợ' => {
+                out.push('o')
+            }
+            'ù' | 'ú' | 'û' | 'ü' | 'ū' | 'ů' | 'ű' | 'ũ' | 'ŭ' | 'ų' | 'ư' | 'ụ'..='ự' => {
+                out.push('u')
+            }
+            'ŵ' => out.push('w'),
+            'ý' | 'ÿ' | 'ŷ' | 'ỳ'..='ỹ' => out.push('y'),
+            'š' | 'ś' | 'ş' | 'ŝ' | 'ș' => out.push('s'),
             'ž' | 'ź' | 'ż' => out.push('z'),
-            'ł' => out.push('l'),
-            'đ' | 'ď' => out.push('d'),
-            'ť' => out.push('t'),
-            'ř' => out.push('r'),
+            'ł' | 'ĺ' | 'ļ' | 'ľ' | 'ŀ' => out.push('l'),
+            'đ' | 'ď' | 'ð' => out.push('d'),
+            'ť' | 'ţ' | 'ț' | 'ŧ' => out.push('t'),
+            'ř' | 'ŕ' | 'ŗ' => out.push('r'),
             'ß' => out.push_str("ss"),
             'æ' => out.push_str("ae"),
             'œ' => out.push_str("oe"),
+            'þ' => out.push_str("th"),
             // Symbols that stand for a letter in a name.
             '$' => out.push('s'),
             '€' => out.push('e'),
             '£' => out.push('l'),
             '¥' => out.push('y'),
             '@' => out.push('a'),
+            // An accent on its own: some names are stored with each after
+            // its letter, and İ in lower case is an i and its dot.
+            '\u{300}'..='\u{36f}' => {}
             _ => out.push(c),
         }
     }
@@ -168,6 +187,49 @@ mod tests {
         assert!(matches("ANGELE", &["Angèle", "Bruxelles je t'aime"]));
         assert!(matches("strasse", &["Straße"]));
         assert!(!matches("xyz", &["Yamê"]));
+        // Letters the table once left out, so nothing was found; the last
+        // two, whose accent is a character of its own, as a subsequence only.
+        for (typed, name) in [
+            ("dogan", "Doğan"),
+            ("ionut", "Ionuț"),
+            ("dadi", "Daði"),
+            ("theyr", "Þeyr"),
+            ("son tung", "Sơn Tùng"),
+            ("vu", "Vũ"),
+            ("istanbul", "İstanbul"),
+            ("bjork", "Bjo\u{308}rk"),
+        ] {
+            assert_eq!(rank(typed, &[name]), Some(0), "{typed}");
+        }
+    }
+
+    #[test]
+    fn each_accented_letter_up_to_latin_extended_a_and_in_vietnamese_is_read_as_its_plain_one() {
+        for (plain, accented) in [
+            ("a", "àáâãäåāăąạảấầẩẫậắằẳẵặ"),
+            ("c", "çćĉċč"),
+            ("d", "ďđð"),
+            ("e", "èéêëēĕėęěẹẻẽếềểễệ"),
+            ("g", "ĝğġģ"),
+            ("h", "ĥħ"),
+            ("i", "ìíîïĩīĭįıỉị"),
+            ("j", "ĵ"),
+            ("k", "ķ"),
+            ("l", "ĺļľŀł"),
+            ("n", "ñńņň"),
+            ("o", "òóôõöøōŏőơọỏốồổỗộớờởỡợ"),
+            ("r", "ŕŗř"),
+            ("s", "śŝşšș"),
+            ("t", "ţťŧț"),
+            ("u", "ùúûüũūŭůűųưụủứừửữự"),
+            ("w", "ŵ"),
+            ("y", "ýÿŷỳỵỷỹ"),
+            ("z", "źżž"),
+        ] {
+            for letter in accented.chars() {
+                assert_eq!(fold(&letter.to_string()), plain, "{letter}");
+            }
+        }
     }
 
     #[test]

@@ -81,6 +81,19 @@ fn neither_settings_nor_the_queue_nor_the_history_has_a_filter_box() {
 }
 
 #[test]
+fn the_filter_finds_a_name_typed_without_its_accents() {
+    // Nothing was found: ğ was not among the letters read as a g.
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.tracks = some_tracks(&["Doğan", "Other"]);
+    for typed in "/dogan".chars() {
+        press(&mut app, KeyCode::Char(typed));
+    }
+    let screen = drawn(&mut app);
+    assert!(screen.contains("Doğan"), "{screen}");
+    assert!(!screen.contains("Other"), "{screen}");
+}
+
+#[test]
 fn h_does_not_close_an_opened_album() {
     // It used to: the one place `h` meant something other than a
     // direction. Opening an album from the home page and reaching for
