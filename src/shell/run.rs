@@ -992,7 +992,9 @@ fn media_state(app: &App) -> mediakeys::State {
     mediakeys::State {
         track: app.now_playing.track.clone(),
         playing: app.now_playing.playing,
-        position: app.now_playing.position,
+        // Of a track still loading, where it starts: until it does, the
+        // position is still the track's before it.
+        position: app.starting.unwrap_or(app.now_playing.position),
         can_next: app.queue.has_next(),
         can_previous: app.queue.has_previous(),
     }
@@ -3755,6 +3757,31 @@ mod tests {
         assert!(state.can_previous);
         app.queue.repeat = crate::playback::Repeat::All;
         assert!(media_state(&app).can_next, "the whole queue repeating");
+    }
+
+    #[test]
+    fn the_desktop_is_told_a_track_still_loading_is_where_it_starts() {
+        use crate::playback::PlaybackEvent;
+        let mut app = App {
+            session: Some(crate::catalogue::Session::sample()),
+            ..App::default()
+        };
+        let (cmd_tx, _commands) = std::sync::mpsc::channel();
+        let secs = Duration::from_secs;
+        let song = |title: &str| Some(crate::domain::Track::sample(title, "Someone", secs(240)));
+        super::start_track(&mut app, song("First"), &cmd_tx);
+        app.update(Action::Playback(PlaybackEvent::Started {
+            bit_depth: None,
+            sample_rate: 44_100,
+            delivered: crate::domain::Quality::Lossless,
+        }));
+        app.update(Action::Playback(PlaybackEvent::Position(secs(200))));
+        assert_eq!(media_state(&app).position, secs(200));
+
+        super::start_track(&mut app, song("Second"), &cmd_tx);
+        let state = media_state(&app);
+        assert_eq!(state.track.map(|t| t.title).as_deref(), Some("Second"));
+        assert_eq!(state.position, secs(0), "not where the first one was left");
     }
 
     #[test]
