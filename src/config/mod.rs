@@ -879,8 +879,15 @@ impl Config {
     /// Write to a named path. What `save` does, with the location given
     /// rather than looked up — a test that wrote through `save` put its
     /// settings in the real config file and left this machine on LOW.
+    ///
+    /// A config that is a link stays one, as Sonora's does: the file it
+    /// points at is the one written. A link to nothing is replaced, or the
+    /// app would not start on it.
     pub fn save_to(&self, path: &std::path::Path) -> Result<(), ConfigError> {
-        let path = path.to_path_buf();
+        let path = match path.is_symlink() {
+            true => std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+            false => path.to_path_buf(),
+        };
         let text = toml::to_string_pretty(self)
             .expect("Config serializes; it has no maps with non-string keys");
         if let Some(dir) = path.parent() {
@@ -1001,6 +1008,37 @@ pub(crate) mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_config_that_is_a_link_stays_one_and_the_file_behind_it_takes_the_change() {
+        let dir = std::env::temp_dir().join(format!("sonora-tui-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for folder in ["dotfiles", "config"] {
+            std::fs::create_dir_all(dir.join(folder)).expect("a folder");
+        }
+        let (real, link) = (
+            dir.join("dotfiles/tui.toml"),
+            dir.join("config/config.toml"),
+        );
+        std::fs::write(&real, "").expect("a config");
+        // As stow makes them: from where the link is.
+        std::os::unix::fs::symlink("../dotfiles/tui.toml", &link).expect("a link to it");
+
+        let mut config = Config::default();
+        config.audio.volume = 0.4;
+        config.save_to(&link).expect("saved");
+        assert!(link.is_symlink(), "replaced by a file of its own");
+        let text = std::fs::read_to_string(&real).expect("a config");
+        let read: Config = toml::from_str(&text).expect("a config");
+        assert_eq!(read.audio.volume, 0.4, "{text}");
+
+        // One to nothing is no config yet, and the first start writes one.
+        std::fs::remove_file(&real).expect("gone");
+        config.save_to(&link).expect("saved");
+        assert!(link.is_file() && !link.is_symlink());
         let _ = std::fs::remove_dir_all(dir);
     }
 
