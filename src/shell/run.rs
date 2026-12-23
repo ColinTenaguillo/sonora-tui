@@ -9991,6 +9991,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn n_and_p_in_a_session_keep_the_songs_this_service_lacks_in_its_queue() {
+        let mut server = SessionServer::start().await;
+        let state = serde_json::json!({
+            "track": carried("a", "Song a", "sample"),
+            "upcoming": [
+                carried("b", "Song b", "sample"),
+                carried("sp-z", "Gone", "spotify"),
+                carried("d", "Song d", "sample"),
+            ],
+            "playing": true, "position": 0, "at": crate::listening::link::now(),
+        });
+        let mut looped = joined_by_code(&mut server, state).await;
+        looped.started().await;
+        looped.key(KeyCode::Esc).await;
+        looped.press('n').await;
+        assert_eq!(server.asked(1).await, ["Song b false then Gone, Song d"]);
+        looped.started().await;
+        assert_eq!(server.asked(1).await, ["Song b true then Gone, Song d"]);
+        looped.press('p').await;
+        let back = ["Song a false then Song b, Gone, Song d"];
+        assert_eq!(server.asked(1).await, back);
+    }
+
+    #[tokio::test]
     async fn quitting_in_a_session_leaves_it_so_the_others_are_not_left_waiting() {
         let mut server = SessionServer::start().await;
         let mut looped = beside_soloist(false).await;

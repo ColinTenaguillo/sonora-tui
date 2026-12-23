@@ -239,6 +239,19 @@ impl Shared {
             .map(|(index, carried)| (carried.track.clone(), self.queued.contains(&index)))
             .collect()
     }
+
+    /// The state once its `n`th upcoming track plays, counted from 0, with
+    /// what follows that one still to come.
+    pub fn moved_to(&self, n: usize) -> Option<Self> {
+        let track = self.upcoming.get(n)?.clone();
+        let queued = self.queued.iter();
+        Some(Self {
+            track: Some(track),
+            upcoming: self.upcoming[n + 1..].to_vec(),
+            queued: queued.filter_map(|at| at.checked_sub(n + 1)).collect(),
+            ..*self
+        })
+    }
 }
 
 #[cfg(test)]
@@ -275,5 +288,32 @@ mod tests {
         let read: Carried = serde_json::from_value(text).unwrap();
         assert_eq!(read.from("deezer"), "spotify");
         assert_eq!(read.track, track);
+    }
+
+    #[test]
+    fn a_state_moved_on_past_several_tracks_keeps_the_marks_of_those_left() {
+        let song = |name: &str| {
+            let name = name.into();
+            Carried::new(
+                Track {
+                    name,
+                    ..Track::default()
+                },
+                "deezer",
+            )
+        };
+        let shared = Shared {
+            track: Some(song("a")),
+            upcoming: ["b", "c", "d", "e"].map(song).to_vec(),
+            queued: vec![0, 1, 3],
+            playing: false,
+            position: 7,
+            at: 9,
+        };
+        let moved = shared.moved_to(1).unwrap();
+        assert_eq!(moved.track.unwrap().name, "c");
+        let left: Vec<_> = moved.upcoming.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!((left, moved.queued), (vec!["d", "e"], vec![1]));
+        assert!(shared.moved_to(4).is_none());
     }
 }
