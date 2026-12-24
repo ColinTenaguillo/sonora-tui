@@ -2,8 +2,8 @@
 //!
 //! Everything here is written straight back to `config.toml`, so a setting
 //! changed in a session is still set in the next one. The file stays the
-//! authority — this view edits it rather than shadowing it. A service is
-//! written once Enter switches to it, not as it is looked at.
+//! authority — this view edits it rather than shadowing it. A service or an
+//! output is written once Enter switches to it, not as it is looked at.
 
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
@@ -581,6 +581,9 @@ pub struct SettingsState {
     /// through the list. The config names the one in use until then, and
     /// the pick is forgotten once the row is left.
     pub service: Option<crate::config::ProviderKind>,
+    /// The output picked on its row, the same way: a device opened at every
+    /// step would be taken from the other apps.
+    pub output: Option<String>,
     /// The first row drawn. Set while drawing, since only the renderer
     /// knows how many rows the pane holds, and kept between frames so the
     /// window only moves when the selection leaves it: computed afresh each
@@ -606,9 +609,10 @@ impl SettingsState {
         }
     }
 
-    /// The Service row back on the one in use.
+    /// The Service and Output rows back on what is in use.
     pub fn forget_picks(&mut self) {
         self.service = None;
+        self.output = None;
     }
 
     pub fn current(&self) -> Setting {
@@ -652,10 +656,10 @@ pub fn cycle(config: &mut crate::config::Config, setting: Setting, forward: bool
             let next = if forward { at + 1 } else { at + n - 1 };
             config.audio.equalizer = EQUALIZERS[next % n].to_string();
         }
-        // The service is stepped by the app, which holds the one picked
-        // until Enter, and so are the output, whose list it holds, and the
-        // scrobble row, as it knows the service signed in to; the libraries
-        // and the channel are picked from the list Enter opens.
+        // The service and the output are stepped by the app, which holds
+        // what is picked until Enter, and the scrobble row by the app, which
+        // knows the service signed in to; the libraries and the channel are
+        // picked from the list Enter opens.
         Setting::Service
         | Setting::Output
         | Setting::Library
@@ -1131,8 +1135,9 @@ fn first_shown(selected: usize, first: usize, fits: usize) -> usize {
     first
 }
 
-/// What the row of `setting` shows. A service picked and not switched to
-/// comes with the key that does it, as the one in use is still on.
+/// What the row of `setting` shows. A service or an output picked and not
+/// switched to comes with the key that does it, as the one in use is still
+/// on.
 fn value_shown(
     config: &crate::config::Config,
     state: &SettingsState,
@@ -1140,8 +1145,10 @@ fn value_shown(
     live: &Live,
     setting: Setting,
 ) -> String {
+    let output = state.output.as_deref();
     let picked = match setting {
         Setting::Service => state.service.map(|kind| kind.label().to_owned()),
+        Setting::Output => output.map(|id| output_label(id, live.outputs)),
         _ => None,
     };
     match picked {
