@@ -151,6 +151,8 @@ struct Segue {
     /// hear from the engine since. It may be the one already playing, which
     /// the engine's words alone do not tell from one that was resumed.
     afresh: bool,
+    /// Whether what was asked for last is to be heard, or left paused.
+    playing: bool,
 }
 
 impl Segue {
@@ -172,6 +174,15 @@ impl Segue {
     fn cut(&mut self, afresh: bool) {
         (self.lined_up, self.joined) = (None, None);
         self.afresh |= afresh;
+    }
+
+    /// Whether the track is to be heard once `cmd` is carried out.
+    fn ask(&mut self, cmd: &Cmd) {
+        self.playing = match cmd {
+            Cmd::Play(_) | Cmd::PlayAt(..) | Cmd::Reload(..) | Cmd::Resume => true,
+            Cmd::PausedAt(..) | Cmd::ReloadPaused(..) | Cmd::Pause => false,
+            _ => self.playing,
+        };
     }
 }
 
@@ -511,6 +522,7 @@ fn command(
         Cmd::Reload(..) | Cmd::ReloadPaused(..) => lock(segue).cut(false),
         _ => {}
     }
+    lock(segue).ask(&cmd);
     let Some(player) = player else {
         if let Cmd::Play(id) = cmd {
             let _ = events.send(PlaybackEvent::Failed {
@@ -580,8 +592,12 @@ fn forward_events(
                 lock(&segue).ended();
             }
             // Asked for again, the track playing starts again too.
-            if std::mem::take(&mut lock(&segue).afresh) {
-                starts.announced = None;
+            {
+                let mut asked = lock(&segue);
+                if std::mem::take(&mut asked.afresh) {
+                    starts.announced = None;
+                }
+                starts.playing = asked.playing;
             }
             let Some(event) = translate(event, &mut starts) else {
                 continue;
@@ -600,6 +616,8 @@ struct Starts {
     /// The track whose `Started` has gone out, so a resume or a seek on it
     /// does not reset the badge and the position.
     announced: Option<music::TrackId>,
+    /// Whether the shell wants it heard: see [`Segue::playing`].
+    playing: bool,
     /// What the engine said of each track it opened and has not yet
     /// played: it opens the next one while this one is still heard.
     // A track opened and never played, or sought in, keeps its
@@ -678,6 +696,14 @@ fn translate(event: music::PlaybackEvent, starts: &mut Starts) -> Option<Playbac
             None
         }
         Engine::Playing { id: Some(id), .. } if starts.announced.as_ref() != Some(&id) => {
+            Some(starts.start(id))
+        }
+        // Sought before it was heard at all, a track is heard from where
+        // that landed, and the engine says nothing else of its start. One
+        // sought while paused has not started.
+        Engine::Seeked { id: Some(id), .. }
+            if starts.playing && starts.announced.as_ref() != Some(&id) =>
+        {
             Some(starts.start(id))
         }
         Engine::Position { at, .. } => Some(PlaybackEvent::Position(at)),
@@ -1220,6 +1246,33 @@ mod tests {
             heard(script.collect()),
             [started, stream, started, started, started, stream, stream]
         );
+    }
+
+    #[test]
+    fn a_track_sought_before_it_is_heard_starts_where_that_lands_once_it_plays() {
+        let at = Duration::from_secs(10);
+        let landed = || music::PlaybackEvent::Seeked {
+            id: Some("1".into()),
+            at,
+        };
+        let one = || TrackId::from("1");
+        let played = vec![
+            (Some(Cmd::Play(one())), opened()),
+            (Some(Cmd::Seek(at)), landed()),
+            (Some(Cmd::Seek(at)), landed()),
+        ];
+        assert_eq!(heard(played), ["started"], "once");
+        let paused = vec![
+            (Some(Cmd::PausedAt(one(), Duration::ZERO)), opened()),
+            (Some(Cmd::Seek(at)), landed()),
+        ];
+        assert!(heard(paused).is_empty(), "not while it is paused");
+        let resumed = vec![
+            (Some(Cmd::PausedAt(one(), Duration::ZERO)), opened()),
+            (Some(Cmd::Seek(at)), landed()),
+            (Some(Cmd::Resume), landed()),
+        ];
+        assert_eq!(heard(resumed), ["started"], "but as it is resumed");
     }
 
     #[test]
