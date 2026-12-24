@@ -157,13 +157,12 @@ fn a_file_deleted_from_an_album_is_gone_from_the_tracks_under_it() {
     assert_eq!(app.tracklist.selected, 1, "the cursor is on Gamma still");
 }
 
-#[test]
-fn a_deleted_file_leaves_the_search_results_and_the_artist_page_held() {
+/// The results of a search over an artist's page gone back from, each
+/// listing `tracks`, the second of them highlighted.
+fn found_and_on_an_artist_s_page(tracks: &[crate::domain::Track]) -> App {
     let mut app = on_files(0);
-    let both = || vec![file("a", "Alpha"), file("b", "Beta")];
-    // An artist page gone back from, Beta last on it and highlighted.
     app.artist.page = Some(crate::library::ArtistPage {
-        top_tracks: both(),
+        top_tracks: tracks.to_vec(),
         ..Default::default()
     });
     app.artist.tracks.selected = 1;
@@ -171,7 +170,7 @@ fn a_deleted_file_leaves_the_search_results_and_the_artist_page_held() {
     app.artist = artistview::Open::default();
     app.search = Some(SearchState {
         results: crate::search::Results {
-            tracks: both(),
+            tracks: tracks.to_vec(),
             ..Default::default()
         },
         ..Default::default()
@@ -179,6 +178,35 @@ fn a_deleted_file_leaves_the_search_results_and_the_artist_page_held() {
     if let Some(search) = app.search.as_mut() {
         search.tracks.selected = 1;
     }
+    app
+}
+
+#[test]
+fn a_file_deleted_above_the_cursor_leaves_it_on_its_track_in_every_list() {
+    let lit = |app: &App| app.selected_track().map(|track| track.title);
+    // The cursor on the second row: Beta, or the song deleted, listed twice,
+    // which Beta comes after.
+    let once = &["Alpha", "Beta", "Gamma"][..];
+    for listed in [once, &["Alpha", "Alpha", "Beta", "Gamma"]] {
+        let mut pane = on_files(1);
+        pane.tracks = listed.iter().map(|title| file(title, title)).collect();
+        let mut found = found_and_on_an_artist_s_page(&pane.tracks);
+        for app in [&mut pane, &mut found] {
+            app.update(Action::FileDeleted {
+                id: file("Alpha", "").id,
+                title: "Alpha".into(),
+            });
+            assert_eq!(lit(app).as_deref(), Some("Beta"), "{listed:?}");
+        }
+        found.update(Action::GoBack);
+        assert_eq!(lit(&found).as_deref(), Some("Beta"), "{listed:?}, the page");
+    }
+}
+
+#[test]
+fn a_deleted_file_leaves_the_search_results_and_the_artist_page_held() {
+    // Beta last in both.
+    let mut app = found_and_on_an_artist_s_page(&[file("a", "Alpha"), file("b", "Beta")]);
     app.update(Action::FileDeleted {
         id: crate::domain::TrackId("local:/music/b.flac".into()),
         title: "Beta".into(),
