@@ -435,6 +435,69 @@ fn a_cover_that_comes_in_under_a_pane_or_a_box_waits_for_it_to_close() {
 }
 
 #[test]
+fn a_box_that_gets_smaller_has_the_covers_behind_it_written_again() {
+    // The cells of a cover are written once, in its first: those a box gives
+    // back would keep its border and its words until it closes.
+    for (protocol, wanted) in [
+        (ratatui_image::picker::ProtocolType::Iterm2, Repaint::Redraw),
+        // Each cell of a cover is written here, as any other.
+        (
+            ratatui_image::picker::ProtocolType::Halfblocks,
+            Repaint::None,
+        ),
+    ] {
+        let mut picker = ratatui_image::picker::Picker::halfblocks();
+        picker.set_protocol_type(protocol);
+        let image = image::DynamicImage::ImageRgb8(image::RgbImage::new(8, 8));
+        let mut app = with_albums(12);
+        for album in &mut app.albums {
+            album.cover = Some("u".into());
+        }
+        app.artwork = Some(artwork::Artwork::holding(picker, "u", image));
+        app.playlists = (0..20)
+            .map(|i| owned_playlist(&format!("p{i}"), &format!("Mine {i}"), true))
+            .collect();
+        let shown = |app: &mut App| geometry::draw(140, 36, |frame, _, _| draw(frame, app));
+        shown(&mut app);
+        press(&mut app, KeyCode::Char('P'));
+        shown(&mut app);
+        shown(&mut app);
+        assert_eq!(app.take_repaint(), Repaint::None, "{protocol:?}: as it was");
+        // The one that asks for the name of a new playlist.
+        press(&mut app, KeyCode::Enter);
+        shown(&mut app);
+        assert_eq!(app.take_repaint(), wanted, "{protocol:?}: smaller");
+        shown(&mut app);
+        assert_eq!(app.take_repaint(), Repaint::None, "{protocol:?}: once");
+    }
+}
+
+#[test]
+fn the_list_of_playlists_keeps_its_size_whatever_its_search_leaves_out() {
+    // Centred, it would move under what is typed.
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.playlists = (0..5)
+        .map(|i| owned_playlist(&format!("p{i}"), &format!("Mine {i}"), true))
+        .collect();
+    app.tracks = some_tracks(&["Get Lucky"]);
+    press(&mut app, KeyCode::Char('P'));
+    let edges = |app: &mut App| {
+        let screen = drawn(app);
+        let line = |what: &str| screen.lines().position(|line| line.contains(what));
+        let edges = [line("╭ Playlist "), line("Enter pick")];
+        assert!(edges.iter().all(Option::is_some), "{screen}");
+        edges
+    };
+    let whole = edges(&mut app);
+    for typed in ["/", "Mine 4", "zz"] {
+        for c in typed.chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        assert_eq!(edges(&mut app), whole, "{typed}");
+    }
+}
+
+#[test]
 fn a_cover_behind_the_lyrics_goes_when_the_window_changes_size() {
     // The window is wiped then, and each picture on it sent again. iTerm2
     // paints it over the pane, whose blank cells are not written after it:
