@@ -1101,24 +1101,18 @@ fn label_width() -> usize {
         + GAP
 }
 
-/// What follows the last row: the keys, then the version.
-const FOOTER: usize = 2;
-
 /// The first row drawn on a pane `fits` lines tall, with `selected`
-/// picked and `first` drawn first last time.
-fn first_shown(selected: usize, first: usize, fits: usize) -> usize {
-    // Three lines a row, one more wherever a heading comes, and the footer
-    // after the last row: the keys reach no further, so a pane that left it
-    // out there would never show it.
+/// picked and `first` drawn first last time, each row taking its `lines`.
+fn first_shown(selected: usize, first: usize, fits: usize, lines: &[usize]) -> usize {
     let last = Setting::ALL.len() - 1;
     let height_of = |from: usize, to: usize| -> usize {
-        let rows = &Setting::ALL[from..=to];
-        let headings = rows
+        // One line more wherever a heading comes.
+        let headings = Setting::ALL[from..=to]
             .windows(2)
             .filter(|w| w[0].group() != w[1].group())
             .count()
             + 1;
-        rows.len() * 3 + headings + if to == last { FOOTER } else { 0 }
+        lines[from..=to].iter().sum::<usize>() + headings
     };
     // The window moves only when the selection leaves it: up to the
     // selection, or down just far enough that the selected row is whole.
@@ -1133,6 +1127,32 @@ fn first_shown(selected: usize, first: usize, fits: usize) -> usize {
         first -= 1;
     }
     first
+}
+
+/// The columns what is said of a row needs to go under its value. With
+/// fewer it starts at the margin, rather than run down a narrow column.
+const PROSE: u16 = 60;
+
+/// What is said under the row of `setting`: what it does, or why what it
+/// holds was refused.
+fn said_under(
+    setting: Setting,
+    keymap: &super::keymap::Keymap,
+    live: &Live,
+    palette: &Palette,
+) -> Paragraph<'static> {
+    match live.refusal(setting) {
+        Some(why) => wrapped(why, palette.accent_text()),
+        None => wrapped(&keymap.fill(setting.explain()), palette.subtitle()),
+    }
+}
+
+/// `text` over as many lines as it needs, up to 240 columns of it: a refusal
+/// can be the whole page that a proxy before the server answers with.
+fn wrapped(text: &str, style: ratatui::style::Style) -> Paragraph<'static> {
+    let text = super::carousel::truncate(text, 240);
+    let wrap = ratatui::widgets::Wrap { trim: true };
+    Paragraph::new(Line::styled(text, style)).wrap(wrap)
 }
 
 /// What the row of `setting` shows. A service or an output picked and not
@@ -1177,17 +1197,49 @@ pub fn render(
         Rect { height: 1, ..area },
     );
 
-    // The bar's column is reserved like everywhere else: twenty-five rows
-    // three lines each overhang most panes, and the page gave no sign.
+    // The bar's column is reserved like everywhere else: the rows overhang
+    // most panes, and the page gave no sign.
     let area = super::scrollbar::reserve(area);
     let mut y = area.y + 2;
     let bottom = area.y + area.height;
-    // Three lines a row. On a pane too short for them all, the list is
-    // scrolled just far enough that the selected row is drawn: a setting
-    // the keys can reach but the screen cannot show is a setting nobody
-    // can read while changing it.
+    let from = |x: u16| Rect {
+        x: area.x + x.min(area.width),
+        width: area.width.saturating_sub(x),
+        ..area
+    };
+    let margin = from(2);
+    let values = from(2 + label_width() as u16);
+    let prose = match values.width >= PROSE {
+        true => values,
+        false => margin,
+    };
+    // What each row holds, what is said under it, and the lines of each.
+    let rows = Setting::ALL.map(|setting| {
+        let value = value_shown(config, state, keymap, &live, setting);
+        let value = wrapped(&value, palette.accent_text());
+        let said = said_under(setting, keymap, &live, palette);
+        let tall = value.line_count(values.width).max(1);
+        let under = said.line_count(prose.width);
+        (value, tall, said, under)
+    });
+    let keys = [
+        "{h} {l}  change",
+        "{Enter}  type or do",
+        "{x}  drop a folder",
+        "saved to config.toml",
+    ];
+    let keys = keys.map(|text| vec![Span::raw(keymap.fill(text))]);
+    let mut footer = super::layout::wrapped(keys.into(), 3, margin.width);
+    footer.push(Line::raw(crate::release::NAME_AND_VERSION));
+    // And a blank line after each. The last brings the footer: the keys reach
+    // no further, so a pane that left it out there would never show it.
+    let mut lines = (rows.each_ref()).map(|(_, tall, _, under)| tall + under + 1);
+    lines[Setting::ALL.len() - 1] += footer.len();
+    // On a pane too short for them all, the list is scrolled just far enough
+    // that the selected row is drawn: a setting the keys can reach but the
+    // screen cannot show is a setting nobody can read while changing it.
     let fits = area.height.saturating_sub(2) as usize;
-    let first = first_shown(state.selected, state.first.get(), fits);
+    let first = first_shown(state.selected, state.first.get(), fits, &lines);
     state.first.set(first);
     let mut group: Option<&str> = None;
     let mut shown = 0;
@@ -1217,6 +1269,11 @@ pub fn render(
                 break;
             }
         }
+        let (value, tall, said, under) = &rows[i];
+        let within = |part: Rect, y: u16, lines: usize| {
+            let height = lines as u16;
+            Rect { y, height, ..part }.intersection(area)
+        };
         let selected = focused && i == state.selected;
         // The same grey band a selected row gets everywhere else, so a
         // selection here reads as the selections do in the rest of the app.
@@ -1224,68 +1281,15 @@ pub fn render(
             frame.render_widget(
                 ratatui::widgets::Block::default()
                     .style(ratatui::style::Style::default().bg(palette.selection)),
-                Rect {
-                    x: area.x,
-                    y,
-                    width: area.width,
-                    height: 1,
-                },
+                within(area, y, *tall),
             );
         }
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(
-                    format!("  {:width$}", setting.label(), width = label_width()),
-                    palette.title(),
-                ),
-                Span::styled(
-                    value_shown(config, state, keymap, &live, *setting),
-                    palette.accent_text(),
-                ),
-            ])),
-            Rect {
-                x: area.x,
-                y,
-                width: area.width,
-                height: 1,
-            },
-        );
-        y += 1;
-
-        if let Some(why) = live.refusal(*setting) {
-            // In place of the explanation and of the blank line after it,
-            // from the margin: a service's own words are long, and their
-            // end is often what tells what to do.
-            let room = Rect {
-                x: area.x + 2,
-                y,
-                width: area.width.saturating_sub(2),
-                height: bottom.saturating_sub(y).min(2),
-            };
-            let why = Paragraph::new(Line::styled(why, palette.accent_text()));
-            let wrap = ratatui::widgets::Wrap { trim: true };
-            frame.render_widget(why.wrap(wrap), room.intersection(area));
-            y += 2;
-        } else if y < bottom {
-            frame.render_widget(
-                Paragraph::new(Line::styled(
-                    format!(
-                        "  {:width$}{}",
-                        "",
-                        keymap.fill(setting.explain()),
-                        width = label_width()
-                    ),
-                    palette.subtitle(),
-                )),
-                Rect {
-                    x: area.x,
-                    y,
-                    width: area.width,
-                    height: 1,
-                },
-            );
-            y += 2;
-        }
+        let label = Paragraph::new(Line::styled(setting.label(), palette.title()));
+        frame.render_widget(label, within(margin, y, 1));
+        frame.render_widget(value, within(values, y, *tall));
+        y += *tall as u16;
+        frame.render_widget(said, within(prose, y, *under));
+        y += *under as u16 + 1;
     }
 
     super::scrollbar::render(
@@ -1301,24 +1305,14 @@ pub fn render(
         shown,
     );
 
-    let footer = [
-        keymap.fill(
-            "  {h} {l}  change   {Enter}  type or do   {x}  drop a folder      saved to config.toml",
-        ),
-        format!("  {}", crate::release::NAME_AND_VERSION),
-    ];
-    let room = Rect {
-        y,
-        height: bottom.saturating_sub(y).min(FOOTER as u16),
-        ..area
-    };
+    let height = bottom.saturating_sub(y);
     frame.render_widget(
-        Paragraph::new(
-            footer
-                .map(|text| Line::styled(text, palette.subtitle()))
-                .to_vec(),
-        ),
-        room,
+        Paragraph::new(footer).style(palette.subtitle()),
+        Rect {
+            y,
+            height,
+            ..margin
+        },
     );
 }
 
@@ -1326,9 +1320,10 @@ pub fn render(
 mod tests {
     use super::*;
 
-    /// A pane that holds the whole page: three lines a row, and a heading
-    /// and the footer are less than a fourth. Measured from the rows, so
-    /// that adding one cannot break a test.
+    /// A pane that holds the whole page at 120 columns: three lines a row,
+    /// and what wraps, the headings and the footer come to less than a
+    /// fourth. Measured from the rows, so that adding one cannot break a
+    /// test.
     fn tall() -> u16 {
         (Setting::ALL.len() * 4) as u16
     }
@@ -1336,6 +1331,10 @@ mod tests {
     #[test]
     fn the_settings_window_follows_the_selection_and_shows_all_it_can() {
         let n = Setting::ALL.len();
+        // Three lines a row, and two of footer with the last.
+        let mut lines = vec![3; n];
+        lines[n - 1] += 2;
+        let first_shown = |selected, first, fits| super::first_shown(selected, first, fits, &lines);
         // Twelve lines hold three rows of three lines and their heading.
         let down: Vec<usize> = (0..n)
             .scan(0, |first, selected| {
@@ -1366,7 +1365,7 @@ mod tests {
             .windows(2)
             .filter(|w| w[0].group() != w[1].group())
             .count();
-        let whole = n * 3 + groups + FOOTER;
+        let whole = n * 3 + groups + 2;
         assert_eq!(
             first_shown(n - 1, n - 1, whole),
             0,
@@ -1844,8 +1843,8 @@ mod tests {
 
     #[test]
     fn a_short_pane_scrolls_to_the_selected_row() {
-        // Ten rows of three lines do not fit a 24-line terminal; the last
-        // setting was reachable with the keys and never drawn.
+        // The rows do not all fit a 24-line terminal; the last setting was
+        // reachable with the keys and never drawn.
         let config = crate::config::Config::default();
         let mut state = SettingsState::default();
         for _ in 0..Setting::ALL.len() {
@@ -1877,43 +1876,114 @@ mod tests {
     }
 
     #[test]
+    fn the_selected_row_is_read_to_its_end_whatever_the_width_of_the_pane() {
+        // Each line was cut by the pane's edge: on a terminal of 80 columns,
+        // all but the first words of most.
+        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (config, keymap) = (crate::config::Config::default(), Default::default());
+        let why = "The server did not take the listen: this key was made for another \
+            account. Make one on the page of your own, then type it here and link again.";
+        let refusing = [("maloja", why)];
+        let live = || Live {
+            refusing: &refusing,
+            ..Live::default()
+        };
+        // What is said goes under the value where the pane has the room, the
+        // scrollbar's column aside, else from the margin.
+        let value = 2 + label_width();
+        let wide = value as u16 + PROSE + 1;
+        for (width, starts) in [(52, 2), (wide - 1, 2), (wide, value), (120, value)] {
+            let mut state = SettingsState::default();
+            for setting in Setting::ALL {
+                let buf = crate::shell::geometry::draw(width, 20, |f, area, palette| {
+                    render(f, area, palette, &keymap, &config, &state, true, live());
+                });
+                let text = crate::shell::geometry::text(&buf);
+                let lines = text
+                    .lines()
+                    .map(|row| row.trim_end_matches(['█', '║', ' ']));
+                let lines: Vec<&str> = lines.collect();
+                let said = match setting {
+                    Setting::MalojaUrl => why.to_owned(),
+                    _ => words(&keymap.fill(setting.explain())),
+                };
+                let held = value_shown(&config, &state, &keymap, &live(), setting);
+                let row = words(&format!("{} {held} {said}", setting.label()));
+                assert!(words(&lines.join(" ")).contains(&row), "{row}\n{text}");
+                let first = &said[..said.len().min(12)];
+                let at = lines.iter().find_map(|line| line.find(first));
+                assert_eq!(at, Some(starts), "{text}");
+                state.next();
+            }
+        }
+    }
+
+    #[test]
+    fn a_refusal_as_long_as_a_page_leaves_the_rows_around_it_on_screen() {
+        let page = "<html> 502 Bad Gateway ".repeat(400);
+        let state = SettingsState {
+            selected: Setting::ALL
+                .iter()
+                .position(|s| *s == Setting::MalojaUrl)
+                .expect("the row"),
+            ..SettingsState::default()
+        };
+        let buf = crate::shell::geometry::draw(52, 20, |f, area, palette| {
+            let live = Live {
+                refusing: &[("maloja", &page)],
+                ..Live::default()
+            };
+            let (config, keymap) = (Default::default(), Default::default());
+            render(f, area, palette, &keymap, &config, &state, true, live);
+        });
+        let text = crate::shell::geometry::text(&buf);
+        assert!(text.contains("502 Bad Gateway"), "{text}");
+        assert!(text.contains('…'), "{text}");
+        assert!(text.contains(Setting::MalojaKey.label()), "{text}");
+    }
+
+    #[test]
     fn the_page_ends_on_the_version_whatever_the_height_of_the_pane() {
         let config = crate::config::Config::default();
         let version = format!("sonora-tui {}", env!("CARGO_PKG_VERSION"));
-        // Under eight lines the title, a heading, a row and the footer do
+        // Under so many lines the title, a heading, a row and the footer do
         // not fit together: the row is kept, and nothing is drawn outside.
-        for height in 1..140 {
-            let state = SettingsState {
-                selected: Setting::ALL.len() - 1,
-                ..SettingsState::default()
-            };
-            let buf = crate::shell::geometry::draw(120, height, |f, area, palette| {
-                render(
-                    f,
-                    area,
-                    palette,
-                    &Default::default(),
-                    &config,
-                    &state,
-                    true,
-                    Live::default(),
+        for (width, fewest) in [(120, 8), (52, 10)] {
+            for height in 1..140 {
+                let state = SettingsState {
+                    selected: Setting::ALL.len() - 1,
+                    ..SettingsState::default()
+                };
+                let buf = crate::shell::geometry::draw(width, height, |f, area, palette| {
+                    render(
+                        f,
+                        area,
+                        palette,
+                        &Default::default(),
+                        &config,
+                        &state,
+                        true,
+                        Live::default(),
+                    );
+                });
+                if height < fewest {
+                    continue;
+                }
+                let text = crate::shell::geometry::text(&buf);
+                let end = text
+                    .lines()
+                    .rfind(|line| line.contains(char::is_alphanumeric));
+                assert!(
+                    end.is_some_and(|line| line.contains(&version)),
+                    "{height} lines tall:\n{text}"
                 );
-            });
-            if height < 8 {
-                continue;
+                // Each key with what it does.
+                assert!(text.contains("x  drop a folder"), "{text}");
+                assert!(
+                    text.contains(state.current().label()),
+                    "the last row stays beside it, {height} lines tall:\n{text}"
+                );
             }
-            let text = crate::shell::geometry::text(&buf);
-            let end = text
-                .lines()
-                .rfind(|line| line.contains(char::is_alphanumeric));
-            assert!(
-                end.is_some_and(|line| line.contains(&version)),
-                "{height} lines tall:\n{text}"
-            );
-            assert!(
-                text.contains(state.current().label()),
-                "the last row stays beside it, {height} lines tall:\n{text}"
-            );
         }
     }
 
