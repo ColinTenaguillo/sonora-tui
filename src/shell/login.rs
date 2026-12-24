@@ -288,6 +288,7 @@ fn lines(state: &LoginState, service: &str, guest: bool) -> Vec<Line<'static>> {
                 .then(|| Line::from("Leave it empty to keep the password you signed in with."))
                 .into_iter()
                 .collect(),
+            vec![Line::from("Shift-Tab to change the user or the server.")],
         ]
         .concat(),
     }
@@ -336,6 +337,9 @@ fn text_lines(field: Field, typed: &str, service: &str) -> Vec<Line<'static>> {
     ];
     if field.quick_connect() {
         lines.push(Line::from("Leave it empty to sign in by Quick Connect."));
+    }
+    if matches!(field, Field::Username(_)) {
+        lines.push(Line::from("Shift-Tab to change the server."));
     }
     lines
 }

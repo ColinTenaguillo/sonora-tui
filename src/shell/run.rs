@@ -14117,6 +14117,47 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_jellyfin_user_gone_back_to_and_emptied_signs_in_by_quick_connect() {
+        let (action_tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (cmd_tx, _commands) = std::sync::mpsc::channel();
+        let out = super::Outlets { action_tx, cmd_tx };
+        let at = "https://jf.example.org";
+        let mut app = App {
+            provider: Some(std::sync::Arc::new(crate::shell::tests::HeldSignIn { at })),
+            ..App::default()
+        };
+        app.config.provider.kind = crate::config::ProviderKind::Jellyfin;
+        app.config.jellyfin.server = at.into();
+        app.config.jellyfin.username = "colin".into();
+        let mut fetched = Default::default();
+        let mut press = |app: &mut App, code| {
+            let action = app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+            super::settle(app, action, &out, &mut fetched);
+        };
+
+        // Colin's sign-in, kept, is no longer taken.
+        app.update(Action::AskPassword);
+        press(&mut app, KeyCode::BackTab);
+        for _ in "colin".chars() {
+            press(&mut app, KeyCode::Backspace);
+        }
+        press(&mut app, KeyCode::Enter);
+        // Under his name, an empty password would be the one kept for him.
+        let refused = next(&mut rx).await.expect("an answer");
+        let Action::SignInFailed { message, .. } = &refused else {
+            panic!("the sign-in is attempted, got {refused:?}");
+        };
+        assert_eq!(message, r#"asked as "" with 0 password"#);
+
+        // Nor is he who Enter signs in as again.
+        app.update(refused);
+        press(&mut app, KeyCode::Enter);
+        let screen = drawn(&mut app);
+        let offered = "Leave it empty to sign in by Quick Connect.";
+        assert!(screen.contains(offered), "{screen}");
+    }
+
     /// A service whose kept sign-in does not resume, for the reason given;
     /// "stalled", the service never answers. Signed out of, it keeps none.
     struct Unresumed {

@@ -726,6 +726,58 @@ fn enter_on_a_subsonic_config_asks_for_the_password_and_nothing_else() {
 }
 
 #[test]
+fn shift_tab_on_the_password_box_goes_back_to_the_user_then_the_server_to_correct_them() {
+    // Each is kept as it is typed, before the server has taken it: a wrong
+    // letter, or a server that has moved, was never asked about again.
+    let mut app = App::default();
+    app.config.provider.kind = crate::config::ProviderKind::Subsonic;
+    app.config.subsonic.server = "https://musci.example.org".into();
+    app.config.subsonic.username = "colni".into();
+    app.update(Action::Error("cannot reach the subsonic server".into()));
+    let pressed = |app: &mut App, code| {
+        press_through(app, code);
+        drawn(app)
+    };
+    let correct = |app: &mut App, wrong: &str, right: &str| {
+        let erased = wrong.chars().map(|_| KeyCode::Backspace);
+        for code in erased.chain(right.chars().map(KeyCode::Char)) {
+            press_through(app, code);
+        }
+    };
+
+    let screen = pressed(&mut app, KeyCode::Enter);
+    let server = "Connect to https://musci.example.org";
+    assert!(screen.contains(server), "{screen}");
+    let named = "Shift-Tab to change the user or the server.";
+    assert!(screen.contains(named), "{screen}");
+
+    let screen = pressed(&mut app, KeyCode::BackTab);
+    assert!(screen.contains("Which user on it?"), "{screen}");
+    assert!(screen.contains("user: colni"), "{screen}");
+    let named = "Shift-Tab to change the server.";
+    assert!(screen.contains(named), "{screen}");
+    correct(&mut app, "ni", "in");
+    let screen = pressed(&mut app, KeyCode::Enter);
+    assert!(screen.contains("as colin"), "{screen}");
+
+    // Another one, left without Enter for the server: kept all the same.
+    pressed(&mut app, KeyCode::BackTab);
+    correct(&mut app, "colin", "sam");
+    // The first box: there is none to go back to from it.
+    for _ in 0..2 {
+        let screen = pressed(&mut app, KeyCode::BackTab);
+        let server = "server: https://musci.example.org";
+        assert!(screen.contains(server), "{screen}");
+        assert!(!screen.contains("Shift-Tab"), "{screen}");
+    }
+    correct(&mut app, "musci.example.org", "music.example.org");
+    let screen = pressed(&mut app, KeyCode::Enter);
+    let server = "Connect to https://music.example.org";
+    assert!(screen.contains(server), "{screen}");
+    assert!(screen.contains("as sam"), "{screen}");
+}
+
+#[test]
 fn tab_on_the_sign_in_screen_moves_to_the_next_service_without_signing_in() {
     // A failed sign-in offered retry or quit, and quitting was the only
     // way to another service: Settings is behind the session.
@@ -1057,6 +1109,22 @@ fn a_server_moved_in_settings_offers_to_keep_the_password_it_was_signed_in_with(
     app.update(Action::BeginLogin);
     assert!(matches!(app.login, login::LoginState::Password { .. }));
     assert!(!drawn(&mut app).contains(KEEP));
+    // Nor once the user is gone back to, and left as it was; but at an
+    // address corrected since, it was refused by nobody.
+    press_through(&mut app, KeyCode::BackTab);
+    press_through(&mut app, KeyCode::Enter);
+    let screen = drawn(&mut app);
+    assert!(screen.contains("as colin"), "{screen}");
+    assert!(!screen.contains(KEEP), "{screen}");
+    let corrected = ".uk".chars().map(KeyCode::Char);
+    for code in [KeyCode::BackTab; 2].into_iter().chain(corrected) {
+        press_through(&mut app, code);
+    }
+    press_through(&mut app, KeyCode::Enter);
+    let screen = drawn(&mut app);
+    let server = "Connect to https://new.example.org.uk";
+    assert!(screen.contains(server), "{screen}");
+    assert!(screen.contains(KEEP), "{screen}");
 
     // Another user has a password of their own.
     let mut app = jellyfin_holding("https://old.example.org", "https://new.example.org");
@@ -1160,7 +1228,7 @@ fn enter_with_no_user_signs_in_to_jellyfin_by_quick_connect() {
     app.config.jellyfin.server = "https://jf.example.org".into();
     app.update(Action::BeginLogin);
     assert!(drawn(&mut app).contains("Leave it empty to sign in by Quick Connect"));
-    match key(&mut app, KeyCode::Enter) {
+    match key(&mut app, KeyCode::Enter).and_then(|typed| app.update(typed)) {
         Some(Action::Connect(secret)) => {
             assert!(secret.0.is_empty());
             app.update(Action::Connect(secret));
@@ -1179,6 +1247,33 @@ fn enter_with_no_user_signs_in_to_jellyfin_by_quick_connect() {
     assert!(!drawn(&mut app).contains("Quick Connect"));
     assert!(key(&mut app, KeyCode::Enter).is_none());
     assert!(drawn(&mut app).contains("Which user on it?"));
+}
+
+#[test]
+fn a_jellyfin_user_emptied_on_the_sign_in_screen_is_taken_out_of_the_file_too() {
+    // Left there, the next start would ask for that user's password again.
+    let account = "server = \"https://jf.example.org\"\nusername = \"colin\"\n";
+    let config = format!("[provider]\nkind = \"jellyfin\"\n\n[jellyfin]\n{account}");
+    let (mut app, path) = on_the_volume_of(&config);
+    app.session = None;
+    app.update(Action::BeginLogin);
+    let erased = "colin".chars().map(|_| KeyCode::Backspace);
+    for code in [KeyCode::BackTab].into_iter().chain(erased) {
+        press_through(&mut app, code);
+    }
+    press_through(&mut app, KeyCode::Enter);
+    let written = std::fs::read_to_string(&path).expect("a config");
+    assert!(written.contains("jf.example.org"), "{written}");
+    assert!(!written.contains("colin"), "{written}");
+
+    // With none named there is nothing to write, nor to say of a file that
+    // could not be written.
+    std::fs::write(&path, "[jellyfin\n").expect("edited");
+    app.update(Action::BeginLogin);
+    press_through(&mut app, KeyCode::Enter);
+    assert!(drawn(&mut app).contains("Signing in…"));
+    assert!(app.held.is_empty(), "{:?}", app.held);
+    let _ = path.parent().map(std::fs::remove_dir_all);
 }
 
 #[test]
