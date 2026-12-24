@@ -12,8 +12,7 @@ use std::time::Duration;
 use ratatui::layout::{Rect, Size};
 use ratatui::Frame;
 use ratatui_image::picker::Picker;
-use ratatui_image::protocol::StatefulProtocol;
-use ratatui_image::StatefulImage;
+use ratatui_image::protocol::Protocol;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::time::Instant;
 
@@ -77,13 +76,14 @@ struct Ready {
     /// tracks beside it. Kitty draws every placement of an id with the
     /// image last sent under it, so a shared encoding showed the tracks a
     /// corner of the card's picture, or the card a stamp of the tracks'.
-    whole: Vec<(Size, Box<StatefulProtocol>)>,
-    /// The picture the encodings are made from, also cut by `cut`.
+    whole: Vec<(Size, Protocol)>,
+    /// The picture the encodings are made from. It is held once: those the
+    /// library resizes by itself each keep a copy of it.
     image: image::DynamicImage,
     /// The cut encoding and the area it was made for. A view has one row at
     /// the fold and one card at the right-hand edge, so this is at most one
     /// extra encoding per cover.
-    cut: Option<(Size, ratatui_image::protocol::Protocol)>,
+    cut: Option<(Size, Protocol)>,
 }
 
 /// How many sizes of one cover keep their encoding: the card, the track
@@ -102,25 +102,40 @@ impl Ready {
 
     /// The encoding that draws this cover whole into `area`, made the first
     /// time the cover is drawn at that size.
-    fn whole(&mut self, area: Size, picker: &Picker) -> &mut StatefulProtocol {
+    fn whole(&mut self, area: Size, picker: &Picker) -> Option<&Protocol> {
         let i = match self.whole.iter().position(|(size, _)| *size == area) {
             Some(i) => i,
             None => {
+                let encoded = self.encoded(area, area, picker)?;
                 if self.whole.len() == WHOLE_SIZES {
                     self.whole.remove(0);
                 }
-                let protocol = picker.new_resize_protocol(self.image.clone());
-                self.whole.push((area, Box::new(protocol)));
+                self.whole.push((area, encoded));
                 self.whole.len() - 1
             }
         };
-        self.whole[i].1.as_mut()
+        Some(&self.whole[i].1)
     }
 
     /// The encoding for this cover shown `rows` deep where a whole row would
     /// have given it `whole`.
     ///
-    /// Neither of the library's resize modes does this. `Fit` scales the
+    /// `cols` by `rows` is the area to draw into; `whole` is the square the
+    /// cover would have filled had it been given a whole card. Either side
+    /// can be short of it: a row at the bottom of a grid is cut in height,
+    /// the last card of a carousel is cut in width.
+    fn cut(&mut self, rows: u16, cols: u16, whole: Size, picker: &Picker) -> Option<&Protocol> {
+        let want = Size::new(cols, rows);
+        if self.cut.as_ref().map(|(size, _)| *size) != Some(want) {
+            self.cut = Some((want, self.encoded(want, whole, picker)?));
+        }
+        self.cut.as_ref().map(|(_, p)| p)
+    }
+
+    /// This cover at the size that fills `whole`, cut to what `area` shows
+    /// of it.
+    ///
+    /// Neither of the library's resize modes cuts it so. `Fit` scales the
     /// entire picture into the rows that are left, which is the miniature
     /// the fold row used to show; `Crop` takes a corner of the *source* at
     /// one pixel per pixel, which is a fragment of the artwork rather than
@@ -132,45 +147,30 @@ impl Ready {
     /// Fitting the area exactly is not only tidiness: iTerm2 and sixel draw
     /// nothing at all when the encoding is larger than the area they are
     /// given, so an encoding that overhangs does not clip, it disappears.
-    /// `cols` by `rows` is the area to draw into; `whole` is the square the
-    /// cover would have filled had it been given a whole card. Either side
-    /// can be short of it: a row at the bottom of a grid is cut in height,
-    /// the last card of a carousel is cut in width.
-    fn cut(
-        &mut self,
-        rows: u16,
-        cols: u16,
-        whole: Size,
-        picker: &Picker,
-    ) -> Option<&ratatui_image::protocol::Protocol> {
-        let want = Size::new(cols, rows);
-        if self.cut.as_ref().map(|(size, _)| *size) != Some(want) {
-            let cell = picker.font_size();
-            // The cells the whole cover fills, as the whole path works them
-            // out: a square in a column wider than it is tall stops short of
-            // the column's edge. Encoded to the full width instead, the cut
-            // stretched the picture over the spare column and the cut row's
-            // artwork sat to the right of the rows above it.
-            let fitted = cover_resize().size_for(&self.image, cell, whole);
-            let keep = Size::new(cols.min(fitted.width), rows.min(fitted.height));
-            if keep.width == 0 || keep.height == 0 || cell.width == 0 || cell.height == 0 {
-                return None;
-            }
-            let scaled = cover_resize().resize(&self.image, cell, fitted, None);
-            let cut = scaled.crop_imm(
-                0,
-                0,
-                u32::from(keep.width) * u32::from(cell.width),
-                u32::from(keep.height) * u32::from(cell.height),
-            );
-            // `new_protocol` leaves an image that already matches the area
-            // alone: the resize it would do is the one just done by hand.
-            let encoded = picker
-                .new_protocol(cut, keep, ratatui_image::Resize::Fit(None))
-                .ok()?;
-            self.cut = Some((want, encoded));
+    fn encoded(&self, area: Size, whole: Size, picker: &Picker) -> Option<Protocol> {
+        let cell = picker.font_size();
+        // The cells the whole cover fills: a square in a column wider than
+        // it is tall stops short of the column's edge. Encoded to the full
+        // width instead, a cut one stretched the picture over the spare
+        // column and the cut row's artwork sat to the right of the rows
+        // above it.
+        let fitted = cover_resize().size_for(&self.image, cell, whole);
+        let keep = Size::new(area.width.min(fitted.width), area.height.min(fitted.height));
+        if keep.width == 0 || keep.height == 0 || cell.width == 0 || cell.height == 0 {
+            return None;
         }
-        self.cut.as_ref().map(|(_, p)| p)
+        let scaled = cover_resize().resize(&self.image, cell, fitted, None);
+        let cut = scaled.crop_imm(
+            0,
+            0,
+            u32::from(keep.width) * u32::from(cell.width),
+            u32::from(keep.height) * u32::from(cell.height),
+        );
+        // `new_protocol` leaves an image that already matches the area
+        // alone: the resize it would do is the one just done by hand.
+        picker
+            .new_protocol(cut, keep, ratatui_image::Resize::Fit(None))
+            .ok()
     }
 
     /// Draw this cover into `area`, cut where that is short of `whole`.
@@ -178,22 +178,21 @@ impl Ready {
     /// Returns the square a round one's circle is cut from: `whole` for a
     /// cut cover, whose circle goes on past the area, and what the library
     /// fills otherwise, as a picture keeps its proportions and can stop
-    /// short of the area.
-    fn draw(&mut self, frame: &mut Frame, area: Rect, whole: Size, picker: &Picker) -> Size {
-        if area.height < whole.height || area.width < whole.width {
-            if let Some(p) = self.cut(area.height, area.width, whole, picker) {
-                frame.render_widget(ratatui_image::Image::new(p), area);
-                return whole;
-            }
-        }
-        let protocol = self.whole(area.into(), picker);
-        let size = protocol.size_for(cover_resize(), area.into());
-        frame.render_stateful_widget(
-            StatefulImage::default().resize(cover_resize()),
-            area,
-            protocol,
-        );
-        size
+    /// short of the area. Nothing when it could not be encoded.
+    fn draw(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        whole: Size,
+        picker: &Picker,
+    ) -> Option<Size> {
+        let cut = area.height < whole.height || area.width < whole.width;
+        let encoded = match cut {
+            true => self.cut(area.height, area.width, whole, picker)?,
+            false => self.whole(area.into(), picker)?,
+        };
+        frame.render_widget(ratatui_image::Image::new(encoded), area);
+        Some(if cut { whole } else { encoded.size() })
     }
 }
 
@@ -409,7 +408,9 @@ impl Artwork {
         };
         match self.cache.get_mut(&(url.to_string(), shape)) {
             Some(Entry::Ready(ready)) => {
-                let drawn = ready.draw(frame, area, whole, &picker);
+                let Some(drawn) = ready.draw(frame, area, whole, &picker) else {
+                    return false;
+                };
                 // Half blocks carry no alpha, so the circle is cut out of
                 // the cells rather than the pixels: a fixed stencil, the
                 // same for every cover of this size.
