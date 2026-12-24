@@ -2781,7 +2781,7 @@ fn the_release_question_waits_for_what_is_being_typed() {
     offered(&mut station);
 }
 
-type Open = fn(&mut App);
+pub(super) type Open = fn(&mut App);
 
 /// Every box that takes the keyboard, and how it comes up.
 pub(super) fn boxes() -> Vec<(&'static str, Open)> {
@@ -2838,10 +2838,21 @@ pub(super) fn boxes() -> Vec<(&'static str, Open)> {
     ]
 }
 
+/// The boxes, and the panes that open over the page as they do.
+pub(super) fn overlays() -> Vec<(&'static str, Open)> {
+    let mut all = boxes();
+    all.extend::<[(&str, Open); 3]>([
+        ("the help", |app| app.showing_help = true),
+        ("the lyrics", |app| app.lyrics.open = true),
+        ("the comments", |app| app.comments.open = true),
+    ]);
+    all
+}
+
 #[test]
 fn every_box_stands_in_the_middle_of_the_whole_terminal() {
-    let mut all = boxes();
-    all.extend::<[(&str, Open); 8]>([
+    let mut all = overlays();
+    all.extend::<[(&str, Open); 5]>([
         ("the sign-in", |app| app.session = None),
         ("Widevine on its way", |app| {
             app.cdm = drmview::Cdm::Offering
@@ -2860,9 +2871,6 @@ fn every_box_stands_in_the_middle_of_the_whole_terminal() {
                 within: None,
             });
         }),
-        ("the help", |app| app.showing_help = true),
-        ("the lyrics", |app| app.lyrics.open = true),
-        ("the comments", |app| app.comments.open = true),
         ("a release", |app| {
             app.release = releaseview::Release::Offered("v9.1.0".into());
         }),

@@ -306,6 +306,99 @@ fn a_terminal_attaching_to_the_tmux_session_is_sent_every_cover_again() {
 }
 
 #[test]
+fn a_cover_that_comes_in_under_a_pane_or_a_box_waits_for_it_to_close() {
+    // Kitty is sent a picture once, in the first cell of its cover: a pane
+    // took that cell, and the cover stayed blank until the app was started
+    // again. iTerm2 paints a picture from there over all the other cells,
+    // those the pane had written on too.
+    use ratatui::buffer::CellDiffOption::Skip;
+    use ratatui::layout::Rect;
+    use ratatui_image::picker::ProtocolType::{Iterm2, Kitty};
+    let picture = || image::DynamicImage::ImageRgb8(image::RgbImage::new(8, 8));
+    let mut wrong = Vec::new();
+    for (protocol, mark) in [(Kitty, "\x1b_G"), (Iterm2, "1337;File=")] {
+        let mut picker = ratatui_image::picker::Picker::halfblocks();
+        picker.set_protocol_type(protocol);
+        // How many pictures a frame sends, and whether the terminal shows
+        // the right part of them in every cell of theirs, and there alone.
+        let sent = |app: &mut App| {
+            let (mut pictures, mut right) = (0, true);
+            geometry::draw(140, 36, |frame, _, _| {
+                draw(frame, app);
+                let buf = frame.buffer_mut();
+                for at in buf.area.positions() {
+                    let first = buf[at].symbol().contains(mark);
+                    pictures += usize::from(first);
+                    let mut others = Rect::new(at.x, at.y, 16, 8).positions().skip(1);
+                    right &= match protocol {
+                        // A cell that does not say which part it shows is
+                        // read as the one after its neighbour's.
+                        Kitty if buf[at].symbol() == "\u{10EEEE}" => {
+                            buf[(at.x - 1, at.y)].fg == buf[at].fg
+                        }
+                        // The cells painted over are the cover's own, which
+                        // the diff skips.
+                        Iterm2 if first => others.all(|at| buf[at].diff_option == Skip),
+                        _ => true,
+                    };
+                }
+            });
+            (pictures, right)
+        };
+        for (name, open) in super::session::overlays() {
+            let mut app = with_albums(12);
+            let mut art = artwork::Artwork::holding(picker.clone(), "0", picture());
+            for (i, album) in app.albums.iter_mut().enumerate() {
+                art.hold(&i.to_string(), picture());
+                album.cover = Some(i.to_string());
+            }
+            app.artwork = Some(art);
+
+            open(&mut app);
+            let (under, right) = sent(&mut app);
+            assert!(under < 12, "{name} is over no cover");
+            // Twice: a new smart playlist opens on its name, which the first
+            // only stops typing.
+            press(&mut app, KeyCode::Esc);
+            press(&mut app, KeyCode::Esc);
+            // What is said of a no to Widevine is over the covers too.
+            app.status = None;
+            let (after, _) = sent(&mut app);
+
+            // Once each in kitty, which keeps them.
+            let all = after + if protocol == Kitty { under } else { 0 };
+            if (all, right) != (12, true) {
+                wrong.push(format!("{protocol:?}, {name}: {all} of 12, right: {right}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_cover_behind_the_lyrics_goes_when_the_window_changes_size() {
+    // The window is wiped then, and each picture on it sent again. iTerm2
+    // paints it over the pane, whose blank cells are not written after it:
+    // they are what a wipe leaves.
+    let mut app = with_albums(1);
+    app.albums[0].cover = Some("u".into());
+    let mut picker = ratatui_image::picker::Picker::halfblocks();
+    picker.set_protocol_type(ratatui_image::picker::ProtocolType::Iterm2);
+    let picture = image::DynamicImage::ImageRgb8(image::RgbImage::new(8, 8));
+    app.artwork = Some(artwork::Artwork::holding(picker, "u", picture));
+    let shown = |app: &mut App, height| {
+        let buf = geometry::draw(140, height, |f, _, _| draw(f, app));
+        geometry::text(&buf).contains("1337;File=")
+    };
+    assert!(shown(&mut app, 36), "with nothing over it");
+    press(&mut app, KeyCode::Char('L'));
+    assert!(shown(&mut app, 36), "behind the lyrics");
+    assert!(!shown(&mut app, 37), "in a taller window");
+    press(&mut app, KeyCode::Char('L'));
+    assert!(shown(&mut app, 37), "once they are closed");
+}
+
+#[test]
 fn a_message_over_a_cover_is_drawn_whole_and_the_cover_again_once_it_goes() {
     // A picture is sent in the first cell of its cover alone: it was painted
     // over the message, or never sent when a letter took that cell.

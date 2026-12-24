@@ -6,10 +6,10 @@
 //! why the layout never assumes an image is available: on Alacritty and the
 //! VTE terminals, blocks are all anyone will ever see.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use ratatui::layout::{Rect, Size};
+use ratatui::layout::{Position, Rect, Size};
 use ratatui::Frame;
 use ratatui_image::picker::Picker;
 use ratatui_image::protocol::Protocol;
@@ -225,6 +225,11 @@ impl std::fmt::Debug for Artwork {
     }
 }
 
+/// A cover and where it is drawn: its address, its shape, the area it is
+/// given, the size it would be drawn whole at and the window, which is wiped
+/// when it changes size.
+type Place = (String, Shape, Rect, Size, Rect);
+
 pub struct Artwork {
     cache: HashMap<(String, Shape), Entry>,
     picker: Picker,
@@ -242,6 +247,11 @@ pub struct Artwork {
     folds: HashMap<Size, Size>,
     /// Where a message is drawn over the page in this frame.
     pub covered: Rect,
+    /// The cells a pane or a box over the covers takes in this frame.
+    pub taken: HashSet<Position>,
+    /// The covers drawn in the last frame, and those drawn in this one.
+    on_screen: HashSet<Place>,
+    drawn: HashSet<Place>,
 }
 
 impl Artwork {
@@ -315,7 +325,15 @@ impl Artwork {
             frame: 0,
             folds: HashMap::new(),
             covered: Rect::ZERO,
+            taken: HashSet::new(),
+            on_screen: HashSet::new(),
+            drawn: HashSet::new(),
         }
+    }
+
+    /// A frame starts: the covers of the one before it are on screen.
+    pub fn next_frame(&mut self) {
+        self.on_screen = std::mem::take(&mut self.drawn);
     }
 
     /// Whether the larger pictures of `cover` are still to be looked up: they
@@ -413,7 +431,8 @@ impl Artwork {
         self.frame = frame.count();
         let cut = self.cut_of(area.into(), whole);
         self.request_shaped(url, shape, whole, cut);
-        if self.gives_way(area) {
+        let place = (url.to_owned(), shape, area, whole, frame.area());
+        if self.gives_way(&place) {
             return false;
         }
         let picker = self.picker.clone();
@@ -446,6 +465,7 @@ impl Artwork {
                 if stencil {
                     clear_round_corners(frame.buffer_mut(), area, drawn, &under);
                 }
+                self.drawn.insert(place);
                 true
             }
             _ => false,
@@ -465,18 +485,38 @@ impl Artwork {
         }
     }
 
-    /// Whether the terminal cannot draw both the cover at `area` and the
-    /// message over part of it, which is then read over a stand-in.
-    fn gives_way(&self, area: Rect) -> bool {
+    /// Whether the terminal cannot draw both a cover and what is over part of
+    /// it, which is then read over a stand-in.
+    fn gives_way(&self, place: &Place) -> bool {
         use ratatui_image::picker::ProtocolType;
+        let &(_, _, area, ..) = place;
+        let first = area.as_position();
+        let taken = |at| self.taken.contains(&at);
+        let parted = |row: Rect| {
+            row.positions()
+                .skip_while(|at| !taken(*at))
+                .any(|at| !taken(at))
+        };
         match self.picker.protocol_type() {
-            // Cells like any other: the message takes some of them.
+            // Cells like any other: what is over them takes some of them.
             ProtocolType::Halfblocks => false,
-            // Those too, but for the first: the picture is sent in it, once.
-            ProtocolType::Kitty => self.covered.contains(area.as_position()),
+            // The picture is sent in the first. With a box over that one,
+            // kitty would never get it, and iTerm2 would have the others
+            // left blank by a wipe.
+            _ if taken(first) => true,
+            // Cells too, but the first of a row alone says which part of the
+            // picture it shows, and each of the others goes on from the one
+            // on its left: past a box, they would show the top again.
+            ProtocolType::Kitty => self.covered.contains(first) || area.rows().any(parted),
             // Painted whole from the first, over the letters. The others are
-            // never written, and would keep the letters once they are gone.
-            ProtocolType::Iterm2 | ProtocolType::Sixel => self.covered.intersects(area),
+            // never written, and would keep those of a message once it is
+            // gone. Not those of a box, as every cell is written again when
+            // one closes: a cover on screen already, which is not painted
+            // again, can stay behind it.
+            ProtocolType::Iterm2 | ProtocolType::Sixel => {
+                let late = !self.on_screen.contains(place);
+                self.covered.intersects(area) || (late && area.positions().any(taken))
+            }
         }
     }
 }
@@ -1518,6 +1558,49 @@ mod tests {
         ] {
             let drawn = [over_its_end, over_it_all].map(|message| drawn(protocol, message));
             assert_eq!(drawn, both, "{protocol:?}");
+        }
+    }
+
+    #[test]
+    fn a_cover_gives_way_to_a_box_only_where_the_terminal_cannot_draw_both() {
+        use ratatui_image::picker::ProtocolType::{Halfblocks, Iterm2, Kitty, Sixel};
+        let cover = Rect::new(4, 0, 16, 8);
+        // Over its right side, in the middle of it, over its left under the
+        // first row, and over the whole of its left.
+        let boxes = [(12, 0, 28, 8), (8, 2, 6, 4), (0, 1, 12, 7), (0, 0, 12, 8)];
+        let boxes = boxes.map(|(x, y, width, height)| Rect::new(x, y, width, height));
+        for (protocol, new, on_screen) in [
+            (Halfblocks, [true; 4], [true; 4]),
+            (
+                Kitty,
+                [true, false, false, false],
+                [true, false, false, false],
+            ),
+            (Iterm2, [false; 4], [true, true, true, false]),
+            (Sixel, [false; 4], [true, true, true, false]),
+        ] {
+            let mut picker = Picker::halfblocks();
+            picker.set_protocol_type(protocol);
+            // Whether each frame draws the cover, given the box over it.
+            let drawn = |frames: &[Rect]| -> Vec<bool> {
+                let image = image::DynamicImage::ImageRgb8(image::RgbImage::new(64, 64));
+                let mut art = Artwork::holding(picker.clone(), "u", image);
+                let frame = |over: &Rect| {
+                    art.next_frame();
+                    art.taken = over.positions().collect();
+                    let mut drawn = false;
+                    crate::shell::geometry::draw(40, 8, |f, _, _| {
+                        drawn = art.render_shaped(f, cover, "u", Shape::Square);
+                    });
+                    drawn
+                };
+                frames.iter().map(frame).collect()
+            };
+            for (i, over) in boxes.into_iter().enumerate() {
+                assert_eq!(drawn(&[over]), [new[i]], "new, {protocol:?}, {over}");
+                let after = drawn(&[Rect::ZERO, over, over]);
+                assert_eq!(after[1..], [on_screen[i]; 2], "{protocol:?}, {over}");
+            }
         }
     }
 
