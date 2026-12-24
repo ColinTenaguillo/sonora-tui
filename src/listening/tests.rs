@@ -34,6 +34,13 @@ fn says(by: &str, seq: u64, state: serde_json::Value) -> Heard {
     reply(serde_json::json!({"type": "state", "by": by, "seq": seq, "state": state}))
 }
 
+/// The answer to a ping sent `trip` ms ago, from a server whose clock is
+/// `behind` ms late on this one.
+fn pong(trip: u64, behind: u64) -> Heard {
+    let now = link::now();
+    reply(serde_json::json!({"type": "pong", "t": now - trip, "now": now - behind}))
+}
+
 /// A carried track, as a member on `provider` shares it.
 fn carried(id: &str, provider: &str) -> serde_json::Value {
     serde_json::json!({"id": id, "name": format!("Song {id}"), "duration": {"secs": 200, "nanos": 0}, "playable": true, "provider": provider})
@@ -1111,6 +1118,47 @@ fn another_member_s_state_on_the_same_song_seeks_here_only_past_what_is_heard() 
     now.position = Duration::from_millis(30_200);
     let (mut listening, _sent) = joined(false, Some(state("a", "deezer", false, 30_000)), &now);
     assert!(orders(&mut listening).contains(&"seek 30s".to_owned()));
+}
+
+#[test]
+fn a_song_plays_from_where_it_is_whatever_the_server_s_clock_says() {
+    let now = here("a", 30, &["b"]);
+    let (mut listening, _sent) = joined(false, Some(state("a", "deezer", true, 30_000)), &now);
+    orders(&mut listening);
+    // A minute behind. An answer that took four seconds may be wrong by two
+    // of them: the one believed is the one that came at once, though it is
+    // neither the first nor the last.
+    for trip in [4_000, 0, 4_000] {
+        listening.heard(pong(trip, 60_000), &now);
+    }
+    let mut theirs = state("z", "deezer", true, 30_000);
+    theirs["at"] = (link::now() - 60_000).into();
+    listening.heard(says("them", 1, theirs), &now);
+    assert_eq!(
+        orders(&mut listening),
+        ["play Song z at 30s true then Song b"]
+    );
+}
+
+#[test]
+fn what_plays_here_is_shared_from_where_it_will_be_once_the_server_has_it() {
+    let mut now = here("a", 30, &["b"]);
+    let (mut listening, mut sent) = joined(false, Some(state("a", "deezer", true, 30_000)), &now);
+    orders(&mut listening);
+    for trip in [8_000, 4_000, 8_000] {
+        listening.heard(pong(trip, 0), &now);
+    }
+    // Two seconds away by the quickest answer: a paused song has not moved
+    // by then.
+    for (playing, at) in [(true, 32), (false, 30)] {
+        now.playing = playing;
+        now.seeks += 1;
+        listening.playback(&now);
+        let Ok(Request::State { state, .. }) = sent.try_recv() else {
+            panic!("a state");
+        };
+        assert_eq!(state.position / 1_000, at, "playing: {playing}");
+    }
 }
 
 #[test]
