@@ -2006,8 +2006,12 @@ fn lit_in(
 /// The cursor of `list` on one of the `len` rows it shows, and its window,
 /// `rows` tall, over rows it has: a list may have moved under the window
 /// drawn, a track put back near the top, or be shorter now than where it
-/// was scrolled to, which would leave rows blank under its end.
+/// was scrolled to, which would leave rows blank under its end. With none
+/// to show it may be waiting to be read again, and is left as it was.
 fn settle(list: &mut tracklist::TrackListState, len: usize, rows: usize) {
+    if len == 0 {
+        return;
+    }
     list.clamp(len);
     list.scroll_into_view(rows);
     list.offset = list.offset.min(len.saturating_sub(rows));
@@ -2035,6 +2039,31 @@ fn follow(
     match found {
         Some(row) => list.selected = row,
         None => list.clamp(len),
+    }
+}
+
+/// The cursor of `list`, kept to the favourites among `tracks`, on its row
+/// as they go from `before` to `hearts`, or on the next one left where that
+/// one goes. The very row: a playlist may hold a song twice. Where none
+/// showed or none is left, as on a new session until they are read, on its
+/// number.
+fn stay(
+    tracks: &[crate::domain::Track],
+    list: &mut tracklist::TrackListState,
+    before: &Kept,
+    hearts: &Kept,
+) {
+    // One that shows every track has the same rows whatever they are.
+    if !list.favourites_only {
+        return;
+    }
+    let was = tracklist::visible(tracks, list, before);
+    let now = tracklist::visible(tracks, list, hearts);
+    let mut from_it = was.iter().skip(list.selected);
+    match from_it.find_map(|row| now.iter().position(|t| std::ptr::eq(*t, *row))) {
+        Some(at) => list.selected = at,
+        None if now.is_empty() => {}
+        None => list.clamp(now.len()),
     }
 }
 
@@ -6701,7 +6730,7 @@ impl App {
         // The favourites are remembered whether or not they are on screen:
         // nothing else says which tracks are one.
         if let Some(favourites) = favourites {
-            self.favourites.tracks.read(favourites, asked);
+            self.change_hearts(|hearts| hearts.read(favourites, asked));
         }
         self.reading_over(sidebar::Section::Tracks, Reading::Read);
         // The section's tracks only fill the Tracks view. Writing them in
@@ -6713,7 +6742,6 @@ impl App {
             let awaited = self.awaited.take();
             self.take_tracks_read_again(tracks, awaited);
         }
-        self.keep_cursors_within();
         None
     }
 
@@ -8000,8 +8028,7 @@ impl App {
         id: crate::domain::TrackId,
         favourite: bool,
     ) -> Option<Action> {
-        self.favourites.tracks.mark(id, favourite);
-        self.keep_cursors_within();
+        self.change_hearts(|hearts| hearts.mark(id, favourite));
         None
     }
 
@@ -11202,28 +11229,36 @@ impl App {
         }
     }
 
-    /// The cursor of every list back within its rows, and the window of
-    /// those on screen over them: one kept to its favourites has lost the
-    /// row of each track that is no longer one.
-    fn keep_cursors_within(&mut self) {
-        // Empty, the pane's list is waiting to be read again, and is
-        // found again from where it was left.
-        if !self.tracks.is_empty() {
-            let (len, rows) = (self.list_len(), self.list_visible());
-            settle(&mut self.tracklist, len, rows);
+    /// Make `change` to the favourite tracks. A list kept to them gains or
+    /// loses a row for each, above its cursor as well as under it: the
+    /// cursor of every list stays on its track, or on the next one left
+    /// where that one goes, and the window of those on screen over it.
+    fn change_hearts(&mut self, change: impl FnOnce(&mut Hearts<crate::domain::TrackId>)) {
+        let before = self.favourites.tracks.marked.clone();
+        change(&mut self.favourites.tracks);
+        let hearts = &self.favourites.tracks;
+        stay(&self.tracks, &mut self.tracklist, &before, hearts);
+        let (len, rows) = (self.list_len(), self.list_visible());
+        settle(&mut self.tracklist, len, rows);
+        let lists = &mut |held: HeldList<'_>| {
+            stay(held.tracks, held.cursor, &before, held.hearts);
+            // Off screen, its size is not known: the cursor's row at least.
+            held.cursor.offset = held.cursor.offset.min(held.cursor.selected);
+        };
+        self.each_held(lists, &mut |_| {});
+        // The Tracks section's own is found again by its track as the view
+        // over it is left, or by its number where that one is gone.
+        let own = self.section_tracks.as_ref().unwrap_or(&self.tracks);
+        for level in self.back.iter_mut().chain(&mut self.forward) {
+            if matches!(level.tracks, LevelTracks::Section(_)) {
+                stay(own, &mut level.tracklist, &before, &self.favourites.tracks);
+            }
         }
         // One that shows every track has lost none, and its window is
         // the page's to move: scrolled off the page, it has no row.
         if self.artist.tracks.favourites_only {
             self.settle_page_list();
         }
-        // Off screen, its size is not known: the cursor's row at least.
-        let within = &mut |held: HeldList<'_>| {
-            let len = tracklist::visible(held.tracks, held.cursor, held.hearts).len();
-            held.cursor.clamp(len);
-            held.cursor.offset = held.cursor.offset.min(held.cursor.selected);
-        };
-        self.each_held(within, &mut |_| {});
     }
 
     /// `b` opens what the service wrote about the artist or the album,
