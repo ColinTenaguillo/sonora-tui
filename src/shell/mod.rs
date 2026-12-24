@@ -11875,16 +11875,10 @@ impl App {
     /// out of what it reads from now on.
     fn on_file_deleted(&mut self, id: &crate::domain::TrackId, title: &str) -> Option<Action> {
         self.say(format!("{title} deleted from the disk"));
-        let left: Vec<_> = self
-            .tracks
-            .iter()
-            .filter(|t| t.id != *id)
-            .cloned()
-            .collect();
-        if left.len() < self.tracks.len() {
-            retally(&left, self.open.as_mut());
+        let hearts = &self.favourites.tracks;
+        if without(id, &mut self.tracks, &mut self.tracklist, hearts) {
+            retally(&self.tracks, self.open.as_mut());
         }
-        self.take_tracks_read_again(left, None);
         self.each_held(
             &mut |held| {
                 if without(id, held.tracks, held.cursor, held.hearts) {
@@ -12117,8 +12111,8 @@ fn track_from_card(card: &carousel::Card) -> Option<crate::domain::Track> {
     }
 }
 
-/// `tracks` without `id`, the selection in `list` kept within what is
-/// left; whether it held any.
+/// `tracks` without `id`, the cursor of `list` still on its track, or on
+/// the one after it where that is the one gone; whether it held any.
 fn without(
     id: &crate::domain::TrackId,
     tracks: &mut Vec<crate::domain::Track>,
@@ -12126,6 +12120,9 @@ fn without(
     hearts: &Kept,
 ) -> bool {
     let held = tracks.len();
+    let shown = tracklist::visible(tracks, list, hearts);
+    let above = shown.into_iter().take(list.selected);
+    list.selected -= above.filter(|t| t.id == *id).count();
     tracks.retain(|t| t.id != *id);
     list.clamp(tracklist::visible(tracks, list, hearts).len());
     tracks.len() < held
