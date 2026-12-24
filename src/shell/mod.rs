@@ -3391,6 +3391,8 @@ impl App {
             plays: kept.plays,
             equalizer: kept.equalizer,
             presence: kept.presence,
+            // What it shows, for the loop to take off: nothing plays now.
+            presence_shown: kept.presence_shown,
             scrobblers: kept.scrobblers,
             scrobble_file: kept.scrobble_file,
             scrobble_outbox: kept.scrobble_outbox,
