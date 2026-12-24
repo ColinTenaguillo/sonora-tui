@@ -1596,12 +1596,16 @@ fn the_sign_in_reads_the_keys_it_names_whatever_they_were_bound_to() {
         let idle = || login::LoginState::Idle;
         let failed = || login::LoginState::Failed("refused".into());
         let busy = || login::LoginState::Busy("Signing in".into());
+        let cookies = login::LoginState::Secret {
+            typed: login::Secret::default(),
+            no_window: None,
+        };
 
         for start in [idle(), failed()] {
             let enter = asked(start, KeyCode::Enter);
             assert!(matches!(enter, Some(Action::BeginLogin)), "{binds:?}");
         }
-        for waiting in [idle(), failed(), busy()] {
+        for waiting in [idle(), failed(), busy(), accounts(), cookies] {
             let tab = asked(waiting, KeyCode::Tab);
             assert!(matches!(tab, Some(Action::NextService)), "{binds:?}");
         }

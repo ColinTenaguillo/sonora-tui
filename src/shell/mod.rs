@@ -10074,7 +10074,7 @@ impl App {
             login::LoginState::Secret { typed, .. } => Self::secret_key(typed, pressed),
             login::LoginState::Accounts { choices, selected } => {
                 let code = match pressed {
-                    KeyCode::Enter | KeyCode::Esc => pressed,
+                    KeyCode::Enter | KeyCode::Tab | KeyCode::Esc => pressed,
                     _ => code,
                 };
                 Self::accounts_key(&choices.accounts, selected, code)
@@ -10173,6 +10173,9 @@ impl App {
             }
             // Nothing pasted: the service's own page, in a window.
             KeyCode::Enter => return Some(Action::OpenSignInWindow),
+            // A paste comes in as keys, and a tab inside it as this one: the
+            // rest of the cookies would be typed on the next service's screen.
+            KeyCode::Tab if typed.0.is_empty() => return Some(Action::NextService),
             KeyCode::Esc => return Some(Action::CancelLogin),
             _ => {}
         }
@@ -10194,6 +10197,7 @@ impl App {
             KeyCode::Enter => {
                 return choices.get(*selected).map(|c| Action::Answer(c.id.clone()));
             }
+            KeyCode::Tab => return Some(Action::NextService),
             KeyCode::Esc => return Some(Action::CancelLogin),
             _ => {}
         }

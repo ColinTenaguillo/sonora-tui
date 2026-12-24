@@ -1466,6 +1466,36 @@ fn a_cookie_sign_in_takes_what_is_pasted_and_sends_it_as_the_answer() {
 }
 
 #[test]
+fn a_tab_inside_pasted_cookies_does_not_leave_for_the_next_service() {
+    // A paste comes in as key presses, and a cookie copied out of a table has
+    // a tab between its name and its value: the rest of it would be typed on
+    // the next service's screen, where q quits.
+    let mut app = App::default();
+    app.config.provider.kind = crate::config::ProviderKind::Deezer;
+    app.update(Action::PasteCookies(None));
+    let text = drawn(&mut app);
+    let named = "Tab with nothing pasted changes service.";
+    assert!(text.contains(named), "{text}");
+    let tab = key(&mut app, KeyCode::Tab);
+    assert!(matches!(tab, Some(Action::NextService)), "{tab:?}");
+
+    for c in "Cookie\tarl=q".chars() {
+        let code = match c {
+            '\t' => KeyCode::Tab,
+            c => KeyCode::Char(c),
+        };
+        let taken = key(&mut app, code);
+        assert!(taken.is_none(), "{code:?}: {taken:?}");
+    }
+    let text = drawn(&mut app);
+    assert!(text.contains("cookies: 11 characters"), "{text}");
+    match key(&mut app, KeyCode::Enter) {
+        Some(Action::Answer(text)) => assert_eq!(text, "Cookiearl=q"),
+        other => panic!("Enter sends the cookies, got {other:?}"),
+    }
+}
+
+#[test]
 fn plex_s_sign_in_page_is_opened_in_the_browser_and_shown_while_it_waits() {
     // Plex hands its page to the app to open, where the other services
     // open theirs themselves: the app has to, or the sign-in waits on a
