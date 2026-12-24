@@ -182,6 +182,16 @@ pub(crate) mod tests {
         }
     }
 
+    /// The log of every test that reads none. While tracing knows of a single
+    /// log, the first thread to reach a line says once and for all whether
+    /// it is wanted: one with no log of its own said no for the test that was
+    /// to read the line in its own.
+    #[ctor::ctor(unsafe)]
+    fn a_log_for_the_tests_that_read_none() {
+        use tracing::subscriber::{set_global_default, NoSubscriber};
+        let _ = set_global_default(NoSubscriber::new());
+    }
+
     /// What writes the log where `RUST_LOG` asks for its debug level.
     pub(crate) fn at_debug(file: Sink) -> impl Subscriber + Send + Sync {
         tracing_subscriber::fmt()
@@ -194,6 +204,16 @@ pub(crate) mod tests {
         let file = Sink::default();
         tracing::subscriber::with_default(to(file.clone()), emit);
         file.text()
+    }
+
+    #[test]
+    fn a_line_first_reached_by_a_thread_that_reads_no_log_is_written_for_one_that_does() {
+        let line = || tracing::warn!("reached");
+        let log = logged(|| {
+            std::thread::scope(|other| other.spawn(line).join().expect("it only logs"));
+            line();
+        });
+        assert!(log.contains("reached"), "{log}");
     }
 
     #[test]
