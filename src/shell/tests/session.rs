@@ -493,12 +493,14 @@ fn the_music_folders_row_refuses_a_path_that_is_no_folder() {
     let mut app = signed_in(sidebar::Section::Settings);
     app.config.provider.kind = crate::config::ProviderKind::Local;
     app.config.local.folders = vec!["/music".into()];
-    // Mistyped, and a file.
-    for typed in ["~/Musci", "Cargo.toml"] {
+    for (typed, why) in [
+        ("~/Musci", "~/Musci is not a folder"),
+        // It would be found only from where the app was started this time.
+        ("src", "src: type the whole path, or one from ~/"),
+    ] {
         retype(&mut app, settings::Setting::LocalFolders, typed);
         let screen = drawn(&mut app);
-        let why = format!("{typed} is not a folder");
-        assert!(screen.contains(&why), "{typed}: {screen}");
+        assert!(screen.contains(why), "{typed}: {screen}");
         // The box is back on what was typed, to be put right.
         let back = format!("│ {typed}_");
         assert!(screen.contains(&back), "{typed}: {screen}");
@@ -507,6 +509,17 @@ fn the_music_folders_row_refuses_a_path_that_is_no_folder() {
     }
     retype(&mut app, settings::Setting::LocalFolders, "~ ");
     assert_eq!(app.config.local.folders, ["/music", "~"]);
+}
+
+#[test]
+fn the_sign_in_screen_asks_for_the_whole_path_of_a_folder_typed_without_it() {
+    let mut app = App::default();
+    let next = app.update(Action::Typed(login::Field::Folder, "src".into()));
+    assert!(next.is_none(), "{next:?}");
+    let screen = drawn(&mut app);
+    let why = "src: type the whole path, or one from ~/";
+    assert!(screen.contains(why), "{screen}");
+    assert!(app.config.local.folders.is_empty());
 }
 
 #[test]

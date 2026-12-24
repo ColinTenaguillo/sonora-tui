@@ -393,15 +393,14 @@ fn scrobble_text_of(scrobble: &crate::config::ScrobbleConfig, setting: Setting) 
 
 /// Why what was typed cannot go into the row, in words for the corner: an
 /// address that is not one (see `NetworkConfig::proxy`), or a path that is
-/// no folder, which the library would be read without and nothing said.
+/// no music folder.
 pub fn check_text(setting: Setting, text: &str) -> Result<(), String> {
     let unread = !text.trim().is_empty() && crate::listening::server::socket(text).is_none();
     if setting == Setting::SessionServer && unread {
         return Err("That does not read as a server address".to_owned());
     }
-    let folder = text.trim();
-    if setting == Setting::LocalFolders && !crate::config::home_path(folder).is_dir() {
-        return Err(format!("{folder} is not a folder"));
+    if setting == Setting::LocalFolders {
+        return crate::config::check_folder(text.trim());
     }
     if setting != Setting::Proxy {
         return Ok(());
