@@ -1990,10 +1990,12 @@ fn a_playlist_read_again_stays_on_the_copy_highlighted_and_in_sight() {
     assert_eq!(highlighted(&mut app), "2 Song 2");
 }
 
-/// The service has taken a track out of "mine", or put one in.
+/// The service has taken a track out of "mine", which `x` has said already,
+/// or put one in.
 fn edited(count_delta: i32) -> Action {
+    let message = if count_delta < 0 { "" } else { "done" };
     Action::PlaylistEdited {
-        message: "done".into(),
+        message: message.into(),
         uuid: "mine".into(),
         deleted: false,
         count_delta,
@@ -2326,6 +2328,33 @@ fn x_and_a_move_wait_on_a_removal_the_service_has_not_answered() {
     });
     key(&mut app, KeyCode::Char('x'));
     assert_eq!(said(&app), "Removed Three from Mine · u to undo");
+}
+
+#[test]
+fn the_word_of_a_key_refused_while_a_track_goes_out_goes_once_it_is_out() {
+    let mut app = with_mine_holding(&["One", "Two", "Three"]);
+    x_sent(&mut app);
+    let refused = |app: &mut App| {
+        key(app, KeyCode::Char('x'));
+        assert_eq!(said(app), "still taking the last track out…");
+    };
+    refused(&mut app);
+    app.update(edited(-1));
+    assert_eq!(said(&app), "");
+    // Pressed again before the read that shows it.
+    refused(&mut app);
+    listed(&mut app, &["Two", "Three"]);
+    assert_eq!(said(&app), "");
+
+    // Nor does the answer for one playlist end the wait on another.
+    x_sent(&mut app);
+    app.playlists.push(owned_playlist("rest", "Rest", true));
+    with_open_playlist(&mut app, "rest");
+    listed(&mut app, &["Four", "Five"]);
+    x_sent(&mut app);
+    refused(&mut app);
+    app.update(edited(-1));
+    assert_eq!(said(&app), "still taking the last track out…");
 }
 
 #[test]
@@ -4778,7 +4807,7 @@ fn an_answer_to_rows_of_a_session_since_left_leaves_the_rows_held_now() {
     // heard of: they are sent once their word has gone.
     app.update(edited(-1));
     assert!(matches!(
-        app.update(Action::Tick),
+        word_gone(&mut app),
         Some(Action::RemoveFromPlaylist { .. })
     ));
 }

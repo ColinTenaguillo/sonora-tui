@@ -340,6 +340,22 @@ fn a_list_read_again_with_one_more_before_the_card_lit_keeps_that_card_lit() {
 }
 
 #[test]
+fn the_word_of_a_list_read_again_goes_as_it_comes() {
+    for section in LISTED {
+        let mut app = signed_in(section);
+        press(&mut app, KeyCode::Char('u'));
+        let screen = drawn(&mut app);
+        assert!(screen.contains("refreshing"), "{section:?}:\n{screen}");
+        read(&mut app, section, &["One"]);
+        let screen = drawn(&mut app);
+        assert!(
+            screen.contains("One") && !screen.contains("refreshing"),
+            "{section:?}:\n{screen}"
+        );
+    }
+}
+
+#[test]
 fn a_filtered_list_read_again_without_the_card_lit_lights_another_the_filter_keeps() {
     // Kept within all of the list, the cursor was past the end of what the
     // filter left of it: nothing was lit, and Enter and D did nothing.

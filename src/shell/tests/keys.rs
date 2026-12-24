@@ -1033,7 +1033,7 @@ fn e_on_an_album_or_a_playlist_queues_all_its_tracks_and_shift_e_after_the_rest(
     press(&mut app, KeyCode::Char('5'));
     press(&mut app, KeyCode::Char('e'));
     assert_eq!(app.queue.len(), 3, "nothing goes in out of turn");
-    assert_eq!(app.status.as_deref(), Some("Single — waiting for Album 0"));
+    assert_eq!(app.status.as_deref(), Some("Single — waiting for Album 0…"));
 
     // The queue open on "Later" when the first answers: all go in, in the
     // order asked for, and the cursor stays on its track.
@@ -1109,7 +1109,7 @@ fn e_on_an_album_or_a_playlist_queues_all_its_tracks_and_shift_e_after_the_rest(
     app.tracks = some_tracks(&["After"]);
     press(&mut app, KeyCode::Char('5'));
     press(&mut app, KeyCode::Char('e'));
-    assert_eq!(app.status.as_deref(), Some("After — waiting for Road"));
+    assert_eq!(app.status.as_deref(), Some("After — waiting for Road…"));
     app.update(Action::CollectionQueued {
         request,
         tracks: Err("the session expired".into()),

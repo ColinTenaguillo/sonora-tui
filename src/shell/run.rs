@@ -2023,9 +2023,7 @@ fn jump_in_queue(app: &mut App, at: usize, cmd_tx: &std::sync::mpsc::Sender<crat
         app.queue.jump_to(from);
         return;
     }
-    // The listener's pick wins over a folder still being read, as a list
-    // of their own does.
-    app.gathering = None;
+    app.give_up_folder();
     app.queue_list.selected = at;
     play_queued(app, cmd_tx);
 }
@@ -2741,8 +2739,7 @@ fn queue_list(
     at: usize,
     origin: Option<crate::playback::Origin>,
 ) {
-    // The listener's own start wins over a folder still being read.
-    app.gathering = None;
+    app.give_up_folder();
     let lit = app.queue.uid_at(app.queue_list.selected);
     let (queue, rng) = (&mut app.queue, &mut crate::playback::clock_rng());
     // A new context rather than a new queue: what the
@@ -6607,6 +6604,24 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_linking_stopped_by_a_row_that_links_nothing_takes_its_word_down() {
+        use crate::shell::settings::Setting::{ListenbrainzToken, MalojaUrl};
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App {
+            session: Some(crate::catalogue::Session::sample()),
+            ..App::default()
+        };
+        app.config.scrobble.listenbrainz = Some("t".into());
+        super::relink_scrobblers(&mut app, &ListenbrainzToken, &tx);
+        assert_eq!(app.status.as_deref(), Some("linking the scrobblers…"));
+        // Stopped before it is first run: nothing is asked of a server. The
+        // key that goes with the address of a Maloja server is still to come.
+        super::relink_scrobblers(&mut app, &MalojaUrl, &tx);
+        app.update(rx.recv().await.expect("Maloja's answer"));
+        assert_eq!(app.status, None);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_scrobbler_switched_off_while_another_is_being_linked_stays_off() {
         crate::config::install_tls_provider();
         let dir = std::env::temp_dir().join(format!("sonora-tui-off-{}", std::process::id()));
@@ -7685,6 +7700,21 @@ mod tests {
         let session = looped.app.session.clone().expect("signed in");
         looped.app.update(Action::SessionOpened(session));
         assert!(!nav(&mut looped).contains("New releases"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn new_releases_read_once_their_entry_is_left_take_their_word_down() {
+        let mut looped = Looped::signed_in(releases(true), Section::Releases).await;
+        let asked = looped.app.read_releases(6, None);
+        looped.send(asked);
+        assert_eq!(
+            looped.app.status.as_deref(),
+            Some("reading what the artists you follow brought out…")
+        );
+        // What was read is told of on the entry alone.
+        looped.press('1').await;
+        assert!(looped.app.releases.read());
+        assert_eq!(looped.app.status, None);
     }
 
     /// An account of three playlists, two albums and two artists, on a
@@ -8995,9 +9025,11 @@ mod tests {
         assert_eq!(held, ["Fresh"]);
         looped.press_code(KeyCode::Esc).await;
         // `u` reads them again.
-        looped.press('u').await;
+        let again = looped.app.on_key(KeyCode::Char('u').into());
         let said = looped.app.status.clone().unwrap_or_default();
         assert_eq!(said, "refreshing the editors' picks…");
+        looped.carry_out(again.expect("a reading")).await;
+        assert_eq!(looped.app.status, None, "read");
         let listed = looped.shelf.listed.lock().expect("listed").clone();
         let read = listed.iter().filter(|l| *l == "the editors' picks").count();
         assert_eq!(read, 2, "{listed:?}");
@@ -10319,9 +10351,11 @@ mod tests {
         let mut looped = Looped::signed_in(smart(true), Section::Playlists).await;
         let read = looped.app.on_key(KeyCode::Char('g').into());
         looped.send(read);
-        // G before the rules are read.
-        let (shift_g, enter) = (KeyCode::Char('G'), KeyCode::Enter);
-        keys(&mut looped, &[shift_g, enter, KeyCode::Char('s'), enter]).await;
+        // G before the rules are read, which are waited for no longer.
+        key(&mut looped, KeyCode::Char('G')).await;
+        assert_eq!(looped.app.status, None);
+        let enter = KeyCode::Enter;
+        keys(&mut looped, &[enter, KeyCode::Char('s'), enter]).await;
         typed(&mut looped, "Fresh");
         looped.carry_out(Action::Tick).await;
         let drawn = screen(&mut looped);
@@ -11274,6 +11308,7 @@ mod tests {
         });
         app.tracks = vec![own];
         super::settle(app, Some(Action::ActivateSelection), out, fetched);
+        assert_eq!(app.status, None, "the folder is not waited for");
         looped.carry_out(Action::Tick).await;
         let queued: Vec<_> = looped
             .app
@@ -11309,6 +11344,7 @@ mod tests {
             let asked = app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
             super::settle(app, asked, out, fetched);
         }
+        assert_eq!(app.status, None, "the folder is not waited for");
         looped.carry_out(Action::Tick).await;
         let read = looped.shelf.read.lock().expect("read").clone();
         assert_eq!(read, ["playlist p2", "playlist p4"], "the folder was read");
