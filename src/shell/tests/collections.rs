@@ -283,10 +283,10 @@ fn a_list_read_again_in_vain_is_asked_for_by_u_and_by_the_next_visit() {
         app
     };
     let loads = [
-        (Playlists, "LoadList(Playlists)"),
-        (Albums, "LoadList(Albums)"),
-        (Profiles, "LoadList(Profiles)"),
-        (Radio, "LoadStations"),
+        (Playlists, ["Refresh(Playlists)", "LoadList(Playlists)"]),
+        (Albums, ["Refresh(Albums)", "LoadList(Albums)"]),
+        (Profiles, ["Refresh(Profiles)", "LoadList(Profiles)"]),
+        (Radio, ["LoadStations"; 2]),
     ];
     let asked = loads.map(|(section, _)| {
         let mut stayed = in_vain(section);
@@ -299,8 +299,35 @@ fn a_list_read_again_in_vain_is_asked_for_by_u_and_by_the_next_visit() {
         }
         [by_u, by_visit].map(|asked| format!("{asked:?}"))
     });
-    let each = loads.map(|(_, load)| [(); 2].map(|()| format!("Some({load})")));
+    let each = loads.map(|(_, loads)| loads.map(|load| format!("Some({load})")));
     assert_eq!(asked, each);
+}
+
+#[test]
+fn u_reads_a_list_again_whatever_it_holds_which_stays_up_with_its_cursor_meanwhile() {
+    // It did nothing on a list with something in it, and what was saved or
+    // followed on another device showed only at the next start.
+    use sidebar::Section::{Albums, Playlists, Profiles, Radio};
+    let names = ["One", "Two"];
+    let loads = [
+        (Playlists, "Refresh(Playlists)"),
+        (Albums, "Refresh(Albums)"),
+        (Profiles, "Refresh(Profiles)"),
+        (Radio, "LoadStations"),
+    ];
+    for (section, load) in loads {
+        let mut app = signed_in(section);
+        read(&mut app, section, &names);
+        press(&mut app, KeyCode::Char('l'));
+        // Once at a time.
+        let asked = [(); 2].map(|()| key(&mut app, KeyCode::Char('u')));
+        assert_eq!(format!("{asked:?}"), format!("[Some({load}), None]"));
+        let screen = drawn(&mut app);
+        for shown in ["refreshing", "One", "Two"] {
+            assert!(screen.contains(shown), "{shown}:\n{screen}");
+        }
+        assert_eq!(lit(&mut app, &names), Some("Two"));
+    }
 }
 
 /// The sections whose cards are a list the service keeps.

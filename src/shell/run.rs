@@ -1588,6 +1588,7 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
             }
         }
         Action::LoadList(section) => load_list(app, *section, action_tx),
+        Action::Refresh(section) => refresh(app, *section, action_tx),
         Action::LoadExplore => load_explore(app, action_tx),
         Action::LoadPicks => load_picks(app, action_tx),
         Action::AskAiMarks(tracks) => ask_ai_marks(app, tracks, action_tx),
@@ -3007,6 +3008,18 @@ fn load_list(
     }
 }
 
+/// The list `section` shows and what its cards are marked with, read again.
+fn refresh(
+    app: &App,
+    section: sidebar::Section,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    if let Some(session) = &app.session {
+        load_section(session, section, action_tx);
+        load_marks(session, action_tx);
+    }
+}
+
 /// The service asked which of `tracks`, coming up in the queue, are made
 /// by AI; the answer names the account it came from.
 fn ask_ai_marks(
@@ -3661,14 +3674,22 @@ fn load_collection(
     catalogue: std::sync::Arc<crate::catalogue::Session>,
     tx: tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
-    use std::sync::Arc;
     for section in READ_AT_SIGN_IN {
         load_section(&catalogue, section, &tx);
     }
-    // One reply with every favourited id, for the key that toggles them:
-    // the sections above are pages of covers, this is the list.
-    tokio::spawn(load_favourite_ids(Arc::clone(&catalogue), tx.clone()));
-    tokio::spawn(load_pins(catalogue, tx));
+    load_marks(&catalogue, &tx);
+}
+
+/// Fetch what the cards of the library are marked with: the pins, and in
+/// one reply every favourited id, for the key that toggles them. Their own
+/// lists are pages of covers, this is the list of ids.
+fn load_marks(
+    client: &std::sync::Arc<crate::catalogue::Session>,
+    tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    use std::sync::Arc;
+    tokio::spawn(load_favourite_ids(Arc::clone(client), tx.clone()));
+    tokio::spawn(load_pins(Arc::clone(client), tx.clone()));
 }
 
 /// Fetch what `section` shows, and that alone.
@@ -5856,6 +5877,19 @@ mod tests {
         key(&mut looped, KeyCode::Char('u')).await;
         key(&mut looped, KeyCode::Esc).await;
         assert_eq!(queue_drawn(&mut looped, &songs).await, ["Song 1", "Song 2"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn u_puts_back_what_x_took_out_of_the_queue_on_the_list_under_it_too() {
+        // The status line still offers it there, where `u` was for the
+        // list alone.
+        let mut looped = playing(&["1", "2", "3"]).await;
+        let songs = ["Song 1", "Song 2", "Song 3"];
+        let (queue, down, out) = (KeyCode::Char('Q'), KeyCode::Char('j'), KeyCode::Char('x'));
+        keys(&mut looped, &[queue, down, out, KeyCode::Esc]).await;
+        assert!(screen(&mut looped).contains("u to undo"));
+        key(&mut looped, KeyCode::Char('u')).await;
+        assert_eq!(queue_drawn(&mut looped, &songs).await, songs);
     }
 
     #[tokio::test(start_paused = true)]
@@ -8244,6 +8278,54 @@ mod tests {
         let drawn = self::screen(&mut looped);
         assert!(drawn.contains("↥ Omar"), "{drawn}");
         assert!(drawn.find("Omar") < drawn.find("Nina"), "{drawn}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn u_on_a_list_shows_what_was_saved_followed_and_pinned_elsewhere_since_the_sign_in() {
+        use music::PinTargetKind as Kind;
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(pinned(&[]), Section::Albums).await;
+        // On another device, an album saved, an artist followed, and both
+        // pinned.
+        let id = |id: &str| music::ItemId::provider(id);
+        let pin = |kind, pid| music::PinTarget {
+            id: id(pid),
+            name: pid.into(),
+            subtitle: String::new(),
+            cover: None,
+            kind,
+            pinned: true,
+        };
+        let album = music::Album {
+            id: id("al3"),
+            name: "Gamma".into(),
+            ..Default::default()
+        };
+        let artist = music::SavedArtist {
+            id: id("ar3"),
+            name: "Pia".into(),
+            ..Default::default()
+        };
+        let shelf = std::sync::Arc::clone(&looped.shelf);
+        let albums = shelf.saved_albums.as_ref().expect("albums");
+        albums.lock().expect("albums").push(album);
+        shelf.saved_artists.lock().expect("artists").push(artist);
+        let pins = shelf.pins.as_ref().expect("pins");
+        let both = [pin(Kind::Album, "al3"), pin(Kind::Artist, "ar3")];
+        pins.lock().expect("pins").extend(both);
+
+        for (section, names) in [
+            (Section::Albums, ["Alpha", "Beta", "Gamma"]),
+            (Section::Profiles, ["Nina", "Omar", "Pia"]),
+        ] {
+            looped.carry_out(Action::GoToSection(section)).await;
+            key(&mut looped, KeyCode::Char('u')).await;
+            assert_eq!(looped.hearts(&names), names.map(|n| hearted(n, true)));
+            let drawn = screen(&mut looped);
+            let first = format!("↥ {}", names[2]);
+            assert!(drawn.contains(&first), "{drawn}");
+            assert!(drawn.find(names[2]) < drawn.find(names[0]), "{drawn}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
