@@ -413,7 +413,7 @@ Press `?` in the app for the full list.
 | `u` | On the home page, Explore or Editors' picks, read it again for what the service recommends now; in the queue or a playlist, put back what `x` took out, while the status line still says so |
 | `Space` | Pause / resume |
 | `A` | Favourite the track, or take it out again |
-| `F` | Favourite the artist, album, playlist or mix under the cursor, or the one whose view is open; again to take it out |
+| `F` | Favourite the artist, album, playlist or mix under the cursor, or the one whose view is open; again to take it out. A playlist of your own stays in the library until `D` deletes it |
 | `!` | Spotify, Apple Music: pin the artist, album or playlist under the cursor, or the one whose view is open, to the top of its list; again to unpin it |
 | `y` | Copy a link to the selected track, album, playlist or artist; a Navidrome server makes a share for it. It is shown in the status bar, and sent to the clipboard through the terminal (OSC 52), which most pass on; in tmux, with `set -g set-clipboard on` |
 | `Y` | Copy a link to the selected track, album or artist that opens on any service, through [sono.rs](https://sono.rs), as Sonora's does. A song whose ISRC the service gives has its link at once; for anything else sono.rs is sent its link on a public service, or its title and artist where it is in files, on a server of yours or in the history, which may come from another service |

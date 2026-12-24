@@ -203,7 +203,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "F",
-        what: "favourite the artist, album, playlist or mix, or take it out",
+        what: "favourite the artist, album, mix or someone else's playlist, or take it out",
     },
     Binding {
         keys: "!",
