@@ -741,7 +741,7 @@ fn render_tracks_top(frame: &mut Frame, area: Rect, palette: &Palette, view: &Vi
 fn list_top(head: Head) -> u16 {
     match head {
         Head::Compact => 0,
-        _ => super::inputbox::headed_rows(false),
+        _ => super::inputbox::HEADED_ROWS,
     }
 }
 

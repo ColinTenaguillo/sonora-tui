@@ -402,8 +402,8 @@ pub fn render<F>(
         }
     }
 
-    // Beside the rows, below the tabs: those do not scroll, so a bar
-    // spanning them measures the wrong thing.
+    // Beside the rows, below the heading: it does not scroll, so a bar
+    // spanning it measures the wrong thing.
     let header = header_height_of(state);
     super::scrollbar::render(
         frame,
@@ -1271,7 +1271,7 @@ mod tests {
     }
 
     #[test]
-    fn the_page_shows_tabs_and_row_headings() {
+    fn the_page_shows_its_row_headings_and_their_cards() {
         let palette = Palette::detect();
         let state = sample();
         let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();

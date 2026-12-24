@@ -109,11 +109,10 @@ pub fn columns(width: u16) -> usize {
 /// Shared with the shell, which has to agree with the renderer about how
 /// many cards are on screen — when they disagreed the keys reached cards
 /// that were never drawn.
-/// Rows above the cards, counting a tab strip when the view has one.
-pub fn header_rows_with(chrome: Chrome, tabs: &[&str]) -> u16 {
+pub fn header_rows_with(chrome: Chrome) -> u16 {
     match chrome {
         Chrome::Bare => 0,
-        Chrome::Full => super::inputbox::headed_rows(!tabs.is_empty()),
+        Chrome::Full => super::inputbox::HEADED_ROWS,
     }
 }
 
@@ -129,15 +128,9 @@ pub enum Shape {
 }
 
 /// The card grid a section draws: its columns, and the rows the selection
-/// may land in, counting a tab strip when the view has one.
-pub fn geometry_with(
-    width: u16,
-    height: u16,
-    shape: Shape,
-    chrome: Chrome,
-    tabs: &[&str],
-) -> (usize, usize) {
-    let body = height.saturating_sub(header_rows_with(chrome, tabs));
+/// may land in.
+pub fn geometry_with(width: u16, height: u16, shape: Shape, chrome: Chrome) -> (usize, usize) {
+    let body = height.saturating_sub(header_rows_with(chrome));
     let Shape::Cards(lines) = shape else {
         let rows = super::tracklist::visible_rows_of(body, None, super::tracklist::Chrome::Bare);
         return (1, rows);
@@ -255,9 +248,6 @@ pub struct Grid<'a> {
     pub chrome: Chrome,
     /// Whether the filter box has the keyboard, so it can show a caret.
     pub filtering: bool,
-    /// A tab strip under the heading, and which of them is showing. Empty
-    /// for a view with only one thing to show.
-    pub tabs: (&'a [&'a str], usize),
     pub liked: super::carousel::Liked<'a>,
 }
 
@@ -372,7 +362,6 @@ fn draw_chrome(frame: &mut Frame, area: Rect, palette: &Palette, grid: &Grid<'_>
                     area,
                     palette,
                     grid.heading,
-                    (!grid.tabs.0.is_empty()).then_some(grid.tabs),
                     grid.filter_hint,
                     &grid.state.filter,
                     grid.filtering,
@@ -495,7 +484,6 @@ mod tests {
                     focused: true,
                     lines: 2,
                     chrome: Chrome::Full,
-                    tabs: (&[], 0),
                     liked: &crate::shell::carousel::nobody,
                 },
                 |_, _, _, _| false,
@@ -541,7 +529,7 @@ mod tests {
         // counts cards, so the keys have to count the same way. At 92 wide,
         // 95 / 19 says five columns fit; beside the bar only four are drawn.
         // Counting five moved the selection diagonally down a wide screen.
-        let (cols, _) = geometry_with(92, 24, Shape::Cards(1), Chrome::Full, &[]);
+        let (cols, _) = geometry_with(92, 24, Shape::Cards(1), Chrome::Full);
         let beside_bar = super::super::scrollbar::reserve(Rect::new(0, 0, 92, 24)).width;
         assert_eq!(cols, columns(beside_bar));
         assert_eq!(cols, 4);
@@ -655,7 +643,6 @@ mod tests {
                         state: &state,
                         focused: true,
                         lines: 3,
-                        tabs: (&[], 0),
                         liked: &crate::shell::carousel::nobody,
                     },
                     |_, _, _, _| false,
@@ -679,12 +666,10 @@ mod tests {
     }
 
     #[test]
-    fn a_grid_with_tabs_stacks_its_header_in_order() {
-        // Every other test here draws a grid with no tab strip, so the row
-        // the strip sits on was never checked -- it could be drawn over the
-        // heading or down into the filter box and nothing would say so. The
-        // order is the web client's: heading, tabs, blank, the box, blank,
-        // then the cards.
+    fn a_grid_stacks_its_header_in_order() {
+        // The box could be drawn over the heading or down into the cards
+        // and nothing would say so. The order is the web client's: heading,
+        // blank, the box, blank, then the cards.
         let all = cards(6);
         let refs: Vec<Item> = all.iter().map(Item::Card).collect();
         let state = GridState::default();
@@ -702,7 +687,6 @@ mod tests {
                     state: &state,
                     focused: true,
                     lines: 3,
-                    tabs: (&["Alpha", "Beta"], 0),
                     liked: &crate::shell::carousel::nobody,
                 },
                 |_, _, _, _| false,
@@ -711,16 +695,11 @@ mod tests {
         let row = |y: u16| crate::shell::geometry::row(&buf, y).trim_end().to_string();
 
         assert!(row(0).contains("Playlists"), "the heading is the first row");
-        assert!(
-            row(1).contains("Alpha") && row(1).contains("Beta"),
-            "the tabs sit directly under it, on row 1, not {:?}",
-            row(1)
-        );
-        assert_eq!(row(2), "", "a blank line before the box");
-        assert!(row(3).starts_with('\u{256d}'), "the box opens on row 3");
-        assert!(row(4).contains("Filtrer"), "its text on row 4");
-        assert!(row(5).starts_with('\u{2570}'), "and it closes on row 5");
-        assert_eq!(row(6), "", "a blank line before the cards");
+        assert_eq!(row(1), "", "a blank line before the box");
+        assert!(row(2).starts_with('\u{256d}'), "the box opens on row 2");
+        assert!(row(3).contains("Filtrer"), "its text on row 3");
+        assert!(row(4).starts_with('\u{2570}'), "and it closes on row 4");
+        assert_eq!(row(5), "", "a blank line before the cards");
     }
 
     #[test]
@@ -873,7 +852,6 @@ mod tests {
                         state: &state,
                         focused: true,
                         lines: 3,
-                        tabs: (&[], 0),
                         liked: &crate::shell::carousel::nobody,
                     },
                     |_, _, _, _| false,
@@ -910,7 +888,6 @@ mod tests {
                     state: &state,
                     focused: true,
                     lines: 2,
-                    tabs: (&[], 0),
                     liked: &crate::shell::carousel::nobody,
                 },
                 |_, _, _, _| false,

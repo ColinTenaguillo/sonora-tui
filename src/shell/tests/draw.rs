@@ -183,8 +183,8 @@ fn a_theme_is_what_the_screen_is_actually_painted_in() {
 #[test]
 fn a_notice_comes_down_on_its_own() {
     // It never did: nothing cleared the status but a fresh login, so a
-    // message about one failed track stood in the corner -- over the
-    // tab strip -- for the rest of the session.
+    // message about one failed track stood in the corner for the rest of
+    // the session.
     let mut app = signed_in(sidebar::Section::Music);
     app.say("could not play that");
     assert_eq!(app.status.as_deref(), Some("could not play that"));

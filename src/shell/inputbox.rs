@@ -78,29 +78,25 @@ pub fn render(
     );
 }
 
-/// The rows the stack [`render_headed`] draws takes: the heading, a tab
-/// strip when there is one, a blank, the box, and a blank under it.
-pub const fn headed_rows(has_tabs: bool) -> u16 {
-    2 + has_tabs as u16 + HEIGHT + 1
-}
+/// The rows the stack [`render_headed`] draws takes: the heading, a blank,
+/// the box, and a blank under it.
+pub const HEADED_ROWS: u16 = 2 + HEIGHT + 1;
 
-/// The stack every filtered page heads itself with: its heading, a tab
-/// strip on the line under it when it has one, a blank, the box, and a
-/// blank under that. Returns the rows it took, so the body starts under
-/// them — drawn and counted by the one function, where each page's own
-/// copy of `y + 2` and `y + 6` had to be kept in step with a count by hand.
+/// The stack every filtered page heads itself with: its heading, a blank,
+/// the box, and a blank under that. Returns the rows it took, so the body
+/// starts under them — drawn and counted by the one function, where each
+/// page's own copy of `y + 2` and `y + 6` had to be kept in step with a
+/// count by hand.
 ///
 /// Cut at the bottom of `area`: a pane is not always the last thing down
 /// the screen, and a box drawn past a short one landed on the player bar.
 /// The body below asks on its own, as it works out its height by
 /// subtraction.
-#[allow(clippy::too_many_arguments)]
 pub fn render_headed(
     frame: &mut Frame,
     area: Rect,
     palette: &Palette,
     heading: &str,
-    tabs: Option<(&[&str], usize)>,
     hint: &str,
     text: &str,
     focused: bool,
@@ -110,23 +106,13 @@ pub fn render_headed(
         Paragraph::new(Line::styled(heading.to_string(), palette.page_heading())),
         within(Rect { height: 1, ..area }),
     );
-    let mut y = area.y + 1;
-    if let Some((labels, active)) = tabs {
-        let strip = within(Rect {
-            y,
-            height: 1,
-            ..area
-        });
-        super::carousel::render_tabs(frame, strip, palette, labels, active);
-        y += 1;
-    }
     let boxed = within(Rect {
-        y: y + 1,
+        y: area.y + 2,
         height: HEIGHT,
         ..area
     });
     render(frame, boxed, palette, hint, text, focused);
-    headed_rows(tabs.is_some())
+    HEADED_ROWS
 }
 
 #[cfg(test)]
@@ -141,14 +127,14 @@ mod tests {
         for height in 1..=6 {
             let buf = geometry::draw(30, 10, |f, area, palette| {
                 let pane = Rect { height, ..area };
-                render_headed(f, pane, palette, "Tracks", None, "Filter", "", false);
+                render_headed(f, pane, palette, "Tracks", "Filter", "", false);
             });
             let below = (height..10).find(|&y| geometry::occupied(&buf, y).is_some());
             assert_eq!(below, None, "{height} rows:\n{}", geometry::text(&buf));
         }
         // Tall enough, the whole stack is there.
         let buf = geometry::draw(30, 10, |f, area, palette| {
-            render_headed(f, area, palette, "Tracks", None, "Filter", "", false);
+            render_headed(f, area, palette, "Tracks", "Filter", "", false);
         });
         assert!(geometry::find(&buf, "Filter").is_some());
     }

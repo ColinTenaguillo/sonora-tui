@@ -41,7 +41,7 @@ fn thumb_width() -> u16 {
 }
 /// Rows above the list for the plain Tracks view: the heading, a blank, the
 /// filter box's three rows, a blank, then the column headers and a blank.
-pub(super) const HEADER_ROWS: u16 = super::inputbox::headed_rows(false) + 2;
+pub(super) const HEADER_ROWS: u16 = super::inputbox::HEADED_ROWS + 2;
 
 /// Rows above the list when the caller has drawn its own heading and box:
 /// just the column headers and a blank line. Search reuses this view under
@@ -793,10 +793,7 @@ where
         (Chrome::Full, None) => {
             let hint = "Filter tracks";
             let headed = super::inputbox::render_headed;
-            area.y
-                + headed(
-                    frame, area, palette, "Tracks", None, hint, filter, filtering,
-                )
+            area.y + headed(frame, area, palette, "Tracks", hint, filter, filtering)
         }
     }
 }

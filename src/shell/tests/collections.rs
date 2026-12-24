@@ -470,7 +470,7 @@ fn why_a_page_is_empty_is_never_drawn_over_the_player_bar() {
             told.extend(at.map(|_| rows));
         }
         // From where its three lines fit.
-        let under_the_box = grid::header_rows_with(grid::Chrome::Full, &[]);
+        let under_the_box = grid::header_rows_with(grid::Chrome::Full);
         let head = match section {
             sidebar::Section::Music => 0,
             _ => under_the_box,
