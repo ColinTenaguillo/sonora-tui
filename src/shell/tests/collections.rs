@@ -254,6 +254,33 @@ fn an_empty_list_says_it_is_loading_then_that_there_is_nothing() {
 }
 
 #[test]
+fn why_a_view_shown_as_a_list_could_not_be_read_stays_off_its_column_headers() {
+    let mut app = signed_in(sidebar::Section::Albums);
+    app.state.cards = crate::state::CardLayout::List;
+    let why = "the server did not answer in time ".repeat(6);
+    app.update(Action::LoadFailed {
+        section: sidebar::Section::Albums,
+        why,
+    });
+    app.status = None;
+    for height in 8..30 {
+        let backend = ratatui::backend::TestBackend::new(80, height);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw(f, &mut app)).unwrap();
+        let screen = geometry::text(terminal.backend().buffer());
+        let headers = screen.lines().find(|line| line.contains("ARTIST"));
+        let alone = |line: &str| {
+            let said = ["load", " did ", "server", "answer", "time"];
+            !said.iter().any(|word| line.contains(word))
+        };
+        assert!(headers.is_none_or(alone), "{height} rows:\n{screen}");
+        // Both are there where there is room.
+        let whole = headers.is_some() && screen.contains("server");
+        assert!(height < 20 || whole, "{height} rows:\n{screen}");
+    }
+}
+
+#[test]
 fn albums_read_again_in_vain_stay_up_and_nothing_is_said_of_it() {
     // As they are after `F` on one of them, whose own word is up.
     let mut app = with_albums(3);
