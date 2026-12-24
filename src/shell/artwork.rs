@@ -1346,44 +1346,21 @@ mod tests {
     }
 
     #[test]
-    fn a_terminal_with_no_protocol_still_gets_half_blocks() {
-        // This is the whole point of the fallback: covers used to become
-        // plain grey rectangles on every terminal that answered no protocol,
-        // which is most of them, Alacritty included. Half blocks carry two
-        // pixels per cell — coarse, but a picture.
-        use ratatui_image::picker::ProtocolType;
-        assert_eq!(
-            Picker::halfblocks().protocol_type(),
-            ProtocolType::Halfblocks
-        );
-    }
-
-    #[test]
     fn half_blocks_actually_draw_the_picture() {
         // The failure this came from: with no protocol, every cover became
         // one flat grey rectangle. A fallback that paints a solid block is
-        // not a fallback. This decodes a real gradient and checks the cells
+        // not a fallback. This draws a real gradient and checks the cells
         // differ from each other.
-        use ratatui::backend::TestBackend;
-        use ratatui::Terminal;
-        use ratatui_image::{Image, Resize};
-
         let mut img = image::RgbImage::new(64, 64);
         for (x, y, px) in img.enumerate_pixels_mut() {
             *px = image::Rgb([(x * 4) as u8, (y * 4) as u8, 128]);
         }
         let image = image::DynamicImage::ImageRgb8(img);
 
-        let picker = Picker::halfblocks();
-        let protocol = picker
-            .new_protocol(image, ratatui::layout::Size::new(16, 8), Resize::Fit(None))
-            .expect("halfblocks must encode any image");
-
-        let mut term = Terminal::new(TestBackend::new(16, 8)).unwrap();
-        term.draw(|f| f.render_widget(Image::new(&protocol), f.area()))
-            .unwrap();
-
-        let buf = term.backend().buffer();
+        let mut art = Artwork::holding(Picker::halfblocks(), "u", image);
+        let buf = crate::shell::geometry::draw(16, 8, |f, area, _| {
+            assert!(art.render_shaped(f, area, "u", Shape::Square));
+        });
         let colours: std::collections::HashSet<_> = (0..8)
             .flat_map(|y| (0..16).map(move |x| (x, y)))
             .map(|(x, y)| format!("{:?}/{:?}", buf[(x, y)].fg, buf[(x, y)].bg))
