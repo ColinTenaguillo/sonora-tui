@@ -4189,6 +4189,34 @@ fn the_library_row_names_every_library_read_and_enter_lists_them_to_tick() {
 }
 
 #[test]
+fn a_library_picked_is_read_on_its_own_service_whatever_the_service_row_was_left_on() {
+    let mut app = on_setting(settings::Setting::Service);
+    app.provider = Some(std::sync::Arc::new(HeldSignIn { at: "https://nd" }));
+    app.config.provider.kind = crate::config::ProviderKind::Jellyfin;
+    app.config.jellyfin.server = "https://nd".into();
+    app.config.jellyfin.username = "colin".into();
+    press(&mut app, KeyCode::Char('l'));
+    let row = setting_drawn(&mut app, "Service");
+    assert!(row.contains("Plex"), "{row}");
+
+    go_to_setting(&mut app, settings::Setting::Library);
+    app.update(Action::LibrariesListed {
+        slug: "jellyfin",
+        offered: libraries(),
+        several: false,
+        in_use: Vec::new(),
+    });
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(asked(key(&mut app, KeyCode::Enter)), Some(vec![1]));
+    // Kept, the choice is read by the session opened again.
+    app.update(Action::ReloadSession);
+    let screen = drawn(&mut app);
+    assert!(screen.contains("Connect to https://nd"), "{screen}");
+    assert!(screen.contains("as colin"), "{screen}");
+}
+
+#[test]
 fn a_library_read_that_the_server_no_longer_lists_can_still_be_unticked() {
     let mut app = on_setting(settings::Setting::Library);
     app.provider = Some(std::sync::Arc::new(HeldSignIn { at: "https://nd" }));
