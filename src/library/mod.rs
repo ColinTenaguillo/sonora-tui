@@ -7,7 +7,7 @@ pub(crate) mod outline;
 mod releases;
 mod song;
 pub use outline::{Filed, Folder};
-pub use releases::{months_before, Heard, Release, Releases};
+pub use releases::{months_before, today, Heard, Release, Releases};
 pub use song::{Audience, CreditGroup, Day, Fan, Person, Place, SongPage, Yours};
 
 #[derive(Debug, Clone)]

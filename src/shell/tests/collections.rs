@@ -334,33 +334,52 @@ fn a_station(id: &str, name: &str) -> music::RadioStation {
     }
 }
 
-/// New releases as they are read: albums by name, each with how many days
-/// ago it came out.
-fn read_releases(app: &mut App, records: &[(&str, i64)]) {
-    let today = jiff::civil::date(2026, 12, 23);
+/// What `artist` is read to have brought out by `today`: albums by name,
+/// each with how many days ago it came out.
+pub(super) fn heard(
+    artist: &str,
+    today: jiff::civil::Date,
+    records: &[(&str, i64)],
+) -> crate::library::Heard {
     let release = |(name, days): &(&str, i64)| crate::library::Release {
         album: an_album(name),
         day: today.saturating_sub(jiff::Span::new().days(*days)),
         kind: "Album",
     };
-    let band = crate::library::Artist {
-        id: "band".into(),
-        name: "Band".into(),
-        picture: None,
-    };
+    crate::library::Heard {
+        artist: crate::library::Artist {
+            id: artist.into(),
+            name: artist.into(),
+            picture: None,
+        },
+        releases: records.iter().map(release).collect(),
+        older: false,
+        trouble: None,
+    }
+}
+
+/// New releases as they are answered for, so many months back from that
+/// day.
+pub(super) fn answer_releases(
+    app: &mut App,
+    (months, today): (i64, jiff::civil::Date),
+    read: Result<Vec<crate::library::Heard>, String>,
+) {
     app.releases_waiting = true;
     app.update(Action::ReleasesLoaded {
         from: app.session.clone().expect("signed in"),
         asked: app.releases_asked,
-        months: 6,
+        months,
         today,
-        read: Ok(vec![crate::library::Heard {
-            artist: band,
-            releases: records.iter().map(release).collect(),
-            older: false,
-            trouble: None,
-        }]),
+        read,
     });
+}
+
+/// New releases as they are read: albums by name, each with how many days
+/// ago it came out.
+fn read_releases(app: &mut App, records: &[(&str, i64)]) {
+    let today = crate::library::today();
+    answer_releases(app, (6, today), Ok(vec![heard("Band", today, records)]));
 }
 
 /// What `section` lists as it is read, or read again: these `names`, in
@@ -537,6 +556,131 @@ fn older_releases_a_filter_finds_better_leave_the_card_lit_where_it_was() {
     press(&mut app, KeyCode::Char('j'));
     assert!(drawn(&mut app).contains("Abba"), "read further back");
     assert_eq!(lit(&mut app, &names), Some("A big one"));
+}
+
+#[test]
+fn new_releases_of_another_day_are_read_again_by_a_visit_by_u_and_by_j_past_the_last() {
+    // They were read once: in an app left open, what came out since, or was
+    // announced for a day gone by, waited for the next start.
+    let today = crate::library::today();
+    let yesterday = today.yesterday().expect("a day");
+    let names = ["Announced", "One", "Two"];
+    let records = [(names[0], -1), (names[1], 1), (names[2], 2), ("Old", 240)];
+    let read = || Ok(vec![heard("Band", yesterday, &records)]);
+    let visit = |app: &mut App| {
+        app.update(Action::GoToSection(sidebar::Section::Albums));
+        app.update(Action::GoToSection(sidebar::Section::Releases))
+    };
+    for (way, back) in [("visit", 6), ("u", 6), ("j", 12)] {
+        let mut app = signed_in(sidebar::Section::Releases);
+        app.update(Action::SessionReady);
+        answer_releases(&mut app, (6, yesterday), read());
+        assert!(!drawn(&mut app).contains("Announced"), "out tomorrow");
+        press(&mut app, KeyCode::Char('l'));
+        let asked = match way {
+            "visit" => visit(&mut app),
+            "u" => key(&mut app, KeyCode::Char('u')),
+            _ => key(&mut app, KeyCode::Char('j')).and_then(|down| app.update(down)),
+        };
+        assert!(
+            matches!(asked, Some(Action::LoadReleases { months, of: None, .. }) if months == back),
+            "{way}: {asked:?}"
+        );
+        // What was read stays up until the answer is in, and the cursor on
+        // its card.
+        assert_eq!(lit(&mut app, &names), Some("Two"), "{way}");
+        answer_releases(&mut app, (back, today), read());
+        assert!(drawn(&mut app).contains("Announced"), "out today");
+        assert_eq!(lit(&mut app, &names), Some("Two"), "{way}");
+        // Once a day.
+        let asked = visit(&mut app);
+        assert!(asked.is_none(), "{asked:?}");
+    }
+}
+
+#[test]
+fn u_reads_new_releases_again_as_far_back_as_they_are_listed_and_keeps_them_up_when_it_cannot() {
+    let today = crate::library::today();
+    // Band has older ones still each time.
+    let read = |records: &[(&str, i64)]| {
+        let older = true;
+        let band = heard("Band", today, records);
+        Ok(vec![crate::library::Heard { older, ..band }])
+    };
+    let mut app = signed_in(sidebar::Section::Releases);
+    app.update(Action::SessionReady);
+    answer_releases(&mut app, (6, today), read(&[("Fresh", 1)]));
+    let shows = |app: &mut App, wanted: &[&str]| {
+        let screen = drawn(app);
+        assert!(
+            wanted.iter().all(|shown| screen.contains(shown)),
+            "{screen}"
+        );
+    };
+    let further = |app: &mut App, months, records: &[(&str, i64)]| {
+        shows(app, &["Fresh"]);
+        press(app, KeyCode::Char('j'));
+        answer_releases(app, (months, today), read(records));
+    };
+    let both = [("Fresh", 1), ("Older", 240)];
+    further(&mut app, 12, &both);
+    let all_since = |asked: Option<Action>, back: i64| {
+        let all =
+            matches!(asked, Some(Action::LoadReleases { months, of: None, .. }) if months == back);
+        assert!(all, "{back} months back: {asked:?}");
+    };
+    all_since(key(&mut app, KeyCode::Char('u')), 12);
+    shows(&mut app, &["refreshing New releases", "Fresh", "Older"]);
+    let twice = key(&mut app, KeyCode::Char('u'));
+    assert!(twice.is_none(), "on its way: {twice:?}");
+    answer_releases(&mut app, (12, today), Err("offline".into()));
+    shows(&mut app, &["offline", "Fresh", "Older"]);
+    // Asked for again as they are gone back to, as any list is, whatever
+    // was read further back in between of the one with older ones.
+    further(&mut app, 18, &both);
+    app.update(Action::GoToSection(sidebar::Section::Albums));
+    all_since(
+        app.update(Action::GoToSection(sidebar::Section::Releases)),
+        18,
+    );
+}
+
+#[test]
+fn new_releases_read_again_lose_an_artist_let_go_since_and_keep_what_one_that_fails_had() {
+    let today = crate::library::today();
+    let names = ["Azure", "Golden", "Ancient"];
+    let listed = |app: &mut App| {
+        let screen = drawn(app);
+        names.map(|name| screen.contains(name))
+    };
+    let mut app = signed_in(sidebar::Section::Releases);
+    let nina = crate::library::Heard {
+        older: true,
+        ..heard("Nina", today, &[(names[0], 1)])
+    };
+    let omar = heard("Omar", today, &[(names[1], 2)]);
+    answer_releases(&mut app, (6, today), Ok(vec![nina, omar]));
+    assert_eq!(listed(&mut app), [true, true, false]);
+    // Further back, Nina alone is asked about: Omar keeps his.
+    let down = key(&mut app, KeyCode::Char('j')).expect("bound");
+    assert!(app.update(down).is_some(), "further back");
+    let nina = heard("Nina", today, &[(names[0], 1), (names[2], 240)]);
+    answer_releases(&mut app, (12, today), Ok(vec![nina]));
+    assert_eq!(listed(&mut app), [true; 3]);
+    // Omar let go on another device since, Lea followed, and Nina not
+    // answered for.
+    let asked = key(&mut app, KeyCode::Char('u'));
+    assert!(asked.is_some(), "read again");
+    let nina = crate::library::Heard {
+        trouble: Some("busy".into()),
+        ..heard("Nina", today, &[])
+    };
+    let lea = heard("Lea", today, &[]);
+    answer_releases(&mut app, (12, today), Ok(vec![lea, nina]));
+    assert_eq!(listed(&mut app), [true, false, true]);
+    let said = app.status.clone().unwrap_or_default();
+    let refused = "1 of 2 artists could not be read: busy";
+    assert!(said.contains(refused), "{said}");
 }
 
 #[test]
