@@ -280,14 +280,17 @@ fn hide_details_leaves_the_song_out_counts_from_when_listening_began_and_looks_n
         (first.state, first.image, first.image_text),
         (None, None, None)
     );
-    // The next song is no news: the clock goes on from where it began.
+    assert!(first.started.is_some(), "it counts");
+    // The next song is no news: the clock goes on from where it began, put
+    // back here for a clock started now not to read the same.
+    app.listening_since = Some(std::time::UNIX_EPOCH + Duration::from_secs(1_000));
     app.now_playing.track = Some(crate::domain::Track::sample(
         "Freddie Freeloader",
         "Miles Davis",
         Duration::from_secs(586),
     ));
     app.tell_presence();
-    assert_eq!(shown(&presence).started, first.started);
+    assert_eq!(shown(&presence).started, Some(1_000));
     // Once nothing plays, the next listening begins afresh.
     app.now_playing.track = None;
     app.tell_presence();

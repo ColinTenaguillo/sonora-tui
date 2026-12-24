@@ -8836,6 +8836,16 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_seek_starts_discords_clock_again_from_where_it_lands() {
+        let mut looped = playing(&["1", "2"]).await;
+        let discord = on_discord(&mut looped);
+        three_minutes_in(&mut looped).await;
+        discord_shows(&mut looped, &discord, ("Song 1", 180));
+        looped.press('.').await;
+        discord_shows(&mut looped, &discord, ("Song 1", 190));
+    }
+
     /// A shelf of albums, each named and known by its name.
     fn shelf_of(
         title: &str,
