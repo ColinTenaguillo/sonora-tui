@@ -189,8 +189,7 @@ fn a_waiting_message_shows_its_whole_spinner() {
     app.say("queueing Road…");
     let screen = drawn(&mut app);
     let top = screen.lines().next().unwrap_or_default();
-    let turning = ["●··", "·●·", "··●"].map(|dots| format!("queueing Road {dots} "));
-    assert!(turning.iter().any(|said| top.contains(said)), "{screen}");
+    assert!(top.contains("queueing Road ●·· "), "{screen}");
 }
 
 #[test]

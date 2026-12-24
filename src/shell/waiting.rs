@@ -3,7 +3,8 @@
 //! its own beside "Pushing". The frame comes from the clock rather than
 //! from state: the screen is redrawn on every tick, about ten times a
 //! second at the least, so a message that stands long enough to be read
-//! moves every eighth of a second, and a test sees one of the frames.
+//! moves every eighth of a second. It stays still in the unit tests, which
+//! may compare two screens drawn as far apart as a busy machine makes them.
 
 use std::borrow::Cow;
 use std::sync::OnceLock;
@@ -16,6 +17,10 @@ const STEP_MS: u128 = 125;
 pub fn spinner() -> &'static str {
     static START: OnceLock<Instant> = OnceLock::new();
     let elapsed = START.get_or_init(Instant::now).elapsed().as_millis();
+    frame(if cfg!(test) { 0 } else { elapsed })
+}
+
+fn frame(elapsed: u128) -> &'static str {
     FRAMES[((elapsed / STEP_MS) % FRAMES.len() as u128) as usize]
 }
 
@@ -33,10 +38,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_dot_slides_to_the_end_and_back() {
+        let shown = [0, 124, 125, 250, 375, 500].map(frame);
+        assert_eq!(shown, ["●··", "●··", "·●·", "··●", "·●·", "●··"]);
+    }
+
+    #[test]
     fn only_an_ellipsis_spins() {
-        let moving = animated("Searching…");
-        assert!(moving.starts_with("Searching "), "{moving}");
-        assert!(FRAMES.iter().any(|f| moving.ends_with(f)), "{moving}");
+        assert_eq!(animated("Searching…"), "Searching ●··");
         assert_eq!(animated("added to Road"), "added to Road");
     }
 }
