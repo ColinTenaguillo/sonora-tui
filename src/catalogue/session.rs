@@ -1567,9 +1567,7 @@ impl Session {
     pub async fn share_link(&self, target: &Target) -> Result<String> {
         use music::MediaKind;
         let (kind, id) = match target {
-            // A local file in a Spotify playlist has no id, and a link to
-            // it would end in nothing.
-            Target::Track(track) if track.id.0.is_empty() => {
+            Target::Track(track) if !self.links_to(&track.id) => {
                 return Err(Error::Other("no link to share for that".to_owned()));
             }
             Target::Track(track) => (MediaKind::Track, track.id.0.as_str()),
@@ -1595,6 +1593,16 @@ impl Session {
             .server_share(kind, id)
             .await
             .map_err(error)
+    }
+
+    /// Whether a link to the track `id` would lead to it. A local file in a
+    /// Spotify playlist has no id, and the link would end in nothing. One
+    /// played from a folder of music, still in the history once another
+    /// service is signed in to, has its path for an id: the link would lead
+    /// nowhere and give that path away.
+    fn links_to(&self, id: &TrackId) -> bool {
+        let file = music::TrackId::from(id.as_str()).is_local();
+        !id.0.is_empty() && (!file || self.deletes_files())
     }
 
     /// A link to what `target` names that opens on any service, through
@@ -3806,6 +3814,31 @@ mod tests {
         let folder = session.share_link(&Target::Folder("f1".into())).await;
         let said = folder.map_err(|e| e.to_string()).err();
         assert_eq!(said.as_deref(), Some("a folder has no link to share"));
+    }
+
+    #[tokio::test]
+    async fn a_file_has_no_link_on_a_service_its_path_means_nothing_to() {
+        use crate::catalogue::sample::Sample;
+        let mut file = crate::domain::Track::sample("Song", "Artist", std::time::Duration::ZERO);
+        file.id = super::TrackId("local:/Users/jo/Song.flac".into());
+        let file = crate::domain::Target::Track(Box::new(file));
+        // Neither the link the service builds nor one its server makes.
+        for links in [true, false] {
+            let session = super::Session::sample_sharing(links, true);
+            let said = session.share_link(&file).await.map_err(|e| e.to_string());
+            assert_eq!(said, Err("no link to share for that".to_owned()));
+        }
+        // Where the music is a folder of files, a file is one of its own.
+        let mut folder = Sample::shelved(std::sync::Arc::new(crate::catalogue::Shelf {
+            files: true,
+            ..Default::default()
+        }));
+        folder.api = Sample::sharing(true, false).api;
+        let folder = super::Session::open(std::sync::Arc::new(Sample::default()), folder);
+        assert_eq!(
+            folder.share_link(&file).await.ok().as_deref(),
+            Some("https://sample.test/track/local:/Users/jo/Song.flac")
+        );
     }
 
     #[tokio::test]
