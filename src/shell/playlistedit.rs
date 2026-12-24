@@ -929,7 +929,7 @@ fn question(prompt: &Prompt, inside: usize, palette: &Palette) -> Vec<Line<'stat
 
 /// The two lines under the path of an export: the box cuts a longer one.
 /// The first is blank rather than missing when no file would be written
-/// over, as a box that shrinks leaves its border on a cover beneath.
+/// over: the box, centred, would move under the path being typed.
 fn export_hint(replacing: bool) -> [&'static str; 2] {
     match replacing {
         true => [
@@ -979,9 +979,12 @@ fn render_list(
     let listed = shown(takers, filter);
     let fixed = fixed(filter);
     let rows = fixed + listed.len();
-    // As tall as the rows want, within the screen; the hint takes a line,
-    // and "No matches" a row.
-    let wanted = HEAD + rows.max(1) as u16 * ROW + 1 + 2;
+    // As tall as every row wants, within the screen, whatever the search
+    // leaves out: centred, the box would move under what is typed, and the
+    // covers behind it be sent again over its own. One row creates a playlist;
+    // the hint takes a line.
+    let all = 1 + takers.len();
+    let wanted = HEAD + all as u16 * ROW + 1 + 2;
     let modal = centred(area, WIDTH, wanted.min(area.height.saturating_sub(2)));
     if modal.width < 12 || modal.height < HEAD + ROW + 3 {
         return;

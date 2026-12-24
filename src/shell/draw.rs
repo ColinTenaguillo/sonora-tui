@@ -127,6 +127,9 @@ pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
         },
         |frame, app| draw_overlays(frame, app, regions.main),
     );
+    if app.artwork.as_ref().is_some_and(|art| art.uncovered()) {
+        app.repaint = app.repaint.max(Repaint::Redraw);
+    }
     // Over everything, as it takes the keys of everything under it.
     if let Some(tag) = release {
         releaseview::render(frame, &palette, &tag);

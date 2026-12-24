@@ -249,6 +249,8 @@ pub struct Artwork {
     pub covered: Rect,
     /// The cells a pane or a box over the covers takes in this frame.
     pub taken: HashSet<Position>,
+    /// Those it took in the last one.
+    was_taken: HashSet<Position>,
     /// The covers drawn in the last frame, and those drawn in this one.
     on_screen: HashSet<Place>,
     drawn: HashSet<Place>,
@@ -326,6 +328,7 @@ impl Artwork {
             folds: HashMap::new(),
             covered: Rect::ZERO,
             taken: HashSet::new(),
+            was_taken: HashSet::new(),
             on_screen: HashSet::new(),
             drawn: HashSet::new(),
         }
@@ -334,6 +337,22 @@ impl Artwork {
     /// A frame starts: the covers of the one before it are on screen.
     pub fn next_frame(&mut self) {
         self.on_screen = std::mem::take(&mut self.drawn);
+        self.was_taken = std::mem::take(&mut self.taken);
+    }
+
+    /// Whether a box that is still up gave back cells of a cover on screen
+    /// in this frame, as one does when it gets smaller. Where a cover is
+    /// painted whole from its first cell, the others are never written, and
+    /// would go on showing the box. One that closes has every cell written
+    /// again already.
+    pub fn uncovered(&self) -> bool {
+        use ratatui_image::picker::ProtocolType::{Iterm2, Sixel};
+        let painted = matches!(self.picker.protocol_type(), Iterm2 | Sixel);
+        let given_back = |at| self.was_taken.contains(&at) && !self.taken.contains(&at);
+        painted
+            && !self.taken.is_empty()
+            && (self.drawn.intersection(&self.on_screen))
+                .any(|(_, _, area, ..)| area.positions().any(given_back))
     }
 
     /// Whether the larger pictures of `cover` are still to be looked up: they
