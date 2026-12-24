@@ -2083,16 +2083,25 @@ impl Session {
             .map_err(error)
     }
 
-    /// `tags` written into the file of the track `id`, and a year into its
-    /// album's other files too, each given back its date with `keep_dates`.
-    /// The session goes on listing the track as it was read: see
-    /// `rescanned`.
+    /// `tags` written into the file of the track `id`, and a `new_year` into
+    /// its album's other files too, each given back its date with
+    /// `keep_dates`. The session goes on listing the track as it was read:
+    /// see `rescanned`.
     pub async fn set_track_tags(
         &self,
         id: &TrackId,
-        tags: music::TrackTags,
+        mut tags: music::TrackTags,
+        new_year: bool,
         keep_dates: bool,
     ) -> Result<()> {
+        if new_year {
+            // sonora writes the track's own file, then goes through the
+            // others only where that one said another year. It says the new
+            // one once a try has failed at one of the others, so the year is
+            // given a space at its end, which no file says and sonora writes
+            // without.
+            tags.date.push(' ');
+        }
         self.feature::<dyn TagEditing>(NO_TAG_EDITING)?
             .set_track_tags(&id.0, tags, keep_dates)
             .await
@@ -3596,7 +3605,7 @@ mod tests {
         );
         tags.title = "So What (Take 2)".into();
         tags.artists = vec!["Miles Davis".into(), "John Coltrane".into()];
-        let written = session.set_track_tags(&id, tags, false).await;
+        let written = session.set_track_tags(&id, tags, false, false).await;
         assert!(written.is_ok(), "{written:?}");
         let edits = shelf.edits.lock().expect("edits").clone();
         assert_eq!(edits, [format!("tags {path}: So What (Take 2)")]);
@@ -3616,7 +3625,7 @@ mod tests {
             Some(super::NO_TAG_EDITING)
         );
         let refused = streaming
-            .set_track_tags(&super::TrackId("t1".into()), Default::default(), false)
+            .set_track_tags(&"t1".into(), Default::default(), false, false)
             .await;
         assert_eq!(
             refused.err().map(|e| e.to_string()).as_deref(),

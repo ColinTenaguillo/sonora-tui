@@ -171,7 +171,7 @@ pub struct Form<T: 'static, A> {
     heading: String,
     kind: &'static Kind<T>,
     /// As read: what the form leaves alone goes back as it was.
-    read: T,
+    pub read: T,
     values: Vec<String>,
     /// The box under the fields, where the form has one: what it says,
     /// and whether it is ticked.
