@@ -4033,22 +4033,39 @@ fn the_output_row_picks_with_h_and_l_and_switches_on_enter() {
     app.outputs = outputs();
     assert_eq!(app.config.audio.output, "", "the system's default to start");
 
-    assert!(
-        app.update(Action::CarouselNext).is_none(),
-        "nothing opens yet"
-    );
-    assert_eq!(app.config.audio.output, "coreaudio:dac");
-    app.update(Action::CarouselNext);
-    assert_eq!(app.config.audio.output, "direct:coreaudio:dac");
-    app.update(Action::CarouselNext);
-    assert_eq!(app.config.audio.output, "", "and round to the default");
-    app.update(Action::CarouselPrevious);
-    assert_eq!(app.config.audio.output, "direct:coreaudio:dac");
+    for (step, picked, waits) in [
+        (Action::CarouselNext, "USB DAC", true),
+        (Action::CarouselNext, "USB DAC · direct", true),
+        // Round to the default, the one in use.
+        (Action::CarouselNext, "System default", false),
+        (Action::CarouselPrevious, "USB DAC · direct", true),
+    ] {
+        assert!(app.update(step).is_none(), "nothing opens yet");
+        let row = setting_drawn(&mut app, "Output");
+        assert!(row.contains(picked), "{picked}: {row}");
+        assert_eq!(row.contains("(Enter to switch)"), waits, "{row}");
+        assert_eq!(app.config.audio.output, "", "nor is it kept yet");
+    }
 
     assert!(matches!(
         app.update(Action::ActivateSelection),
         Some(Action::UseOutput)
     ));
+    // Kept once it has opened: until then the last one plays on.
+    app.update(Action::OutputOpened(Err("the device is busy".into())));
+    let row = setting_drawn(&mut app, "Output");
+    assert!(row.contains("direct  (Enter to switch)"), "{row}");
+    assert_eq!(app.config.audio.output, "");
+    app.update(Action::OutputOpened(Ok(outputs()[1].clone())));
+    let row = setting_drawn(&mut app, "Output");
+    assert!(!row.contains("(Enter to switch)"), "{row}");
+    assert_eq!(app.config.audio.output, "direct:coreaudio:dac");
+
+    // One picked while another opened is still there for Enter.
+    app.update(Action::CarouselNext);
+    app.update(Action::OutputOpened(Ok(outputs()[0].clone())));
+    let row = setting_drawn(&mut app, "Output");
+    assert!(row.contains("System default  (Enter to switch)"), "{row}");
 }
 
 #[test]
@@ -4309,7 +4326,7 @@ fn a_sign_in_that_reaches_one_channel_or_none_says_so_rather_than_list_it() {
 fn an_output_that_opened_restarts_the_engine_on_it_and_one_that_did_not_says_why() {
     let mut app = on_setting(settings::Setting::Output);
     assert!(matches!(
-        app.update(Action::OutputOpened(Ok("USB DAC · direct".into()))),
+        app.update(Action::OutputOpened(Ok(outputs()[1].clone()))),
         Some(Action::RestartEngine)
     ));
     let said = app.status.clone().unwrap_or_default();

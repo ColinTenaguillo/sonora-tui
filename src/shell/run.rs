@@ -3241,12 +3241,14 @@ pub(crate) fn choose_output(audio: &crate::config::AudioConfig) {
     music::output::choose_match_rate(audio.match_rate);
 }
 
-/// Opens the output the config names, off the loop since CoreAudio can
-/// take ten seconds to give up on a device, and plays on it once it has
-/// opened.
+/// Opens the output picked on its row of Settings, or the one in use again,
+/// off the loop since CoreAudio can take ten seconds to give up on a
+/// device, and plays on it once it has opened.
 fn use_output(app: &mut App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
-    let id = Some(app.config.audio.output.clone()).filter(|id| !id.is_empty());
-    let label = settings::output_label(&app.config.audio.output, &app.outputs);
+    let in_use = &app.config.audio.output;
+    let output = app.settings.output.as_ref().unwrap_or(in_use);
+    let id = Some(output.clone()).filter(|id| !id.is_empty());
+    let label = settings::output_label(output, &app.outputs);
     let wanted = id.clone();
     let opening = async move {
         tokio::task::spawn_blocking(move || music::output::open(wanted.as_deref()))
@@ -3275,8 +3277,9 @@ fn open_output<T: Send + 'static>(
     let task = tokio::spawn(async move {
         match opening.await {
             Ok(held) => {
-                music::output::choose_device(chosen);
-                let _ = tx.send(Action::OutputOpened(Ok(label)));
+                music::output::choose_device(chosen.clone());
+                let id = chosen.unwrap_or_default();
+                let _ = tx.send(Action::OutputOpened(Ok(settings::Output { id, label })));
                 // Held a moment, for the engine starting again to join it
                 // rather than open the device a second time.
                 tokio::spawn(async {
@@ -11947,6 +11950,21 @@ mod tests {
         let unchecked = std::sync::atomic::AtomicBool::new(false);
         super::update_once(&unchecked, async { Ok(false) }, &tx).await;
         assert!(rx.try_recv().is_err(), "the build there is");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn enter_on_the_output_row_opens_the_one_picked_there_or_the_one_in_use() {
+        let mut app = App::default();
+        app.config.audio.output = "speakers".into();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        for (picked, opens) in [(Some("dac"), "dac"), (None, "speakers")] {
+            app.settings.output = picked.map(Into::into);
+            super::use_output(&mut app, &tx);
+            // Stopped before it began: no device is opened from here.
+            let (id, opening) = app.output_task.take().expect("one opening");
+            opening.abort();
+            assert_eq!(id.as_deref(), Some(opens));
+        }
     }
 
     #[tokio::test(start_paused = true)]

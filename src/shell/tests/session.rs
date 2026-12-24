@@ -269,6 +269,20 @@ fn a_config_left_broken_by_hand_is_not_written_over_and_its_line_is_named() {
 }
 
 #[test]
+fn an_output_looked_at_or_that_would_not_open_is_not_written_to_the_file() {
+    let row = ["Output", "System default", "USB DAC"];
+    let (mut app, path) = looked_at(settings::Setting::Output, row);
+    let written = || std::fs::read_to_string(&path).expect("a config");
+    press(&mut app, KeyCode::Enter);
+    app.update(Action::OutputOpened(Err("the device is busy".into())));
+    assert_eq!(written(), "[audio]\nvolume = 0.55\n");
+    let opened = app.outputs[0].clone();
+    app.update(Action::OutputOpened(Ok(opened)));
+    assert_eq!(written(), "[audio]\nvolume = 0.55\noutput = \"dac\"\n");
+    let _ = path.parent().map(std::fs::remove_dir_all);
+}
+
+#[test]
 fn a_setting_that_could_not_be_saved_is_said_whatever_is_said_or_drawn_over_it() {
     let (mut app, path) = on_the_volume_of("");
     std::fs::write(&path, "[audio\n").expect("edited");
@@ -297,6 +311,10 @@ fn looked_at(
     [label, in_use, picked]: [&str; 3],
 ) -> (App, std::path::PathBuf) {
     let (mut app, path) = on_the_volume_of("[audio]\nvolume = 0.5\n");
+    app.outputs = vec![settings::Output {
+        id: "dac".into(),
+        label: "USB DAC".into(),
+    }];
     let written = || std::fs::read_to_string(&path).expect("a config");
     let shows = |app: &mut App, value: &str| {
         go_to_setting(app, setting);

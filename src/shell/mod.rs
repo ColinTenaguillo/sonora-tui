@@ -227,8 +227,8 @@ pub enum Action {
     /// Play on the output the Output row names: opened off the loop first,
     /// since a device can take seconds to answer.
     UseOutput,
-    /// The output opened, by its label, or why it did not.
-    OutputOpened(Result<String, String>),
+    /// The output that opened, or why it did not.
+    OutputOpened(Result<settings::Output, String>),
     /// Ask the service for a link to `target`, which `title` names; or,
     /// with the artist it is by in `anywhere`, sono.rs for one that opens
     /// on any service.
@@ -3172,8 +3172,8 @@ impl App {
         }
     }
 
-    /// Step `which` in the config, or the service picked on its row, which
-    /// waits for Enter: none is, back on the one in use. The output steps
+    /// Step `which` in the config, or what is picked on a row that waits
+    /// for Enter: nothing is, back on the one in use. The output steps
     /// through the list the system gave, which the config does not hold.
     fn step_setting(&mut self, which: settings::Setting, forward: bool) {
         match which {
@@ -3184,8 +3184,10 @@ impl App {
                 self.settings.service = Some(next).filter(|kind| *kind != in_use);
             }
             settings::Setting::Output => {
-                self.config.audio.output =
-                    settings::step_output(&self.outputs, &self.config.audio.output, forward);
+                let in_use = &self.config.audio.output;
+                let from = self.settings.output.as_ref().unwrap_or(in_use);
+                let next = settings::step_output(&self.outputs, from, forward);
+                self.settings.output = Some(next).filter(|id| id != in_use);
             }
             settings::Setting::ScrobbleService => {
                 let service = self.session.as_ref().and_then(|s| s.service());
@@ -3205,11 +3207,14 @@ impl App {
         let which = self.settings.current();
         self.step_setting(which, forward);
         // The libraries and the channel are the provider's to keep, picked
-        // from the list Enter opens, and a service is kept once Enter
-        // switches to it: h and l change nothing the config holds.
+        // from the list Enter opens, and a service or an output is kept once
+        // Enter switches to it: h and l change nothing the config holds.
         if !matches!(
             which,
-            settings::Setting::Library | settings::Setting::Channel | settings::Setting::Service
+            settings::Setting::Library
+                | settings::Setting::Channel
+                | settings::Setting::Service
+                | settings::Setting::Output
         ) {
             self.save_config();
         }
@@ -6267,8 +6272,13 @@ impl App {
                 self.channels = channels;
                 None
             }
-            Action::OutputOpened(Ok(label)) => {
-                self.say(format!("Playing on {label}"));
+            // Kept now that it plays, not from Enter: where one does not
+            // open, the last one plays on, and is the next start's too.
+            Action::OutputOpened(Ok(output)) => {
+                self.say(format!("Playing on {}", output.label));
+                self.settings.output.take_if(|picked| *picked == output.id);
+                self.config.audio.output = output.id;
+                self.save_config();
                 Some(Action::RestartEngine)
             }
             Action::OutputOpened(Err(why)) => {
