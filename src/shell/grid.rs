@@ -3,8 +3,9 @@
 //! All three are the same picture — a heading, a filter box, then rows of
 //! cards that wrap at the pane's width. What differs is the card: playlists
 //! carry a track count, albums a year, artists a round avatar and no
-//! subtitle. So the grid takes cards and draws them; it does not know what
-//! it is showing.
+//! subtitle. So the grid takes [`Item`]s, each of which knows the card it
+//! is drawn as, and makes the cards of those on screen alone: a library
+//! holds thousands, and is drawn many times a second.
 //!
 //! Cards are drawn by `carousel::render_card`, the same routine the home
 //! rows use, so a change to how a card looks lands everywhere at once.
@@ -12,13 +13,75 @@
 use ratatui::layout::Rect;
 use ratatui::Frame;
 
-use super::carousel::{card_height, card_width, render_card, Card, Target};
+use super::carousel::{self, card_height, card_width, render_card, Card, Target};
 use super::theme::Palette;
+use crate::domain::Track;
+use crate::library::{Album, Artist, Folder, Playlist, Release};
 
 /// The gutter between columns, matching the carousel's.
 const GAP: u16 = 3;
 /// Blank rows between one row of cards and the next.
 const ROW_GAP: u16 = 1;
+
+/// What a grid lists, as the app holds it. A card is made of one only as it
+/// is drawn or acted on.
+#[derive(Clone)]
+pub enum Item<'a> {
+    /// A card of a row opened whole, as the page gave it.
+    Card(&'a Card),
+    /// A folder, and the playlists in it, however deep.
+    Folder(&'a Folder, Vec<&'a Playlist>),
+    /// A record of the library, and whether it is pinned.
+    Album(&'a Album, bool),
+    Artist(&'a Artist, bool),
+    Playlist(&'a Playlist, bool),
+    Station(&'a music::RadioStation),
+    Release(&'a Release),
+}
+
+impl Item<'_> {
+    /// The card it is drawn as, and the keys act on.
+    pub fn card(&self) -> Card {
+        let (card, pinned) = match self {
+            Item::Card(card) => return Card::clone(card),
+            Item::Folder(folder, inside) => (carousel::folder_card(folder, inside), false),
+            Item::Album(album, pinned) => (carousel::album_card(album), *pinned),
+            Item::Artist(artist, pinned) => (carousel::artist_card(artist), *pinned),
+            Item::Playlist(playlist, pinned) => (carousel::playlist_card(playlist), *pinned),
+            Item::Station(station) => (carousel::station_card(station), false),
+            Item::Release(release) => (carousel::release_card(release), false),
+        };
+        Card { pinned, ..card }
+    }
+
+    /// The same as a row of the list `v` shows, which holds albums, or
+    /// folders and playlists.
+    pub fn row(&self) -> Track {
+        let (row, pinned) = match self {
+            Item::Album(album, pinned) => (carousel::album_row(album), *pinned),
+            Item::Playlist(playlist, pinned) => (carousel::playlist_row(playlist), *pinned),
+            _ => (carousel::folder_row(&self.card()), false),
+        };
+        let title = carousel::pinned_title(&row.title, pinned);
+        Track { title, ..row }
+    }
+}
+
+/// The cards of `items` when all of them, and at least one, are page links
+/// rather than things with artwork.
+///
+/// Explore's genres, moods and decades carry no image of any kind, so drawn
+/// as covers they are a grid of empty grey squares. Read off the target
+/// rather than off a missing cover: an album whose artwork failed to load
+/// is still an album, and gets its placeholder.
+pub fn links<'a>(items: &[Item<'a>]) -> Option<Vec<&'a Card>> {
+    let link = |item: &Item<'a>| match *item {
+        Item::Card(card) if matches!(card.target, Some(Target::Page(_))) => Some(card),
+        _ => None,
+    };
+    let links: Option<Vec<_>> = items.iter().map(link).collect();
+    links.filter(|links| !links.is_empty())
+}
 
 #[derive(Debug, Default, Clone)]
 pub struct GridState {
@@ -150,10 +213,23 @@ pub fn filter<'a>(cards: &'a [Card], needle: &str) -> Vec<&'a Card> {
         .collect()
 }
 
+/// The `items` the filter box keeps, in its order. It reads their cards, so
+/// one is made of each while there is text in the box, and none without.
+pub fn kept<'a>(items: Vec<Item<'a>>, needle: &str) -> Vec<Item<'a>> {
+    if needle.trim().is_empty() {
+        return items;
+    }
+    let cards: Vec<Card> = items.iter().map(Item::card).collect();
+    filter_indices(&cards, needle)
+        .into_iter()
+        .map(|i| items[i].clone())
+        .collect()
+}
+
 /// The positions in `cards` that a filter keeps, in order. Callers that need
 /// to map a selection back to the item behind it use this rather than
 /// searching the filtered list.
-pub fn filter_indices(cards: &[Card], needle: &str) -> Vec<usize> {
+fn filter_indices(cards: &[Card], needle: &str) -> Vec<usize> {
     super::fuzzy::ranked(cards.iter().enumerate(), needle, |c| {
         let mut fields = vec![c.title.as_str(), c.subtitle.as_str()];
         fields.extend(c.inside.iter().map(String::as_str));
@@ -170,7 +246,7 @@ pub struct Grid<'a> {
     pub heading: &'a str,
     /// Placeholder text for the filter box, e.g. "Filtrer playlists".
     pub filter_hint: &'a str,
-    pub cards: &'a [&'a Card],
+    pub cards: &'a [Item<'a>],
     pub state: &'a GridState,
     pub focused: bool,
     /// Lines of text under each cover: 2 for albums, 3 for playlists, 1 for
@@ -221,12 +297,12 @@ pub fn render<F>(
     // so they are drawn as the pills their own row uses rather than as a
     // grid of empty grey squares. They wrap by their titles and scroll by
     // those lines: what is counted in covers below is not theirs.
-    if super::carousel::are_links(cards) {
-        super::carousel::render_pills_wrapped(
+    if let Some(links) = links(cards) {
+        carousel::render_pills_wrapped(
             frame,
             body,
             palette,
-            cards,
+            &links,
             focused.then_some(state.selected),
         );
         return;
@@ -262,7 +338,7 @@ pub fn render<F>(
     );
 
     let first = offset * cols;
-    for (i, card) in cards
+    for (i, item) in cards
         .iter()
         .enumerate()
         .skip(first)
@@ -271,11 +347,12 @@ pub fn render<F>(
         let Some(card_area) = card_area(i - first, cols, lines, body) else {
             continue;
         };
+        let card = item.card();
         render_card(
             frame,
             card_area,
             palette,
-            card,
+            &card,
             focused && i == state.selected,
             card.target.as_ref().is_some_and(liked),
             &mut draw_cover,
@@ -399,7 +476,7 @@ mod tests {
         let cards: Vec<Card> = (0..3)
             .map(|i| Card::new(format!("Card {i}"), "TIDAL"))
             .collect();
-        let refs: Vec<&Card> = cards.iter().collect();
+        let refs: Vec<Item> = cards.iter().map(Item::Card).collect();
         let state = GridState {
             selected: 1,
             ..Default::default()
@@ -558,7 +635,7 @@ mod tests {
     fn a_grid_scrolled_for_another_width_still_shows_the_selected_card_whole() {
         let drawn = |n, selected, offset, height| {
             let all = cards(n);
-            let refs: Vec<&Card> = all.iter().collect();
+            let refs: Vec<Item> = all.iter().map(Item::Card).collect();
             let state = GridState {
                 selected,
                 offset,
@@ -609,7 +686,7 @@ mod tests {
         // order is the web client's: heading, tabs, blank, the box, blank,
         // then the cards.
         let all = cards(6);
-        let refs: Vec<&Card> = all.iter().collect();
+        let refs: Vec<Item> = all.iter().map(Item::Card).collect();
         let state = GridState::default();
         let buf = crate::shell::geometry::draw(60, 20, |f, area, palette| {
             render(
@@ -777,7 +854,7 @@ mod tests {
 
         let palette = Palette::detect();
         let all = cards(20);
-        let refs: Vec<&Card> = all.iter().collect();
+        let refs: Vec<Item> = all.iter().map(Item::Card).collect();
         let state = GridState::default();
 
         for (w, h) in [(1, 1), (10, 30), (120, 3), (16, 12), (2, 2)] {
@@ -813,7 +890,7 @@ mod tests {
 
         let palette = Palette::detect();
         let all = cards(12);
-        let refs: Vec<&Card> = all.iter().collect();
+        let refs: Vec<Item> = all.iter().map(Item::Card).collect();
         let state = GridState::default();
 
         // Wide enough for 2 columns, tall enough for 2 rows of cards.
