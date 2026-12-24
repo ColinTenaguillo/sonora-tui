@@ -10811,8 +10811,11 @@ impl App {
             (sidebar::Section::Music | sidebar::Section::Explore | sidebar::Section::Picks, _) => {
                 self.ask(section)
             }
-            // The tracks read before stay up over a reading that failed.
-            (sidebar::Section::Tracks, Some(Reading::Failed(_))) => self.ask(section),
+            // The tracks read before stay up over a reading that failed, and
+            // so do the stations, read again after an edit of one.
+            (sidebar::Section::Tracks | sidebar::Section::Radio, Some(Reading::Failed(_))) => {
+                self.ask(section)
+            }
             (_, reading) if self.lists_none(section) && reading != Some(&Reading::Asked) => {
                 self.readings.remove(&section);
                 self.load_if_needed()?
