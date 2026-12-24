@@ -747,16 +747,17 @@ impl Queue {
         let mut behind: Vec<Entry> = before.iter().filter_map(|i| list[*i].take()).collect();
         let mut coming: Vec<Entry> = after.iter().filter_map(|i| list[*i].take()).collect();
         match now {
-            Some((_, Some(n))) if n < coming.len() => behind.extend(coming.drain(..=n)),
+            Some((_, Some(n))) if n < coming.len() => {
+                behind.extend(passed_over(&mut coming, n, &upcoming));
+            }
             Some((track, _)) => behind.push(Entry::new(track, Source::User)),
             None => {}
         }
-        let tail = beyond_shared(coming, &upcoming);
         let shared = upcoming.into_iter().zip(sources);
-        let shared =
-            shared.map(|((track, _), source)| Entry::new(track, source.unwrap_or(Source::Context)));
+        let shared = shared.map(|((track, _), source)| (track, source.unwrap_or(Source::Context)));
+        let coming = as_shared(coming, shared.collect());
         self.at = behind.len().saturating_sub(1);
-        self.list = behind.into_iter().chain(shared).chain(tail).collect();
+        self.list = behind.into_iter().chain(coming).collect();
         self.order = (0..self.list.len()).collect();
         self.shuffled = false;
     }
@@ -1093,22 +1094,66 @@ fn queued(tracks: Vec<Track>, source: Source) -> Vec<Entry> {
     tracks.into_iter().map(entry).collect()
 }
 
-/// What stays of `coming` behind a session's `upcoming`: the tracks past
-/// the last one it shares of the list and of what autoplay added. What was
-/// queued by hand is the session's to share.
-fn beyond_shared(coming: Vec<Entry>, upcoming: &[(Track, bool)]) -> Vec<Entry> {
-    let last = upcoming.iter().rev().find(|(_, queued)| !queued);
-    let last = last.map(|(track, _)| &track.id);
-    let mut beyond = last.is_none();
-    let mut tail = Vec::new();
-    for entry in coming {
-        let named = last == Some(&entry.track.id);
-        if beyond && entry.source != Source::User {
-            tail.push(entry);
-        }
-        beyond |= named;
+/// What a session leaves behind as it moves on to the `n`th of `coming`:
+/// those before it, then that one. One queued by hand may be `upcoming`
+/// still, as Sonora keeps it when a track of the list is picked.
+fn passed_over(coming: &mut Vec<Entry>, n: usize, upcoming: &[(Track, bool)]) -> Vec<Entry> {
+    let now = coming.remove(n);
+    let still = |entry: &Entry| {
+        let named = |(track, queued): &(Track, bool)| *queued && track.id == entry.track.id;
+        entry.source == Source::User && upcoming.iter().any(named)
+    };
+    let passed = coming.extract_if(..n, |entry| !still(entry));
+    passed.chain([now]).collect()
+}
+
+/// What is to come once a session shares `upcoming`: those tracks, then the
+/// ones of `coming` past the last it shares of the list and of what autoplay
+/// added, or none where `coming` lacks that one, which is of another list.
+/// What was queued by hand is the session's to share. A track that was to
+/// come already stays the entry it was, for the queue's cursor to find it
+/// in its new row.
+fn as_shared(coming: Vec<Entry>, upcoming: Vec<(Track, Source)>) -> Vec<Entry> {
+    let (mut by_hand, mut listed): (Vec<Entry>, Vec<Entry>) =
+        (coming.into_iter()).partition(|entry| entry.source == Source::User);
+    let (mut kept, mut past, mut beyond) = (Vec::new(), 0, 0);
+    for (track, source) in &upcoming {
+        kept.push(match source {
+            Source::User => take_named(&mut by_hand, &mut past, &track.id),
+            _ => take_named(&mut listed, &mut beyond, &track.id),
+        });
     }
-    tail
+    let mut tail = listed.split_off(beyond);
+    // The others were taken out, or moved in among those queued by hand or
+    // out of them.
+    let mut others = by_hand;
+    others.append(&mut listed);
+    let (mut shared, mut another) = (Vec::new(), false);
+    for ((track, source), kept) in upcoming.into_iter().zip(kept) {
+        let known = kept.or_else(|| take_named(&mut others, &mut 0, &track.id));
+        if source != Source::User {
+            another = known.is_none();
+        }
+        shared.push(match known {
+            Some(entry) => Entry { source, ..entry },
+            None => Entry::new(track, source),
+        });
+    }
+    if !another {
+        shared.append(&mut tail);
+    }
+    shared
+}
+
+/// The track `id` out of `entries`: the one at `past`, where the last one
+/// taken out was, or else the first, as of two copies the first may be the
+/// one that went. `past` is then where it was.
+fn take_named(entries: &mut Vec<Entry>, past: &mut usize, id: &TrackId) -> Option<Entry> {
+    let named = |entry: &Entry| entry.track.id == *id;
+    if !entries.get(*past).is_some_and(named) {
+        *past = entries.iter().position(named)?;
+    }
+    Some(entries.remove(*past))
 }
 
 /// `items` in a random order: Fisher-Yates, with the caller's source of
@@ -2049,8 +2094,12 @@ mod tests {
         q.follow(None, shared);
         assert_eq!(named(&q), "[T0] X* T1 T2 T3 T4 T5 R");
         // Moved on to the second of what is to come: those before it are
-        // behind.
+        // behind, or still to come where Sonora kept one queued by hand.
         let now = q.entries()[2].0.clone();
+        let mut picked = q.clone();
+        let kept = session(&[("X", true), (&t2, false), (&t3, false)]);
+        picked.follow(Some((now.clone(), Some(1))), kept);
+        assert_eq!(named(&picked), "T0 [T1] X* T2 T3 T4 T5 R");
         q.follow(Some((now, Some(1))), session(&[(&t2, false), (&t3, false)]));
         assert_eq!(named(&q), "T0 X* [T1] T2 T3 T4 T5 R");
         // A song the queue does not have plays after what played.
@@ -2068,6 +2117,55 @@ mod tests {
         empty.follow(Some((first, Some(0))), session(&[("W", false)]));
         assert_eq!(named(&empty), "[Z*] W");
         assert!(!empty.shuffled());
+    }
+
+    #[test]
+    fn a_song_still_to_come_is_the_same_one_wherever_a_session_s_queue_moves_it() {
+        let songs = |titles: &str| -> Vec<(Track, bool)> {
+            let song = |title: &str| {
+                let (name, by_hand) = (title.trim_end_matches('+'), title.ends_with('+'));
+                (named(name, name.as_bytes()[0].into()), by_hand)
+            };
+            titles.split(' ').map(song).collect()
+        };
+        // What is to come after A, what a session then shares of it, and
+        // what is to come then: each song with the row it had, unless it is
+        // a new one.
+        let cases = [
+            // One of two copies taken out: the one queued by hand, the
+            // list's, the first of two in the list or of two by hand.
+            ("X+ B X C", "B X C", "B2 X3 C4"),
+            ("X+ B X C", "X+ B C", "X+1 B2 C4"),
+            ("B C B D", "C B", "C2 B3 D4"),
+            ("X+ Y+ X+ B", "Y+ X+ B", "Y+2 X+3 B4"),
+            // Moved to the top, or to the end of what is shared: one queued
+            // by hand, and one the list has again further on.
+            ("B X C", "X+ B C", "X+2 B1 C3"),
+            ("X+ B C D", "B C X", "B2 C3 X1 D4"),
+            ("B C D B", "C B", "C2 B1 D3 B4"),
+            // Queued by hand as well, out of what is shared or from further
+            // down the list, which keeps its own.
+            ("B X C", "X+ B X C", "X+ B1 X2 C3"),
+            ("B C X", "X+ B C", "X+ B1 C2 X3"),
+            // The last one shared has a copy above it, in the list or queued
+            // by hand: only what is past it stays behind.
+            ("B C B D", "B C B", "B1 C2 B3 D4"),
+            ("X+ B X C", "X+ Y+ B X", "X+1 Y+ B2 X3 C4"),
+            // Another list, with nothing of this one behind it.
+            ("B C", "Y Z", "Y Z"),
+        ];
+        for (before, shared, after) in cases {
+            let mut q = Queue::default();
+            q.follow(Some((named("A", 0), None)), songs(before));
+            let had: Vec<_> = (0..q.len()).map(|row| q.uid_at(row)).collect();
+            q.follow(None, songs(shared));
+            let row = |(row, title): (usize, String)| {
+                let was = had.iter().position(|uid| *uid == q.uid_at(row));
+                title + &was.map(|was| was.to_string()).unwrap_or_default()
+            };
+            let now: Vec<String> = rows(&q).into_iter().enumerate().map(row).collect();
+            assert_eq!(now[1..].join(" "), after, "{before}, shared as {shared}");
+        }
     }
 
     fn tracks(n: usize) -> Vec<Track> {
