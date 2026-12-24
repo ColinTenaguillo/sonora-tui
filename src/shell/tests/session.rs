@@ -1562,6 +1562,31 @@ fn a_protected_service_asks_for_the_module_and_the_keys_answer_it() {
 }
 
 #[test]
+fn enter_on_the_service_in_use_offers_again_the_module_said_no_to_or_not_downloaded() {
+    let apple = std::sync::Arc::new(apple::AppleProvider::new());
+    for without in [
+        Action::AnswerCdm(false),
+        Action::CdmFailed("no answer".into()),
+    ] {
+        let what = format!("{without:?}");
+        let mut app = signed_in(sidebar::Section::Settings);
+        app.config.provider.kind = crate::config::ProviderKind::Apple;
+        app.provider = Some(apple.clone());
+        app.session = Some(opened(&app));
+        app.update(Action::SessionReady);
+        app.update(Action::CdmFound(None));
+        app.update(without);
+        let offer = "It can be downloaded from Google's update service";
+        assert!(!drawn(&mut app).contains(offer), "{what}");
+        let enter = key(&mut app, KeyCode::Enter).and_then(|a| app.update(a));
+        assert!(matches!(enter, Some(Action::LookForCdm)), "{enter:?}");
+        app.update(Action::CdmFound(None));
+        let screen = drawn(&mut app);
+        assert!(screen.contains(offer), "{what}: {screen}");
+    }
+}
+
+#[test]
 fn the_terms_scroll_no_further_than_their_last_line() {
     // `j` held past them left an empty box, the line that names y and n
     // gone with them, and `k` had to be pressed as many times to come back.
@@ -1678,6 +1703,31 @@ fn the_service_row_picks_a_service_and_enter_switches_to_it() {
         settings::Setting::Service,
         "the row keeps its place"
     );
+}
+
+#[test]
+fn enter_on_the_service_in_use_leaves_the_music_and_the_queue_alone() {
+    let tidal = std::sync::Arc::new(tidal::TidalProvider::new());
+    let mut on_tidal = signed_in(sidebar::Section::Settings);
+    on_tidal.session = Some(crate::catalogue::Session::sample_on(tidal));
+    for (mut app, service) in [(on_tidal, "TIDAL"), (on_jellyfin(), "Jellyfin")] {
+        app.queue = crate::playback::Queue::new(some_tracks(&["One", "Two"]), 0);
+        app.now_playing.track = app.queue.current().cloned();
+        press_through(&mut app, KeyCode::Enter);
+        let screen = drawn(&mut app);
+        let said = format!("already on {service}");
+        assert!(screen.contains(&said), "{screen}");
+        assert!(screen.contains("One"), "still in the bar: {screen}");
+        assert_eq!(app.queue.upcoming().map(|t| &*t.title), Some("Two"));
+    }
+
+    // A server moved in Settings is signed in to again from the same row.
+    let mut app = on_jellyfin();
+    let address = settings::Setting::ServerAddress(crate::config::Server::Jellyfin);
+    retype(&mut app, address, "https://new.example.org");
+    let screen = signed_in_again(&mut app);
+    let asked = screen.contains("Connect to https://new.example.org");
+    assert!(asked, "{screen}");
 }
 
 #[test]

@@ -8356,10 +8356,30 @@ impl App {
         None
     }
 
+    /// Enter on the Service row switches to the one it names. The one in use
+    /// is left alone, its music and its queue with it, unless its server or
+    /// its user was changed in Settings: it is signed in to again then.
+    fn activate_service(&mut self) -> Option<Action> {
+        let named = self.config.provider.kind;
+        let in_use = self.session.as_ref().and_then(|s| s.service());
+        let changed = named.server().is_some() && !self.resumes_kept_sign_in();
+        if in_use != Some(named) || changed {
+            return Some(Action::SwitchProvider);
+        }
+        // The Widevine module turned down, or that would not download, is
+        // offered again: what it decrypts does not play without it.
+        if matches!(self.cdm, drmview::Cdm::Declined | drmview::Cdm::Missing) {
+            self.cdm = drmview::Cdm::Looking;
+            return Some(Action::LookForCdm);
+        }
+        self.say(format!("already on {}", named.label()));
+        None
+    }
+
     fn activate_setting(&mut self) -> Option<Action> {
         let which = self.settings.current();
         match (which, which.kind()) {
-            (settings::Setting::Service, _) => Some(Action::SwitchProvider),
+            (settings::Setting::Service, _) => self.activate_service(),
             (settings::Setting::Output, _) => Some(Action::UseOutput),
             (settings::Setting::Library, _) => self.activate_library(),
             (settings::Setting::Channel, _) => self.activate_channel(),
