@@ -9856,8 +9856,10 @@ impl App {
                 | KeyCode::Left
                 | KeyCode::Right
                 | KeyCode::Tab
+                | KeyCode::Delete
+                | KeyCode::Backspace
                 | KeyCode::Char('h' | 'l' | '/' | 'o' | 't')
-                | KeyCode::Char('x' | '<' | '>' | 'O' | 'I' | '*' | 'v')
+                | KeyCode::Char('x' | '<' | '>' | 'O' | 'I' | '*' | 'v' | 'i')
                 | KeyCode::Char('m' | 'D' | 'f' | 'V' | 'X' | 'C' | 'g')
         )
     }
