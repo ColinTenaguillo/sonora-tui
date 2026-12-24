@@ -4648,7 +4648,8 @@ impl App {
     }
 
     /// `h` and `l`, the same way: a setting's value, a grid's card, or a
-    /// home row's card.
+    /// home row's card. Nothing lies sideways in any other view, and the
+    /// rows of the page under one are out of sight.
     fn move_horizontal(&mut self, dir: Dir) -> Option<Action> {
         let right = dir == Dir::Right;
         if self.on_settings() {
@@ -4656,6 +4657,9 @@ impl App {
         }
         if self.on_grid() {
             self.grid_move(dir);
+            return None;
+        }
+        if !self.on_home() {
             return None;
         }
         let visible = self.home_cards_to_land_in();
