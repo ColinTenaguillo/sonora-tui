@@ -4071,6 +4071,9 @@ impl App {
         self.gathering = None;
         self.folders_writing = false;
         self.settle_account(&session);
+        if let Some(listen) = &mut self.listen {
+            listen.go_on_in(&session);
+        }
         self.session = Some(session);
         self.forget_moved_covers();
         self.read_open_again();

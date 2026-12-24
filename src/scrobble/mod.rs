@@ -353,8 +353,8 @@ fn write_private(file: &Path, text: &str) -> anyhow::Result<()> {
 pub struct Listen {
     pub id: TrackId,
     pub play: Play,
-    /// The session the track came from, which hears how it goes to the
-    /// end: one that expired, or was signed in again, still hears it stop.
+    /// The session the track plays through, which hears how it goes to the
+    /// end: one that expired still does, where no other took over from it.
     pub session: Option<Arc<Session>>,
     /// Where the track was when its service last heard where it was.
     pub told: Duration,
@@ -395,6 +395,17 @@ impl Listen {
             began: music::Cause::Listener,
             shuffle: false,
             from: None,
+        }
+    }
+
+    /// The service is signed in to again and the track goes on in `session`,
+    /// which tells it the rest: the one that expired is refused whatever it
+    /// says, and the play would not count. Another account is not told, or
+    /// what this one heard would count as its play.
+    pub fn go_on_in(&mut self, session: &Arc<Session>) {
+        let before = self.session.as_ref();
+        if before.is_some_and(|before| before.same_account(session)) {
+            self.session = Some(Arc::clone(session));
         }
     }
 

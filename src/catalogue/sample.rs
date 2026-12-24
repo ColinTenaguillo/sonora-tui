@@ -65,6 +65,8 @@ pub struct Shelf {
     /// signed it out: whatever it writes down is refused, and so are its
     /// pages of rows and its starred albums.
     pub expired: std::sync::atomic::AtomicBool,
+    /// Who signs in to it, where a test has more than one account there.
+    pub user: String,
     /// Every track the service holds, where its library is all of it, as
     /// on a server or a folder of files: a shelf with these makes the
     /// session one of those.
@@ -347,6 +349,7 @@ impl Sample {
         let waves = shelf.as_ref().is_some_and(|s| !s.waveforms.is_empty());
         let arrival = shelf.as_ref().and_then(|s| s.arrival);
         let own_stations = shelf.as_ref().is_some_and(|s| s.own_stations);
+        let user = shelf.as_ref().map(|s| s.user.clone());
         let api = Arc::new(Sample {
             shelf,
             links: false,
@@ -384,9 +387,9 @@ impl Sample {
         };
         ProviderSession {
             profile: UserProfile {
+                id: user.unwrap_or_default(),
                 display_name: "Sam".into(),
                 avatar: Some("https://pictures.test/sam.jpg".into()),
-                ..UserProfile::default()
             },
             api,
             playback: Arc::new(Sample::default()),
