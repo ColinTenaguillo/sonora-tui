@@ -1255,7 +1255,11 @@ fn carry_out(app: &mut App, order: crate::listening::Order, out: &Outlets) {
             let upcoming = ours(upcoming);
             play_for_session(app, (track, ahead), upcoming, (at, playing), out);
         }
-        Order::Upcoming(upcoming) => app.queue.follow(None, ours(upcoming)),
+        Order::Upcoming(upcoming) => {
+            let lit = app.queue.uid_at(app.queue_list.selected);
+            app.queue.follow(None, ours(upcoming));
+            app.follow_queue_cursor(lit, app.queue_list.selected);
+        }
         Order::Pause => pause_for_session(app, &out.cmd_tx),
         Order::Resume => resume_for_session(app, &out.cmd_tx),
         Order::Seek(at) => {
@@ -1282,7 +1286,9 @@ fn play_for_session(
         app.tally.refused = Some(track.id);
         return;
     }
+    let lit = app.queue.uid_at(app.queue_list.selected);
     app.queue.follow(Some((track.clone(), ahead)), upcoming);
+    app.follow_queue_cursor(lit, app.queue.position());
     load_track(app, Some(track), from, &out.cmd_tx);
 }
 
@@ -5724,7 +5730,8 @@ mod tests {
         let all = [
             "Song 1", "Song 2", "Song 3", "Song 4", "Radio 9", "Radio 10",
         ];
-        let left = ["Song 1", "Song 4", "Radio 9", "Radio 10"];
+        // Song 3 went back above Song 4, which the last x then took out.
+        let left = ["Song 1", "Song 3", "Radio 9", "Radio 10"];
         assert_eq!(queue_drawn(&mut looped, &all).await, left);
     }
 
@@ -12911,6 +12918,76 @@ mod tests {
         key(&mut looped, KeyCode::Char('x')).await;
         let drawn = screen(&mut looped);
         assert!(drawn.contains("Removed Song d from the queue"), "{drawn}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_open_queue_keeps_its_cursor_on_its_song_as_a_friend_changes_a_session_s_queue() {
+        // The first of `songs` playing and the others to come, those at
+        // `by_hand` queued with e.
+        let state = |songs: &str, by_hand: &[usize]| {
+            let song = |id: char| carried(&id.to_string(), &format!("Song {id}"), "sample");
+            let mut songs: Vec<_> = songs.chars().map(song).collect();
+            serde_json::json!({
+                "track": songs.remove(0), "upcoming": songs, "queued": by_hand,
+                "playing": true, "position": 0, "at": crate::listening::link::now(),
+            })
+        };
+        let heard = |said| Action::SessionHeard {
+            link: 0,
+            heard: crate::listening::Heard::Reply(serde_json::from_value(said).expect("a reply")),
+        };
+        // What the friend leaves of a, b, c, d and e, and the row then lit
+        // here, where d was.
+        let cases: [(&str, &[usize], &str); 8] = [
+            // b taken out, x queued next, d moved to the top.
+            ("acde", &[], "3 Song d"),
+            ("axbcde", &[0], "5 Song d"),
+            ("adbce", &[0], "2 Song d"),
+            // d queued next as well: the cursor is still on the list's.
+            ("adbcde", &[0], "5 Song d"),
+            // d taken out: the song in its place, or the last.
+            ("abce", &[], "4 Song e"),
+            ("ax", &[], "2 Song x"),
+            // On to b, then to another list.
+            ("bcde", &[], "4 Song d"),
+            ("xyz", &[], "▸ Song x"),
+        ];
+        for (songs, by_hand, lit) in cases {
+            let mut looped = beside_soloist(false).await;
+            let joined = session_joined(false, Some(state("abcde", &[])));
+            looped.carry_out(heard(joined)).await;
+            let j = KeyCode::Char('j');
+            keys(&mut looped, &[KeyCode::Char('Q'), j, j, j]).await;
+            assert_eq!(highlighted(&mut looped), "4 Song d");
+            let theirs = serde_json::json!({
+                "type": "state", "by": "them", "seq": 1, "state": state(songs, by_hand),
+            });
+            looped.carry_out(heard(theirs)).await;
+            assert_eq!(highlighted(&mut looped), lit, "{songs}");
+            key(&mut looped, KeyCode::Char('x')).await;
+            let drawn = screen(&mut looped);
+            let (_, song) = lit.split_once(' ').expect("a number and a title");
+            let said = format!("Removed {song} from the queue");
+            assert!(drawn.contains(&said), "{songs}: {drawn}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_open_queue_keeps_its_cursor_on_its_song_as_u_puts_one_back_above_it() {
+        let (j, x) = (KeyCode::Char('j'), KeyCode::Char('x'));
+        // Moved on since the song was taken out, and right after it.
+        let cases = [
+            (&[x, j][..], "4 Song 5", "5 Song 5"),
+            (&[x], "3 Song 4", "4 Song 4"),
+        ];
+        for (taking_out, before, after) in cases {
+            let mut looped = playing(&["1", "2", "3", "4", "5"]).await;
+            keys(&mut looped, &[KeyCode::Char('Q'), j, j]).await;
+            keys(&mut looped, taking_out).await;
+            assert_eq!(highlighted(&mut looped), before);
+            key(&mut looped, KeyCode::Char('u')).await;
+            assert_eq!(highlighted(&mut looped), after);
+        }
     }
 
     #[tokio::test(start_paused = true)]

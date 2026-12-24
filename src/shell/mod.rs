@@ -4012,7 +4012,9 @@ impl App {
             self.say("The queue changed since, so nothing was put back");
             return;
         }
+        let lit = self.queue.uid_at(self.queue_list.selected);
         self.queue.put_back(out.taken);
+        self.follow_queue_cursor(lit, self.queue_list.selected);
         self.status = None;
     }
 
