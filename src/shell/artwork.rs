@@ -948,13 +948,18 @@ mod tests {
         let second = std::time::Duration::from_secs(1);
         page(&mut term, &mut art, &left);
         tokio::time::sleep(second).await;
-        for _ in 0..3 {
+        // Those of the frame before may still come further down in this one:
+        // stopped as soon as one is drawn above them, they would start over.
+        // Each holds a sender, beside the one kept here.
+        page(&mut term, &mut art, &next);
+        tokio::time::sleep(second).await;
+        assert_eq!(art.tx.strong_count(), 1 + AT_ONCE, "none is stopped yet");
+        for _ in 0..2 {
             page(&mut term, &mut art, &next);
         }
         let answer = tokio::time::timeout(second, rx.recv()).await;
         let answer = answer.expect("asked for at once").expect("an answer");
         assert_eq!(answer.url, next[0]);
-        // Each cover on its way holds a sender, beside the one kept here.
         assert_eq!(art.tx.strong_count(), 1, "the others were stopped");
     }
 

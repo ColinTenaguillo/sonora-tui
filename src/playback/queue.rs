@@ -1747,15 +1747,15 @@ mod tests {
 
     #[test]
     fn a_track_played_again_is_kept_with_its_service_and_apart_from_another_s_of_its_id() {
-        // The row of a version that kept no service, its song played twice
-        // more, then the song another service has under the same id.
+        // The row of a version that kept no service, its song played three
+        // times more, then the song another service has under the same id.
         let on = |service: Option<&str>| Track {
             service: service.map(str::to_owned),
             ..Track::sample("Song", "Band", std::time::Duration::from_secs(1))
         };
         let mut q = Queue::default();
         q.restore_history([on(None)]);
-        for service in ["tidal", "tidal", "deezer"] {
+        for service in ["tidal", "tidal", "tidal", "deezer"] {
             q.remember(&on(Some(service)));
         }
         let kept: Vec<_> = q.history().map(|t| t.service.as_deref()).collect();
