@@ -1286,7 +1286,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rows_text_sits_on_the_middle_of_its_cover() {
+    fn a_rows_cover_has_its_full_width_and_its_text_sits_past_the_gutter_on_its_middle() {
         // The cover used to be two rows with the text on the first, so every
         // row read as top-aligned against its artwork with a blank line
         // hanging under it. Two rows have no middle row; three do.
@@ -1328,8 +1328,15 @@ mod tests {
         // whatever height was drawn holds for a two-row cover too, which is
         // the geometry this replaced.
         assert_eq!(cover.height, 3, "the cover is three rows tall");
+        // The gutter used to be taken out of the artwork's own columns, so
+        // the image was fitted to a narrower box and stopped short of
+        // filling its rows.
+        let square = crate::shell::carousel::square_width(THUMB_ROWS);
+        assert_eq!(cover.width, square, "all the width that makes it square");
 
         let title = crate::shell::geometry::find(&buf, "Track 0").expect("its title");
+        let past = cover.x + cover.width + THUMB_GAP;
+        assert_eq!(title.start, past, "the title is past the gutter");
         let middle = cover.y + cover.height / 2;
         assert_eq!(
             title.row,
@@ -1479,20 +1486,6 @@ mod tests {
         // the pane for separation the rows do not need — and left the
         // selection band standing above the artwork it marks.
         assert_eq!(ROW_HEIGHT, THUMB_ROWS, "no spare row in a row's pitch");
-    }
-
-    #[test]
-    fn the_thumbnail_gets_its_full_width_and_the_gutter_besides() {
-        // The gutter used to be taken out of the artwork's own columns, so
-        // the image was fitted to a narrower box and stopped short of
-        // filling its rows.
-        let square = crate::shell::carousel::square_width(THUMB_ROWS);
-        assert_eq!(
-            thumb_width(),
-            square + THUMB_GAP,
-            "the column is the artwork plus its gutter, not the artwork \
-             with a column taken out"
-        );
     }
 
     #[test]
