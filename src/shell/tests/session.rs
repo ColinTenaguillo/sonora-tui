@@ -1821,6 +1821,49 @@ fn a_refused_account_sign_in_still_offers_the_guest_way_in() {
     assert!(!text.contains("guest"), "{text}");
 }
 
+/// Not on Windows, where sonora's folder is the user's own.
+#[cfg(unix)]
+#[test]
+fn a_guest_signs_in_to_an_account_from_the_service_row_and_stays_one_from_another_service() {
+    use crate::config::ProviderKind::{Tidal, Youtube};
+    use music::MusicProvider;
+    // What `g` leaves on the disk, which no other test reads.
+    let kept = music::credentials::dir("youtube").join(music::credentials::FILE);
+    music::credentials::write(&kept, br#"{"kind":"guest"}"#).expect("kept");
+    let guest = std::sync::Arc::new(youtube::YouTubeProvider::new());
+    assert!(guest.stored_guest());
+
+    // It said "already on YouTube Music", and no other key asked for one.
+    let mut app = signed_in(sidebar::Section::Settings);
+    app.config.provider.kind = Youtube;
+    app.provider = Some(guest);
+    go_to_setting(&mut app, settings::Setting::Service);
+    for code in [KeyCode::Char('l'), KeyCode::Char('h')] {
+        press(&mut app, code);
+    }
+    let screen = drawn(&mut app);
+    assert!(
+        screen.contains("Enter to sign in to an account"),
+        "{screen}"
+    );
+    let enter = key(&mut app, KeyCode::Enter).and_then(|a| app.update(a));
+    assert!(matches!(enter, Some(Action::SwitchProvider)), "{enter:?}");
+    let next = app.update(Action::SwitchProvider);
+    assert!(matches!(next, Some(Action::BeginLogin)), "{next:?}");
+
+    // Back from another service, nothing is asked.
+    let mut app = signed_in(sidebar::Section::Settings);
+    app.config.provider.kind = Tidal;
+    app.settings.service = Some(Youtube);
+    go_to_setting(&mut app, settings::Setting::Service);
+    let enter = key(&mut app, KeyCode::Enter).and_then(|a| app.update(a));
+    let next = enter.and_then(|a| app.update(a)).expect("the guest again");
+    app.update(next);
+    let screen = drawn(&mut app);
+    assert!(screen.contains("Continuing as a guest"), "{screen}");
+    music::credentials::remove(&kept);
+}
+
 #[test]
 fn a_protected_service_opened_over_new_releases_reads_them_once_the_module_is_looked_for() {
     let mut app = signed_in(sidebar::Section::Releases);

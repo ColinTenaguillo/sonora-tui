@@ -308,7 +308,7 @@ impl Setting {
     /// Its keys are marked, for the keymap to fill in.
     fn explain(&self) -> &'static str {
         match self {
-            Setting::Service => "{h} or {l} to pick one, {Enter} to switch to it and sign in.",
+            Setting::Service => "{h} or {l} to pick one, {Enter} to switch to it and sign in. A guest of YouTube Music signs in to an account with {Enter}.",
             Setting::Channel => "{Enter} lists the channels and accounts of a YouTube Music sign-in, to switch.",
             Setting::Proxy => "As socks5h://host:port, or http://; empty is none. Used from the next start. Spotify's audio does not go through it. {Enter} to type it.",
             Setting::SessionServer => "A Sonora Sessions server of your own, as wss://sessions.example.com; empty is Sonora's. Used from the next Session started or joined ({U}). {Enter} to type it.",
