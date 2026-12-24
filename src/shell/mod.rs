@@ -4210,11 +4210,14 @@ impl App {
     /// How many `j` presses make half a screen in whatever is showing.
     ///
     /// Each view counts its own rows: a grid moves a line of cards per
-    /// press, the home page a whole row of covers, a list a row. Never
-    /// less than one, so the key always does something.
+    /// press, the home page a whole row of covers, a list a row, and links
+    /// a line of them. Never less than one, so the key always does
+    /// something.
     fn half_page(&self) -> usize {
         let rows = if matches!(self.showing(), Showing::Queue | Showing::History) {
             self.over_list_visible()
+        } else if let Some(above) = self.above_links() {
+            carousel::pill_lines(self.last_main_height.saturating_sub(above))
         } else if self.on_home() {
             self.home_rows_to_land_in()
         } else if self.on_grid() {
@@ -4223,6 +4226,19 @@ impl App {
             self.list_visible()
         };
         (rows / 2).max(1)
+    }
+
+    /// The rows above the links the selection is among, in a page's block of
+    /// them, such as Explore's genres, or in the view `o` opens on one.
+    fn above_links(&self) -> Option<u16> {
+        let opened = grid::filter(&self.open_cards, &self.open_grid.filter);
+        match self.showing() {
+            Showing::Cards if carousel::are_links(&opened) => {
+                Some(grid::header_rows_with(grid::Chrome::Full, &[]))
+            }
+            _ if self.on_home() => home::above_links(self.rows_on_screen()),
+            _ => None,
+        }
     }
 
     /// The track `R` builds a station on: the selected one, or else what
@@ -4508,17 +4524,26 @@ impl App {
     }
 
     /// Move the selection of the grid showing: a whole row on j/k, one card
-    /// on h/l.
+    /// on h/l. Links wrap by their titles rather than by columns of covers:
+    /// j/k go to the one below or above, as on a page of rows.
     fn grid_move(&mut self, dir: Dir) {
+        let section = self.sidebar.section();
         let (cols, rows) = self.grid_geometry();
-        let len = self.grid_len();
-        self.grid_state_mut(self.sidebar.section()).step(
-            dir.forward(),
-            dir.vertical().is_some(),
-            len,
-            cols,
-            rows,
-        );
+        let width = scrollbar::content_width(self.last_main_width);
+        let cards = self.grid_cards(section);
+        let shown = grid::filter(&cards, &self.grid_state(section).filter);
+        let state = self.grid_state_mut(section);
+        match dir.vertical() {
+            Some(down) if carousel::are_links(&shown) => {
+                let titles = shown.iter().map(|c| c.title.as_str());
+                let across = carousel::pill_across(titles, state.selected, down, width);
+                state.selected = across.unwrap_or(state.selected);
+            }
+            vertical => {
+                let by_row = vertical.is_some();
+                state.step(dir.forward(), by_row, shown.len(), cols, rows)
+            }
+        }
     }
 
     /// Move the selection of the track list showing.
@@ -6986,8 +7011,14 @@ impl App {
         // `j` or `k`, which the config may have given another action.
         let arrow = if down { KeyCode::Down } else { KeyCode::Up };
         let key = KeyEvent::new(arrow, crossterm::event::KeyModifiers::NONE);
+        // Counted in lines of links, it ends as it leaves their block: a row
+        // of covers is as tall as many.
+        let (links, row) = (self.above_links().is_some(), self.rows_on_screen().row);
         let mut asked = None;
         for _ in 0..self.half_page() {
+            if links && self.rows_on_screen().row != row {
+                break;
+            }
             let next = match self.on_key(key) {
                 Some(
                     step @ (Action::TrackNext
