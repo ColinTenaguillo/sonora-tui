@@ -12,7 +12,7 @@
 use ratatui::layout::Rect;
 use ratatui::Frame;
 
-use super::carousel::{card_height, card_width, render_card, Card};
+use super::carousel::{card_height, card_width, render_card, Card, Target};
 use super::theme::Palette;
 
 /// The gutter between columns, matching the carousel's.
@@ -27,6 +27,9 @@ pub struct GridState {
     pub offset: usize,
     /// What the user has typed into the filter box.
     pub filter: String,
+    /// What the card selected pointed at as the list emptied, for
+    /// [`Self::follow`] to find again.
+    away: Option<Target>,
 }
 
 /// How many cards fit across `width`.
@@ -116,6 +119,24 @@ impl GridState {
 
     pub fn clamp(&mut self, len: usize) {
         super::cursor::clamp(&mut self.selected, &mut self.offset, len);
+    }
+
+    /// Stay on the card selected among those listed `before`, wherever it is
+    /// among those listed `now`; where it is gone, on its row, within the
+    /// cards the filter keeps. When there is none now, as in a list emptied
+    /// to be read again, that card is looked for among the next to come.
+    pub fn follow(&mut self, before: &[Card], now: &[Card]) {
+        let before = filter(before, &self.filter);
+        let now = filter(now, &self.filter);
+        let away = self.away.take();
+        let lit = before
+            .get(self.selected)
+            .map_or(away, |card| card.target.clone());
+        match now.iter().position(|card| card.target == lit) {
+            Some(at) => self.selected = at,
+            None if now.is_empty() => self.away = lit,
+            None => self.clamp(now.len()),
+        }
     }
 }
 
@@ -740,7 +761,7 @@ mod tests {
         let mut s = GridState {
             selected: 40,
             offset: 6,
-            filter: String::new(),
+            ..Default::default()
         };
         s.clamp(3);
         assert_eq!(s.selected, 2);

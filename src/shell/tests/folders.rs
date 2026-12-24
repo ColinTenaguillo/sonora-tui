@@ -292,6 +292,110 @@ fn a_folder_open_keeps_a_card_lit_when_a_reading_leaves_it_fewer() {
     assert_eq!(lit(&app).as_deref(), Some("Dawn"));
 }
 
+#[test]
+fn a_folder_read_again_keeps_its_card_lit_or_once_gone_another_its_filter_keeps() {
+    let mut app = with_folders();
+    let read = |app: &mut App, held: &[&str]| {
+        let held = held.iter().map(|id| filed(id)).collect();
+        app.update(read_folders(app, vec![folder("f1", "Moods", held)]));
+    };
+    read(&mut app, &["p2", "p3", "p4"]);
+    press(&mut app, KeyCode::Char('h'));
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('l'));
+    assert_eq!(lit(&app).as_deref(), Some("Dawn"));
+    read(&mut app, &["p4", "p2", "p3"]);
+    assert_eq!(lit(&app).as_deref(), Some("Dawn"), "wherever it is now");
+
+    // Dusk and Dawn, of the three.
+    for c in "/d".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('l'));
+    assert_eq!(lit(&app).as_deref(), Some("Dawn"));
+    read(&mut app, &["p4", "p2"]);
+    assert_eq!(lit(&app).as_deref(), Some("Dusk"), "the one kept, not none");
+}
+
+#[test]
+fn the_card_lit_stays_lit_as_a_playlist_filed_in_a_folder_leaves_the_library() {
+    let mut app = with_folders();
+    press(&mut app, KeyCode::Char('l'));
+    assert_eq!(lit(&app).as_deref(), Some("Noon"), "the last");
+    app.update(Action::FollowChanged {
+        what: Favourable::Playlist("p2".into()),
+        name: "Rain".into(),
+        following: false,
+    });
+    assert_eq!(lit(&app).as_deref(), Some("Noon"));
+
+    // Once its folder is read without it, it is at the top level for as
+    // long as the library lists it still: before Noon.
+    let calm = folder("f2", "Calm", vec![filed("p3"), filed("p4")]);
+    let moods = folder("f1", "Moods", vec![calm]);
+    app.update(read_folders(&app, vec![filed("p1"), moods, filed("p5")]));
+    let text = drawn(&mut app);
+    let before_noon = text.split("Noon").next().unwrap_or_default();
+    assert!(before_noon.contains("Rain"), "{text}");
+    assert_eq!(lit(&app).as_deref(), Some("Noon"));
+}
+
+#[test]
+fn signing_in_again_leaves_the_card_lit_while_the_folders_and_the_pins_are_read_again() {
+    // Neither moved the cursor with the playlists it takes out of their
+    // place: on Road, it came back on Noon.
+    let mut app = signed_in(sidebar::Section::Playlists);
+    app.update(Action::PlaylistsLoaded(vec![
+        playlist("p1", "Road"),
+        playlist("p5", "Noon"),
+    ]));
+    let outline = || vec![folder("f1", "Moods", Vec::new()), filed("p1"), filed("p5")];
+    app.update(read_folders(&app, outline()));
+    app.pins.kept = Some(vec![Favourable::Playlist("p5".into())]);
+    press(&mut app, KeyCode::Char('l'));
+    assert_eq!(lit(&app).as_deref(), Some("Road"), "after Moods and Noon");
+    app.update(Action::SessionOpened(sample_session()));
+    assert_eq!(lit(&app).as_deref(), Some("Road"));
+    app.update(read_folders(&app, outline()));
+    assert_eq!(lit(&app).as_deref(), Some("Road"));
+}
+
+/// Rain opened from Moods, where it is the last card.
+fn rain_opened_from_moods() -> App {
+    let mut app = with_folders();
+    press(&mut app, KeyCode::Char('h'));
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('l'));
+    press(&mut app, KeyCode::Enter);
+    let open = app.open.as_ref().map(|open| open.title.as_str());
+    assert_eq!(open, Some("Rain"));
+    app
+}
+
+#[test]
+fn a_folder_read_again_while_a_playlist_opened_from_it_is_up_is_gone_back_to_on_that_one() {
+    let mut app = rain_opened_from_moods();
+    let calm = folder("f2", "Calm", vec![filed("p3")]);
+    let moods = folder("f1", "Moods", vec![calm, filed("p4"), filed("p2")]);
+    app.update(read_folders(&app, vec![filed("p1"), moods, filed("p5")]));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(lit(&app).as_deref(), Some("Rain"), "after Dusk now");
+}
+
+#[test]
+fn a_folder_gone_back_to_from_the_playlist_deleted_last_in_it_has_a_card_lit() {
+    let mut app = rain_opened_from_moods();
+    let closing = app.update(Action::PlaylistEdited {
+        message: "deleted".into(),
+        uuid: "p2".into(),
+        deleted: true,
+        count_delta: 0,
+    });
+    app.update(closing.expect("its page closes"));
+    assert_eq!(lit(&app).as_deref(), Some("Calm"), "what Moods has left");
+}
+
 /// Moods open, holding Calm (Dawn, Dusk, and one the library does not
 /// list) and Rain; Road outside it.
 fn in_moods() -> App {

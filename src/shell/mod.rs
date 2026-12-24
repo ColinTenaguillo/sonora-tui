@@ -2596,8 +2596,8 @@ impl App {
     /// the lists are small, and a cache would be one more thing to keep in
     /// step with the data behind it.
     pub fn grid_cards(&self, section: sidebar::Section) -> Vec<carousel::Card> {
-        if let Some(id) = self.open_folder() {
-            return self.in_folder(id);
+        if let Some(held) = self.opened_folder_cards() {
+            return held;
         }
         if self.opened_grid() {
             return self.open_cards.clone();
@@ -2664,6 +2664,11 @@ impl App {
         cards
     }
 
+    /// The cards of the folder open in the pane, where one is.
+    fn opened_folder_cards(&self) -> Option<Vec<carousel::Card>> {
+        self.open_folder().map(|id| self.in_folder(id))
+    }
+
     /// The cards the grid of `section` lists, whatever is open over it.
     fn section_cards(&self, section: sidebar::Section) -> Vec<carousel::Card> {
         match section {
@@ -2726,17 +2731,6 @@ impl App {
         crate::library::outline::folders(entries)
             .map(card)
             .collect()
-    }
-
-    /// Playlists' selection kept within its cards, and that of the folder
-    /// open over it within the folder's.
-    fn clamp_playlists(&mut self) {
-        let cards = self.section_cards(sidebar::Section::Playlists).len();
-        self.playlist_grid.clamp(cards);
-        if let Some(id) = self.open_folder() {
-            let cards = self.in_folder(id).len();
-            self.open_grid.clamp(cards);
-        }
     }
 
     /// The albums as Albums lists them, likewise.
@@ -3931,7 +3925,6 @@ impl App {
     /// A session is in, from a sign-in or resumed from the last run.
     fn session_opened(&mut self, session: std::sync::Arc<crate::catalogue::Session>) {
         self.ahead.stop();
-        // Another account's stations are its own.
         let offered = [
             (sidebar::Section::Radio, session.keeps_stations()),
             (sidebar::Section::Releases, session.lists_releases()),
@@ -3942,7 +3935,6 @@ impl App {
             .filter_map(|(s, on)| on.then_some(s))
             .collect();
         self.sidebar.set_offered(&offered);
-        self.stations.clear();
         // What one account was told is asked of the next again, and an ask
         // the last one left waiting is never answered.
         self.readings.clear();
@@ -3954,12 +3946,15 @@ impl App {
         self.releases = Default::default();
         self.release_grid = Default::default();
         self.releases_waiting = false;
-        self.pins = Pins::default();
-        // The folders, and the playlists being read for a folder's
-        // shuffle, are the account's being left.
-        self.outline.clear();
+        // The stations, the pins, the folders, and the playlists being
+        // read for a folder's shuffle, are the account's being left.
+        self.keep_lit(|app| {
+            app.stations.clear();
+            app.pins = Pins::default();
+            app.outline.clear();
+            app.unlisted.clear();
+        });
         self.gathering = None;
-        self.unlisted.clear();
         self.folders_writing = false;
         self.session = Some(session);
         self.forget_moved_covers();
@@ -4622,6 +4617,11 @@ impl App {
             Some(tracks) => LevelTracks::Collection(tracks),
             None => LevelTracks::Section(self.lit().or_else(|| self.awaited.take())),
         };
+        // A folder's cards stay the library's: the one lit goes with the
+        // level, to be found among them again.
+        if let Some(held) = self.opened_folder_cards() {
+            self.open_grid.follow(&held, &[]);
+        }
         Level {
             section: self.sidebar.section(),
             list: self.list.take(),
@@ -4655,6 +4655,11 @@ impl App {
         self.tracklist = level.tracklist;
         self.open_cards = level.open_cards;
         self.open_grid = level.open_grid;
+        // What a folder holds may have changed since it was left: the
+        // playlist opened from it may be deleted.
+        if let Some(held) = self.opened_folder_cards() {
+            self.open_grid.follow(&[], &held);
+        }
         self.list = level.list;
         self.awaiting = level.awaiting;
         // Left before its reply landed: that reply was dropped as a late
@@ -5740,16 +5745,14 @@ impl App {
             Action::AlbumsLoaded(albums) => {
                 self.readings
                     .insert(sidebar::Section::Albums, Reading::Read);
-                self.albums = albums;
-                self.album_grid.clamp(self.albums.len());
+                self.keep_lit(|app| app.albums = albums);
                 self.refresh_collection_home();
                 None
             }
             Action::ArtistsLoaded(artists) => {
                 self.readings
                     .insert(sidebar::Section::Profiles, Reading::Read);
-                self.artists = artists;
-                self.artist_grid.clamp(self.artists.len());
+                self.keep_lit(|app| app.artists = artists);
                 self.refresh_collection_home();
                 None
             }
@@ -6719,12 +6722,11 @@ impl App {
             }
         }
         let before = self.playlists_taking_tracks();
-        self.playlists = playlists;
+        self.keep_lit(|app| app.playlists = playlists);
         let now = self.playlists_taking_tracks();
         if let Some(prompt) = &mut self.prompt {
             playlistedit::keep_lit(prompt, &before, &now);
         }
-        self.clamp_playlists();
         self.refresh_collection_home();
         None
     }
@@ -7218,32 +7220,35 @@ impl App {
         self.keep_lit(|app| change(&mut app.pins));
     }
 
-    /// Make `change`, each library grid's selection kept on the card it
-    /// was on wherever the change moved it.
+    /// Make `change`, the selection of each library grid, and of the folder
+    /// open, kept on the card it was on wherever the change moved it: see
+    /// [`grid::GridState::follow`].
     fn keep_lit(&mut self, change: impl FnOnce(&mut Self)) {
-        use sidebar::Section::{Albums, Playlists, Profiles};
-        let sections = [Playlists, Albums, Profiles];
-        let lit = sections.map(|section| {
-            let targets = self.targets_in(section);
-            targets.get(self.section_grid(section).selected).cloned()
-        });
+        use sidebar::Section::{Albums, Playlists, Profiles, Radio, Releases};
+        let sections = [Playlists, Albums, Profiles, Radio, Releases];
+        let listed = sections.map(|section| self.cards_by_id(section));
+        let filed = self.opened_folder_cards();
         change(self);
-        for (section, lit) in sections.into_iter().zip(lit) {
-            let Some(Some(lit)) = lit else { continue };
-            let targets = self.targets_in(section);
-            let at = targets.iter().position(|t| t.as_ref() == Some(&lit));
-            if let Some(at) = at {
-                self.section_grid(section).selected = at;
-            }
+        for (section, before) in sections.into_iter().zip(&listed) {
+            let now = self.cards_by_id(section);
+            self.section_grid(section).follow(before, &now);
+        }
+        if let (Some(before), Some(now)) = (filed, self.opened_folder_cards()) {
+            self.open_grid.follow(&before, &now);
         }
     }
 
-    /// What the cards of the grid of `section` point at, as its filter
-    /// leaves them.
-    fn targets_in(&mut self, section: sidebar::Section) -> Vec<Option<carousel::Target>> {
-        let cards = self.section_cards(section);
-        let kept = grid::filter_indices(&cards, &self.section_grid(section).filter);
-        kept.into_iter().map(|i| cards[i].target.clone()).collect()
+    /// As [`Self::section_cards`], a radio station's card pointing at the
+    /// station by its id: the track it plays changes with the name, the
+    /// address and the logo `m` gives it, and two may have one address.
+    fn cards_by_id(&self, section: sidebar::Section) -> Vec<carousel::Card> {
+        let mut cards = self.section_cards(section);
+        if section == sidebar::Section::Radio {
+            for (card, station) in cards.iter_mut().zip(&self.stations) {
+                card.target = Some(carousel::Target::Station(station.id.clone()));
+            }
+        }
+        cards
     }
 
     /// The service's answer to a change of pin, said, and the pins as it
@@ -7315,7 +7320,7 @@ impl App {
         self.favourites.artists.mark(id.to_owned(), following);
         // Another artist followed or not: New releases reads them all
         // again as it is gone to, and a reading under way is not taken.
-        self.releases = Default::default();
+        self.keep_lit(|app| app.releases = Default::default());
         self.releases_waiting = false;
         self.readings.remove(&sidebar::Section::Releases);
         // The count on the page on screen moves with it, rather than
@@ -10401,10 +10406,11 @@ impl App {
     /// A change the service took, shown at once and kept for the readings
     /// that come before the service lists it.
     fn confirm(&mut self, change: crate::library::outline::Change) {
-        self.keep_lit(|app| crate::library::outline::apply(&mut app.outline, &change));
-        self.clamp_playlists();
         let until = std::time::Instant::now() + SETTLING;
-        self.unlisted.push((until, change));
+        self.keep_lit(|app| {
+            crate::library::outline::apply(&mut app.outline, &change);
+            app.unlisted.push((until, change));
+        });
     }
 
     /// A reading of the folders, with the changes taken that it does not
@@ -10412,11 +10418,12 @@ impl App {
     /// still unlisted after a while: the service has its own say by then.
     fn outline_read(&mut self, mut outline: Vec<crate::library::Filed>) {
         let now = std::time::Instant::now();
-        self.unlisted.retain(|(until, _)| *until > now);
-        let shown = crate::library::outline::settle(&mut outline, &self.unlisted_changes());
-        self.unlisted.drain(..shown);
-        self.keep_lit(|app| app.outline = outline);
-        self.clamp_playlists();
+        self.keep_lit(|app| {
+            app.unlisted.retain(|(until, _)| *until > now);
+            let shown = crate::library::outline::settle(&mut outline, &app.unlisted_changes());
+            app.unlisted.drain(..shown);
+            app.outline = outline;
+        });
     }
 
     /// The folder the folder keys act on: the folder card lit, or the
@@ -11323,8 +11330,8 @@ impl App {
         self.stations.get(*shown.get(state.selected)?)
     }
 
-    /// The stations as the session `from` keeps them, the selection kept
-    /// within them, and what an edit did. A session since left is another
+    /// The stations as the session `from` keeps them, the selection kept on
+    /// the one it was on, and what an edit did. A session since left is another
     /// account's: its stations are not listed, nor what was done to them.
     fn on_stations(
         &mut self,
@@ -11340,8 +11347,7 @@ impl App {
             self.say(said);
         }
         self.readings.insert(sidebar::Section::Radio, Reading::Read);
-        self.stations = stations;
-        self.station_grid.clamp(self.stations.len());
+        self.keep_lit(|app| app.stations = stations);
         None
     }
 
@@ -11384,7 +11390,7 @@ impl App {
             return self.read_releases(months, Some(ask));
         }
         let today = self.releases.window?.1;
-        self.releases.reach(months, today);
+        self.keep_lit(|app| app.releases.reach(months, today));
         self.say(releases_said(&self.releases, &self.keymap));
         None
     }
@@ -11413,8 +11419,7 @@ impl App {
         self.releases_waiting = false;
         let refused = match read {
             Ok(heard) => {
-                self.releases.take(heard, months, today);
-                self.release_grid.clamp(self.releases.listed.len());
+                self.keep_lit(|app| app.releases.take(heard, months, today));
                 self.tell_releases();
                 self.releases.failed().1.map(str::to_owned)
             }
