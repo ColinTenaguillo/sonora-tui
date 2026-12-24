@@ -210,12 +210,14 @@ fn url_lines(opened: bool) -> Vec<Line<'static>> {
             Line::from("Authorise in your browser — opening it now."),
             Line::from(""),
             Line::from("Waiting for the browser…"),
+            Line::from(LEAVE),
             Line::from(""),
             Line::from("If it did not open, go to:"),
         ]
     } else {
         vec![
             Line::from("Waiting for authorisation…"),
+            Line::from(LEAVE),
             Line::from(""),
             Line::from("Open this address in a browser:"),
         ]
@@ -234,11 +236,7 @@ fn lines(state: &LoginState, service: &str, guest: bool) -> Vec<Line<'static>> {
             secret_lines(typed, no_window.as_deref(), service)
         }
         LoginState::Accounts { choices, selected } => accounts_lines(choices, *selected),
-        LoginState::Busy(what) => vec![
-            Line::from(what.clone()),
-            Line::from(""),
-            Line::from("Esc to cancel."),
-        ],
+        LoginState::Busy(what) => vec![Line::from(what.clone()), Line::from(""), Line::from(LEAVE)],
         LoginState::Waiting { code, url } => [
             // The browser is opened for them, but the link stays visible: the
             // open is best effort, and on a headless or locked-down machine
@@ -252,6 +250,7 @@ fn lines(state: &LoginState, service: &str, guest: bool) -> Vec<Line<'static>> {
                 ]),
                 Line::from(""),
                 Line::from("Waiting for confirmation…"),
+                Line::from(LEAVE),
             ],
         ]
         .concat(),
@@ -436,7 +435,7 @@ mod tests {
         // Behind a proxy, copying it is the only way to the page.
         let url = "https://app.plex.tv/auth#?clientID=3f9c2a1b7e4d4c0a9b8e6f5d2c1a0b9e\
                    &code=8x7y6z5w4v3u2t1s0r9q8p7o6&context%5Bdevice%5D%5Bproduct%5D=Sonora";
-        // Three rows of address under a box of seven, then five: room for
+        // Three rows of address under a box of eight, then six: room for
         // both, then not, where the address is the one kept whole.
         for (opened, height, room) in [(true, 11, true), (false, 9, true), (false, 7, false)] {
             let state = LoginState::Url {
@@ -489,6 +488,23 @@ mod tests {
             .expect(&text);
         let (before, after) = (before.chars().count(), after.chars().count());
         assert!(before.abs_diff(after) <= 1, "{text}");
+    }
+
+    #[test]
+    fn a_sign_in_waiting_on_the_browser_names_the_keys_that_leave_it() {
+        // Every other key does nothing there, q included.
+        let url = || "https://accounts.example/auth".to_owned();
+        let page = |opened| LoginState::Url { url: url(), opened };
+        let code = LoginState::Waiting {
+            code: "482913".into(),
+            url: url(),
+        };
+        let contacted = LoginState::Busy("Contacting TIDAL…".into());
+        for state in [page(true), page(false), code, contacted] {
+            let text = rendered(&state);
+            let named = "Tab to change service, Esc to cancel.";
+            assert!(text.contains(named), "{text}");
+        }
     }
 
     #[test]
