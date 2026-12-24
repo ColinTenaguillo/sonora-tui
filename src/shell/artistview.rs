@@ -316,32 +316,24 @@ struct Header {
 }
 
 fn header_layout(page: &ArtistPage, bio_open: bool, width: u16, height: u16) -> Header {
-    // No picture: the name alone, and the hint beside it -- the radio works
-    // whether or not TIDAL has a photograph.
-    let bare = || {
-        // What the blank row under it, the list's own head and a first song
-        // leave of the pane, and no taller than a page with its picture.
-        let rows = height.saturating_sub(1 + tracklist::HEADER_ROWS + tracklist::ROW_HEIGHT);
-        let room = (width, rows.min(PORTRAIT_ROWS));
-        let lines = head_lines(page, false, room, &Palette::default());
-        Header {
-            portrait: None,
-            text: Some((0, width)),
-            bio: None,
-            height: lines.len() as u16 + 1,
-        }
-    };
-    if page.picture.is_none() {
-        return bare();
-    }
+    // Down the pane when it is open, under the name and a blank, with a row
+    // for the keys that scroll it. The whole of one of these is a page of
+    // prose; the header is not where a page of prose belongs unless it was
+    // asked for.
+    let open = (bio_open && page.bio.is_some())
+        .then(|| height.saturating_sub(3))
+        .filter(|lines| *lines > 0);
     let rows = PORTRAIT_ROWS.min(height);
     let cols = carousel::square_width(rows).min(width);
-    if rows < 2 || cols == 0 {
-        return bare();
+    if page.picture.is_none() || rows < 2 || cols == 0 {
+        return bare_header(page, open, width, height);
     }
     let portrait = Some((rows, cols));
     let text_x = cols + 2;
     if text_x >= width {
+        if open.is_some() {
+            return bare_header(page, open, width, height);
+        }
         return Header {
             portrait,
             text: None,
@@ -351,25 +343,37 @@ fn header_layout(page: &ArtistPage, bio_open: bool, width: u16, height: u16) -> 
     }
     let text_w = width - text_x;
     let text = Some((text_x, text_w));
-    // Beside the portrait, or down the pane when it is open. The whole of
-    // one of these is a page of prose; the header is not where a page of
-    // prose belongs unless it was asked for.
-    let lines = if bio_open {
-        height.saturating_sub(3)
-    } else {
-        rows.saturating_sub(2)
-    };
-    let bio = (page.bio.is_some() && lines > 0).then_some(lines);
-    let height = match bio {
-        // Under the name and a blank, with a row for the keys that scroll it.
-        Some(lines) if bio_open => (lines + 3).max(rows) + 1,
-        _ => rows + 1,
+    let bio = match bio_open {
+        true => open,
+        // Shut, as much of it as stands beside the portrait.
+        false => (page.bio.is_some() && rows > 2).then(|| rows - 2),
     };
     Header {
         portrait,
         text,
         bio,
-        height,
+        height: open.map_or(rows, |lines| rows.max(lines + 3)) + 1,
+    }
+}
+
+/// The header without a picture: the name alone, over the first lines of the
+/// biography, or the `open` ones of it.
+fn bare_header(page: &ArtistPage, open: Option<u16>, width: u16, height: u16) -> Header {
+    // What the blank row under it, the list's own head and a first song
+    // leave of the pane, and no taller than a page with its picture.
+    let rows = height.saturating_sub(1 + tracklist::HEADER_ROWS + tracklist::ROW_HEIGHT);
+    let rows = rows.min(PORTRAIT_ROWS);
+    let said = head_lines(page, false, (width, rows), &Palette::default()).len() as u16;
+    let bio = open.or_else(|| {
+        // Under a name alone: an album has its artist and year there.
+        let bio = page.bio.as_deref().filter(|_| said == 1)?;
+        Some(bio_rows(bio, width).min(rows.saturating_sub(2))).filter(|lines| *lines > 0)
+    });
+    Header {
+        portrait: None,
+        text: Some((0, width)),
+        bio,
+        height: bio.map_or(said, |lines| 2 + lines + u16::from(open.is_some())) + 1,
     }
 }
 
@@ -382,20 +386,21 @@ pub fn bio_overflow(page: &ArtistPage, width: u16, height: u16) -> u16 {
 }
 
 /// How many wrapped lines of the blurb lie past those `header` draws.
-/// Counted as they are drawn: a line break ends one short, and a Japanese
-/// letter takes two columns. Not the blank ones after its last word.
 fn bio_cut(page: &ArtistPage, header: &Header) -> u16 {
-    let (Some((_, text_w)), Some(lines), Some(bio)) =
-        (header.text, header.bio, page.bio.as_deref())
-    else {
-        return 0;
-    };
-    let total = Paragraph::new(bio.trim_end())
+    match (header.text, header.bio, page.bio.as_deref()) {
+        (Some((_, width)), Some(lines), Some(bio)) => bio_rows(bio, width).saturating_sub(lines),
+        _ => 0,
+    }
+}
+
+/// How many lines the blurb wraps to in `width` columns. Counted as they
+/// are drawn: a line break ends one short, and a Japanese letter takes two
+/// columns. Not the blank ones after its last word.
+fn bio_rows(bio: &str, width: u16) -> u16 {
+    let lines = Paragraph::new(bio.trim_end())
         .wrap(ratatui::widgets::Wrap { trim: true })
-        .line_count(text_w);
-    u16::try_from(total)
-        .unwrap_or(u16::MAX)
-        .saturating_sub(lines)
+        .line_count(width);
+    u16::try_from(lines).unwrap_or(u16::MAX)
 }
 
 /// The rows the header takes at this size.
@@ -1533,6 +1538,50 @@ mod tests {
         p.bio = short_lines(60);
         let text = geometry::text(&draw_headed(&p, Head::Bio, 44));
         assert!(text.contains("to scroll, b to close"), "{text}");
+    }
+
+    #[test]
+    fn an_artist_with_no_picture_has_the_start_of_the_blurb_under_the_name() {
+        // Such a page said nothing of it.
+        let mut p = full_page();
+        p.picture = None;
+        p.bio = short_lines(60);
+        let text = geometry::text(&draw_page(&p, 44));
+        assert!(text.contains("line 5"), "{text}");
+        assert!(!text.contains("line 6"), "{text}");
+        assert!(text.contains("b for more"), "{text}");
+        // A short one takes the rows it needs, and the first section follows.
+        p.bio = short_lines(2);
+        let text = geometry::text(&draw_page(&p, 44));
+        let rows: Vec<_> = text
+            .lines()
+            .map(|row| row.trim_end_matches(['█', ' ']))
+            .collect();
+        assert_eq!(
+            rows[..5],
+            ["Daft Punk", "", "line 0", "line 1", ""],
+            "{text}"
+        );
+        assert!(rows[5].starts_with("Top Tracks"), "{text}");
+        assert!(!text.contains("b for more"), "{text}");
+        // On a short pane the songs come first.
+        assert_eq!(header_layout(&p, false, 80, 12).bio, None);
+    }
+
+    #[test]
+    fn a_blurb_opened_with_no_room_beside_the_picture_has_the_pane_to_itself() {
+        // Opened there it was not drawn, and took j, k and enter from the
+        // page all the same.
+        let p = full_page();
+        let beside = carousel::square_width(PORTRAIT_ROWS) + 2;
+        for (width, portrait) in [(beside, false), (beside + 1, true)] {
+            let header = header_layout(&p, true, width, 30);
+            assert_eq!(
+                (header.bio, header.portrait.is_some()),
+                (Some(27), portrait)
+            );
+        }
+        assert!(header_layout(&p, false, beside, 30).portrait.is_some());
     }
 
     #[test]
