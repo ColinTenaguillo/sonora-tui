@@ -249,7 +249,8 @@ pub enum PlaybackEvent {
         id: TrackId,
         message: String,
     },
-    /// TIDAL rejected the session: the stored token is no good any more.
+    /// The service wants a sign-in for this track: the stored token is no
+    /// good any more, or on YouTube Music the song is kept for accounts.
     SessionExpired,
     /// The audio device went away (a suspend, a headset unplugged) and
     /// the engine ended with it: only a fresh one plays again. `heard` is
