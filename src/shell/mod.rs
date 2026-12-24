@@ -353,9 +353,11 @@ pub enum Action {
     /// once a session is open: a like, an edit, a link to copy.
     AskRefused,
     /// Open the session in hand again from the sign-in its provider keeps,
-    /// once `pause` has gone by.
+    /// once `pause` has gone by. A failure that says nothing of that sign-in
+    /// is waited out for `patience`.
     ReopenSession {
         pause: std::time::Duration,
+        patience: std::time::Duration,
     },
     /// The session opened again, or why the sign-in kept gives none.
     SessionReopened(crate::catalogue::Result<std::sync::Arc<crate::catalogue::Session>>),
@@ -2426,6 +2428,10 @@ pub struct App {
     pub signed_in_at: Option<String>,
     /// When that session was opened.
     pub opened_at: Option<tokio::time::Instant>,
+    /// What the wall clock said then, kept on Spotify alone: sonora counts
+    /// the hour its token lasts on a clock that stops while the computer
+    /// sleeps.
+    pub wall_clock: Option<std::time::SystemTime>,
     /// How many sessions in a row the service refused as soon as they were
     /// opened from the sign-in kept. Another sign-in starts the count over.
     pub in_vain: u32,
@@ -4159,6 +4165,8 @@ impl App {
         if let Some(listen) = &mut self.listen {
             listen.go_on_in(&session);
         }
+        let spotify = session.service() == Some(crate::config::ProviderKind::Spotify);
+        self.wall_clock = spotify.then(std::time::SystemTime::now);
         self.opened_at = Some(tokio::time::Instant::now());
         self.session = Some(session);
         self.forget_moved_covers();
@@ -5659,7 +5667,8 @@ impl App {
                 self.tick_session();
                 self.expire_status();
                 self.comments.expire(now);
-                self.let_go()
+                self.woken(now)
+                    .or_else(|| self.let_go())
                     .or_else(|| self.sleep_due())
                     .or_else(|| self.look_ahead(now))
             }
@@ -6657,6 +6666,7 @@ impl App {
                 tracing::warn!("session rejected — opening it again from the sign-in kept");
                 Some(Action::ReopenSession {
                     pause: PAUSE * tries,
+                    patience: std::time::Duration::from_secs(60),
                 })
             }
             _ => self.end_session(EXPIRED),
@@ -6668,6 +6678,24 @@ impl App {
     /// for another.
     fn resumes(&self) -> bool {
         self.in_vain <= TRIES
+    }
+
+    /// A Spotify session is opened again once the computer has slept: sonora
+    /// would go on with its token past the hour Spotify gives it, by as long
+    /// as the sleep was, and every page and song would fail meanwhile.
+    fn woken(&self, now: tokio::time::Instant) -> Option<Action> {
+        const NAP: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+        let opened = self.wall_clock.zip(self.opened_at)?;
+        let slept = suspended_for(opened, (std::time::SystemTime::now(), now));
+        if slept < NAP || self.session.is_none() || self.reopening() {
+            return None;
+        }
+        tracing::info!("the computer slept: opening the session again");
+        // Nothing refused the one in hand, which may be good for a while yet.
+        Some(Action::ReopenSession {
+            pause: std::time::Duration::ZERO,
+            patience: std::time::Duration::from_secs(10 * 60),
+        })
     }
 
     /// Whether the session in hand is being opened again.
@@ -8241,6 +8269,11 @@ impl App {
         id: crate::domain::TrackId,
         message: String,
     ) -> Option<Action> {
+        // The session opened again loads the track in the bar once more. After
+        // a sleep, the service does not say that it refuses the old one.
+        if self.reopening() {
+            return None;
+        }
         self.tally.fails += 1;
         self.tally.failed = Some(id.clone());
         // A track that failed before it started is no listen; the one heard
@@ -12717,6 +12750,17 @@ fn short_of_end(track: &crate::domain::Track, to: std::time::Duration) -> std::t
         true => to,
         false => to.min(end),
     }
+}
+
+/// How long the computer slept between `since` and `now`: each is what the
+/// wall clock said, and the clock that stops meanwhile. None of it where the
+/// wall clock was set back since.
+fn suspended_for(
+    since: (std::time::SystemTime, tokio::time::Instant),
+    now: (std::time::SystemTime, tokio::time::Instant),
+) -> std::time::Duration {
+    let by_the_wall = now.0.duration_since(since.0).unwrap_or_default();
+    by_the_wall.saturating_sub(now.1.duration_since(since.1))
 }
 
 /// What an album's or a playlist's banner says of `tracks`: how many,

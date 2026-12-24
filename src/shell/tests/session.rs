@@ -755,6 +755,16 @@ fn enter_signs_in_again_when_the_session_expires_under_the_lyrics() {
 }
 
 #[test]
+fn the_computer_slept_as_long_as_the_wall_clock_went_ahead_and_not_where_it_was_set_back() {
+    let (wall, awake) = (std::time::SystemTime::now(), tokio::time::Instant::now());
+    let minutes = |n: u64| std::time::Duration::from_secs(60 * n);
+    let slept = |wall_now, for_awake| suspended_for((wall, awake), (wall_now, awake + for_awake));
+    assert_eq!(slept(wall + minutes(90), minutes(30)), minutes(60));
+    assert_eq!(slept(wall + minutes(30), minutes(30)), minutes(0));
+    assert_eq!(slept(wall - minutes(90), minutes(30)), minutes(0));
+}
+
+#[test]
 fn a_session_that_expires_is_signed_in_to_again_whatever_the_service_row_was_left_on() {
     let mut app = on_jellyfin();
     press(&mut app, KeyCode::Char('h'));

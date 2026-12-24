@@ -1516,7 +1516,9 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
             }
         }
         Action::ShowInFolder(file) => show_in_folder(file.clone()),
-        Action::ReopenSession { pause } => reopen_session(app, *pause, action_tx),
+        Action::ReopenSession { pause, patience } => {
+            reopen_session(app, *pause, *patience, action_tx);
+        }
         Action::SessionReady => session_ready(app, out),
         // A card that opens something: a playlist, an album, an
         // artist, a mix, a genre page. Anything else falls through
@@ -1781,9 +1783,8 @@ fn answer(app: &App, text: &str) {
     }
 }
 
-/// How long the service is given to answer as a session is opened again, the
-/// longest wait before it is asked once more, and how long a failure that says
-/// nothing of the sign-in kept is waited out.
+/// How long the service is given to answer as a session is opened again, and
+/// the longest wait before it is asked once more.
 const REOPEN_LIMIT: Duration = Duration::from_secs(60);
 
 /// The session in hand opened again after `pause`, in its own task, which
@@ -1791,13 +1792,15 @@ const REOPEN_LIMIT: Duration = Duration::from_secs(60);
 fn reopen_session(
     app: &mut App,
     pause: Duration,
+    patience: Duration,
     action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
     if let Some(session) = &app.session {
         let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
         let task = tokio::spawn(async move {
             tokio::time::sleep(pause).await;
-            let opened = reopened(&client, &tx).await.map(std::sync::Arc::new);
+            let opened = reopened(&client, patience, &tx).await;
+            let opened = opened.map(std::sync::Arc::new);
             let _ = tx.send(from_session(&client, Action::SessionReopened(opened)));
         });
         app.login_task = Some(task.abort_handle());
@@ -1807,15 +1810,16 @@ fn reopen_session(
 /// `client` opened again. The sign-in kept is refused twice before that is
 /// believed: this copy of the app can have asked with what another was
 /// replacing at that very moment. Any other failure says nothing of it, and
-/// is waited out for a minute, or for as long as the service is out of reach
-/// or too busy.
+/// is waited out for `patience`, or for as long as the service is out of
+/// reach or too busy.
 async fn reopened(
     client: &std::sync::Arc<crate::catalogue::Session>,
+    patience: Duration,
     tx: &tokio::sync::mpsc::UnboundedSender<Action>,
 ) -> crate::catalogue::Result<crate::catalogue::Session> {
     use crate::catalogue::Error;
     use music::trouble::{busy, offline};
-    let until = tokio::time::Instant::now() + REOPEN_LIMIT;
+    let until = tokio::time::Instant::now() + patience;
     let (mut refused, mut wait) = (false, Duration::from_secs(2));
     loop {
         let opened = tokio::time::timeout(REOPEN_LIMIT, client.reopened()).await;
@@ -6492,6 +6496,83 @@ mod tests {
         let stop = |cmd| matches!(cmd, crate::playback::Cmd::Stop);
         assert!(looped.commands.try_iter().any(stop));
         assert!(!looped.bar().contains("Song 1"));
+    }
+
+    /// `looped` signed in through a provider on the sign-in `kept`, and the
+    /// computer asleep since for `minutes`: the wall clock alone went on.
+    async fn asleep(looped: &mut Looped, kept: Kept, minutes: u64) -> std::sync::Arc<Kept> {
+        let kept = keeping(looped, kept).await;
+        let session = looped.app.session.clone().expect("signed in");
+        looped.carry_out(Action::SessionOpened(session)).await;
+        let _ = told(looped);
+        if let Some(opened) = &mut looped.app.wall_clock {
+            *opened -= Duration::from_secs(60 * minutes);
+        }
+        looped.carry_out_refused(Action::Tick).await;
+        kept
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_spotify_session_is_opened_again_once_the_computer_has_slept() {
+        // The hour its token lasts was counted without the sleep: Spotify
+        // refused every page and song until that hour was up.
+        let mut looped = playing(&["1", "2"]).await;
+        let kept = asleep(&mut looped, Kept::default(), 10).await;
+        assert_eq!(told(&looped), ["attach", "load 1"]);
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("signed in to Spotify again"), "{drawn}");
+        seconds(&mut looped, 60).await;
+        assert_eq!(kept.read(), 1, "once a sleep");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_that_fails_after_a_sleep_is_loaded_again_with_the_session() {
+        // Its stream did not outlast the sleep.
+        let mut looped = playing(&["1", "2"]).await;
+        asleep(&mut looped, Kept::meeting(&[Meets::NoAnswer]), 10).await;
+        gives_up(&mut looped, "1").await;
+        assert!(told(&looped).is_empty(), "not passed over for the next");
+        seconds(&mut looped, 5).await;
+        assert_eq!(told(&looped), ["attach", "load 1"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_that_only_slept_stays_until_spotify_can_open_it_again() {
+        // The sign-in was down as the computer woke: a minute of that ended a
+        // session that Spotify still took.
+        let mut looped = playing(&["1", "2"]).await;
+        let kept = asleep(&mut looped, Kept::meeting(&[Meets::Trouble; 9]), 10).await;
+        seconds(&mut looped, 250).await;
+        let drawn = screen(&mut looped);
+        assert!(!drawn.contains("Sign-in failed"), "{drawn}");
+        let why = "not signed in to Spotify again yet: 403 Forbidden";
+        assert!(drawn.contains(why), "{drawn}");
+        assert!(told(&looped).is_empty(), "nothing touched meanwhile");
+        seconds(&mut looped, 60).await;
+        assert_eq!(told(&looped), ["attach", "load 1"]);
+        assert_eq!((kept.read(), kept.forgotten()), (10, false));
+
+        // Not for good: its hour may be over, and every song and page would
+        // fail with the status line alone to say why.
+        let mut looped = playing(&["1", "2"]).await;
+        let kept = asleep(&mut looped, Kept::meeting(&[Meets::Trouble; 50]), 10).await;
+        seconds(&mut looped, 660).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Sign-in failed"), "{drawn}");
+        assert!(!kept.forgotten());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_is_left_alone_with_no_sleep_and_on_a_service_that_counts_it() {
+        let guest = Kept {
+            guest: true,
+            ..Default::default()
+        };
+        for (kept, minutes) in [(Kept::default(), 0), (Kept::default(), 1), (guest, 600)] {
+            let mut looped = playing(&["1", "2"]).await;
+            let kept = asleep(&mut looped, kept, minutes).await;
+            assert_eq!(kept.read(), 0, "{minutes} minutes");
+        }
     }
 
     #[tokio::test(start_paused = true)]
