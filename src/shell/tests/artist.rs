@@ -1211,15 +1211,17 @@ fn waiting_on_a_collaborations_artists() -> App {
 
 #[test]
 fn artists_that_arrive_under_something_opened_over_the_wait_open_the_first() {
-    // The help, a search, a new playlist's name or the filter, opened while
-    // the track was looked up, are what the user is busy with: stepping out
-    // of the wait from under them lost a search typed into, and a list
-    // drawn over the help or under a prompt took keys meant for those.
+    // The help, a search, a new playlist's name, the filter or the Session
+    // box, opened while the track was looked up, are what the user is busy
+    // with: stepping out of the wait from under them lost a search typed
+    // into, and a list drawn over the help or under a box took keys meant
+    // for those.
     for (opened, over) in [
         ('?', "help"),
         ('s', "search"),
         ('N', "prompt"),
         ('/', "filter"),
+        ('U', "Session box"),
     ] {
         let mut app = waiting_on_a_collaborations_artists();
         let request = open_request(&app);
@@ -1234,6 +1236,11 @@ fn artists_that_arrive_under_something_opened_over_the_wait_open_the_first() {
             Some(Collection::Artist("1".into())),
             "the first artist's page is what the wait becomes, under the {over}"
         );
+        if opened == 'U' {
+            assert!(app.session_box.is_some(), "the {over} is still up");
+            press(&mut app, KeyCode::Esc);
+            assert!(app.session_box.is_none(), "and has the keys");
+        }
     }
 }
 

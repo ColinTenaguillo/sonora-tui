@@ -8632,8 +8632,9 @@ impl App {
         self.load_if_needed()
     }
 
-    /// Whether the pane's wait is what the user sees, with nothing opened
-    /// over it that takes the keys.
+    /// Whether the pane's wait is what the user sees: under no search, help
+    /// or prompt, with nothing typed in the filter. A box such as the
+    /// Session one leaves it in sight, though it takes the keys.
     fn wait_in_sight(&self) -> bool {
         self.showing() == Showing::Loading
             && !self.showing_help
@@ -8666,11 +8667,12 @@ impl App {
             tracing::info!("dropping the artists of a track no longer waited for");
             return None;
         }
-        // Something opened over the wait since, a search or the help, is
-        // what the user is busy with: stepping out from under it lost a
-        // search, and a list under the help took its keys. The wait goes
-        // on to the first artist's page, as before there was a list.
-        if !self.wait_in_sight() {
+        // Something opened over the wait since, a search, the help or the
+        // Session box, is what the user is busy with: stepping out from
+        // under it lost a search, and a list under the help took its keys.
+        // The wait goes on to the first artist's page, as before there was
+        // a list.
+        if !self.wait_in_sight() || self.keys_are_spoken_for() {
             let first = artists.into_iter().next()?;
             let target = Collection::Artist(first.id);
             return self.on_open_target(request, target, first.name, String::new(), None);
