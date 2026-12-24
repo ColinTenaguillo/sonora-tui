@@ -307,7 +307,8 @@ The internet radio stations the server keeps are listed under Radio, a nav
 entry only a Subsonic server has, between Profiles and Settings. Enter
 plays one, `N` adds one from its name, the address of its stream and
 its website, `m` changes the one selected, and `D` removes it after a
-`y`.
+`y`. `Space` stops a station rather than pausing it, and plays it again
+live, where its broadcast is by then.
 
 ### Jellyfin
 

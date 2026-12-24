@@ -722,6 +722,9 @@ pub enum Action {
     QueuePrevious,
     /// Play whatever the queue says comes next, or nothing if it is done.
     PlayQueued,
+    /// Let go of the radio station playing, which stays in the bar for play
+    /// to tune in to it again.
+    HoldQueued,
     /// The output level changed in Settings. Applied in the loop, which is
     /// what holds the channel to the player.
     SetVolume(f32),
@@ -2339,9 +2342,9 @@ pub struct App {
     /// The sleep timer, when one is set.
     pub sleep: Option<Sleep>,
     /// Nothing is loaded behind the bar, as the end of the queue leaves the
-    /// last track, the end-of-track sleep timer the next, or a load that
-    /// failed the one asked for: play loads it, and there is nothing to
-    /// pause or seek in.
+    /// last track, the end-of-track sleep timer the next, a pause a radio
+    /// station, or a load that failed the one asked for: play loads it, and
+    /// there is nothing to pause or seek in.
     pub unloaded: bool,
     /// What the service's player was told of the queue, where it has a use
     /// for it.
@@ -5576,6 +5579,7 @@ impl App {
             | Action::StartFrom(_)
             | Action::LoadSkips(_)
             | Action::PlayQueued
+            | Action::HoldQueued
             | Action::Autoplay { .. }
             | Action::ToggleFavourite
             | Action::ToggleFollow
@@ -8090,10 +8094,15 @@ impl App {
     }
 
     /// Play or pause. With nothing loaded there is nothing to pause or
-    /// resume: play loads the track the queue is on.
+    /// resume: play loads the track the queue is on. A radio station is let
+    /// go of rather than paused: held, its broadcast would go on coming in,
+    /// and play pick it up that far behind.
     fn toggle_pause(&mut self) -> Option<Action> {
         if self.unloaded {
             return Some(Action::PlayQueued);
+        }
+        if self.plays_station() {
+            return Some(Action::HoldQueued);
         }
         self.now_playing.playing = !self.now_playing.playing;
         self.tell_moved();
@@ -8464,7 +8473,9 @@ impl App {
     /// What to line up behind the track playing: the next in the queue,
     /// once the one playing is all here, so it starts at once and a
     /// gapless engine joins the two. None with the sleep timer set to the
-    /// end of the track, or signed out, as the music stops there.
+    /// end of the track, or signed out, as the music stops there. Nor a
+    /// radio station, whose broadcast would come in for as long as it
+    /// waited, and be heard that far behind.
     fn wanted_next(&self) -> Option<crate::domain::TrackId> {
         let playing = self.now_playing.track.as_ref()?;
         let stops = self.sleep == Some(Sleep::EndOfTrack) || self.session.is_none();
@@ -8472,7 +8483,8 @@ impl App {
             return None;
         }
         let next = self.queue.upcoming()?;
-        self.why_blocked(next).is_none().then(|| next.id.clone())
+        let live = crate::catalogue::Session::is_station(&next.id);
+        (!live && self.why_blocked(next).is_none()).then(|| next.id.clone())
     }
 
     /// What to tell the service's player of the queue, where it shows it to
@@ -9511,16 +9523,25 @@ impl App {
     /// one in the bar: the listener moved on while word of it was on its
     /// way, and it would count a play of the track in the bar, or skip it.
     /// The same track started twice in a row cannot be told apart, as in
-    /// Sonora.
+    /// Sonora. Whatever a radio station let go of still says is late too,
+    /// though the bar shows it.
     pub fn of_another_track(&self, action: &Action) -> bool {
         use crate::playback::PlaybackEvent;
-        let Action::Playback(PlaybackEvent::Started { id, .. } | PlaybackEvent::Finished(id)) =
-            action
-        else {
+        let Action::Playback(event) = action else {
             return false;
         };
+        let let_go = self.unloaded && self.plays_station();
         let playing = self.now_playing.track.as_ref().map(|t| &t.id);
-        id.is_some() && id.as_ref() != playing
+        match event {
+            PlaybackEvent::Started { id, .. } | PlaybackEvent::Finished(id) => {
+                let_go || (id.is_some() && id.as_ref() != playing)
+            }
+            PlaybackEvent::Position(_)
+            | PlaybackEvent::Titled { .. }
+            | PlaybackEvent::Failed { .. }
+            | PlaybackEvent::Throttled { .. } => let_go,
+            _ => false,
+        }
     }
 
     fn on_prompt_key(&mut self, code: KeyCode) -> Option<Action> {
