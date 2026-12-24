@@ -230,6 +230,226 @@ fn albums_read_again_in_vain_stay_up_and_nothing_is_said_of_it() {
     );
 }
 
+/// The sections whose cards are a list the service keeps.
+const LISTED: [sidebar::Section; 5] = [
+    sidebar::Section::Playlists,
+    sidebar::Section::Albums,
+    sidebar::Section::Profiles,
+    sidebar::Section::Radio,
+    sidebar::Section::Releases,
+];
+
+fn an_album(name: &str) -> crate::library::Album {
+    crate::library::Album {
+        id: name.into(),
+        title: name.into(),
+        artist: "Band".into(),
+        artists: Vec::new(),
+        year: None,
+        cover: None,
+        track_count: 1,
+    }
+}
+
+fn a_station(id: &str, name: &str) -> music::RadioStation {
+    music::RadioStation {
+        id: id.into(),
+        name: name.into(),
+        // Its host is drawn under its name: not to be taken for it.
+        address: format!("http://{}.test/live", id.to_lowercase()),
+        ..Default::default()
+    }
+}
+
+/// New releases as they are read: albums by name, each with how many days
+/// ago it came out.
+fn read_releases(app: &mut App, records: &[(&str, i64)]) {
+    let today = jiff::civil::date(2026, 12, 23);
+    let release = |(name, days): &(&str, i64)| crate::library::Release {
+        album: an_album(name),
+        day: today.saturating_sub(jiff::Span::new().days(*days)),
+        kind: "Album",
+    };
+    let band = crate::library::Artist {
+        id: "band".into(),
+        name: "Band".into(),
+        picture: None,
+    };
+    app.releases_waiting = true;
+    app.update(Action::ReleasesLoaded {
+        from: app.session.clone().expect("signed in"),
+        asked: app.releases_asked,
+        months: 6,
+        today,
+        read: Ok(vec![crate::library::Heard {
+            artist: band,
+            releases: records.iter().map(release).collect(),
+            older: false,
+            trouble: None,
+        }]),
+    });
+}
+
+/// What `section` lists as it is read, or read again: these `names`, in
+/// this order.
+fn read(app: &mut App, section: sidebar::Section, names: &[&str]) {
+    use sidebar::Section::{Albums, Playlists, Profiles, Radio};
+    let artist = |name: &&str| crate::library::Artist {
+        id: (*name).into(),
+        name: (*name).into(),
+        picture: None,
+    };
+    let each = names.iter();
+    let action = match section {
+        Playlists => Action::PlaylistsLoaded(each.map(|n| owned_playlist(n, n, true)).collect()),
+        Albums => Action::AlbumsLoaded(each.map(|n| an_album(n)).collect()),
+        Profiles => Action::ArtistsLoaded(each.map(artist).collect()),
+        Radio => Action::StationsLoaded {
+            from: app.session.clone().expect("signed in"),
+            stations: each.map(|n| a_station(n, n)).collect(),
+        },
+        _ => {
+            let newest_first: Vec<_> = each.copied().zip(0..).collect();
+            return read_releases(app, &newest_first);
+        }
+    };
+    app.update(action);
+}
+
+/// Which of `names` is drawn lit.
+fn lit<'a>(app: &mut App, names: &[&'a str]) -> Option<&'a str> {
+    let selection = app.palette.selection;
+    let buf = geometry::draw(100, 30, |f, _, _| draw(f, app));
+    let lit = geometry::text_on(&buf, selection);
+    names.iter().copied().find(|name| lit.contains(name))
+}
+
+#[test]
+fn a_list_read_again_with_one_more_before_the_card_lit_keeps_that_card_lit() {
+    // TIDAL lists what was saved last first: an album saved from its page
+    // moved the others on, and left the cursor on the one before.
+    let names = ["Zero", "One", "Two", "Three"];
+    let lit = LISTED.map(|section| {
+        let mut app = signed_in(section);
+        read(&mut app, section, &names[1..]);
+        press(&mut app, KeyCode::Char('l'));
+        read(&mut app, section, &names);
+        (section, lit(&mut app, &names))
+    });
+    assert_eq!(lit, LISTED.map(|section| (section, Some("Two"))));
+}
+
+#[test]
+fn a_filtered_list_read_again_without_the_card_lit_lights_another_the_filter_keeps() {
+    // Kept within all of the list, the cursor was past the end of what the
+    // filter left of it: nothing was lit, and Enter and D did nothing.
+    let names = ["Jazz A", "Jazz B", "Rock", "Pop"];
+    let lit = LISTED.map(|section| {
+        let mut app = signed_in(section);
+        read(&mut app, section, &names);
+        for c in "/jazz".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('l'));
+        read(&mut app, section, &["Jazz A", "Rock", "Pop"]);
+        (section, lit(&mut app, &names))
+    });
+    assert_eq!(lit, LISTED.map(|section| (section, Some("Jazz A"))));
+}
+
+#[test]
+fn a_list_emptied_to_be_read_again_comes_back_with_its_card_lit() {
+    // The stations as signing in again leaves them, New releases as an
+    // artist is followed; and another list is read in between.
+    let names = ["Zero", "One", "Two", "Three"];
+    let keeping = crate::catalogue::Shelf {
+        stations: Some(Vec::new().into()),
+        ..Default::default()
+    };
+    let session = crate::catalogue::Session::sample_with(std::sync::Arc::new(keeping));
+    let followed = Action::FollowChanged {
+        what: Favourable::Artist("nina".into()),
+        name: "Nina".into(),
+        following: true,
+    };
+    for (section, emptied) in [
+        (sidebar::Section::Radio, Action::SessionOpened(session)),
+        (sidebar::Section::Releases, followed),
+    ] {
+        let mut app = signed_in(section);
+        read(&mut app, section, &names[1..]);
+        press(&mut app, KeyCode::Char('l'));
+        app.update(emptied);
+        assert_eq!(lit(&mut app, &names), None, "none is listed: {section:?}");
+        read(&mut app, sidebar::Section::Albums, &["Blue"]);
+        read(&mut app, section, &names);
+        assert_eq!(lit(&mut app, &names), Some("Two"), "{section:?}");
+    }
+}
+
+#[test]
+fn a_station_edited_stays_lit_wherever_its_server_lists_it_now() {
+    // Renamed to the end of a list its server keeps by name, it left the
+    // cursor on the next one, which D then asked about.
+    let mut app = signed_in(sidebar::Section::Radio);
+    let names = ["Alpha", "Beta", "Zulu"];
+    read(&mut app, sidebar::Section::Radio, &names[..2]);
+    let edited = music::RadioStation {
+        address: "http://elsewhere.test/live".into(),
+        ..a_station("Alpha", "Zulu")
+    };
+    app.update(Action::StationEdited {
+        from: app.session.clone().expect("signed in"),
+        said: "Alpha changed".into(),
+        stations: vec![a_station("Beta", "Beta"), edited],
+    });
+    assert_eq!(lit(&mut app, &names), Some("Zulu"));
+    press(&mut app, KeyCode::Char('D'));
+    let asked = matches!(
+        &app.prompt,
+        Some(playlistedit::Prompt::RemoveStation { name, .. }) if name == "Zulu"
+    );
+    assert!(asked, "{:?}", app.prompt);
+}
+
+#[test]
+fn of_two_stations_with_one_address_the_one_lit_stays_lit() {
+    let names = ["Day", "Night"];
+    let read = |app: &mut App| {
+        let station = |name| music::RadioStation {
+            address: "http://one.test/live".into(),
+            ..a_station(name, name)
+        };
+        app.update(Action::StationsLoaded {
+            from: app.session.clone().expect("signed in"),
+            stations: names.map(station).into(),
+        });
+    };
+    let mut app = signed_in(sidebar::Section::Radio);
+    read(&mut app);
+    press(&mut app, KeyCode::Char('l'));
+    read(&mut app);
+    assert_eq!(lit(&mut app, &names), Some("Night"));
+}
+
+#[test]
+fn older_releases_a_filter_finds_better_leave_the_card_lit_where_it_was() {
+    // `j` on the last one reads further back, and those with the word as
+    // typed go before those with only its letters.
+    let mut app = signed_in(sidebar::Section::Releases);
+    let names = ["A big one", "Abba"];
+    read_releases(&mut app, &[(names[0], 1), (names[1], 240)]);
+    for c in "/ab".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(lit(&mut app, &names), Some("A big one"));
+    press(&mut app, KeyCode::Char('j'));
+    assert!(drawn(&mut app).contains("Abba"), "read further back");
+    assert_eq!(lit(&mut app, &names), Some("A big one"));
+}
+
 #[test]
 fn why_a_page_is_empty_is_never_drawn_over_the_player_bar() {
     for section in [sidebar::Section::Music, sidebar::Section::Albums] {
