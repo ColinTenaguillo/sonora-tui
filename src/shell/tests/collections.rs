@@ -185,6 +185,38 @@ fn a_filter_typed_at_the_end_of_the_albums_list_shows_what_it_matches() {
 }
 
 #[test]
+fn a_filter_that_keeps_no_card_says_no_matches() {
+    use crate::state::CardLayout::{Grid, List};
+    let type_in = |app: &mut App| {
+        for c in "/zzzz".chars() {
+            press(app, KeyCode::Char(c));
+        }
+        drawn(app)
+    };
+    for layout in [Grid, List] {
+        let mut app = with_albums(3);
+        app.state.cards = layout;
+        let screen = type_in(&mut app);
+        assert!(screen.contains("No matches"), "{layout:?}:\n{screen}");
+        press(&mut app, KeyCode::Esc);
+        let screen = drawn(&mut app);
+        assert!(
+            screen.contains("Album 0") && !screen.contains("No matches"),
+            "{layout:?}:\n{screen}"
+        );
+
+        // Typed before the albums came, it was not in vain.
+        let mut app = signed_in(sidebar::Section::Albums);
+        app.state.cards = layout;
+        let screen = type_in(&mut app);
+        assert!(
+            screen.contains("Loading") && !screen.contains("No matches"),
+            "{layout:?}:\n{screen}"
+        );
+    }
+}
+
+#[test]
 fn an_empty_grid_says_it_is_loading_then_that_there_is_nothing() {
     use crate::state::CardLayout::{Grid, List};
     use sidebar::Section::{Albums, Playlists, Profiles, Radio};

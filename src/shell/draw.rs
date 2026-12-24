@@ -427,11 +427,12 @@ fn draw_grid(
     // sidebar's section only says which renderer draws them.
     let opened = app.opened_grid();
     let items = app.grid_items(section);
-    if items.is_empty() {
-        draw_empty_grid(frame, app, section, area);
-    }
+    let any = !items.is_empty();
     let state = app.grid_state(section);
     let visible = grid::kept(items, &state.filter);
+    if visible.is_empty() {
+        draw_empty_grid(frame, app, section, area, any);
+    }
     let opened_heading = app.opened_heading();
     let (heading, hint) = match opened {
         true => (opened_heading.as_str(), "Filter"),
@@ -464,15 +465,18 @@ fn draw_grid(
     app.artwork = art;
 }
 
-/// Why a grid has no card, under its heading and filter box: the folder
-/// open has none or is gone, or how far the reading of the section has got.
+/// Why a grid has no card, under its heading and filter box: the filter
+/// keeps none where there are `any`, the folder open has none or is gone, or
+/// how far the reading of the section has got.
 fn draw_empty_grid(
     frame: &mut ratatui::Frame,
     app: &App,
     section: sidebar::Section,
     area: ratatui::layout::Rect,
+    any: bool,
 ) {
     let lines = match app.open_folder().map(|id| app.folder_path(id)) {
+        _ if any => vec!["No matches".into()],
         Some(Some(_)) => vec!["This folder is empty".into()],
         Some(None) => vec!["This folder is no longer in your library".into()],
         None => empty_notice(app, section, app.readings.get(&section)),
@@ -575,6 +579,7 @@ fn draw_records(
 
 fn draw_tracks(frame: &mut ratatui::Frame, app: &mut App, area: ratatui::layout::Rect) {
     app.tracklist.arrival = app.arrival();
+    app.tracklist.empty = app.tracks.is_empty();
     let visible = tracklist::visible(&app.tracks, &app.tracklist, &app.favourites.tracks);
     let rooms = app.list_rooms();
     (app.tracklist).settle_under(visible.len(), rooms, app.filtering);

@@ -748,13 +748,14 @@ fn list_top(head: Head) -> u16 {
 /// Rows a section wants: a card section's heading, the blank under it and
 /// its cards; the track list's heading, column headers and every row.
 /// `shown` is the rows the list draws, which is fewer than the page's
-/// tracks while a filter is typed.
+/// tracks while a filter is typed; none leave the room of one, where that
+/// is said.
 fn section_rows(section: Section, shown: usize, head: Head) -> u16 {
     match section {
         Section::Tracks => {
             list_top(head)
                 + tracklist::header_rows_of(None, tracklist::Chrome::Bare)
-                + shown as u16 * tracklist::ROW_HEIGHT
+                + shown.max(1) as u16 * tracklist::ROW_HEIGHT
         }
         s => HEADER_ROWS + carousel::card_height(card_lines(s)),
     }
