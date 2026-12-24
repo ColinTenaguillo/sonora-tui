@@ -136,6 +136,8 @@ struct Entry {
     /// What tells this one from every other queued since the app started,
     /// another copy of its track included, wherever it moves to.
     uid: u64,
+    /// Whether it ever started.
+    heard: bool,
 }
 
 impl Entry {
@@ -143,7 +145,12 @@ impl Entry {
         static QUEUED: AtomicU64 = AtomicU64::new(0);
         let uid = QUEUED.fetch_add(1, Ordering::Relaxed);
         let track = Box::new(track);
-        Self { track, source, uid }
+        Self {
+            track,
+            source,
+            uid,
+            heard: false,
+        }
     }
 
     /// The same for the service's player. None for a file or a station,
@@ -220,6 +227,9 @@ pub struct Queue {
     /// the same question on every tick. A new context forgets them: what is
     /// new depends on the queue and the history, and both have moved.
     dead_ends: std::collections::HashSet<TrackId>,
+    /// The entry that started last, by its uid: the one the queue is on,
+    /// unless that one waits to start.
+    started: Option<u64>,
 }
 
 /// How many played tracks to remember.
@@ -244,6 +254,7 @@ impl Queue {
             whole: Vec::new(),
             history: std::collections::VecDeque::new(),
             dead_ends: std::collections::HashSet::new(),
+            started: None,
         };
         q.at = q.position_of_track(q.at);
         q
@@ -295,9 +306,9 @@ impl Queue {
     ) {
         // Only what is still ahead: a hand-queued track already played is
         // as done as any other. So is the one the queue is on, unless it
-        // never started, queued with nothing playing: the last track heard
-        // is another then.
-        let heard = self.history.front().map(|t| &t.id) == self.current().map(|t| &t.id);
+        // waits to start: queued with nothing playing, or the next one as
+        // the sleep timer stopped the music.
+        let heard = self.playing().map(|entry| entry.uid) == self.started;
         let ahead = self.order.iter().skip(self.at + usize::from(heard));
         let by_hand: Vec<Entry> = ahead
             .map(|i| &self.list[*i])
@@ -630,6 +641,10 @@ impl Queue {
         self.list.get(*self.order.get(self.at)?)
     }
 
+    fn playing_mut(&mut self) -> Option<&mut Entry> {
+        self.list.get_mut(*self.order.get(self.at)?)
+    }
+
     /// What has been played, newest first.
     pub fn history(&self) -> impl Iterator<Item = &Track> {
         self.history.iter()
@@ -648,6 +663,12 @@ impl Queue {
     ///
     /// Gives whether it took a row, each of the others a step further down.
     pub fn remember(&mut self, track: &Track) -> bool {
+        // The queue is on it, unless it was started from no list.
+        let on = self.playing_mut();
+        if let Some(entry) = on.filter(|entry| entry.track.id == track.id) {
+            entry.heard = true;
+            self.started = Some(entry.uid);
+        }
         let again = |last: &Track| {
             last.id == track.id && (last.service.is_none() || last.service == track.service)
         };
@@ -811,11 +832,17 @@ impl Queue {
         // down, the cursor included, or it would land one place further on
         // and play something nobody chose. One from ahead leaves it where
         // it is, and one at the cursor gives its place to whatever
-        // followed -- except at the end, where it steps back onto the last.
+        // followed -- except at the end, where it steps back onto the last,
+        // done with if it was heard.
         if at < self.at {
             self.at -= 1;
         }
-        self.at = self.at.min(self.order.len().saturating_sub(1));
+        let row = self.at;
+        self.at = row.min(self.order.len().saturating_sub(1));
+        if self.at < row {
+            let heard = self.playing().filter(|entry| entry.heard);
+            self.started = heard.map(|entry| entry.uid);
+        }
         Some(taken)
     }
 
@@ -1573,6 +1600,63 @@ mod tests {
         q.start_context(tracks(2), 0, None);
         let titles: Vec<&str> = q.entries().iter().map(|(t, _)| t.title.as_str()).collect();
         assert!(!titles.contains(&"By hand"), "played, so gone: {titles:?}");
+    }
+
+    #[test]
+    fn a_new_list_drops_the_hand_queued_song_the_queue_is_on_only_if_it_was_heard() {
+        let list = || vec![named("X", 10), named("Y", 11)];
+        let (b, c) = (named("B", 90), named("C", 91));
+        let queued = || {
+            let mut q = Queue::new(tracks(1), 0);
+            q.play_last_all(vec![b.clone(), c.clone()]);
+            q
+        };
+        // Both played, then the last taken out as it plays, which leaves
+        // the queue on the one before.
+        let mut q = queued();
+        for played in [&b, &c] {
+            q.next();
+            q.remember(played);
+        }
+        q.take(2);
+        q.start_context(list(), 0, None);
+        assert_eq!(rows(&q), ["X", "Y"]);
+
+        // That one passed over, never to play.
+        let mut q = queued();
+        q.jump_to(2);
+        q.remember(&c);
+        q.take(2);
+        q.start_context(list(), 0, None);
+        assert_eq!(rows(&q), ["X", "B+", "Y"]);
+
+        // Played and gone back past, B waits once the one before it ends
+        // with the sleep timer on, or is taken out with no one signed in.
+        for taken_out in [false, true] {
+            let mut q = queued();
+            q.next();
+            q.remember(&b);
+            q.previous();
+            q.remember(&tracks(1)[0]);
+            if taken_out {
+                q.take(0);
+            } else {
+                q.next();
+            }
+            q.start_context(list(), 0, None);
+            assert_eq!(rows(&q), ["X", "B+", "C+", "Y"]);
+        }
+
+        // Queued with nothing playing, the last one the run before played.
+        // It waits there as another is started from no list, too.
+        for started in [None, Some(&c)] {
+            let mut q = Queue::default();
+            q.restore_history([b.clone()]);
+            q.play_next(b.clone());
+            started.map(|track| q.remember(track));
+            q.start_context(list(), 0, None);
+            assert_eq!(rows(&q), ["X", "B+", "Y"]);
+        }
     }
 
     #[test]
