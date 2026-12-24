@@ -2284,6 +2284,9 @@ pub struct App {
     /// out before anyone read it.
     pub held: std::collections::VecDeque<String>,
     pub login: login::LoginState,
+    /// The path typed as the music folder that turned out to be none, for
+    /// the box to open on again.
+    pub folder_refused: Option<String>,
     /// Where an answer to the login prompt goes while a sign-in is running:
     /// the provider waits on the other end for the cookies or the account.
     pub login_input: Option<tokio::sync::mpsc::UnboundedSender<String>>,
@@ -6430,6 +6433,7 @@ impl App {
                 };
                 if !probe.folders().first().is_some_and(|p| p.is_dir()) {
                     self.login = login::LoginState::Failed(format!("{typed} is not a folder"));
+                    self.folder_refused = Some(typed);
                     return None;
                 }
                 self.config.local.folders.push(typed);
@@ -8844,9 +8848,10 @@ impl App {
             // loop starts, and this is what the screen says meanwhile. With
             // none named yet, the first is asked for here.
             crate::config::ProviderKind::Local if self.config.local.folders().is_empty() => {
+                let refused = self.folder_refused.clone();
                 login::LoginState::Text {
                     field: login::Field::Folder,
-                    typed: "~/Music".into(),
+                    typed: refused.unwrap_or_else(|| "~/Music".into()),
                 }
             }
             crate::config::ProviderKind::Local => {
