@@ -393,7 +393,7 @@ pub fn render<F>(
                         cards: &row.cards,
                         state: &row.state,
                         focused: is_focused,
-                        always_more: false,
+                        always_more: row.more.is_some(),
                         liked,
                     },
                     &mut draw_cover,
@@ -800,6 +800,29 @@ mod tests {
             0,
             "nothing is behind the edge, so nothing offers to show it:\n{text}"
         );
+    }
+
+    #[test]
+    fn a_row_the_service_has_more_of_offers_see_all_even_when_its_cards_fit() {
+        let mut home = home_with_rows(3);
+        home.rows[0].more = Some(More::Shelf("s1".into()));
+        home.rows[1].cards = vec![carousel::Card::new("Card", "Artist"); 9];
+        let buf = crate::shell::geometry::draw(80, 45, move |f, area, p| {
+            render(f, area, p, &home, false, &carousel::nobody, |_, _, _, _| {
+                false
+            })
+        });
+        let text = crate::shell::geometry::text(&buf);
+        let offering: Vec<&str> = text.lines().filter(|l| l.contains("See all")).collect();
+        let [linked, cut] = offering[..] else {
+            panic!("the first two:\n{text}");
+        };
+        // The arrows are for a row that scrolls.
+        assert!(
+            linked.contains("Row 0") && !linked.contains("‹ ›"),
+            "{linked}"
+        );
+        assert!(cut.contains("Row 1") && cut.contains("‹ ›"), "{cut}");
     }
 
     #[test]

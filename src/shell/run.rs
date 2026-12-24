@@ -8452,6 +8452,9 @@ mod tests {
         };
         let mut looped = Looped::signed_in(shelf, Section::Music).await;
         looped.carry_out(Action::LoadHome).await;
+        // Offered, though the one card it shows fits.
+        let text = screen(&mut looped);
+        assert!(text.contains("See all"), "{text}");
         looped.press('o').await;
         let text = screen(&mut looped);
         assert!(

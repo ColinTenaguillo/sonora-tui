@@ -588,7 +588,8 @@ pub struct Row<'a> {
     /// Whether to offer "see all" whatever fits. A home row offers it only
     /// when cards run past the edge — the key would otherwise show the same
     /// cards again — but an artist's sections are the top few of a longer
-    /// list, so there is always more behind them.
+    /// list, so there is always more behind them, as there is behind a home
+    /// row that is the first of a page.
     pub always_more: bool,
 }
 
@@ -645,7 +646,7 @@ pub fn render<F>(
         heading,
         focused,
         overflows,
-        true,
+        cards.len() > cards_to_land_in(area.width),
     );
 
     // Two rows under the heading rather than one: the blank between them is
