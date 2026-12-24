@@ -7756,6 +7756,41 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn f_leaves_a_playlist_of_ones_own_in_the_library_and_says_what_deletes_it() {
+        // Taken out of the library, it is deleted on Apple Music and Spotify,
+        // which D asks about first.
+        let shelf = crate::catalogue::Shelf {
+            playlists: vec![music::Playlist {
+                id: music::ItemId::provider("p1"),
+                name: "Road".into(),
+                owned: true,
+                ..Default::default()
+            }],
+            tracks: [("p1".to_owned(), Vec::new())].into(),
+            saved_tracks: Some(Vec::new()),
+            saved_albums: Some(Vec::new().into()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Playlists).await;
+        let said = async |looped: &mut Looped, words: &str| {
+            key(looped, KeyCode::Char('F')).await;
+            let drawn = screen(looped);
+            assert!(drawn.contains(words), "{words}:\n{drawn}");
+        };
+        let yours = "Road is yours: D deletes it";
+        said(&mut looped, yours).await;
+        looped.press_code(KeyCode::Enter).await;
+        said(&mut looped, yours).await;
+        // Hearted by a reading of its own, before the list says whose it is.
+        let listed = std::mem::take(&mut looped.app.playlists);
+        let unread = "your playlists are not read yet: F again once they are";
+        said(&mut looped, unread).await;
+        looped.app.playlists = listed;
+        said(&mut looped, yours).await;
+        assert!(looped.edits().is_empty(), "{:?}", looped.edits());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_reading_of_the_followed_asked_for_before_f_does_not_undo_it() {
         // A reading the sign-in or a playlist edit asked for can land after
         // F: taken as it came, it would take the new follow off, and the

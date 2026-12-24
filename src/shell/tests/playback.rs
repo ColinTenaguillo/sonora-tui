@@ -2481,6 +2481,20 @@ fn f_on_an_open_radio_saves_the_playlist_it_is() {
 }
 
 #[test]
+fn f_takes_out_a_playlist_the_library_lists_under_another_id() {
+    // Apple Music gives a curator's playlist an id of the library's own once
+    // it is saved, so its page is a favourite no list here has.
+    let mut app = signed_in(sidebar::Section::Playlists);
+    app.playlists = vec![owned_playlist("p.mine", "Mine", true)];
+    with_open_playlist(&mut app, "pl.curated");
+    app.favourites.playlists.mark("pl.curated".into(), true);
+    assert!(matches!(
+        key(&mut app, KeyCode::Char('F')),
+        Some(Action::ToggleFollow)
+    ));
+}
+
+#[test]
 fn r_does_nothing_inside_the_radio_it_would_open() {
     // In a radio, the rows carry their radios, and the seed's is the
     // one on screen: R over it opened the same radio over itself,

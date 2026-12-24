@@ -6835,8 +6835,33 @@ impl App {
     fn on_favourable_key(&mut self, code: KeyCode) -> Option<Action> {
         match code {
             KeyCode::Char('!') => self.pin_selected(),
-            _ => self.selected_favourable().map(|_| Action::ToggleFollow),
+            _ => self.favour_selected(),
         }
+    }
+
+    /// What `F` does: put the playlist, album or artist under the cursor
+    /// among the favourites, or take it out.
+    ///
+    /// Not one of the listener's own playlists: taken out of the library, it
+    /// is deleted on Apple Music and Spotify, which `D` asks about first.
+    /// Whose a playlist is, only the library's list says, so none comes out
+    /// before that list is in.
+    fn favour_selected(&mut self) -> Option<Action> {
+        let (what, name) = self.selected_favourable()?;
+        let Favourable::Playlist(uuid) = &what else {
+            return Some(Action::ToggleFollow);
+        };
+        if self.playlists.iter().any(|p| p.owned && p.uuid == *uuid) {
+            let deletes = self.keymap.fill("{D} deletes it");
+            self.say(format!("{name} is yours: {deletes}"));
+            return None;
+        }
+        if self.playlists.is_empty() && self.is_favourite(&what) {
+            let unread = "your playlists are not read yet: {F} again once they are";
+            self.say(self.keymap.fill(unread));
+            return None;
+        }
+        Some(Action::ToggleFollow)
     }
 
     /// What `!` does: pin the playlist, album or artist under the cursor,
