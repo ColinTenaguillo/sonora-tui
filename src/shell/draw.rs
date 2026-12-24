@@ -768,7 +768,12 @@ fn draw_bar(
             &app.palette,
             &app.now_playing,
             modes,
-            cover_drawer(&mut art),
+            // Whole: its box is not cut by an edge, but a narrow window can
+            // leave it a part of a column short of a square.
+            |frame, area, url, shape| {
+                art.as_mut()
+                    .is_some_and(|a| a.render_cut(frame, area, url, shape, area.into()))
+            },
         );
         app.artwork = art;
     }

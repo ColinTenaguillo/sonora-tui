@@ -1048,7 +1048,10 @@ fn render_list(
         };
         let url = playlist.and_then(|p| p.cover.as_ref());
         let drawn = match (url, artwork.as_deref_mut()) {
-            (Some(url), Some(art)) => art.render_shaped(frame, cover, url, Shape::Square),
+            // Whole: its box is wider than a square, not cut by an edge.
+            (Some(url), Some(art)) => {
+                art.render_cut(frame, cover, url, Shape::Square, cover.into())
+            }
             _ => false,
         };
         if !drawn {
