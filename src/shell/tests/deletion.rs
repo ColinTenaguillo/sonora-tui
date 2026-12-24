@@ -295,3 +295,47 @@ fn a_deleted_file_leaves_the_cards_of_the_home_page_and_of_a_page_gone_back_from
     app.update(Action::GoBack);
     assert_eq!(left(app.opened_page.as_ref().expect("the page")), alone);
 }
+
+/// The file of the song `id` deleted.
+fn deleted(app: &mut App, id: &str) {
+    app.update(Action::FileDeleted {
+        id: id.into(),
+        title: "One".into(),
+    });
+}
+
+/// The card the cursor is on.
+fn lit(app: &App) -> Option<String> {
+    app.selected_card().map(|card| card.title)
+}
+
+#[test]
+fn a_file_deleted_leaves_a_row_opened_whole_and_its_cursor_on_its_card() {
+    let mut app = home_with_a_track_row();
+    app.home.rows[0].cards[0] = track_card("Other", "", "0");
+    press(&mut app, KeyCode::Char('o'));
+    // Kept to the songs named Track, the cursor on the third.
+    for code in "/track".chars().map(KeyCode::Char) {
+        press(&mut app, code);
+    }
+    for code in [KeyCode::Enter, KeyCode::Char('l'), KeyCode::Char('l')] {
+        press(&mut app, code);
+    }
+    assert_eq!(lit(&app).as_deref(), Some("Track 3"));
+    // One the filter hides, then one before the cursor with a view over the
+    // row, then the cursor's own.
+    deleted(&mut app, "0");
+    assert_eq!(lit(&app).as_deref(), Some("Track 3"));
+    press(&mut app, KeyCode::Char('w'));
+    deleted(&mut app, "1");
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(lit(&app).as_deref(), Some("Track 3"));
+    deleted(&mut app, "3");
+    assert_eq!(lit(&app).as_deref(), Some("Track 4"));
+    app.status = None;
+    let screen = drawn(&mut app);
+    assert!(
+        screen.contains("Track 2") && !screen.contains("Track 1") && !screen.contains("Track 3"),
+        "{screen}"
+    );
+}

@@ -11834,7 +11834,16 @@ impl App {
             retag(held.tracks);
             follow(held.tracks, held.cursor, lit, held.hearts);
         };
-        self.each_held(lists, &mut |page| recard(fresh, page));
+        self.each_held(lists, &mut |page| {
+            let rows = page.rows.iter_mut();
+            rows.for_each(|row| recard(fresh, &mut row.cards));
+        });
+        for (cards, grid) in self.opened_rows() {
+            // Under its new name the filter may no longer keep the card.
+            let before = cards.clone();
+            recard(fresh, cards);
+            grid.follow(&before, cards);
+        }
         let levels = self.back.iter_mut().chain(&mut self.forward);
         let pages = levels.map(|level| &mut level.artist);
         for page in pages.chain([&mut self.artist]).flat_map(|a| &mut a.page) {
@@ -11890,6 +11899,9 @@ impl App {
         for (_, song) in self.songs() {
             song.without(id);
         }
+        for (cards, grid) in self.opened_rows() {
+            cards_without(id, cards, &grid.filter, &mut grid.selected);
+        }
         // The page of the song deleted closes, as a playlist deleted while
         // open does: enter there played a file that is gone.
         let shown = self
@@ -11898,6 +11910,16 @@ impl App {
             .as_ref()
             .is_some_and(|page| page.track.id == *id);
         shown.then_some(Action::CloseCollection)
+    }
+
+    /// The rows of cards opened whole, each with its cursor: the one on
+    /// screen, and those in the views back and forward.
+    fn opened_rows(
+        &mut self,
+    ) -> impl Iterator<Item = (&mut Vec<carousel::Card>, &mut grid::GridState)> {
+        let held = self.back.iter_mut().chain(&mut self.forward);
+        let held = held.map(|level| (&mut level.open_cards, &mut level.open_grid));
+        std::iter::once((&mut self.open_cards, &mut self.open_grid)).chain(held)
     }
 
     /// Every list of tracks held beside the pane's own, and every page of
@@ -12154,6 +12176,27 @@ fn retally(tracks: &[crate::domain::Track], open: Option<&mut OpenCollection>) {
     }
 }
 
+/// Whether `card` stands for the track `id`.
+fn stands_for(card: &carousel::Card, id: &crate::domain::TrackId) -> bool {
+    matches!(&card.target, Some(carousel::Target::Track(t)) if t.id == *id)
+}
+
+/// `cards` without those of `id`. The cursor, `at` among the cards that
+/// `filter` keeps, stays on its card, or goes to the one after it where
+/// that is the one gone.
+fn cards_without(
+    id: &crate::domain::TrackId,
+    cards: &mut Vec<carousel::Card>,
+    filter: &str,
+    at: &mut usize,
+) {
+    let before = grid::filter(cards, filter).into_iter().take(*at);
+    let gone = before.filter(|card| stands_for(card, id)).count();
+    cards.retain(|card| !stands_for(card, id));
+    let last = grid::filter(cards, filter).len().saturating_sub(1);
+    *at = (*at - gone).min(last);
+}
+
 /// `page` without the cards of `id`, nor a row they alone filled: the
 /// service sends none empty.
 fn without_card(id: &crate::domain::TrackId, page: &mut home::HomeState) {
@@ -12171,9 +12214,9 @@ fn without_card(id: &crate::domain::TrackId, page: &mut home::HomeState) {
     page.scroll = page.scroll.min(page.row);
 }
 
-/// The cards of `fresh` on `page` as its file now reads.
-fn recard(fresh: &crate::domain::Track, page: &mut home::HomeState) {
-    for card in page.rows.iter_mut().flat_map(|row| &mut row.cards) {
+/// The cards of `fresh` among `cards` as its file now reads.
+fn recard(fresh: &crate::domain::Track, cards: &mut [carousel::Card]) {
+    for card in cards {
         if let Some(carousel::Target::Track(track)) = &mut card.target {
             if track.id == fresh.id {
                 track.retag(fresh);
