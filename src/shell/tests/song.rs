@@ -166,8 +166,9 @@ async fn a_song_a_server_names_as_a_file_is_not_offered_in_its_folder_and_a_file
     }
 }
 
-#[test]
-fn yours_stands_between_the_credits_and_the_fans_with_every_playlist_holding_the_song() {
+/// The page of a song on no album, two credited on it, in the first and the
+/// last of the listener's three playlists.
+fn in_two_playlists_of_three() -> App {
     let mut app = with_credits(2);
     let list = |uuid: &str, title: &str| crate::library::Playlist {
         uuid: uuid.into(),
@@ -175,6 +176,12 @@ fn yours_stands_between_the_credits_and_the_fans_with_every_playlist_holding_the
     };
     app.playlists = vec![list("1", "Road"), list("2", "Rest"), list("3", "Night")];
     app.song.holding = vec!["3".into(), "1".into()];
+    app
+}
+
+#[test]
+fn yours_stands_between_the_credits_and_the_fans_with_every_playlist_holding_the_song() {
+    let mut app = in_two_playlists_of_three();
     let fan = crate::library::Fan {
         name: "Ada".into(),
         plays: 4,
@@ -202,6 +209,28 @@ fn yours_stands_between_the_credits_and_the_fans_with_every_playlist_holding_the
     assert_eq!(lit.trim(), "Night");
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.open.as_ref().expect("a playlist").title, "Night");
+}
+
+#[test]
+fn the_cursor_stays_on_its_playlist_as_the_song_joins_one_listed_above_it() {
+    let mut app = in_two_playlists_of_three();
+    // Listed as the page is drawn, and only then walked.
+    drawn_in(&mut app, 120, 40);
+    down(&mut app, 4);
+    assert_eq!(highlighted(&mut app), "Night");
+    let request = open_request(&app);
+    let holding = ["1", "2", "3"].map(String::from).into();
+    app.update(Action::SongHeld { request, holding });
+    assert!(drawn_in(&mut app, 120, 40).contains("Rest"));
+    assert_eq!(highlighted(&mut app), "Night");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.open.as_ref().expect("a playlist").title, "Night");
+}
+
+/// What the cursor lights on the page, its words a space apart.
+fn highlighted(app: &mut App) -> String {
+    let lit = geometry::text_on(&buffer_in(app, 120, 40), app.palette.selection);
+    lit.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The screen drawn at `width` by `height`.
@@ -1971,6 +2000,45 @@ fn a_file_deleted_leaves_the_songs_of_the_album_and_those_like_it() {
     deleted(&mut app, 902);
     let screen = drawn_in(&mut app, 120, 40);
     assert!(!screen.contains("ON KIND OF BLUE"), "{screen}");
+}
+
+#[test]
+fn the_cursor_stays_on_its_song_as_a_file_listed_above_it_is_deleted_and_near_its_own() {
+    // The cursor `steps` down the page of the second of an album of `count`,
+    // whose first and third are among the songs like it too: the row it
+    // lights once the file of the song `gone` is deleted.
+    let lit_without = |count: usize, steps: usize, gone: u64| {
+        let mut app = on_its_page();
+        let page = app.song.page.as_mut().expect("its page");
+        page.place = Some(on_an_album_of(count, 1, &page.track));
+        app.song.like = songs_like(&["Cut 1", "Cut 3", "Zeta"]);
+        app.song.like[0].id = crate::domain::TrackId::from(900);
+        app.song.like[1].id = crate::domain::TrackId::from(902);
+        down(&mut app, steps);
+        app.update(Action::FileDeleted {
+            id: crate::domain::TrackId::from(gone),
+            title: "One".into(),
+        });
+        highlighted(&mut app)
+    };
+    // One above it on the album, then among those like it.
+    assert_eq!(lit_without(3, 2, 900), "2 Gamma 1:40");
+    assert_eq!(lit_without(3, 7, 900), "Cut 3 Band 2 1:40");
+    // Its own: the one after it, or before it where it was the last.
+    assert_eq!(lit_without(4, 3, 902), "4 Cut 4 1:40");
+    assert_eq!(lit_without(3, 3, 902), "2 Gamma 1:40");
+}
+
+#[test]
+fn j_goes_past_a_song_listed_twice_among_those_like_the_page_s() {
+    let mut app = on_its_page();
+    let mut like = songs_like(&["Delta", "Epsilon"]);
+    like.push(like[0].clone());
+    app.song.like = like;
+    down(&mut app, 8);
+    // Drawn, which lays the page out anew and finds the cursor its row.
+    assert_eq!(highlighted(&mut app), "Delta Band 1 1:40");
+    assert_eq!(app.song.on(), songview::Item::Like(2), "the second of them");
 }
 
 #[test]
