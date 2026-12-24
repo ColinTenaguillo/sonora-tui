@@ -15493,6 +15493,27 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_song_liked_here_keeps_its_day_through_a_reading_that_does_not_list_it_yet() {
+        let song = music::Track {
+            id: Some("a".into()),
+            name: "Song a".into(),
+            playable: true,
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(vec![song]),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        looped.press('A').await;
+        looped.carry_out(Action::LoadFavourites).await;
+        looped.press('w').await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Liked on"), "{drawn}");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn w_draws_how_loud_the_song_opened_is_along_its_length_once_that_is_read() {
         let song = |id: &str| music::Track {
             id: Some(id.into()),

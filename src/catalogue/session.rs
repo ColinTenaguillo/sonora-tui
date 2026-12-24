@@ -113,8 +113,8 @@ pub struct Session {
     /// on a card of one, for the opening that follows.
     pages_ahead: Held<ArtistPage>,
     playlists_ahead: Held<Vec<Track>>,
-    /// The day each favourite was liked, where the service tells, as its
-    /// favourites were last read.
+    /// The day each favourite was liked, as the service told it when its
+    /// favourites were read, or as it was liked here.
     liked: std::sync::Mutex<HashMap<TrackId, Day>>,
     /// What the playlists of the account's own hold.
     memberships: Memberships,
@@ -2290,13 +2290,14 @@ impl Session {
         Ok((self.on_disk(all), saved))
     }
 
-    /// The day each of the `favourites` was liked, for `liked_on`.
+    /// The day each of the `favourites` was liked, for `liked_on`. The days
+    /// known stay: one liked here may not be listed yet.
     fn note_liked(&self, favourites: &[Track]) {
         let day = |track: &Track| {
             let day = Day::of(track.added.as_deref()?)?;
             Some((track.id.clone(), day))
         };
-        *self.liked() = favourites.iter().filter_map(day).collect();
+        self.liked().extend(favourites.iter().filter_map(day));
     }
 
     fn liked(&self) -> std::sync::MutexGuard<'_, HashMap<TrackId, Day>> {
@@ -2305,9 +2306,9 @@ impl Session {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The day the track `id` was liked, where the service said it among
-    /// the favourites last read. One liked no more keeps its day until the
-    /// next reading.
+    /// The day the track `id` was liked, where the service said it or it
+    /// was liked here. One unliked elsewhere keeps its day, which only its
+    /// missing heart hides.
     pub fn liked_on(&self, id: &TrackId) -> Option<Day> {
         self.liked().get(id).copied()
     }
@@ -2419,6 +2420,9 @@ impl Session {
 
     pub async fn set_track_favourite(&self, id: &TrackId, on: bool) -> Result<()> {
         self.api.set_track_saved(&id.0, on).await.map_err(error)?;
+        // Unliked, it loses its day: liked again elsewhere it has another,
+        // which not every service tells.
+        self.liked().remove(id);
         if let Some(today) = Day::of(&iso_time(unix_now())).filter(|_| on) {
             self.liked().insert(id.clone(), today);
         }
@@ -4293,6 +4297,32 @@ mod tests {
             let day = client.liked_on(&TrackId::from("a")).expect("its day");
             assert_eq!(day.to_string(), "Mar 20, 2021");
         }
+    }
+
+    #[test]
+    fn the_day_a_song_was_liked_here_is_kept_until_a_reading_gives_its_own() {
+        let a = TrackId::from("a");
+        let liked_then_read = |listed: Vec<music::Track>| {
+            let client = Session::sample_with(Arc::new(crate::catalogue::Shelf {
+                saved_tracks: Some(listed),
+                ..Default::default()
+            }));
+            wait(client.set_track_favourite(&a, true)).expect("liked");
+            wait(client.favourite_tracks()).expect("the stars");
+            client
+        };
+        let unlisted_yet = liked_then_read(Vec::new());
+        assert!(unlisted_yet.liked_on(&a).is_some(), "the day of the like");
+        wait(unlisted_yet.set_track_favourite(&a, false)).expect("unliked");
+        assert!(unlisted_yet.liked_on(&a).is_none(), "gone with the like");
+        let listed = music::Track {
+            id: Some("a".into()),
+            added_at: Some(1_616_247_907),
+            ..Default::default()
+        };
+        let day = liked_then_read(vec![listed]).liked_on(&a);
+        let day = day.expect("the service's");
+        assert_eq!(day.to_string(), "Mar 20, 2021");
     }
 
     #[test]
