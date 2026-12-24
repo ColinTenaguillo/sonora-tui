@@ -456,7 +456,6 @@ fn draw_grid(
                 state,
                 focused: MAIN_FOCUSED,
                 lines,
-                tabs: (&[], 0),
                 liked: &liked,
             },
             cover_drawer(&mut art),
@@ -478,7 +477,7 @@ fn draw_empty_grid(
         Some(None) => vec!["This folder is no longer in your library".into()],
         None => empty_notice(app, section, app.readings.get(&section)),
     };
-    let top = grid::header_rows_with(grid::Chrome::Full, &[]);
+    let top = grid::header_rows_with(grid::Chrome::Full);
     let body = ratatui::layout::Rect {
         y: area.y + top,
         height: area.height.saturating_sub(top),
@@ -539,7 +538,6 @@ fn draw_records(
         area,
         &app.palette,
         heading,
-        None,
         hint,
         &state.filter,
         app.filtering,
@@ -736,12 +734,12 @@ fn status_box(
     let said = waiting::animated(app.status.as_deref()?).into_owned();
     let said = ratatui::text::Text::from(said);
     // Tucked into the top right rather than laid across the whole line.
-    // Taking the line meant covering the tab strip that lives there:
-    // drawn over it the two read as one garbled line, and clearing it
-    // first hid the tabs for as long as the message stood. One too long
-    // for the line does take it, and those under it, for the seconds it is
-    // up: a link, the key that undoes or what to do about an error is what
-    // it ends with.
+    // Taking the line meant covering the heading that lives there: drawn
+    // over it the two read as one garbled line, and clearing it first hid
+    // the heading for as long as the message stood. One too long for the
+    // line does take it, and those under it, for the seconds it is up: a
+    // link, the key that undoes or what to do about an error is what it
+    // ends with.
     let width = (said.width() + 2).min(main.width.into()) as u16;
     let said = Paragraph::new(said)
         .style(app.palette.notice())

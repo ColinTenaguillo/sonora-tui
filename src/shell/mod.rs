@@ -1394,7 +1394,6 @@ impl App {
             self.search_body_height(),
             grid::Shape::Cards(searchview::card_lines(tab)),
             grid::Chrome::Bare,
-            &[],
         )
     }
 
@@ -2269,8 +2268,8 @@ pub struct App {
     /// When the status was put up, so it can be taken down again.
     ///
     /// A notice that never leaves becomes part of the furniture: it stood
-    /// in the corner for the rest of the session, over a tab strip, saying
-    /// something that stopped being true minutes ago.
+    /// in the corner for the rest of the session, saying something that
+    /// stopped being true minutes ago.
     pub status_since: Option<std::time::Instant>,
     /// What `x` took out of the queue, and the word of it, which `u` puts
     /// back while that word is up, as the Undo on Sonora's toast does.
@@ -4312,7 +4311,7 @@ impl App {
     fn above_links(&self) -> Option<u16> {
         let links = || grid::links(&self.kept_items(self.sidebar.section())).is_some();
         match self.showing() {
-            Showing::Cards if links() => Some(grid::header_rows_with(grid::Chrome::Full, &[])),
+            Showing::Cards if links() => Some(grid::header_rows_with(grid::Chrome::Full)),
             _ if self.on_home() => home::above_links(self.rows_on_screen()),
             _ => None,
         }
@@ -5021,7 +5020,6 @@ impl App {
             self.last_main_height,
             self.grid_shape(self.sidebar.section()),
             grid::Chrome::Full,
-            &[],
         )
     }
 

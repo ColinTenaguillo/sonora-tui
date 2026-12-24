@@ -22,7 +22,7 @@ use crate::domain::Track;
 use crate::search::Results;
 
 /// The heading, a blank, the box's three rows, a blank, the tabs, a blank.
-pub const HEADER_ROWS: u16 = super::inputbox::headed_rows(false) + 2;
+pub const HEADER_ROWS: u16 = super::inputbox::HEADED_ROWS + 2;
 
 /// The tabs, in the order they are drawn.
 ///
@@ -189,14 +189,12 @@ pub fn render<F>(
     let bottom = area.y + area.height;
 
     // The same heading and box every filtered page has, so a field looks
-    // like a field wherever it is; the tabs come under the box here, as
-    // pills, where a grid's sit under its heading.
+    // like a field wherever it is; the tabs come under the box, as pills.
     let under_box = super::inputbox::render_headed(
         frame,
         area,
         palette,
         "Search",
-        None,
         "Type to search",
         view.query,
         view.typing,
@@ -291,7 +289,6 @@ pub fn render<F>(
                 focused: true,
                 lines: card_lines(tab),
                 chrome: grid::Chrome::Bare,
-                tabs: (&[], 0),
                 liked: view.liked,
             },
             &mut draw_cover,

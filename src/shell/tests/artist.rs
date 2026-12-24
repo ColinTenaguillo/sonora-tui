@@ -694,7 +694,7 @@ fn a_cut_row_of_profiles_shows_circles_without_names() {
         .count();
     let (cols, landable) = app.grid_geometry();
     let drawn = grid::rows(
-        30 - grid::header_rows_with(grid::Chrome::Full, &[]),
+        30 - grid::header_rows_with(grid::Chrome::Full),
         app.grid_lines(sidebar::Section::Profiles),
     );
 

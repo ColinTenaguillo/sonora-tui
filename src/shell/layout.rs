@@ -123,8 +123,7 @@ pub fn wrapped(units: Vec<Vec<Span<'static>>>, gap: usize, width: u16) -> Vec<Li
 /// under the search box would be the same furniture twice.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Chrome {
-    /// The view's own heading and filter box, and whatever else heads it:
-    /// a list's column headers, a grid's tab strip.
+    /// The view's own heading and filter box, and a list's column headers.
     #[default]
     Full,
     /// Only what the caller cannot draw for it — a list's column headers,

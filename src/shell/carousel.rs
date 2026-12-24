@@ -748,33 +748,6 @@ pub(crate) fn render_heading(
     }
 }
 
-/// A strip of tab names, the active one underlined as on the web.
-///
-/// Shared by the home page and any grid that has tabs, so a tab strip
-/// reads the same wherever it is.
-pub fn render_tabs(frame: &mut Frame, area: Rect, palette: &Palette, tabs: &[&str], active: usize) {
-    use ratatui::style::Modifier;
-    use ratatui::text::Span;
-
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-    let mut spans: Vec<Span> = Vec::new();
-    for (i, tab) in tabs.iter().enumerate() {
-        let style = if i == active {
-            palette.title().add_modifier(Modifier::UNDERLINED)
-        } else {
-            palette.subtitle()
-        };
-        spans.push(Span::styled(*tab, style));
-        spans.push(Span::raw("   "));
-    }
-    frame.render_widget(
-        Paragraph::new(Line::from(spans)),
-        Rect { height: 1, ..area },
-    );
-}
-
 pub(crate) fn render_card<F>(
     frame: &mut Frame,
     area: Rect,
