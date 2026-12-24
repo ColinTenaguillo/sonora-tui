@@ -592,6 +592,48 @@ fn slash_under_the_lyrics_leaves_the_search_box_shut() {
 }
 
 #[test]
+fn the_lyrics_and_the_comments_keep_the_keys_that_work_the_view_they_cover() {
+    // Enter played the row lit under them, over the whole queue, and l
+    // changed the setting lit under them.
+    let tracks = || {
+        let mut app = signed_in(sidebar::Section::Tracks);
+        app.tracks = some_tracks(&["One", "Two"]);
+        app
+    };
+    let queue = || {
+        let mut app = tracks();
+        app.queue = crate::playback::Queue::new(some_tracks(&["One", "Two"]), 0);
+        press(&mut app, KeyCode::Char('Q'));
+        app
+    };
+    let sideways = ['h', 'l'].map(KeyCode::Char);
+    for pane in [Action::ToggleLyrics, Action::ToggleComments] {
+        let views: [(App, &[KeyCode]); 5] = [
+            (tracks(), &[KeyCode::Enter, KeyCode::Char('o')]),
+            (queue(), &[KeyCode::Enter]),
+            (signed_in(sidebar::Section::Settings), &sideways),
+            (with_albums(3), &[KeyCode::Left, KeyCode::Right]),
+            (on_search_results(), &[KeyCode::Char('t'), KeyCode::Tab]),
+        ];
+        for (mut app, keys) in views {
+            for code in keys {
+                assert!(key(&mut app, *code).is_some(), "{code:?} works the view");
+            }
+            app.update(pane.clone());
+            for code in keys {
+                let asked = key(&mut app, *code);
+                assert!(asked.is_none(), "{code:?} under {pane:?}: {asked:?}");
+            }
+            // The music is still paused and skipped from there.
+            let pause = key(&mut app, KeyCode::Char(' '));
+            assert!(matches!(pause, Some(Action::TogglePause)), "{pause:?}");
+            let next = key(&mut app, KeyCode::Char('n'));
+            assert!(matches!(next, Some(Action::QueueNext)), "{next:?}");
+        }
+    }
+}
+
+#[test]
 fn keys_that_share_a_letter_do_what_the_screen_on_top_says() {
     // The search results: escape leaves search, `/` goes back to the
     // box, and h, l and t move within the results.

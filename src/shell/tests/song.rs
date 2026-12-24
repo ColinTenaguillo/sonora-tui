@@ -1399,9 +1399,9 @@ fn enter_on_a_comment_s_moment_plays_the_song_from_it_and_on_show_all_opens_its_
     let mut other = song.clone();
     other.id = crate::domain::TrackId::from(42);
     app.now_playing.track = Some(other.clone());
-    app.lyrics.open = true;
     let enter = key(&mut app, KeyCode::Enter);
     assert!(matches!(enter, Some(Action::ToggleComments)), "{enter:?}");
+    app.lyrics.open = true;
     let read = app.update(Action::ToggleComments);
     assert!(app.comments.open && !app.lyrics.open);
     // No service is signed in to here, so nothing is read: the pane

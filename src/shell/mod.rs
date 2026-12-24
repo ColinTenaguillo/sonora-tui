@@ -9707,15 +9707,23 @@ impl App {
     fn on_zen_key(code: KeyCode) -> Option<Option<Action>> {
         match code {
             KeyCode::Char('Z') => Some(Some(Action::GoBack)),
-            KeyCode::Enter
-            | KeyCode::Up
-            | KeyCode::Down
-            | KeyCode::Left
-            | KeyCode::Right
-            | KeyCode::Char('j' | 'k' | 'h' | 'l' | 'J' | 'K' | '/' | 'o' | 't' | 'B')
-            | KeyCode::Tab => Some(None),
-            _ => None,
+            KeyCode::Up | KeyCode::Down | KeyCode::Char('j' | 'k' | 'J' | 'K' | 'B') => Some(None),
+            _ => Self::works_the_view(code).then_some(None),
         }
+    }
+
+    /// Whether `code` moves across the view showing or opens what is lit in
+    /// it. With that view out of sight, it would play a song or change a
+    /// setting unseen.
+    fn works_the_view(code: KeyCode) -> bool {
+        matches!(
+            code,
+            KeyCode::Enter
+                | KeyCode::Left
+                | KeyCode::Right
+                | KeyCode::Tab
+                | KeyCode::Char('h' | 'l' | '/' | 'o' | 't')
+        )
     }
 
     /// The release to ask about now. One heard of while the keyboard is
@@ -9824,13 +9832,19 @@ impl App {
     }
 
     /// What is drawn over the main pane: the help over the lyrics and the
-    /// comments, which takes the keys before them.
+    /// comments, which takes the keys before them. While a pane or an open
+    /// biography hides the view, the keys of `works_the_view` reach nothing;
+    /// signed out, they are left to the sign-in screen.
     fn on_pane_key(&mut self, code: KeyCode) -> Option<Option<Action>> {
         if self.showing_help {
             return Some(self.on_help_key(code));
         }
         self.on_lyrics_key(code)
             .or_else(|| self.on_comments_key(code))
+            .or_else(|| {
+                let hidden = self.session.is_some() && self.list_is_covered();
+                (hidden && Self::works_the_view(code)).then_some(None)
+            })
     }
 
     /// Zen draws a track's words itself, within the view, instead of a

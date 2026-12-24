@@ -214,6 +214,21 @@ fn esc_closes_an_open_bio_before_leaving_the_artist() {
 }
 
 #[test]
+fn an_open_bio_keeps_enter_and_o_from_the_page_it_covers() {
+    let mut app = with_a_bio_to_open();
+    let keys = [KeyCode::Enter, KeyCode::Char('o')];
+    for code in keys {
+        assert!(key(&mut app, code).is_some(), "{code:?} works the page");
+    }
+    key(&mut app, KeyCode::Char('b'));
+    for code in keys {
+        let asked = key(&mut app, code);
+        assert!(asked.is_none(), "{code:?}: {asked:?}");
+    }
+    assert!(app.artist.bio_open);
+}
+
+#[test]
 fn an_artists_page_is_drawn_over_the_view_behind_it() {
     let mut app = with_artist_open();
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 40)).unwrap();
