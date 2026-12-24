@@ -2089,6 +2089,8 @@ fn restart_presence(app: &mut App) {
     if let Some(presence) = app.presence.take() {
         let _ = presence.send(crate::presence::Presence::Off);
     }
+    // The next connection has been told nothing yet.
+    app.presence_shown = None;
     let id = app.config.discord.application_id.trim();
     if !id.is_empty() {
         app.presence = Some(crate::presence::spawn(id.to_owned()));
@@ -9202,6 +9204,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(kept, "{}");
         assert_eq!(looped.app.status.as_deref(), Some("scrobbling off"));
+    }
+
+    /// `id` typed in Settings for the Discord application's, in place of the
+    /// one there.
+    async fn application_id(looped: &mut Looped, id: &str) {
+        looped.press_code(KeyCode::Enter).await;
+        for _ in looped.app.config.discord.application_id.clone().chars() {
+            assert!(looped.app.on_key(KeyCode::Backspace.into()).is_none());
+        }
+        typed(looped, id);
+        looped.press_code(KeyCode::Enter).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_discord_application_id_typed_while_a_song_plays_shows_it_at_once() {
+        use crate::{presence::Presence, shell::settings::Setting};
+        let mut looped = playing(&["1", "2"]).await;
+        let discord = on_discord(&mut looped);
+        discord_shows(&mut looped, &discord, ("Song 1", 0));
+        looped.app.sidebar.set_offered(&[Section::Settings]);
+        looped.app.sidebar.select(Section::Settings);
+        let at = Setting::ALL.iter().position(|s| *s == Setting::Discord);
+        looped.app.settings.selected = at.expect("the row");
+
+        application_id(&mut looped, "12").await;
+        assert_eq!(discord.try_iter().last(), Some(Presence::Off));
+        // In place of the thread on that id, which would look for a Discord
+        // on this machine as soon as it is told of a song.
+        let discord = on_discord(&mut looped);
+        discord_shows(&mut looped, &discord, ("Song 1", 0));
+
+        // Erased, then typed again.
+        application_id(&mut looped, "").await;
+        assert_eq!(discord.try_iter().last(), Some(Presence::Off));
+        assert!(looped.app.presence.is_none(), "turned off");
+        looped.app.tell_presence();
+        application_id(&mut looped, "12").await;
+        let discord = on_discord(&mut looped);
+        discord_shows(&mut looped, &discord, ("Song 1", 0));
     }
 
     #[tokio::test(start_paused = true)]
