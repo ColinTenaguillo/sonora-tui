@@ -34,7 +34,7 @@ pub use session::{
 /// What a request to the service can fail with, as the shell tells them
 /// apart: a session the service no longer accepts, and everything else
 /// as words.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum Error {
     #[error("not authorized — the session may have expired")]
     Unauthorized,
@@ -63,11 +63,22 @@ pub trait Provider: MusicProvider {
     fn own_lyrics(&self) -> Option<Arc<dyn music::LyricsProvider>> {
         None
     }
+
+    /// Another provider on the sign-in this one keeps, for a service whose
+    /// provider holds on to the session it opened: asked again, this one
+    /// would only hand that session back.
+    fn anew(&self) -> Option<Arc<dyn Provider>> {
+        None
+    }
 }
 
 impl Provider for spotify::SpotifyProvider {
     fn own_lyrics(&self) -> Option<Arc<dyn music::LyricsProvider>> {
         Some(Arc::new(spotify::SpotifyProvider::lyrics(self)))
+    }
+
+    fn anew(&self) -> Option<Arc<dyn Provider>> {
+        Some(Arc::new(spotify::SpotifyProvider::from_env()))
     }
 }
 
@@ -218,6 +229,16 @@ mod tests {
         ] {
             assert_eq!(none, None);
         }
+    }
+
+    /// Not on Windows, where building one reaches the user's own sign-ins.
+    #[cfg(unix)]
+    #[test]
+    fn a_spotify_session_is_opened_again_by_another_provider_than_the_one_holding_it() {
+        // That one gives back the session it opened, which was refused.
+        let anew = spotify_away_from_home().anew();
+        assert_eq!(anew.map(|provider| provider.slug()), Some("spotify"));
+        assert!(tidal::TidalProvider::new().anew().is_none());
     }
 
     #[test]

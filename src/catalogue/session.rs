@@ -764,7 +764,8 @@ fn pinned_as(pin: music::PinTarget) -> Option<Favourable> {
 
 /// sonora reports with `anyhow`; the shell matches on `Error`. The one
 /// case it tells apart, a session the service no longer accepts, is what
-/// sonora calls a credentials failure.
+/// sonora calls a credentials failure: the cause of an error, or the
+/// context Spotify's crate puts over its own.
 fn error(error: anyhow::Error) -> Error {
     match refused(&error) {
         true => Error::Unauthorized,
@@ -773,12 +774,10 @@ fn error(error: anyhow::Error) -> Error {
 }
 
 fn refused(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| {
-        matches!(
-            cause.downcast_ref::<music::SignInFailure>(),
-            Some(music::SignInFailure(music::SignInProblem::Credentials))
-        )
-    })
+    matches!(
+        error.downcast_ref::<music::SignInFailure>(),
+        Some(music::SignInFailure(music::SignInProblem::Credentials))
+    )
 }
 
 /// The ids a favourites listing holds, or none, with a word in the log,
@@ -2160,6 +2159,19 @@ impl Session {
             deleted,
             ..Session::open(Arc::clone(&self.provider), scanned)
         })
+    }
+
+    /// The session opened again from the sign-in its provider keeps, which
+    /// another copy of the app, or Sonora, may have renewed since: the one
+    /// this was opened with is refused then.
+    pub async fn reopened(&self) -> Result<Session> {
+        let anew = self.provider.anew();
+        let provider = anew.unwrap_or_else(|| Arc::clone(&self.provider));
+        match provider.restore().await {
+            Ok(Some(session)) => Ok(Session::open(provider, session)),
+            Ok(None) => Err(Error::Unauthorized),
+            Err(e) => Err(error(e)),
+        }
     }
 
     /// Whether `other` reads the same service as this one, as a session
@@ -5897,5 +5909,13 @@ mod tests {
             .context("loading");
         assert!(matches!(error(wrapped), Error::Unauthorized));
         assert!(matches!(error(anyhow::anyhow!("down")), Error::Other(m) if m == "down"));
+    }
+
+    #[test]
+    fn a_sign_in_refused_is_told_apart_when_the_service_adds_it_over_its_own_error() {
+        // As Spotify's crate does: the failure is the context, not the cause.
+        let over = anyhow::anyhow!("Spotify rejected the credential")
+            .context(music::SignInFailure(music::SignInProblem::Credentials));
+        assert!(matches!(error(over), Error::Unauthorized));
     }
 }

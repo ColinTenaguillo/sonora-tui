@@ -921,7 +921,9 @@ What does not go through it:
 
 The sessions are kept by sonora's own credential store, where the Sonora
 desktop app keeps its: signed in to a service in one, you are signed in to
-it in the other. A TIDAL session an earlier version kept beside the config
+it in the other. Where one renews a session the other still uses, as
+Spotify's is, sonora-tui opens its own again by itself, with its queue and
+the song playing. A TIDAL session an earlier version kept beside the config
 is moved there on the first start.
 
 A config or a cache left by ratidal, this app's earlier name, is moved

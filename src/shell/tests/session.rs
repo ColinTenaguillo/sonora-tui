@@ -761,6 +761,10 @@ fn a_session_that_expires_is_signed_in_to_again_whatever_the_service_row_was_lef
     let row = setting_drawn(&mut app, "Service");
     assert!(row.contains("Subsonic server"), "{row}");
     app.update(Action::SessionExpired);
+    // The sign-in kept is refused as well.
+    app.update(Action::SessionReopened(Err(
+        crate::catalogue::Error::Unauthorized,
+    )));
     press(&mut app, KeyCode::Enter);
     let screen = drawn(&mut app);
     assert!(screen.contains("Contacting Jellyfin…"), "{screen}");
@@ -1005,6 +1009,17 @@ fn on_jellyfin() -> App {
     app.session = Some(opened(&app));
     app.sidebar.select(sidebar::Section::Settings);
     app
+}
+
+#[test]
+fn a_user_typed_while_the_session_is_opened_again_is_kept_for_the_next_sign_in() {
+    // The account of the session opened again took its place in the config.
+    let mut app = on_jellyfin();
+    let user = settings::Setting::ServerUser(crate::config::Server::Jellyfin);
+    app.update(Action::SettingTyped(user, "someone".into()));
+    let again = opened(&app);
+    app.update(Action::SessionReopened(Ok(again)));
+    assert_eq!(app.config.jellyfin.username, "someone");
 }
 
 /// The sign-in screen Enter on the Service row leads to. The provider is
