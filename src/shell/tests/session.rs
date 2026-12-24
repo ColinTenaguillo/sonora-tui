@@ -486,6 +486,30 @@ fn the_sessions_server_row_takes_an_address_and_refuses_what_is_not_one() {
 }
 
 #[test]
+fn the_music_folders_row_refuses_a_path_that_is_no_folder() {
+    let home = std::env::home_dir().expect("a home");
+    // The tests have one of their own, which may not be made yet.
+    std::fs::create_dir_all(home).expect("a home");
+    let mut app = signed_in(sidebar::Section::Settings);
+    app.config.provider.kind = crate::config::ProviderKind::Local;
+    app.config.local.folders = vec!["/music".into()];
+    // Mistyped, and a file.
+    for typed in ["~/Musci", "Cargo.toml"] {
+        retype(&mut app, settings::Setting::LocalFolders, typed);
+        let screen = drawn(&mut app);
+        let why = format!("{typed} is not a folder");
+        assert!(screen.contains(&why), "{typed}: {screen}");
+        // The box is back on what was typed, to be put right.
+        let back = format!("│ {typed}_");
+        assert!(screen.contains(&back), "{typed}: {screen}");
+        assert_eq!(app.config.local.folders, ["/music"], "{typed}");
+        press(&mut app, KeyCode::Esc);
+    }
+    retype(&mut app, settings::Setting::LocalFolders, "~ ");
+    assert_eq!(app.config.local.folders, ["/music", "~"]);
+}
+
+#[test]
 fn a_text_setting_is_typed_in_its_box_and_written_on_enter() {
     let mut app = signed_in(sidebar::Section::Settings);
     while app.settings.current() != settings::Setting::Discord {
@@ -536,9 +560,10 @@ fn a_text_setting_is_typed_in_its_box_and_written_on_enter() {
         app.settings.next();
     }
     app.config.provider.kind = crate::config::ProviderKind::Local;
+    let here = std::env::temp_dir().display().to_string();
     let next = app.update(Action::SettingTyped(
         settings::Setting::LocalFolders,
-        "~/Music".into(),
+        here.clone(),
     ));
     assert!(matches!(
         next,
@@ -548,7 +573,7 @@ fn a_text_setting_is_typed_in_its_box_and_written_on_enter() {
         app.update(Action::SettingChanged(settings::Setting::LocalFolders)),
         Some(Action::SwitchProvider)
     ));
-    assert_eq!(app.config.local.folders, ["~/Music"]);
+    assert_eq!(app.config.local.folders, [here]);
 }
 
 #[test]
@@ -574,14 +599,15 @@ fn a_secret_is_drawn_as_dots_in_the_box_it_is_typed_in() {
 #[test]
 fn a_folder_added_is_read_by_the_service_in_use_whatever_the_service_row_was_left_on() {
     use crate::config::ProviderKind::{Local, Tidal};
+    let here = std::env::temp_dir().display().to_string();
     for (in_use, step, left_on) in [(Tidal, 'h', "Local files"), (Local, 'l', "TIDAL")] {
         let mut app = signed_in(sidebar::Section::Settings);
         app.config.provider.kind = in_use;
         press(&mut app, KeyCode::Char(step));
         let row = setting_drawn(&mut app, "Service");
         assert!(row.contains(left_on), "{row}");
-        retype(&mut app, settings::Setting::LocalFolders, "~/Music");
-        assert_eq!(app.config.local.folders, ["~/Music"]);
+        retype(&mut app, settings::Setting::LocalFolders, &here);
+        assert_eq!(app.config.local.folders, [here.as_str()]);
         let screen = drawn(&mut app);
         let read_again = screen.contains("Reading your music folders…");
         assert_eq!(read_again, in_use == Local, "{in_use:?}: {screen}");
