@@ -3566,9 +3566,10 @@ impl App {
 
     /// Tell Discord what changed, if anything did: the track, or whether
     /// it plays. Positions are not watched -- the clock runs on its own
-    /// over there -- except that a seek starts it again from where it
-    /// landed, which `presence_shown` is cleared for. Gives the search to
-    /// make for a cover the status went without.
+    /// over there -- except that a load starts it again from where the
+    /// track starts, and a seek from where it landed, which
+    /// `presence_shown` is cleared for. Gives the search to make for a
+    /// cover the status went without.
     pub fn tell_presence(&mut self) -> crate::presence::Wanted {
         let mut wanted = crate::presence::Wanted::default();
         if self.presence.is_none() {
@@ -3626,7 +3627,7 @@ impl App {
                 let seen = crate::presence::Seen {
                     track: t,
                     playing,
-                    position: self.now_playing.position,
+                    position: self.starting.unwrap_or(self.now_playing.position),
                     cover: cover.as_deref(),
                     portrait: portrait.as_deref(),
                     page: page.as_deref(),

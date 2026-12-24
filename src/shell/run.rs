@@ -472,6 +472,8 @@ fn load_track(
     app.now_playing.playing = playing;
     app.unloaded = false;
     app.starting = Some(from);
+    // Discord's clock starts again with it, even for a track played again.
+    app.presence_shown = None;
     app.retuned = false;
 }
 
@@ -8706,6 +8708,75 @@ mod tests {
         assert_eq!(renamed(&mut looped), (true, false), "{}", looped.bar());
     }
 
+    /// Discord, for the app to tell from here on.
+    fn on_discord(looped: &mut Looped) -> std::sync::mpsc::Receiver<crate::presence::Presence> {
+        let (told, discord) = std::sync::mpsc::channel();
+        looped.app.presence = Some(told);
+        discord
+    }
+
+    /// The loop tells Discord what changed: that `title` plays, its clock
+    /// `at` seconds in, or a few more where the machine is slow.
+    #[track_caller]
+    fn discord_shows(
+        looped: &mut Looped,
+        discord: &std::sync::mpsc::Receiver<crate::presence::Presence>,
+        (title, at): (&str, i64),
+    ) {
+        looped.app.tell_presence();
+        let Some(crate::presence::Presence::On(status)) = discord.try_iter().last() else {
+            panic!("Discord is not told of {title}");
+        };
+        assert_eq!(status.details, title);
+        let clock = crate::catalogue::unix_now() - status.started.expect("a clock");
+        assert!((at..at + 5).contains(&clock), "{title}: {clock}, not {at}");
+    }
+
+    /// The song in the bar starts, and gets three minutes in.
+    async fn three_minutes_in(looped: &mut Looped) {
+        looped.started().await;
+        let at = crate::playback::PlaybackEvent::Position(Duration::from_secs(180));
+        looped.carry_out(Action::Playback(at)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_discord_clock_of_a_song_skipped_to_counts_from_its_own_start() {
+        let mut looped = playing(&["1", "2"]).await;
+        let discord = on_discord(&mut looped);
+        three_minutes_in(&mut looped).await;
+        discord_shows(&mut looped, &discord, ("Song 1", 180));
+        looped.press('n').await;
+        discord_shows(&mut looped, &discord, ("Song 2", 0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_repeated_or_chosen_again_starts_the_discord_clock_over() {
+        let mut looped = playing(&["1", "2"]).await;
+        while looped.app.queue.repeat != crate::playback::Repeat::One {
+            looped.press('r').await;
+        }
+        let discord = on_discord(&mut looped);
+        three_minutes_in(&mut looped).await;
+        discord_shows(&mut looped, &discord, ("Song 1", 180));
+        let ended = crate::playback::PlaybackEvent::Finished(None);
+        looped.carry_out(Action::Playback(ended)).await;
+        discord_shows(&mut looped, &discord, ("Song 1", 0));
+        three_minutes_in(&mut looped).await;
+        looped.press_code(KeyCode::Enter).await;
+        discord_shows(&mut looped, &discord, ("Song 1", 0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_started_from_a_moment_counts_from_there_on_discord() {
+        let mut looped = on_a_moment().await;
+        let discord = on_discord(&mut looped);
+        looped.press_code(KeyCode::Enter).await;
+        looped.app.tell_presence();
+        // The engine has yet to say where it is.
+        looped.started().await;
+        discord_shows(&mut looped, &discord, ("Song a", 83));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_station_is_told_to_no_service_seeks_nowhere_and_leads_no_autoplay() {
         let mut looped = Looped::signed_in(stations(true), Section::Radio).await;
@@ -12756,8 +12827,8 @@ mod tests {
         );
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn enter_on_a_moment_a_song_s_description_names_starts_the_song_from_there() {
+    /// The page of "Song a", on the moment its description names: 1:23.
+    async fn on_a_moment() -> Looped {
         let song = |id: &str| music::Track {
             id: Some(id.into()),
             name: format!("Song {id}"),
@@ -12780,6 +12851,12 @@ mod tests {
         let drawn = screen(&mut looped);
         assert!(drawn.contains("The drop is at 1:23"), "{drawn}");
         looped.press('j').await;
+        looped
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn enter_on_a_moment_a_song_s_description_names_starts_the_song_from_there() {
+        let mut looped = on_a_moment().await;
         looped.press_code(KeyCode::Enter).await;
         let told: Vec<_> = looped.commands.try_iter().collect();
         assert!(
