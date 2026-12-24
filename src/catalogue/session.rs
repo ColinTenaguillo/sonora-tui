@@ -4882,6 +4882,11 @@ mod tests {
     }
 
     #[test]
+    fn a_song_nothing_was_said_of_keeps_its_cover_from_others() {
+        assert!(track(a_track("tr-1")).private_art);
+    }
+
+    #[test]
     fn a_song_another_member_of_a_session_shared_goes_on_with_its_cover() {
         let song = session_track(a_track("tr-1"));
         let shared = shared_track(&song);
