@@ -610,13 +610,13 @@ fn a_dropped_connection_is_tried_again_later_each_time_then_given_up() {
     let mut waits = Vec::new();
     for _ in 0..RETRIES {
         listening.heard(Heard::Lost, &now);
+        assert!(listening.reconnecting());
         let due = listening.retry.take().expect("tried again");
         waits.push(
             due.saturating_duration_since(Instant::now())
                 .as_secs_f64()
                 .round() as u64,
         );
-        assert!(listening.reconnecting() || listening.room().is_some());
     }
     assert_eq!(waits, [1, 2, 4, 8, 16, 16, 16, 16]);
     listening.heard(Heard::Lost, &now);
@@ -645,15 +645,16 @@ async fn a_connection_dropped_with_no_account_in_is_made_again_on_the_service_le
         ..Here::default()
     };
     for (here, on) in [(&out, "deezer"), (&tidal, "tidal")] {
-        let Some(Request::Join { provider, .. }) = listening.rejoin(here) else {
+        let Some(Request::Join { code, provider, .. }) = listening.rejoin(here) else {
             panic!("a join");
         };
-        assert_eq!(provider.as_deref(), Some(on));
+        assert_eq!((&*code, provider.as_deref()), ("123456", Some(on)));
     }
     listening.retry = Some(Instant::now());
     listening.tick(&out);
     let asked = listening.orders();
     assert!(matches!(asked[0], Order::Hear(_)), "{asked:?}");
+    assert!(listening.reconnecting(), "until the server lets it back in");
 }
 
 #[test]
