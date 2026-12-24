@@ -633,16 +633,19 @@ fn the_lyrics_and_the_comments_keep_the_keys_that_work_the_view_they_cover() {
     }
 }
 
-/// Which of `keys` ask for something in `view`, or leave it other than it
-/// was, when each is pressed on its own while `cover` hides it.
+/// Which of `keys` ask for something in `view`, leave it other than it was
+/// or have the screen cleared, when each is pressed on its own while `cover`
+/// hides it.
 fn felt_under(cover: impl Fn(&mut App), view: &dyn Fn() -> App, keys: &[KeyCode]) -> Vec<KeyCode> {
     let felt = |code: &&KeyCode| {
         let mut app = view();
         let before = drawn(&mut app);
         cover(&mut app);
+        app.take_repaint();
         let asked = key(&mut app, **code);
+        let cleared = app.take_repaint() == Repaint::Wipe;
         cover(&mut app);
-        asked.is_some() || drawn(&mut app) != before
+        asked.is_some() || cleared || drawn(&mut app) != before
     };
     keys.iter().filter(felt).copied().collect()
 }
@@ -689,7 +692,11 @@ fn no_key_changes_the_view_the_lyrics_or_the_comments_cover() {
         ("Settings", &folders),
         ("an artist", &with_a_bio_to_open),
     ];
-    let keys: Vec<_> = "x<>OI*vmDfVXCgF!b".chars().map(KeyCode::Char).collect();
+    let letters = "x<>OI*vmDfVXCgF!bi".chars().map(KeyCode::Char);
+    // As x does, these two take the row lit out of the queue.
+    let keys: Vec<_> = letters
+        .chain([KeyCode::Delete, KeyCode::Backspace])
+        .collect();
     for pane in [Action::ToggleLyrics, Action::ToggleComments] {
         let cover = |app: &mut App| drop(app.update(pane.clone()));
         let felt = views.map(|(name, view)| (name, felt_under(cover, view, &keys)));
