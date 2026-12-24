@@ -352,30 +352,25 @@ fn a_service_looked_at_and_not_switched_to_is_not_written_to_the_file() {
 }
 
 #[test]
-fn the_settings_keys_do_not_reach_the_view_behind_it() {
+fn j_and_k_move_the_row_lit_in_settings_and_not_the_grid_behind_it() {
     // The fault this app keeps making: a new view is drawn but the keys
     // still drive the last one. Moving in Settings must not disturb the
-    // album grid, and opening a collection must take the keys back.
-    let mut app = signed_in(sidebar::Section::Settings);
-    app.albums = vec![crate::library::Album {
-        id: (1).to_string(),
-        title: "An Album".into(),
-        artist: "An Artist".into(),
-        artists: Vec::new(),
-        year: None,
-        cover: None,
-        track_count: 1,
-    }];
-    app.album_grid.selected = 0;
-
-    assert!(app.on_settings());
-    assert!(!app.on_grid(), "Settings is not a card grid");
-
-    app.update(Action::TrackNext);
-    assert_eq!(
-        app.album_grid.selected, 0,
-        "the grid behind it did not move"
-    );
+    // album grid, which has room to move here.
+    let mut app = with_albums(20);
+    press(&mut app, KeyCode::Char('7'));
+    for (letter, row) in [
+        ('j', "YouTube channel"),
+        ('j', "Audio quality"),
+        ('k', "YouTube channel"),
+    ] {
+        press(&mut app, KeyCode::Char(letter));
+        let buf = geometry::draw(110, 30, |f, _area, _p| draw(f, &mut app));
+        let lit = geometry::text_on(&buf, app.palette.selection);
+        assert!(lit.trim().starts_with(row), "{letter}: {lit}");
+    }
+    press(&mut app, KeyCode::Char('['));
+    let card = app.selected_card().map(|card| card.title);
+    assert_eq!(card.as_deref(), Some("Album 0"), "back on the grid");
 }
 
 #[test]
