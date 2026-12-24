@@ -487,7 +487,8 @@ pub enum Action {
         seed: crate::domain::TrackId,
         tracks: Vec<crate::domain::Track>,
     },
-    /// Nothing came back for this seed, so it is not asked about again.
+    /// Nothing came back for this seed, so it is not asked about again until
+    /// another song starts or the queue runs out.
     AutoplayFailed(crate::domain::TrackId),
     /// Ask the service which of these songs, coming up in the queue, are
     /// made by AI.
@@ -4183,10 +4184,10 @@ impl App {
     /// Only with autoplay on, only when the queue is nearly out, only once
     /// per fetch, and never when the queue repeats -- it has no end to
     /// follow on from -- nor signed out, where no answer would ever end the
-    /// wait for that fetch. Seeded from the last track queued rather than the
-    /// one playing: what follows the end of the queue is what the end of
-    /// the queue sounds like. TIDAL's own "continue with similar content"
-    /// does the same.
+    /// wait for that fetch, nor of a service that has no radio. Seeded from
+    /// the last track queued rather than the one playing: what follows the
+    /// end of the queue is what the end of the queue sounds like. TIDAL's
+    /// own "continue with similar content" does the same.
     fn autoplay_seed(&mut self) -> Option<Action> {
         /// How few tracks left is nearly out. Two: the fetch is one or two
         /// requests and a track is minutes long, and a one-track radio
@@ -4195,7 +4196,7 @@ impl App {
 
         if !self.config.playback.autoplay
             || self.autoplay_fetching
-            || self.session.is_none()
+            || !self.session.as_ref().is_some_and(|s| s.has_radio())
             || self.queue.repeat == crate::playback::Repeat::All
             || self
                 .queue
@@ -4213,6 +4214,22 @@ impl App {
         }
         self.autoplay_fetching = true;
         Some(Action::Autoplay { seed })
+    }
+
+    /// Lets autoplay ask again about the songs no radio came back for. Not
+    /// with an ask still out: it is about the end the queue has with those
+    /// passed over, and its answer is dropped for any other.
+    fn ask_unanswered_again(&mut self) {
+        if !self.autoplay_fetching {
+            self.queue.forget_unanswered();
+        }
+    }
+
+    /// The radio to fetch after one that brought nothing, with the queue out
+    /// and no song started since: no position comes to ask for it.
+    fn next_autoplay_seed(&mut self) -> Option<Action> {
+        let idle = self.ran_dry && self.unloaded;
+        idle.then(|| self.autoplay_seed()).flatten()
     }
 
     /// The last track queued that may play: what autoplay follows on from,
@@ -6116,8 +6133,8 @@ impl App {
             }
             Action::AutoplayFailed(seed) => {
                 self.autoplay_fetching = false;
-                self.queue.mark_dead_end(seed);
-                None
+                self.queue.mark_unanswered(seed);
+                self.next_autoplay_seed()
             }
             Action::ToggleAutoplay => self.toggle_autoplay(),
             Action::PutBackQueued => {
@@ -7281,11 +7298,12 @@ impl App {
         tracks: Vec<crate::domain::Track>,
     ) -> Option<Action> {
         self.autoplay_fetching = false;
+        self.queue.mark_answered(&seed);
         // An answer for an end the queue no longer has (a track added,
         // another album started) belongs behind nothing now; the new end
         // is asked about in its turn.
         if self.queue_end().is_none_or(|end| end.id != seed) {
-            return None;
+            return self.next_autoplay_seed();
         }
         // Marked as autoplay, which is what it is: what TIDAL
         // suggested following the end of the queue. That marking
@@ -7311,7 +7329,7 @@ impl App {
             self.ran_dry = false;
             return Some(Action::PlayQueued);
         }
-        None
+        self.next_autoplay_seed()
     }
 
     fn on_favourite_ids(&mut self, ids: crate::library::FavouriteIds) -> Option<Action> {
@@ -8338,6 +8356,7 @@ impl App {
     ) -> Option<Action> {
         self.show_stream(bit_depth, sample_rate, delivered);
         self.ran_dry = false;
+        self.ask_unanswered_again();
         self.gave_way = None;
         self.listen_from_start();
         // A new track: the lyrics pane follows it from the
@@ -8513,9 +8532,13 @@ impl App {
             return None;
         }
         // The queue is out. The radio was asked for while
-        // the last track played; if it has not landed, or
-        // was never asked for, this is the last resort.
+        // the last track played; if it has not landed, came
+        // to nothing or was never asked for, this is the
+        // last resort. One still out may be lost, so it is
+        // asked for again: the first to land plays.
         self.ran_dry = true;
+        self.ask_unanswered_again();
+        self.autoplay_fetching = false;
         let fetch = self.autoplay_seed()?;
         tracing::info!("queue empty, following the last track's radio");
         Some(fetch)

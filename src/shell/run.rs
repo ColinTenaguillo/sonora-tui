@@ -13555,6 +13555,79 @@ mod tests {
         }
     }
 
+    /// Song 1 of two playing with autoplay on, the songs of `radio` in the
+    /// radio of Song 2.
+    async fn running_low(radio: &[&str]) -> Looped {
+        let song = |id: &&str| music::Track {
+            id: Some((*id).into()),
+            name: format!("Song {id}"),
+            playable: true,
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(["1", "2"].iter().map(song).collect()),
+            tracks: [("radio of 2".to_owned(), radio.iter().map(song).collect())].into(),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        looped.app.config.playback.autoplay = true;
+        looped.press_code(KeyCode::Enter).await;
+        looped.started().await;
+        looped
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_radio_the_network_lost_is_queued_once_the_next_song_has_started() {
+        let mut looped = running_low(&["3"]).await;
+        let songs = ["Song 1", "Song 2", "Song 3"];
+        looped.shelf.expired.store(true, Ordering::Relaxed);
+        at(&mut looped, 1).await;
+        looped.shelf.expired.store(false, Ordering::Relaxed);
+        looped.press('n').await;
+        looped.started().await;
+        at(&mut looped, 1).await;
+        assert_eq!(queue_drawn(&mut looped, &songs).await, songs);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_radio_the_network_lost_plays_once_the_queue_has_run_out() {
+        let mut looped = running_low(&["3"]).await;
+        looped.shelf.expired.store(true, Ordering::Relaxed);
+        looped.press('n').await;
+        looped.started().await;
+        at(&mut looped, 1).await;
+        looped.shelf.expired.store(false, Ordering::Relaxed);
+        let _ = told(&looped);
+        let ended = crate::playback::PlaybackEvent::Finished(None);
+        looped.carry_out(Action::Playback(ended)).await;
+        assert_eq!(told(&looped), ["play 3"]);
+        assert!(looped.bar().contains("Song 3"), "{}", looped.bar());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_radio_that_came_back_empty_is_asked_for_once_a_song_and_once_more_at_the_end() {
+        // TIDAL's client and Deezer's answer so when the network is out.
+        let mut looped = running_low(&[]).await;
+        let ended = || Action::Playback(crate::playback::PlaybackEvent::Finished(None));
+        let asked = |looped: &Looped| {
+            let listed = looped.shelf.listed.lock().expect("listed");
+            listed.iter().filter(|l| *l == "radio of 2").count()
+        };
+        for secs in 1..=3 {
+            at(&mut looped, secs).await;
+        }
+        assert_eq!(asked(&looped), 1, "not at each position");
+        looped.carry_out(ended()).await;
+        looped.started().await;
+        for secs in 1..=3 {
+            at(&mut looped, secs).await;
+        }
+        assert_eq!(asked(&looped), 2, "as Song 2 plays");
+        looped.carry_out(ended()).await;
+        assert_eq!(asked(&looped), 3, "as the queue runs out");
+    }
+
     /// A video of 200 s on a service that marks sections in it, playing.
     async fn marked_video(sponsorblock: bool) -> Looped {
         let section = |start, end, recording| music::SkipSegment {
