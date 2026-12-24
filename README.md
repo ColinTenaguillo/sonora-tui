@@ -215,7 +215,8 @@ WebView2 runtime, which Windows 11 comes with; on macOS "Continue with
 Google" and the like work in it too. Close the window to paste the header
 instead, out of the browser's devtools (Network, any request, Request
 Headers, the `Cookie` line); Enter on the empty box opens the window
-again. Cookies, passwords and tokens are kept
+again. Where the window cannot open, that box comes up at once and says why.
+Cookies, passwords and tokens are kept
 by the provider's own credential store, never written to the config.
 
 What each view shows is what the service answers with. The mixes are

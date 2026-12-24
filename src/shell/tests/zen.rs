@@ -309,7 +309,7 @@ fn what_is_typed_to_sign_in_again_over_the_words_in_zen_keeps_every_letter() {
     // the j, the k and the L of a password or a cookie.
     let mut app = reading(205);
     app.update(Action::SessionExpired);
-    app.update(Action::PasteCookies);
+    app.update(Action::PasteCookies(None));
     for letter in ['a', 'j', 'k', 'L'] {
         press(&mut app, KeyCode::Char(letter));
     }

@@ -1389,9 +1389,12 @@ fn rebound_keys_are_letters_in_the_search_filter_and_sign_in_boxes() {
     };
     typed(&mut app);
     assert!(matches!(&app.login, login::LoginState::Password { typed, .. } if typed.0 == "xq"));
-    app.login = login::LoginState::Secret { typed: blank() };
+    app.login = login::LoginState::Secret {
+        typed: blank(),
+        no_window: None,
+    };
     typed(&mut app);
-    assert!(matches!(&app.login, login::LoginState::Secret { typed } if typed.0 == "xq"));
+    assert!(matches!(&app.login, login::LoginState::Secret { typed, .. } if typed.0 == "xq"));
 }
 
 /// `app` with its keys moved to ones no action has.

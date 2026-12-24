@@ -48,6 +48,8 @@ pub enum LoginState {
     /// or where there is none. The provider takes what it needs.
     Secret {
         typed: Secret,
+        /// Why that window could not open, once it was tried.
+        no_window: Option<String>,
     },
     /// The cookies carried several accounts, or the account several
     /// profiles; the service wants one named.
@@ -224,23 +226,9 @@ fn lines(state: &LoginState, service: &str, guest: bool) -> Vec<Line<'static>> {
         LoginState::Failed(reason) => start_lines(Some(reason), service, guest),
         LoginState::Text { field, typed } => text_lines(*field, typed, service),
         LoginState::Url { opened, .. } => url_lines(*opened),
-        LoginState::Secret { typed } => vec![
-            Line::from(format!("Paste the cookies of a tab signed in to {service}")),
-            Line::from(""),
-            Line::from("In the browser: devtools, Network, any request, Request Headers,"),
-            Line::from("copy the Cookie line."),
-            Line::from(""),
-            Line::from(vec![
-                Span::raw("cookies: "),
-                Span::styled(
-                    format!("{} characters", typed.0.chars().count()),
-                    Style::default().add_modifier(Modifier::BOLD),
-                ),
-            ]),
-            Line::from(""),
-            Line::from("Enter to send, Esc to cancel."),
-            Line::from("Enter with nothing pasted opens the sign-in window."),
-        ],
+        LoginState::Secret { typed, no_window } => {
+            secret_lines(typed, no_window.as_deref(), service)
+        }
         LoginState::Accounts { choices, selected } => accounts_lines(choices, *selected),
         LoginState::Busy(what) => vec![
             Line::from(what.clone()),
@@ -346,6 +334,31 @@ fn text_lines(field: Field, typed: &str, service: &str) -> Vec<Line<'static>> {
         lines.push(Line::from("Shift-Tab to change the server."));
     }
     lines
+}
+
+/// The box to paste cookies in. The sign-in window is offered again, unless
+/// it could not open: then why, as it will most likely not open now either.
+fn secret_lines(typed: &Secret, no_window: Option<&str>, service: &str) -> Vec<Line<'static>> {
+    vec![
+        Line::from(format!("Paste the cookies of a tab signed in to {service}")),
+        Line::from(""),
+        Line::from("In the browser: devtools, Network, any request, Request Headers,"),
+        Line::from("copy the Cookie line."),
+        Line::from(""),
+        Line::from(vec![
+            Span::raw("cookies: "),
+            Span::styled(
+                format!("{} characters", typed.0.chars().count()),
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(""),
+        Line::from("Enter to send, Esc to cancel."),
+        Line::from(match no_window {
+            Some(why) => format!("No sign-in window: {why}."),
+            None => "Enter with nothing pasted opens the sign-in window.".into(),
+        }),
+    ]
 }
 
 fn accounts_lines(choices: &music::AccountChoices, selected: usize) -> Vec<Line<'static>> {
@@ -531,6 +544,7 @@ mod tests {
         // the box, never what.
         let text = rendered(&LoginState::Secret {
             typed: Secret("arl=abc123".into()),
+            no_window: None,
         });
         assert!(text.contains("10 characters"), "{text}");
         assert!(!text.contains("abc123"), "the secret is not drawn:\n{text}");
@@ -541,6 +555,7 @@ mod tests {
     fn the_cookie_prompt_offers_the_sign_in_window_again() {
         let text = rendered(&LoginState::Secret {
             typed: Secret::default(),
+            no_window: None,
         });
         assert!(text.contains("Enter with nothing pasted"), "{text}");
     }
