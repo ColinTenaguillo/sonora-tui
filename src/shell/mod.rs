@@ -671,6 +671,9 @@ pub enum Action {
     LoadFavourites,
     /// Fetch the one list of the library that this section shows.
     LoadList(sidebar::Section),
+    /// Fetch again the list this section shows, with the hearts and the
+    /// pins its cards are marked with, which may have changed as well.
+    Refresh(sidebar::Section),
     /// What this section shows could not be read, and why.
     LoadFailed {
         section: sidebar::Section,
@@ -5567,6 +5570,7 @@ impl App {
             | Action::LoadPins
             | Action::LoadReleases { .. }
             | Action::LoadList(_)
+            | Action::Refresh(_)
             | Action::SetVolume(_)
             | Action::Preload(_)
             | Action::Unline
@@ -7788,10 +7792,14 @@ impl App {
         held.map(|(uuid, removal)| (uuid, removal.rows)).collect()
     }
 
-    /// `u` puts back what `x` took out of a playlist while the status
-    /// line says it does, on whatever view that is read, and otherwise
-    /// reads a page of the service's picks again.
+    /// `u` puts back what `x` took out of the queue or of a playlist while
+    /// the status line says it does, on whatever view that is read, and
+    /// otherwise reads the section on screen again.
     fn undo_key(&mut self) -> Option<Action> {
+        let out = self.taken_out.as_ref();
+        if out.is_some_and(|out| self.says(&out.said)) {
+            return Some(Action::PutBackQueued);
+        }
         let Some(uuid) = self.held_with_word(true) else {
             return self.refresh_key();
         };
@@ -9901,7 +9909,7 @@ impl App {
             // switch at the top of its Playing Next list: the place
             // you look when wondering what comes after the last row.
             KeyCode::Char('i') => Some(Some(Action::ToggleAutoplay)),
-            KeyCode::Char('u') => Some(self.queue_undo_key()),
+            KeyCode::Char('u') => Some(self.undo_key()),
             // The key that opened it closes it, which is a step back:
             // the queue is a view of its own. Escape and `[` reach the
             // same step below, as they do from any view.
@@ -9926,15 +9934,6 @@ impl App {
         self.let_picks_go();
         self.queue_list.selected = *rows.first()?;
         Some(Action::RemoveQueued(rows))
-    }
-
-    /// What `x` took out, back, while the status line says so: out of a
-    /// playlist when that is what it says.
-    fn queue_undo_key(&mut self) -> Option<Action> {
-        match self.held_with_word(true) {
-            Some(_) => self.undo_key(),
-            None => Some(Action::PutBackQueued),
-        }
     }
 
     /// The history's keys, as the queue's: only its own, the rest fall
@@ -11167,12 +11166,15 @@ impl App {
         }
     }
 
-    /// `u` on the home page, Explore or New releases: the page read again,
-    /// as a browser reloads one, for what the service recommends or came
-    /// out since it was read. They were read once, at sign-in, and an app
-    /// left open all day kept the morning's mixes. A list that is empty, or
-    /// could not be read the last time, is read again too.
+    /// `u` on a section of the sidebar: what it shows is read again, as a
+    /// browser reloads a page, for what the service recommends by now, what
+    /// came out since, or what was saved on another device. An app left
+    /// open all day would show what was read at sign-in otherwise. What was
+    /// read before stays up until the answer is in.
     fn refresh_key(&mut self) -> Option<Action> {
+        use sidebar::Section::{
+            Albums, Explore, Music, Picks, Playlists, Profiles, Releases, Settings,
+        };
         // Signed out, the loop has nothing to read it with; and what the
         // lyrics or the comments hide is not read again unseen.
         if self.session.is_none() || self.list_is_covered() {
@@ -11185,16 +11187,18 @@ impl App {
             // A home the service leaves empty is drawn from the collection,
             // so the collection is read again, and the service's page with
             // it, in case it has rows now.
-            (sidebar::Section::Music, _) if self.home_from_collection => Action::LoadFavourites,
-            (sidebar::Section::Music | sidebar::Section::Explore | sidebar::Section::Picks, _) => {
-                self.ask(section)
+            (Music, _) if self.home_from_collection => Action::LoadFavourites,
+            (Music | Explore | Picks, _) => self.ask(section),
+            (Releases, _) => self.read_all_releases()?,
+            // A list on its way is not asked for twice.
+            (Settings, _) | (_, Some(Reading::Asked)) => return None,
+            // Their hearts and their pins are listed apart from them. The
+            // songs come with their hearts.
+            (Playlists | Albums | Profiles, _) => {
+                self.readings.insert(section, Reading::Asked);
+                Action::Refresh(section)
             }
-            (sidebar::Section::Releases, _) => self.read_all_releases()?,
-            // What was read before stays up over a reading that failed, as
-            // the one made after an edit of the list can.
-            (_, Some(Reading::Failed(_))) => self.ask(section),
-            (_, None | Some(Reading::Read)) if self.lists_none(section) => self.ask(section),
-            _ => return None,
+            _ => self.ask(section),
         };
         self.say(format!("refreshing {}…", page_name(section)));
         Some(reload)

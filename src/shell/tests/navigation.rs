@@ -95,13 +95,15 @@ fn a_section_being_read_or_read_as_empty_is_asked_for_again_by_u_alone() {
         app.update(empty);
         let empty = come_back(&mut app);
         let by_u = named(key(&mut app, KeyCode::Char('u')));
-        // A home read as empty is drawn from the library.
+        // A home read as empty is drawn from the library, and a list of
+        // cards is read with their hearts and pins.
         let again = match section {
-            Music => "LoadFavourites",
-            _ => load,
+            Music => "LoadFavourites".to_owned(),
+            Playlists | Albums | Profiles => load.replace("LoadList", "Refresh"),
+            _ => load.to_owned(),
         };
         let asked = [first, on_its_way, failed, empty, by_u];
-        assert_eq!(asked, [load, "", load, "", again]);
+        assert_eq!(asked, [load, "", load, "", again.as_str()]);
     }
 }
 
@@ -1537,21 +1539,19 @@ fn u_reads_the_home_page_or_explore_again_and_keeps_the_selection_on_it() {
         Some("Decades album")
     );
 
-    // On a list it means nothing until there is nothing in it, as in
-    // Tracks once its last file is deleted.
+    // And a list, for what was added elsewhere since.
     let mut app = signed_in(sidebar::Section::Tracks);
     app.update(Action::TracksLoaded {
         tracks: some_tracks(&["Get Lucky"]),
         favourites: None,
         asked: 1,
     });
-    assert!(key(&mut app, KeyCode::Char('u')).is_none());
-    app.tracks.clear();
     let asked = key(&mut app, KeyCode::Char('u'));
     assert!(
         matches!(asked, Some(Action::LoadList(sidebar::Section::Tracks))),
         "{asked:?}"
     );
+    assert!(drawn(&mut app).contains("Get Lucky"), "until it is in");
     assert!(key(&mut app, KeyCode::Char('u')).is_none(), "on its way");
 
     // Nor signed out, where there is nothing to read it with.

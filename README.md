@@ -277,10 +277,10 @@ Albums and Profiles, in the order the service keeps the pins, with ↥
 before its name (a thumb tack with a Nerd Font), as a list too. `!` pins
 the artist, album or playlist under the cursor, or the one whose view is
 open, or takes its pin off. The pins are read again once the service
-says it made the change; one it took without listing it yet shows first
-here until the next reading. The status line says when the service
-turned the pin away, as Apple Music does past six pins or for what is
-not in the library.
+says it made the change, and by `u`; one it took without listing it yet
+shows first here until the next reading. The status line says when the
+service turned the pin away, as Apple Music does past six pins or for
+what is not in the library.
 
 ### Subsonic
 
@@ -424,7 +424,7 @@ Press `?` in the app for the full list.
 | `t`, `Tab` | Next tab in search; on the sign-in screen, `Tab` alone goes to the next service |
 | `v` | Playlists and Albums as covers, or as rows like a track list's (an album's year; a playlist's count, and its length once it has been opened); kept for next time. In a track list, the queue and the history: pick the highlighted row, marked `✓` where its number was, or let it go, and step to the next. `e`, `E`, `P`, `x`, `<` and `>` then act on every picked row on screen instead of the highlighted one, as Enter does in the history. A track stays picked through a filter, a sort or a queue playing on, until `Esc` |
 | `Ctrl-a` | Pick every row of the track list, the queue or the history on screen |
-| `u` | On the home page, Explore or Editors' picks, read it again for what the service recommends now, and New releases for what came out since; on any other list that is empty or could not be read, look again; in the queue or a playlist, put back what `x` took out, while the status line still says so |
+| `u` | Put back what `x` took out of the queue or a playlist, while the status line still says so; otherwise read the nav entry on screen again: the home page, Explore or Editors' picks for what the service recommends now, New releases for what came out since, a list for what was added, followed or pinned on another device (a folder of music is read at each start, not by `u`) |
 | `Space` | Pause / resume |
 | `A` | Favourite the track, or take it out again |
 | `F` | Favourite the artist, album, playlist or mix under the cursor, or the one whose view is open; again to take it out. A playlist of your own stays in the library until `D` deletes it |
