@@ -6646,8 +6646,6 @@ impl App {
     /// session is opened again from it. Forgotten at once, that sign-in would
     /// be lost to the other copy as well.
     fn on_session_expired(&mut self) -> Option<Action> {
-        /// Refused this soon, a session was opened in vain.
-        const AT_ONCE: std::time::Duration = std::time::Duration::from_secs(30);
         const PAUSE: std::time::Duration = std::time::Duration::from_secs(5);
 
         // The engine is left running once signed out, and can be refused a
@@ -6656,12 +6654,14 @@ impl App {
         if self.session.is_none() || self.reopening() {
             return None;
         }
-        let at_once = self.opened_at.is_some_and(|at| at.elapsed() < AT_ONCE);
-        self.in_vain = if at_once { self.in_vain + 1 } else { 0 };
+        self.in_vain = if self.just_opened() {
+            self.in_vain + 1
+        } else {
+            0
+        };
         // What a guest is refused takes an account.
-        let guest = self.provider.as_ref().is_some_and(|p| p.stored_guest());
         match self.in_vain {
-            _ if guest || !self.keeps_sign_in() => self.sign_out(),
+            _ if self.is_guest() || !self.keeps_sign_in() => self.sign_out(),
             tries if tries < TRIES => {
                 tracing::warn!("session rejected — opening it again from the sign-in kept");
                 Some(Action::ReopenSession {
@@ -6671,6 +6671,13 @@ impl App {
             }
             _ => self.end_session(EXPIRED),
         }
+    }
+
+    /// Whether the session was opened so little ago that one refused now was
+    /// opened in vain.
+    fn just_opened(&self) -> bool {
+        const AT_ONCE: std::time::Duration = std::time::Duration::from_secs(30);
+        self.opened_at.is_some_and(|at| at.elapsed() < AT_ONCE)
     }
 
     /// Whether Enter on the sign-in screen opens a session from the sign-in
@@ -8474,7 +8481,10 @@ impl App {
                 self.gave_way = Some((id.clone(), FAILURE_LIMIT));
                 Some(Action::PlaybackFailed { id, message })
             }
-            PlaybackEvent::SessionExpired => Some(Action::SessionExpired),
+            PlaybackEvent::SessionExpired => match self.withheld() {
+                Some(why) => self.on_engine_trouble(PlaybackEvent::Error(why.into())),
+                None => Some(Action::SessionExpired),
+            },
             PlaybackEvent::OutputChanged { heard } => {
                 // What the output had played beats the clock, which kept
                 // running while the device switched: the restart picks up
@@ -8486,6 +8496,22 @@ impl App {
                 Some(Action::RestartEngine)
             }
             other => unreachable!("{other:?} is routed elsewhere by on_playback"),
+        }
+    }
+
+    /// What is said of a song YouTube Music wants a sign-in for where the
+    /// session is as good as before for the others: a guest's, or an
+    /// account's just opened. An older one may be on cookies gone bad, which
+    /// nothing but such a refusal tells.
+    fn withheld(&self) -> Option<&'static str> {
+        if self.reopening() || !self.signed_in_to(crate::config::ProviderKind::Youtube) {
+            return None;
+        }
+        match self.is_guest() {
+            true => Some("YouTube Music streams this song only to a signed-in listener"),
+            false => self
+                .just_opened()
+                .then_some("YouTube Music does not stream this song to this account"),
         }
     }
 
@@ -9270,6 +9296,11 @@ impl App {
             .is_some_and(|p| p.sign_in_options().contains(&music::SignIn::Anonymous))
     }
 
+    /// Whether the sign-in kept is a guest's, to no account.
+    fn is_guest(&self) -> bool {
+        self.provider.as_ref().is_some_and(|p| p.stored_guest())
+    }
+
     /// Whether the service is a server whose sign-in the provider keeps,
     /// for the account the config names: Enter resumes it, with no
     /// password. One kept for another server or another user is not, or
@@ -9665,8 +9696,12 @@ impl App {
     /// Whether the service is a folder of files, which has nothing for the
     /// others in a Sonora Session to play.
     fn on_local_files(&self) -> bool {
+        self.signed_in_to(crate::config::ProviderKind::Local)
+    }
+
+    fn signed_in_to(&self, kind: crate::config::ProviderKind) -> bool {
         let service = self.session.as_ref().and_then(|s| s.service());
-        service == Some(crate::config::ProviderKind::Local)
+        service == Some(kind)
     }
 
     /// Starts a session, or joins the one `code` names, as the account

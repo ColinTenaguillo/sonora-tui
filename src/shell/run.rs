@@ -16142,8 +16142,7 @@ mod tests {
         Another,
     }
 
-    /// A sign-in to Spotify kept on the disk, or a guest's to YouTube Music,
-    /// which another copy of the app has renewed: past what it `meets`, a
+    /// A sign-in to Spotify kept on the disk, or one to YouTube Music, which another copy of the app has renewed: past what it `meets`, a
     /// session opened from it is taken.
     #[derive(Default)]
     struct Kept {
@@ -16151,7 +16150,9 @@ mod tests {
         /// How many times it was read.
         read: std::sync::atomic::AtomicUsize,
         forgotten: std::sync::atomic::AtomicBool,
+        /// To YouTube Music, as a guest or to an account.
         guest: bool,
+        cookies: bool,
     }
 
     impl Kept {
@@ -16167,6 +16168,10 @@ mod tests {
 
         fn forgotten(&self) -> bool {
             self.forgotten.load(Ordering::Relaxed)
+        }
+
+        fn to_youtube(&self) -> bool {
+            self.guest || self.cookies
         }
     }
 
@@ -16190,13 +16195,13 @@ mod tests {
     #[async_trait::async_trait]
     impl music::MusicProvider for OnKept {
         fn name(&self) -> &'static str {
-            match self.kept.guest {
+            match self.kept.to_youtube() {
                 true => "YouTube Music",
                 false => "Spotify",
             }
         }
         fn slug(&self) -> &'static str {
-            match self.kept.guest {
+            match self.kept.to_youtube() {
                 true => "youtube",
                 false => "spotify",
             }
@@ -16469,20 +16474,93 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_song_that_needs_an_account_brings_a_guest_to_the_sign_in_at_once() {
-        // There is no account to open again: the song would be refused as
-        // often as it was loaded.
+    async fn a_page_refused_to_a_guest_brings_the_sign_in_at_once() {
+        // There is no account to open again: the page would be refused as
+        // often as it was asked for.
+        let mut looped = mine_holding(&["1"]).await;
+        let guest = Kept {
+            guest: true,
+            ..Default::default()
+        };
+        let kept = keeping(&mut looped, guest).await;
+        refused_mine(&mut looped).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("your session expired"), "{drawn}");
+        assert_eq!(kept.read(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_youtube_music_refuses_an_account_ends_its_session_only_with_cookies_gone_bad() {
+        // The song is refused in the same words either way, so the cookies
+        // are tried. Good ones were as well, three times in a row, and the
+        // sign-in screen came up all the same.
+        let refused = || Action::Playback(crate::playback::PlaybackEvent::SessionExpired);
+        let mut looped = playing(&["1", "2"]).await;
+        let account = Kept {
+            cookies: true,
+            ..Default::default()
+        };
+        let kept = keeping(&mut looped, account).await;
+        let _ = told(&looped);
+        looped.carry_out(refused()).await;
+        assert_eq!(told(&looped), ["attach", "load 1"]);
+        looped.carry_out(refused()).await;
+        let drawn = screen(&mut looped);
+        let why = "YouTube Music does not stream this song to this account";
+        assert!(drawn.contains(why), "{drawn}");
+        assert_eq!((kept.read(), kept.forgotten()), (1, false));
+        looped.press('n').await;
+        assert_eq!(told(&looped), ["play 2"]);
+
+        let mut looped = playing(&["1", "2"]).await;
+        let bad = Kept {
+            cookies: true,
+            ..Kept::meeting(&[Meets::Refusal, Meets::Refusal])
+        };
+        let kept = keeping(&mut looped, bad).await;
+        looped.carry_out(refused()).await;
+        seconds(&mut looped, 5).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("your session expired"), "{drawn}");
+        assert!(kept.forgotten());
+
+        // Nor is the song at fault while the session is being opened again.
+        let mut looped = playing(&["1", "2"]).await;
+        let account = Kept {
+            cookies: true,
+            ..Default::default()
+        };
+        keeping(&mut looped, account).await;
+        looped.app.opened_at = Some(tokio::time::Instant::now());
+        looped.send(Some(Action::SessionExpired));
+        let _ = told(&looped);
+        looped.carry_out(refused()).await;
+        seconds(&mut looped, 6).await;
+        assert_eq!(told(&looped), ["attach", "load 1"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_youtube_music_keeps_for_accounts_stops_the_music_and_leaves_the_sign_in() {
+        // It was taken for a session over: the sign-in kept was deleted, and
+        // each one made after it loaded the same song, refused again.
         let mut looped = playing(&["1", "2"]).await;
         let guest = Kept {
             guest: true,
             ..Default::default()
         };
         let kept = keeping(&mut looped, guest).await;
+        let _ = told(&looped);
         let refused = crate::playback::PlaybackEvent::SessionExpired;
         looped.carry_out(Action::Playback(refused)).await;
         let drawn = screen(&mut looped);
-        assert!(drawn.contains("your session expired"), "{drawn}");
-        assert_eq!(kept.read(), 0);
+        let why = "YouTube Music streams this song only to a signed-in listener";
+        assert!(drawn.contains(why), "{drawn}");
+        assert!(!drawn.contains("your session expired"), "{drawn}");
+        assert_eq!((kept.read(), kept.forgotten()), (0, false));
+        // Space tries it again, and `n` goes past it.
+        looped.press(' ').await;
+        looped.press('n').await;
+        assert_eq!(told(&looped), ["play 1", "play 2"]);
     }
 
     #[tokio::test(start_paused = true)]
