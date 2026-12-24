@@ -1697,8 +1697,8 @@ fn open_sign_in_window(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender
             tokio::spawn(await_window(outcome, input, action_tx.clone()));
         }
         None => {
-            tracing::info!("no sign-in window here; the cookies are pasted");
-            let _ = action_tx.send(after_window(super::signin_window::Outcome::Closed));
+            let why = "none can be opened here".to_owned();
+            let _ = action_tx.send(after_window(super::signin_window::Outcome::Failed(why)));
         }
     }
 }
@@ -1737,10 +1737,10 @@ async fn await_window(
 fn after_window(outcome: super::signin_window::Outcome) -> Action {
     match outcome {
         super::signin_window::Outcome::Cookies(header) => Action::Answer(header),
-        super::signin_window::Outcome::Closed => Action::PasteCookies,
+        super::signin_window::Outcome::Closed => Action::PasteCookies(None),
         super::signin_window::Outcome::Failed(why) => {
             tracing::warn!("the sign-in window did not open: {why}");
-            Action::PasteCookies
+            Action::PasteCookies(Some(why))
         }
     }
 }
@@ -4397,6 +4397,7 @@ mod tests {
         looped.app.session = None;
         looped.app.login = crate::shell::login::LoginState::Secret {
             typed: Default::default(),
+            no_window: None,
         };
         let mut pasted = pressed(&"c".repeat(501));
         pasted.push(Action::Key(KeyCode::Backspace.into()));
@@ -14450,8 +14451,28 @@ mod tests {
             Action::Answer(header) if header == "arl=q"
         ));
         for outcome in [Outcome::Closed, Outcome::Failed("no webkit".into())] {
-            assert!(matches!(after_window(outcome), Action::PasteCookies));
+            assert!(matches!(after_window(outcome), Action::PasteCookies(_)));
         }
+    }
+
+    #[test]
+    fn a_sign_in_window_that_could_not_open_says_why_over_the_paste_box() {
+        let mut app = App::default();
+        app.config.provider.kind = crate::config::ProviderKind::Deezer;
+        let mut left_by = |outcome| {
+            app.update(after_window(outcome));
+            drawn(&mut app)
+        };
+        let promised = "Enter with nothing pasted opens the sign-in window.";
+        let screen = left_by(Outcome::Failed("webkit2gtk is not installed".into()));
+        assert!(screen.contains("Paste the cookies"), "{screen}");
+        let why = "No sign-in window: webkit2gtk is not installed.";
+        assert!(screen.contains(why), "{screen}");
+        assert!(!screen.contains(promised), "{screen}");
+        // One that opened and was closed opens again.
+        let screen = left_by(Outcome::Closed);
+        assert!(screen.contains(promised), "{screen}");
+        assert!(!screen.contains("No sign-in window"), "{screen}");
     }
 
     /// What the log has at debug level of `app` taking `actions`, each
@@ -14505,6 +14526,7 @@ mod tests {
         };
         let cookies = LoginState::Secret {
             typed: Secret::default(),
+            no_window: None,
         };
         let user = LoginState::Text {
             field: Field::Username(crate::config::Server::Jellyfin),
@@ -14715,10 +14737,11 @@ mod tests {
     #[test]
     fn with_no_window_to_open_the_paste_box_comes_back() {
         // No provider, no sign-in under way, no main-thread host: the
-        // screen must not be left waiting on a window that never comes.
+        // screen must not be left waiting on a window that never comes, nor
+        // the box say that Enter opens one.
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         open_sign_in_window(&App::default(), &tx);
-        assert!(matches!(rx.try_recv(), Ok(Action::PasteCookies)));
+        assert!(matches!(rx.try_recv(), Ok(Action::PasteCookies(Some(_)))));
     }
 
     use crate::shell::Repaint;

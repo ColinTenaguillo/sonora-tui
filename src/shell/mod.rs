@@ -129,9 +129,10 @@ pub enum Action {
     OpenInBrowser(String),
     /// Show a file in the system's file manager.
     ShowInFolder(std::path::PathBuf),
-    /// The window closed without cookies, or could not open: the box to
-    /// paste a `Cookie` header copied out of the devtools instead.
-    PasteCookies,
+    /// The window closed without cookies, or could not open, for the reason
+    /// it then names: the box to paste a `Cookie` header copied out of the
+    /// devtools instead.
+    PasteCookies(Option<String>),
     /// Use the service without an account, where it allows that.
     BeginGuest,
     /// A session is in hand, fresh or resumed: start its engine and
@@ -5236,7 +5237,7 @@ impl App {
             | Action::Typed(..)
             | Action::AskPassword
             | Action::SignInFailed { .. }
-            | Action::PasteCookies) => self.on_sign_in_action(a),
+            | Action::PasteCookies(_)) => self.on_sign_in_action(a),
             a @ (Action::SessionOpened(..)
             | Action::SessionExpired
             | Action::SessionReady
@@ -5535,9 +5536,10 @@ impl App {
                 None
             }
             Action::SignInFailed { sign_in, message } => self.on_sign_in_failed(sign_in, &message),
-            Action::PasteCookies => {
+            Action::PasteCookies(no_window) => {
                 self.login = login::LoginState::Secret {
                     typed: login::Secret::default(),
+                    no_window,
                 };
                 None
             }
@@ -6540,6 +6542,7 @@ impl App {
             // system's web view.
             music::SignInPrompt::Secret if self.behind_proxy() => login::LoginState::Secret {
                 typed: login::Secret::default(),
+                no_window: None,
             },
             // The service's own page answers it, with no key to press; the
             // paste box only comes up if that window is closed.
@@ -10068,7 +10071,7 @@ impl App {
         let taken = match &mut self.login {
             login::LoginState::Password { typed, .. } => Self::password_key(typed, pressed),
             login::LoginState::Text { field, typed } => Self::text_key(*field, typed, pressed),
-            login::LoginState::Secret { typed } => Self::secret_key(typed, pressed),
+            login::LoginState::Secret { typed, .. } => Self::secret_key(typed, pressed),
             login::LoginState::Accounts { choices, selected } => {
                 let code = match pressed {
                     KeyCode::Enter | KeyCode::Esc => pressed,

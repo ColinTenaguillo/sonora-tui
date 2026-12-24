@@ -1389,7 +1389,7 @@ fn the_cookie_prompt_opens_the_sign_in_window_and_closing_it_leaves_the_paste_bo
         "Enter while the window is up opens no second one"
     );
 
-    app.update(Action::PasteCookies);
+    app.update(Action::PasteCookies(None));
     assert!(matches!(app.login, login::LoginState::Secret { .. }));
     assert!(matches!(
         key(&mut app, KeyCode::Enter),
@@ -1445,7 +1445,7 @@ fn a_cookie_sign_in_takes_what_is_pasted_and_sends_it_as_the_answer() {
         "Enter while the service is contacted does not start a second sign-in"
     );
 
-    app.update(Action::PasteCookies);
+    app.update(Action::PasteCookies(None));
     assert!(matches!(app.login, login::LoginState::Secret { .. }));
     for c in ['a', 'r', 'l', '=', 'q'] {
         assert!(
