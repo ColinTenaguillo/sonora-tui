@@ -6090,6 +6090,110 @@ mod tests {
         assert_eq!(told(&looped), ["resume"]);
     }
 
+    /// The first of two songs of 200 s, heard for its first `secs`.
+    async fn heard_for(secs: u64) -> Looped {
+        let song = |id: &str| music::Track {
+            id: Some(id.into()),
+            name: format!("Song {id}"),
+            duration: Duration::from_secs(200),
+            playable: true,
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(["1", "2"].map(song).to_vec()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        looped.press_code(KeyCode::Enter).await;
+        looped.started().await;
+        plays_for(&mut looped, secs).await;
+        looped
+    }
+
+    /// What the service of `shelf` was told of the songs played, sent as the
+    /// loop sends it, by a task of its own.
+    async fn heard_by(looped: &mut Looped, shelf: &crate::catalogue::Shelf) -> Vec<String> {
+        let app = &mut looped.app;
+        let _ = crate::scrobble::drain(&app.scrobblers, &mut app.scrobble_outbox);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        shelf.heard.lock().expect("heard").clone()
+    }
+
+    /// The same, once `n` has left Song 1 for Song 2.
+    async fn heard_once_skipped(
+        looped: &mut Looped,
+        shelf: &crate::catalogue::Shelf,
+    ) -> Vec<String> {
+        looped.press('n').await;
+        looped.started().await;
+        heard_by(looped, shelf).await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_rest_of_a_song_is_told_to_the_next_sign_in_whose_server_shows_it_and_counts_it() {
+        // The one it began on is refused whatever it says.
+        let mut looped = heard_for(90).await;
+        let next = signed_in_to(&mut looped, starred(Default::default())).await;
+        looped.started().await;
+        for secs in 91..=105 {
+            at(&mut looped, secs).await;
+        }
+        assert_eq!(
+            heard_once_skipped(&mut looped, &next).await,
+            [
+                "1 Playing at 90s",
+                "1 Stopped at 105s",
+                "1 played",
+                "1 streamed 105s, Listener to Skipped",
+                "2 Playing at 0s",
+                "2 began",
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_paused_as_the_session_expired_and_skipped_since_counts_on_the_next_sign_in() {
+        // Nothing starts it again there.
+        let mut looped = heard_for(105).await;
+        looped.press(' ').await;
+        let next = signed_in_to(&mut looped, starred(Default::default())).await;
+        assert_eq!(
+            heard_once_skipped(&mut looped, &next).await,
+            [
+                "1 Stopped at 105s",
+                "1 played",
+                "1 streamed 105s, Listener to Skipped",
+                "2 Playing at 0s",
+                "2 began",
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn another_account_signed_in_to_counts_no_play_of_what_the_last_one_heard() {
+        let mut looped = heard_for(105).await;
+        let theirs = crate::catalogue::Shelf {
+            user: "someone else".into(),
+            ..starred(Default::default())
+        };
+        let next = signed_in_to(&mut looped, theirs).await;
+        looped.started().await;
+        let heard = heard_once_skipped(&mut looped, &next).await;
+        assert_eq!(heard, ["2 Playing at 0s", "2 began"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn another_server_signed_in_to_hears_nothing_of_the_song_the_last_one_gave() {
+        // It would count the play for the song it knows by that id.
+        let mut looped = on_the_road("https://a.example.org").await;
+        looped.started().await;
+        let other = server_at("https://b.example.org", "Theirs", "Other");
+        let next = signed_in_to(&mut looped, other).await;
+        let heard = heard_by(&mut looped, &next).await;
+        assert!(heard.is_empty(), "{heard:?}");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn the_track_repeated_waits_after_the_end_of_track_timer_with_nothing_lined_up() {
         let mut looped = playing(&["1", "2"]).await;

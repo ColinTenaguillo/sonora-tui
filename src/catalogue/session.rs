@@ -2130,6 +2130,13 @@ impl Session {
         Arc::ptr_eq(&self.provider, &other.provider)
     }
 
+    /// Whether `other` is signed in as the same user, by the id the service
+    /// gives them, as Sonora tells two accounts apart. Apple Music's is no
+    /// more than the account's country.
+    pub fn same_account(&self, other: &Session) -> bool {
+        self.profile.id == other.profile.id
+    }
+
     /// Whether `other` comes of the same sign-in as this one, read again
     /// since or not: see `rescanned`. One signed in again on the service
     /// does not.

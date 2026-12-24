@@ -3272,53 +3272,38 @@ fn a_service_switched_off_in_settings_still_hears_its_plays_and_the_scrobblers_n
 }
 
 #[test]
-fn a_track_ends_on_the_session_it_started_on_after_an_expiry_or_a_sign_in() {
+fn a_track_that_ends_before_the_next_sign_in_ends_on_the_session_that_expired() {
     use crate::scrobble::Heard;
-    let started = |app: &mut App| {
-        app.now_playing.track = Some(crate::domain::Track::sample(
-            "Song",
-            "Someone",
-            std::time::Duration::from_secs(200),
-        ));
-        app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
-            id: None,
-            bit_depth: None,
-            sample_rate: 44_100,
-            delivered: crate::domain::Quality::Lossless,
-        }));
-        hear(app, 0, 150);
-    };
-    let ended_on = |app: &App, secs| match app.scrobble_outbox.heard.as_slice() {
-        [.., (to, Heard::Report(_, music::Report::Stopped, at)), (_, Heard::Played(..)), (_, Heard::Streamed(_))]
-            if at.as_secs() == secs =>
-        {
-            Some(std::sync::Arc::clone(to))
-        }
-        _ => None,
-    };
-
     // A fetch the service refused signs the app out, and the track plays
     // on: it ends where it really ends, through the session it played on.
     let mut app = signed_in(sidebar::Section::Tracks);
     let first = app.session.clone().expect("signed in");
-    started(&mut app);
+    app.now_playing.track = Some(crate::domain::Track::sample(
+        "Song",
+        "Someone",
+        std::time::Duration::from_secs(200),
+    ));
+    app.update(Action::Playback(crate::playback::PlaybackEvent::Started {
+        id: None,
+        bit_depth: None,
+        sample_rate: 44_100,
+        delivered: crate::domain::Quality::Lossless,
+    }));
+    hear(&mut app, 0, 150);
     app.update(Action::SessionExpired);
     assert!(app.listen.is_some(), "still playing");
     hear(&mut app, 151, 200);
     app.update(finished());
-    assert!(ended_on(&app, 200).is_some_and(|to| std::sync::Arc::ptr_eq(&to, &first)));
+    assert!(matches!(
+        app.scrobble_outbox.heard.as_slice(),
+        [
+            ..,
+            (to, Heard::Report(_, music::Report::Stopped, at)),
+            (_, Heard::Played(..)),
+            (_, Heard::Streamed(_)),
+        ] if at.as_secs() == 200 && std::sync::Arc::ptr_eq(to, &first)
+    ));
     assert_eq!(app.scrobble_outbox.finished.len(), 1, "and scrobbled");
-
-    // Signed in again while a track plays: it ends where it began.
-    let mut app = signed_in(sidebar::Section::Tracks);
-    let first = app.session.clone().expect("signed in");
-    started(&mut app);
-    app.session = Some(crate::catalogue::Session::sample());
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Failed {
-        id: crate::domain::TrackId::from(9),
-        message: "gone".into(),
-    }));
-    assert!(ended_on(&app, 150).is_some_and(|to| std::sync::Arc::ptr_eq(&to, &first)));
 }
 
 #[test]
