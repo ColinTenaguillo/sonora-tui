@@ -1865,6 +1865,20 @@ fn local_files_without_a_folder_ask_for_one_and_write_it() {
         app.config.local.folders.is_empty(),
         "nothing is written for a path that is not there"
     );
+    let screen = drawn(&mut app);
+    assert!(screen.contains("/nowhere is not a folder"), "{screen}");
+    // Asked again, the box holds that path, to put right rather than type
+    // whole.
+    press(&mut app, KeyCode::Enter);
+    let screen = drawn(&mut app);
+    assert!(screen.contains("folder: /nowhere "), "{screen}");
+    assert!(!screen.contains("~/Music"), "{screen}");
+    key(&mut app, KeyCode::Backspace);
+    let sent = key(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(&sent, Some(Action::Typed(login::Field::Folder, path)) if path == "/nowher"),
+        "{sent:?}"
+    );
 
     let here = std::env::temp_dir().display().to_string();
     assert!(matches!(
