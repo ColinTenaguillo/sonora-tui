@@ -13060,6 +13060,66 @@ mod tests {
         }
     }
 
+    /// The engine says where it is, each second up to `secs`.
+    async fn plays_for(looped: &mut Looped, secs: u64) {
+        for at in 1..=secs {
+            let at = crate::playback::PlaybackEvent::Position(Duration::from_secs(at));
+            looped.carry_out(Action::Playback(at)).await;
+        }
+    }
+
+    /// The listens the service was told of: each as it begins, then as it
+    /// ends, with how much of it was heard.
+    fn listens(looped: &Looped) -> Vec<String> {
+        use crate::scrobble::Heard;
+        let heard = looped.app.scrobble_outbox.heard.iter();
+        let told = heard.filter_map(|(_, told)| match told {
+            Heard::Began(id, _) => Some(format!("{id} began")),
+            Heard::Streamed(it) => Some(format!("{} heard {}s", it.id, it.played.as_secs())),
+            _ => None,
+        });
+        told.collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_chosen_again_while_it_plays_is_a_listen_of_its_own() {
+        let mut looped = playing(&["1", "2"]).await;
+        looped.started().await;
+        plays_for(&mut looped, 90).await;
+        looped.press_code(KeyCode::Enter).await;
+        looped.started().await;
+        let two = ["1 began", "1 heard 90s", "1 began"];
+        assert_eq!(listens(&looped), two);
+        // Fetched again for another quality or output, it plays on.
+        looped.carry_out(Action::ReloadTrack).await;
+        looped.started().await;
+        assert_eq!(listens(&looped), two);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_the_service_s_app_resumes_here_goes_on_with_its_listen() {
+        use music::connect::{Command, QueuedTrack, Snapshot, Start};
+        let mut looped = beside_soloist(true).await;
+        looped.press_code(KeyCode::Enter).await;
+        looped.started().await;
+        plays_for(&mut looped, 90).await;
+        let state = Snapshot {
+            track: Some(QueuedTrack::new("a".into(), false)),
+            position: Duration::from_secs(90),
+            playing: true,
+            ..Snapshot::default()
+        };
+        let start = Command::Start(Start {
+            state: state.into(),
+            ..Start::default()
+        });
+        let asked = crate::playback::PlaybackEvent::Commanded(start);
+        looped.carry_out(Action::Playback(asked)).await;
+        looped.started().await;
+        assert_eq!(listens(&looped), ["a began"]);
+        assert!(looped.bar().contains("1:30"), "{}", looped.bar());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn w_lists_the_songs_like_the_one_opened_under_its_page_once_they_are_read() {
         let song = |id: &str| music::Track {

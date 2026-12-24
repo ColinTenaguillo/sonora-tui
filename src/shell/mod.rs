@@ -3851,15 +3851,16 @@ impl App {
         self.listen.as_ref().is_some_and(|l| Some(&l.id) == playing)
     }
 
-    /// A track the engine says started is a new listen, unless it is the
-    /// one in progress: a new engine -- another output, or one that takes
-    /// new settings only as it starts -- picks it up where it was and says
-    /// so. A replay starts after the end, or a failure, has settled the
-    /// listen.
+    /// A track the engine says started is a new listen, the one playing
+    /// chosen again from its top included. Picked up where it was, that one
+    /// goes on: a new engine -- another output, or one that takes new
+    /// settings only as it starts -- says so, and so does the service's
+    /// player when another of its apps resumes it here.
     fn listen_from_start(&mut self) {
         // Where the one chosen starts: the engine has yet to say it is there.
         let from = self.starting.take();
-        if self.listening_to_now_playing() {
+        let over = from.is_some_and(|from| from.is_zero());
+        if !over && self.listening_to_now_playing() {
             if let Some(from) = from {
                 self.now_playing.place(from);
             }
