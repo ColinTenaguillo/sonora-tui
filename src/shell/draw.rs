@@ -523,7 +523,11 @@ fn draw_empty_grid(
         Some(None) => vec!["This folder is no longer in your library".into()],
         None => empty_notice(app, section, app.readings.get(&section)),
     };
-    let top = grid::header_rows_with(grid::Chrome::Full);
+    let top = match app.grid_shape(section) {
+        // Under the names of its columns, which are drawn all the same.
+        grid::Shape::List => tracklist::header_rows_of(None, tracklist::Chrome::Full),
+        grid::Shape::Cards(_) => grid::header_rows_with(grid::Chrome::Full),
+    };
     notice(frame, area, top, &app.palette, lines);
 }
 
