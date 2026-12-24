@@ -2094,6 +2094,7 @@ impl Session {
         new_year: bool,
         keep_dates: bool,
     ) -> Result<()> {
+        let files = self.feature::<dyn TagEditing>(NO_TAG_EDITING)?;
         if new_year {
             // sonora writes the track's own file, then goes through the
             // others only where that one said another year. It says the new
@@ -2101,11 +2102,39 @@ impl Session {
             // given a space at its end, which no file says and sonora writes
             // without.
             tags.date.push(' ');
+            let said = self.track_tags(id).await?;
+            if (&said.album, &said.album_artists) != (&tags.album, &tags.album_artists) {
+                // The track stays on its album until they all have the year.
+                // Were it on another by the next try, which reads the folders
+                // again where a file is gone, the year would go into that
+                // one's files instead.
+                let staying = music::TrackTags {
+                    album: said.album,
+                    album_artists: said.album_artists,
+                    ..tags.clone()
+                };
+                let written = files.set_track_tags(&id.0, staying, keep_dates).await;
+                written.map_err(error)?;
+                // They have it, and its own file alone is left to write.
+                tags.date.pop();
+            }
         }
-        self.feature::<dyn TagEditing>(NO_TAG_EDITING)?
+        files
             .set_track_tags(&id.0, tags, keep_dates)
             .await
             .map_err(error)
+    }
+
+    /// Whether a file of the album of the track `id` is gone since the folder
+    /// was read, deleted with `d` or by something else. sonora still lists
+    /// it, and a new year fails there on its way into the others.
+    pub async fn album_lost_a_file(&self, id: &TrackId) -> bool {
+        let Ok(Some(album)) = self.track(id).await.map(|track| track.album_id) else {
+            return false;
+        };
+        let listed = self.api.album_tracks(&album).await.unwrap_or_default();
+        let mut files = listed.iter().filter_map(|t| t.id.as_ref()?.local());
+        files.any(|file| !file.exists())
     }
 
     /// A session over `folders` read again, as a folder of music is read

@@ -2495,7 +2495,12 @@ fn write_tags(
     let (held, rescans) = (app.albums_listing(id), std::sync::Arc::clone(&app.rescans));
     let (id, title, tags) = (id.clone(), title.to_owned(), tags.clone());
     spawn_write(async move {
-        let done = client.set_track_tags(&id, tags, new_year, keep_dates).await;
+        let read_again = async || {
+            let _alone = rescans.lock().await;
+            client.rescanned(folders.clone()).await
+        };
+        let done =
+            write_to_files_left(&client, read_again(), &id, tags, new_year, keep_dates).await;
         // Before the folders are read again, which can take a while.
         let _ = tx.send(save_answered(request, &done));
         if let Err(e) = done {
@@ -2503,10 +2508,7 @@ fn write_tags(
             return;
         }
         let fresh = async {
-            let session = {
-                let _alone = rescans.lock().await;
-                client.rescanned(folders).await?
-            };
+            let session = read_again().await?;
             let track = session.track(&id).await?;
             let mut albums = Vec::new();
             for album in held {
@@ -2528,6 +2530,25 @@ fn write_tags(
             )),
         });
     });
+}
+
+/// `tags` written into the file of `id`, and a `new_year` into the files left
+/// of its album: where one is gone, the folders are `read_again` first, as
+/// `client` still lists it and would stop there.
+async fn write_to_files_left(
+    client: &crate::catalogue::Session,
+    read_again: impl std::future::Future<Output = crate::catalogue::Result<crate::catalogue::Session>>,
+    id: &crate::domain::TrackId,
+    tags: music::TrackTags,
+    new_year: bool,
+    keep_dates: bool,
+) -> crate::catalogue::Result<()> {
+    let fresh = match new_year && client.album_lost_a_file(id).await {
+        true => Some(read_again.await?),
+        false => None,
+    };
+    let session = fresh.as_ref().unwrap_or(client);
+    session.set_track_tags(id, tags, new_year, keep_dates).await
 }
 
 /// The track as its file now reads in the queue and the history, which is
@@ -14461,12 +14482,18 @@ mod tests {
         typed(looped, year);
     }
 
-    /// Enter in the form of tags, and why it was refused where it was.
+    /// Enter in the form of tags, and why it was refused where it was. Again
+    /// where the folders were to be read first and that was cut short.
     async fn entered(looped: &mut Looped) -> Option<String> {
-        let write = looped.app.on_key(KeyCode::Enter.into()).expect("a write");
-        looped.carry_out_refused(write).await;
-        let form = looped.app.tag_form.as_ref();
-        form.map(|form| form.refused.clone().expect("an answer"))
+        loop {
+            let write = looped.app.on_key(KeyCode::Enter.into()).expect("a write");
+            looped.carry_out_refused(write).await;
+            let form = looped.app.tag_form.as_ref();
+            let refused = form.map(|form| form.refused.clone().expect("an answer"));
+            if !refused.as_deref().is_some_and(cut_short) {
+                return refused;
+            }
+        }
     }
 
     /// What the file `song` says of it.
@@ -14778,6 +14805,52 @@ mod tests {
         assert!(told.iter().any(|c| matches!(c, Cmd::Stop)), "it stops");
         assert!(looped.app.now_playing.track.is_none());
         assert!(looped.app.queue.entries().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_year_goes_into_every_song_left_on_an_album_that_lost_one() {
+        let _turn = TURN.lock().await;
+        // Deleted with `d`, or by something else while the app runs.
+        for (here, named) in [(true, "deleted"), (false, "lost")] {
+            let dir = scratch(named);
+            let (mut looped, songs) = on_an_album(&dir).await;
+            if here {
+                looped.app.tracklist.selected = 1;
+                let asked = looped.app.on_key(KeyCode::Char('d').into());
+                assert!(asked.is_none(), "it asks first");
+                looped.press('y').await;
+                looped.app.tracklist.selected = 0;
+            } else {
+                std::fs::remove_file(&songs[1]).expect("deleted");
+            }
+            assert!(!songs[1].exists(), "{named}");
+            year_typed(&mut looped, "2010").await;
+            assert_eq!(entered(&mut looped).await, None, "{named}");
+            let left = [songs[0].clone(), songs[2].clone()];
+            assert_eq!(years(&looped, &left).await, ["2010"; 2], "{named}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_year_goes_into_the_album_of_a_song_that_leaves_it_once_the_one_refused_is_gone()
+    {
+        let _turn = TURN.lock().await;
+        let dir = scratch("leaves");
+        let (mut looped, songs) = on_an_album(&dir).await;
+        std::fs::write(&songs[1], "cut short").expect("cut short");
+        year_typed(&mut looped, "2010").await;
+        // The album's title is two lines above the year.
+        keys(&mut looped, &[KeyCode::Up; 2]).await;
+        typed(&mut looped, "Milestones");
+        let refused = entered(&mut looped).await.expect("a refusal");
+        assert!(refused.contains("2.wav"), "{refused}");
+        std::fs::remove_file(&songs[1]).expect("deleted");
+        assert_eq!(entered(&mut looped).await, None);
+        let left = [songs[0].clone(), songs[2].clone()];
+        assert_eq!(years(&looped, &left).await, ["2010"; 2]);
+        assert_eq!(said(&looped, &songs[0]).await.album, "Milestones");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
