@@ -830,8 +830,9 @@ fn a_search_that_found_only_playlists_says_nothing_found_on_top_results() {
 
 #[test]
 fn a_tab_with_nothing_of_its_kind_says_searching_once_while_older_results_are_up() {
-    // The tab row says a search is out while older results are up, and a
-    // tab with none of its kind among them said so again in its body.
+    // The row above the tabs says a search is out while older results are
+    // up, and a tab with none of its kind among them said so again in its
+    // body.
     let mut app = found_only_playlists();
     app.update(Action::BeginSearch);
     for c in " live".chars() {

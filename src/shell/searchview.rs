@@ -209,17 +209,20 @@ pub fn render<F>(
         view.query,
         view.typing,
     );
-    // Cut at the pane's edge, as the box is: a pane too low for this row has
+    // Cut at the pane's edge, as the box is: a pane too low for a row has
     // the player bar where it would be.
-    let tab_row = Rect {
-        y: area.y + under_box,
-        height: 1,
-        ..area
-    }
-    .intersection(area);
-    render_tabs(frame, tab_row, palette, view.tab);
-    // While the previous results are still up, the wait for the next
-    // shows at the end of the tab row; with none up, the body says it.
+    let row = |y: u16| {
+        Rect {
+            y: area.y + y,
+            height: 1,
+            ..area
+        }
+        .intersection(area)
+    };
+    render_tabs(frame, row(under_box), palette, view.tab);
+    // While the previous results are still up, the wait for the next shows
+    // on the blank row between the box and the tabs, which can take the
+    // whole of theirs; with none up, the body says it.
     if view.pending && !view.results.is_empty() {
         frame.render_widget(
             Paragraph::new(Line::styled(
@@ -227,7 +230,7 @@ pub fn render<F>(
                 palette.subtitle(),
             ))
             .alignment(ratatui::layout::Alignment::Right),
-            tab_row,
+            row(under_box - 1),
         );
     }
 
@@ -543,7 +546,7 @@ fn render_top<F>(
 /// Say nothing before a search has run, that one is running while it is,
 /// and so after one that found nothing — "Nothing found" over an empty
 /// box, or over a query still out, would be a lie. With older results up,
-/// the tab row is where a search out is told.
+/// the row above the tabs is where a search out is told.
 fn render_empty(
     frame: &mut Frame,
     area: Rect,
@@ -563,7 +566,12 @@ fn render_empty(
     );
 }
 
+/// The tabs, two columns apart where the pane is wide enough, and closer
+/// where the last one would be cut: beside the sidebar, an 80-column
+/// terminal has just the room for their names.
 fn render_tabs(frame: &mut Frame, area: Rect, palette: &Palette, active: usize) {
+    let names: usize = Tab::ALL.iter().map(|tab| tab.label().len() + 2).sum();
+    let gap = usize::from(area.width).saturating_sub(names) / (Tab::ALL.len() - 1);
     let mut spans: Vec<Span> = Vec::new();
     for (i, tab) in Tab::ALL.iter().enumerate() {
         // A pill, as the web client draws them: the active one filled.
@@ -573,7 +581,7 @@ fn render_tabs(frame: &mut Frame, area: Rect, palette: &Palette, active: usize) 
             palette.pill()
         };
         spans.push(Span::styled(format!(" {} ", tab.label()), style));
-        spans.push(Span::raw("  "));
+        spans.push(Span::raw(" ".repeat(gap.min(2))));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
@@ -692,7 +700,8 @@ mod tests {
         let favourites: std::collections::HashSet<crate::domain::TrackId> =
             std::collections::HashSet::new();
         let draw = |r: &Results, pending: bool| {
-            let buf = geometry::draw(100, 30, |f, area, p| {
+            // The pane of an 80-column terminal, which the tabs all but fill.
+            let buf = geometry::draw(52, 30, |f, area, p| {
                 render(
                     f,
                     area,
@@ -731,6 +740,9 @@ mod tests {
             text.contains("Searching ") && text.contains("Daft"),
             "old results stay up:\n{text}"
         );
+        for tab in Tab::ALL {
+            assert!(text.contains(tab.label()), "and every tab's name:\n{text}");
+        }
     }
 
     #[test]
