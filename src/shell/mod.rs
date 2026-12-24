@@ -2358,6 +2358,11 @@ pub struct App {
     pub provider: Option<std::sync::Arc<dyn crate::catalogue::Provider>>,
     /// The signed-in service, behind sonora's `MusicApi`.
     pub session: Option<std::sync::Arc<crate::catalogue::Session>>,
+    /// The server the last session was opened on, by its address, or on Plex
+    /// by its name; none on a service that has no servers of the listener's.
+    /// Kept once it has expired: what plays, is queued or is open goes by the
+    /// ids that server gave.
+    pub signed_in_at: Option<String>,
     pub sidebar: sidebar::SidebarState,
     pub tracklist: tracklist::TrackListState,
     /// What the pane lists: an opened view's tracks, or the Tracks
@@ -4032,6 +4037,7 @@ impl App {
 
     /// A session is in, from a sign-in or resumed from the last run.
     fn session_opened(&mut self, session: std::sync::Arc<crate::catalogue::Session>) {
+        self.settle_server(session.location());
         self.ahead.stop();
         let offered = [
             (sidebar::Section::Radio, session.keeps_stations()),
@@ -4077,6 +4083,19 @@ impl App {
         self.status = None;
         self.status_since = None;
         self.say_held();
+    }
+
+    /// Signed in to the server `at` that address, or of that name. After an
+    /// expiry it may not be the last one: a Plex account can have several,
+    /// and another address can be typed over Jellyfin's. What the last one
+    /// gave then goes as it does when a service is left, since the same ids
+    /// are other songs here, or none.
+    fn settle_server(&mut self, at: Option<String>) {
+        let servers = self.signed_in_at.as_deref().zip(at.as_deref());
+        if servers.is_some_and(|(left, at)| !crate::config::same_server(left, at)) {
+            self.leave_service();
+        }
+        self.signed_in_at = at;
     }
 
     /// The server account `session` signed in to is the one the config names

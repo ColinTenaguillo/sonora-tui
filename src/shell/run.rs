@@ -5381,6 +5381,99 @@ mod tests {
         assert!(!saved.contains("s3cret"), "{saved}");
     }
 
+    /// The server of that address, or of that name, with one playlist of two
+    /// songs, numbered as any other server may number its own.
+    fn server_at(at: &str, playlist: &str, song: &str) -> crate::catalogue::Shelf {
+        let songs = ["1", "2"].map(|id| music::Track {
+            id: Some(id.into()),
+            name: format!("{song} {id}"),
+            playable: true,
+            ..Default::default()
+        });
+        crate::catalogue::Shelf {
+            at: Some(at.to_owned()),
+            playlists: vec![music::Playlist {
+                id: music::ItemId::provider("9"),
+                name: playlist.to_owned(),
+                ..Default::default()
+            }],
+            tracks: [("9".to_owned(), songs.to_vec())].into(),
+            saved_tracks: Some(Vec::new()),
+            ..Default::default()
+        }
+    }
+
+    /// The playlist "Road" open on the server `at`, and its first song
+    /// playing.
+    async fn on_the_road(at: &str) -> Looped {
+        let shelf = server_at(at, "Road", "Song");
+        let mut looped = Looped::signed_in(shelf, Section::Playlists).await;
+        // Its session opened as the loop opens one.
+        looped.sign_in_again().await;
+        keys(&mut looped, &[KeyCode::Enter, KeyCode::Enter]).await;
+        assert!(looped.bar().contains("Song 1"), "{}", looped.bar());
+        looped
+    }
+
+    /// The sign-in is refused from here on, and the listener signs in to
+    /// `next`, handed back for what it hears. What the engine was told until
+    /// then is let go of.
+    async fn signed_in_to(
+        looped: &mut Looped,
+        next: crate::catalogue::Shelf,
+    ) -> std::sync::Arc<crate::catalogue::Shelf> {
+        looped.shelf.expired.store(true, Ordering::Relaxed);
+        looped.carry_out(Action::SessionExpired).await;
+        let _ = told(looped);
+        let next = std::sync::Arc::new(next);
+        let session = crate::catalogue::Session::sample_with(std::sync::Arc::clone(&next));
+        looped.carry_out(Action::SessionOpened(session)).await;
+        next
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn another_server_signed_in_to_after_an_expiry_is_asked_for_nothing_of_the_one_left() {
+        // An id is its server's own: on the next one it is another song, which
+        // played by itself under the title of the first. Plex tells its servers
+        // apart by name, Jellyfin by address.
+        for (left, next, back) in [
+            ("Living room", "A friend's", false),
+            ("https://a.example.org", "https://b.example.org", true),
+            ("http://nas:8096", "http://nas:8097", false),
+        ] {
+            let mut looped = on_the_road(left).await;
+            if back {
+                key(&mut looped, KeyCode::Esc).await;
+            }
+            signed_in_to(&mut looped, server_at(next, "Theirs", "Other")).await;
+            assert_eq!(told(&looped), ["attach"], "{next}");
+            // Nor for the view open then, or the one `]` leads to again.
+            key(&mut looped, KeyCode::Char(']')).await;
+            let drawn = screen(&mut looped);
+            assert!(drawn.contains("Theirs"), "{next}: {drawn}");
+            assert!(!drawn.contains("Road"), "{next}: {drawn}");
+            assert!(drawn.contains("Nothing playing"), "{next}: {drawn}");
+            let queued = queue_drawn(&mut looped, &["Song 1", "Song 2"]).await;
+            assert!(queued.is_empty(), "{next}: {queued:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_signed_in_to_again_over_https_goes_on_with_its_queue_and_its_view() {
+        // Its ids are the same ones, however its address is spelt.
+        for moved in ["https://m.example.org", "http://M.example.org/"] {
+            let mut looped = on_the_road("http://m.example.org").await;
+            signed_in_to(&mut looped, server_at(moved, "Road", "Song")).await;
+            assert_eq!(told(&looped), ["attach", "load 1"], "{moved}");
+            assert!(looped.bar().contains("Song 1"), "{moved}");
+            // Listed by the playlist alone.
+            let drawn = screen(&mut looped);
+            assert!(drawn.contains("Song 2"), "{moved}: {drawn}");
+            let queued = queue_drawn(&mut looped, &["Song 1", "Song 2"]).await;
+            assert_eq!(queued, ["Song 1", "Song 2"], "{moved}");
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_track_played_from_an_opened_playlist_is_told_to_its_service_as_played_from_it() {
         use crate::playback::PlaybackEvent;

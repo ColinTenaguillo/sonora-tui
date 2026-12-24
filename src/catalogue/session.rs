@@ -394,6 +394,12 @@ impl Session {
         self.provider.connection()
     }
 
+    /// Which of the listener's servers the kept sign-in is to, by its
+    /// address, or on Plex by its name.
+    pub fn location(&self) -> Option<String> {
+        self.provider.location()
+    }
+
     /// The lyrics the service keeps itself, where it has any.
     pub fn lyrics(&self) -> Option<Arc<dyn music::LyricsProvider>> {
         self.lyrics.clone()

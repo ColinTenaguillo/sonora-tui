@@ -709,6 +709,16 @@ pub fn same_address(named: &str, kept: &str) -> bool {
     }
 }
 
+/// Whether two sign-ins were to the same server, by where each says it was:
+/// an address, or a name on Plex. The scheme is nothing to go by here: moved
+/// from http to https, a server still knows its songs by the same ids. At
+/// another host or port it is taken for another one, as when its address is
+/// changed in Settings: nothing says that it is not.
+pub fn same_server(one: &str, other: &str) -> bool {
+    let bare = one.split_once("://").map_or(one, |(_, bare)| bare);
+    same_address(bare, other)
+}
+
 /// What may be played, and what happens when the queue ends.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]

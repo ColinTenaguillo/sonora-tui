@@ -50,6 +50,9 @@ pub(super) struct Sample {
 #[doc(hidden)]
 #[derive(Default)]
 pub struct Shelf {
+    /// Which server of the listener's own it is on, by its address, or by
+    /// its name as on Plex; none for a service that runs its own.
+    pub at: Option<String>,
     /// Whether the service has a player of its own, as Spotify does.
     pub soloist: bool,
     pub playlists: Vec<Playlist>,
@@ -537,6 +540,9 @@ impl MusicProvider for Sample {
     }
     fn stored(&self) -> bool {
         self.shelf.is_some()
+    }
+    fn location(&self) -> Option<String> {
+        self.shelf.as_ref().and_then(|shelf| shelf.at.clone())
     }
     async fn restore(&self) -> Result<Option<ProviderSession>> {
         Ok(self.shelf.clone().map(Self::shelved))
