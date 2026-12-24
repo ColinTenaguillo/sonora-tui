@@ -16601,6 +16601,24 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn the_comments_of_the_song_waiting_for_a_sign_in_are_read_once_signed_in_again() {
+        let mut looped = commented(Some(vec![listeners(0..5)])).await;
+        looped.press('W').await;
+        looped.carry_out(Action::SessionExpired).await;
+        // The next song waits in the bar, and the pane, over the sign-in
+        // screen, has the keys. There is no service to say of it that it
+        // keeps no comments, which the pane then held to for that song.
+        play_on(&mut looped, "next");
+        keys(&mut looped, &[KeyCode::Char('j'), KeyCode::Esc]).await;
+        looped.sign_in_again().await;
+        looped.started().await;
+        looped.press('W').await;
+        assert_eq!(comments_pane(&mut looped)[0], "Listener 0");
+        let read = comments_read(&looped);
+        assert_eq!(read, ["comments on song", "comments on next"]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_page_on_its_way_for_the_last_song_is_dropped_when_a_key_asks_for_the_next_before_it_starts(
     ) {
         let pages = vec![listeners(0..20), listeners(20..40), listeners(40..45)];

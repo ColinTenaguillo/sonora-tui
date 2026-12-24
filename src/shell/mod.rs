@@ -3547,12 +3547,13 @@ impl App {
     }
 
     /// The read the comments pane waits on, open on the song playing or
-    /// on the one chosen from its page.
+    /// on the one chosen from its page. None signed out, where the pane
+    /// would take the song's service for one that keeps no comments.
     fn comments_wanted(&mut self) -> Option<Action> {
+        let session = self.session.as_ref()?;
         let of = self.comments.song(self.now_playing.track.as_ref());
         let of = of.map(|song| song.id.clone());
-        let session = self.session.as_ref();
-        let offering = (of.as_ref().zip(session)).is_some_and(|(id, s)| s.offers_comments(id));
+        let offering = of.as_ref().is_some_and(|id| session.offers_comments(id));
         let ask = self.comments.wanted(of.as_ref(), offering)?;
         Some(Action::ReadComments(ask))
     }
