@@ -186,28 +186,11 @@ fn step_within_links(row: &mut Row, down: bool, width: u16) -> bool {
     across.is_some()
 }
 
-/// A carousel row: its heading, a blank line, the card, and a blank line
-/// under it. The blank above is what lets a selected card's shade reach
-/// past the top of its cover without landing on the heading.
-const ROW_HEIGHT: u16 = carousel::CARD_HEIGHT + 3;
-
 /// Rows above the first row: two for a page's own heading, as the renderer
 /// draws it. Counted from the page itself, so the keys and the scrollbar
 /// cannot assume a header the page has not got.
 fn header_height_of(state: &HomeState) -> u16 {
     2 * u16::from(state.heading.is_some())
-}
-
-/// How many carousel rows fit under the header.
-///
-/// The renderer stops when the next row will not fit; the scrolling has to
-/// stop at the same place, or the selection walks off the bottom into rows
-/// that are never drawn — which is what hid the last row of the page.
-pub fn visible_rows(height: u16) -> usize {
-    // Without the rows themselves, all this can do is assume they are all
-    // carousels — which is what it did, and why the count disagreed with
-    // the renderer on a page with links in it.
-    visible_rows_of(height, u16::MAX, &HomeState::default())
 }
 
 /// How many of `rows` the renderer will draw in `height`, at `width`.
@@ -217,12 +200,6 @@ pub fn visible_rows(height: u16) -> usize {
 /// row height put the selection on rows that were never drawn.
 pub fn visible_rows_of(height: u16, width: u16, state: &HomeState) -> usize {
     let body = height.saturating_sub(header_height_of(state));
-    if state.rows.is_empty() {
-        if body < ROW_HEIGHT {
-            return 0;
-        }
-        return ((body / ROW_HEIGHT).max(1)) as usize;
-    }
     // The last row may be cut off by the pane's edge and still counts —
     // it is drawn, so the keys must be able to reach it.
     visible_and_cut(body, width, state).0
@@ -1183,7 +1160,7 @@ mod tests {
         // past the fold were never drawn and never reachable — the bottom
         // row of the page was invisible on any terminal too short for it.
         let mut home = home_with_rows(5);
-        let visible = visible_rows(30);
+        let visible = rows_to_land_in(30, 80, &home);
         assert!(
             visible < 5,
             "the pane is too short for every row: {visible}"
@@ -1204,7 +1181,7 @@ mod tests {
     #[test]
     fn scrolling_back_up_brings_the_first_row_with_it() {
         let mut home = home_with_rows(6);
-        let visible = visible_rows(30);
+        let visible = rows_to_land_in(30, 80, &home);
         for _ in 0..5 {
             home.row_down(visible);
         }
@@ -1220,7 +1197,7 @@ mod tests {
     #[test]
     fn a_page_that_fits_never_scrolls() {
         let mut home = home_with_rows(2);
-        let visible = visible_rows(60);
+        let visible = rows_to_land_in(60, 80, &home);
         assert!(visible >= 2);
         for _ in 0..2 {
             home.row_down(visible);

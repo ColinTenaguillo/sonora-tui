@@ -266,15 +266,8 @@ pub struct CarouselState {
 }
 
 impl CarouselState {
-    /// Move the selection right, keeping it within the `visible` cards.
-    pub fn next(&mut self, len: usize, visible: usize) {
-        self.step(true, len, visible);
-    }
-
-    pub fn previous(&mut self, visible: usize) {
-        self.step(false, 0, visible);
-    }
-
+    /// Move the selection one card along, keeping it within the `visible`
+    /// cards.
     pub fn step(&mut self, right: bool, len: usize, visible: usize) {
         super::cursor::step(&mut self.selected, right, 1, len);
         super::cursor::scroll_into_view(&mut self.offset, self.selected, visible);
@@ -1526,12 +1519,12 @@ mod tests {
 
     #[test]
     fn walking_off_either_end_does_not_overflow() {
-        // `previous` wrapped, so at the first card `selected` became the
+        // A step left wrapped, so at the first card `selected` became the
         // top of a usize — and the next move right added to it and
         // panicked. A row is walked to both ends more often than not.
         let mut state = CarouselState::default();
         for _ in 0..5 {
-            state.previous(4);
+            state.step(false, 0, 4);
         }
         assert_eq!(
             state.selected, 0,
@@ -1540,7 +1533,7 @@ mod tests {
         assert_eq!(state.offset, 0);
 
         for _ in 0..20 {
-            state.next(6, 4);
+            state.step(true, 6, 4);
         }
         assert_eq!(state.selected, 5, "and the last is as far right");
 
@@ -1550,8 +1543,8 @@ mod tests {
             offset: usize::MAX - 1,
             selected: usize::MAX,
         };
-        state.next(6, 4);
-        state.previous(4);
+        state.step(true, 6, 4);
+        state.step(false, 0, 4);
         assert!(state.selected <= 6, "back inside the row it is in");
     }
 
@@ -1983,7 +1976,7 @@ mod tests {
     fn scrolling_right_pulls_the_window_along() {
         let mut s = CarouselState::default();
         for _ in 0..5 {
-            s.next(10, 3);
+            s.step(true, 10, 3);
         }
         assert_eq!(s.selected, 5);
         // With three visible, selecting index 5 puts the window at 3..6.
@@ -1996,9 +1989,9 @@ mod tests {
             offset: 4,
             selected: 6,
         };
-        s.previous(3);
-        s.previous(3);
-        s.previous(3);
+        s.step(false, 0, 3);
+        s.step(false, 0, 3);
+        s.step(false, 0, 3);
         assert_eq!(s.selected, 3);
         assert_eq!(s.offset, 3, "the window follows the selection back");
     }
@@ -2007,7 +2000,7 @@ mod tests {
     fn the_selection_stops_at_the_last_card() {
         let mut s = CarouselState::default();
         for _ in 0..20 {
-            s.next(4, 3);
+            s.step(true, 4, 3);
         }
         assert_eq!(s.selected, 3);
     }
@@ -2015,7 +2008,7 @@ mod tests {
     #[test]
     fn an_empty_row_does_not_move() {
         let mut s = CarouselState::default();
-        s.next(0, 3);
+        s.step(true, 0, 3);
         assert_eq!(s.selected, 0);
         assert_eq!(s.offset, 0);
     }

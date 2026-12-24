@@ -1237,7 +1237,7 @@ mod tests {
         // Past what fits across a narrow pane.
         let visible = carousel::visible_cards(60);
         for _ in 0..visible + 2 {
-            rows[Section::Albums.index()].next(30, visible);
+            rows[Section::Albums.index()].step(true, 30, visible);
         }
         assert!(
             rows[Section::Albums.index()].offset > 0,
