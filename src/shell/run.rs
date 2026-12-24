@@ -5757,6 +5757,7 @@ mod tests {
             Cmd::Pause => Some("pause".to_owned()),
             Cmd::Resume => Some("resume".to_owned()),
             Cmd::Seek(_) => Some("seek".to_owned()),
+            Cmd::Volume(level) => Some(format!("volume {level}")),
             _ => None,
         })
         .collect()
@@ -5870,6 +5871,17 @@ mod tests {
         let _ = told(&looped);
         looped.carry_out(Action::RestartEngine).await;
         assert_eq!(told(&looped), ["attach", "load 1 paused"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn h_on_the_volume_row_lowers_the_song_playing_at_once() {
+        use crate::shell::settings::Setting;
+        let mut looped = playing(&["1", "2"]).await;
+        looped.app.sidebar.select(Section::Settings);
+        let at = Setting::ALL.iter().position(|s| *s == Setting::Volume);
+        looped.app.settings.selected = at.expect("the row");
+        looped.press('h').await;
+        assert_eq!(told(&looped), ["volume 0.95"]);
     }
 
     /// The engine gives up on the song `id`.
