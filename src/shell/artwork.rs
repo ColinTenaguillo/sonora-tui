@@ -7,6 +7,7 @@
 //! VTE terminals, blocks are all anyone will ever see.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use ratatui::layout::{Rect, Size};
 use ratatui::Frame;
@@ -14,6 +15,7 @@ use ratatui_image::picker::Picker;
 use ratatui_image::protocol::StatefulProtocol;
 use ratatui_image::StatefulImage;
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::time::Instant;
 
 /// How a cover is drawn. An artist avatar is a circle in the web client, and
 /// a square photo in a row of circles is the thing people notice first.
@@ -47,12 +49,24 @@ enum Entry {
         _task: tokio::task::JoinSet<()>,
         /// The last frame that drew it.
         drawn: usize,
+        /// How long to leave the cover alone should it fail.
+        wait: Duration,
     },
     Ready(Ready),
-    /// The fetch or the decode failed. Remembered so we stop retrying it every
-    /// frame — at ~30fps a failing URL would otherwise hammer the network.
-    Failed,
+    /// The fetch or the decode failed. Remembered so we do not retry it every
+    /// frame — at ~30fps a failing URL would otherwise hammer the network —
+    /// but only once `wait` has passed.
+    Failed {
+        at: Instant,
+        wait: Duration,
+    },
 }
+
+/// How long a cover that failed is left alone: one still on screen by then
+/// is asked for again, as the network may only have dropped for a moment.
+/// Twice as long each time it fails again, up to ten times that: some never
+/// come, and a page can stay open all day.
+const RETRY_AFTER: Duration = Duration::from_secs(30);
 
 /// A cover ready to draw, whole or cut off at the fold.
 struct Ready {
@@ -612,16 +626,22 @@ fn square_cols(rows: u16, cell: ratatui_image::FontSize) -> u16 {
 const AT_ONCE: usize = 32;
 
 impl Artwork {
-    /// Start a fetch if this URL has never been seen in this shape. With
-    /// [`AT_ONCE`] on their way, the next frame that draws it asks again.
+    /// Start a fetch of this URL in this shape, unless it is here, on its
+    /// way, or failed a moment ago. With [`AT_ONCE`] on their way, the next
+    /// frame that draws it asks again.
     fn request_shaped(&mut self, url: &str, shape: Shape, frame: usize) {
         let key = (url.to_string(), shape);
-        if let Some(entry) = self.cache.get_mut(&key) {
-            if let Entry::Loading { drawn, .. } = entry {
-                *drawn = frame;
+        let wait = match self.cache.get_mut(&key) {
+            None => RETRY_AFTER,
+            Some(Entry::Failed { at, wait }) if at.elapsed() >= *wait => {
+                (*wait * 2).min(RETRY_AFTER * 10)
             }
-            return;
-        }
+            Some(Entry::Loading { drawn, .. }) => {
+                *drawn = frame;
+                return;
+            }
+            Some(Entry::Ready(_) | Entry::Failed { .. }) => return,
+        };
         let loading = |entry: &&Entry| matches!(entry, Entry::Loading { .. });
         if self.cache.values().filter(loading).count() >= AT_ONCE {
             // Those the last frame did not draw make room: the covers of a
@@ -650,6 +670,7 @@ impl Artwork {
         let entry = Entry::Loading {
             _task: task,
             drawn: frame,
+            wait,
         };
         self.cache.insert(key, entry);
     }
@@ -672,12 +693,18 @@ impl Artwork {
     /// Take a finished download into the cache, unless the picture was let
     /// go of while it was on its way.
     pub fn insert(&mut self, loaded: Loaded) {
-        if let Some(entry) = self.cache.get_mut(&(loaded.url, loaded.shape)) {
-            *entry = match loaded.decoded {
-                Some(image) => Entry::Ready(Ready::new(image)),
-                None => Entry::Failed,
-            };
-        }
+        let key = (loaded.url, loaded.shape);
+        let Some(&Entry::Loading { wait, .. }) = self.cache.get(&key) else {
+            return;
+        };
+        let entry = match loaded.decoded {
+            Some(image) => Entry::Ready(Ready::new(image)),
+            None => Entry::Failed {
+                at: Instant::now(),
+                wait,
+            },
+        };
+        self.cache.insert(key, entry);
     }
 }
 
@@ -1195,27 +1222,51 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_failed_url_is_not_retried() {
-        // Without this the render loop would re-request a broken cover on
-        // every frame, ~30 times a second.
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut art = Artwork {
-            cache: HashMap::new(),
-            picker: Picker::halfblocks(),
-            http: crate::config::http(),
-            tx,
-            larger: None,
-            covered: Rect::ZERO,
-        };
+    /// A file for a cover to be read from, not there yet, and its address.
+    fn on_disk(name: &str) -> (std::path::PathBuf, String) {
+        let file = format!("sonora-tui-{name}-{}.png", std::process::id());
+        let file = std::env::temp_dir().join(file);
+        let url = format!("file://{}", file.display());
+        (file, url)
+    }
 
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        rt.block_on(async {
-            art.request_shaped("https://example.invalid/cover.jpg", Shape::Square, 0);
-            art.request_shaped("https://example.invalid/cover.jpg", Shape::Square, 0);
-        });
+    /// How many covers are on their way: each holds a sender, beside the one
+    /// kept here.
+    fn on_their_way(art: &Artwork) -> usize {
+        art.tx.strong_count() - 1
+    }
 
-        assert_eq!(art.cache.len(), 1, "the same URL must be recorded once");
+    #[tokio::test(start_paused = true)]
+    async fn a_cover_that_failed_is_asked_for_again_less_and_less_often() {
+        // The network was down for a moment, and the cover stayed blank for
+        // as long as the app ran. Asked for again by every frame instead,
+        // one that is nowhere would be thirty requests a second.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut art = Artwork::with_picker(Picker::halfblocks(), tx);
+        let (file, url) = on_disk("failed");
+
+        let start = Instant::now();
+        let mut asked = Vec::new();
+        // A frame every ten seconds, and one right after each answer.
+        for _ in 0..115 {
+            assert!(!shown(&mut art, &url));
+            if on_their_way(&art) == 0 {
+                tokio::time::advance(Duration::from_secs(10)).await;
+                continue;
+            }
+            asked.push(start.elapsed().as_secs());
+            art.insert(rx.recv().await.expect("an answer"));
+        }
+        assert_eq!(asked, [0, 30, 90, 210, 450, 750, 1050]);
+
+        image::RgbImage::new(8, 8).save(&file).unwrap();
+        tokio::time::advance(RETRY_AFTER * 10).await;
+        assert!(!shown(&mut art, &url));
+        assert_eq!(on_their_way(&art), 1);
+        let found = rx.recv().await.expect("an answer");
+        let _ = std::fs::remove_file(&file);
+        art.insert(found);
+        assert!(shown(&mut art, &url));
     }
 
     #[test]
@@ -1514,6 +1565,7 @@ mod tests {
             Entry::Loading {
                 _task: tokio::task::JoinSet::new(),
                 drawn: 0,
+                wait: RETRY_AFTER,
             },
         );
 
