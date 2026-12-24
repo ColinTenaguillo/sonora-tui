@@ -390,7 +390,7 @@ fn read(app: &mut App, section: sidebar::Section, names: &[&str]) {
 }
 
 /// Which of `names` is drawn lit.
-fn lit<'a>(app: &mut App, names: &[&'a str]) -> Option<&'a str> {
+pub(super) fn lit<'a>(app: &mut App, names: &[&'a str]) -> Option<&'a str> {
     let selection = app.palette.selection;
     let buf = geometry::draw(100, 30, |f, _, _| draw(f, app));
     let lit = geometry::text_on(&buf, selection);

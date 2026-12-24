@@ -22,6 +22,24 @@ pub struct Row {
     pub more: Option<crate::browse::More>,
 }
 
+impl Row {
+    /// Where the card selected is among `cards`, the row's as it is read
+    /// again: the one that opens or plays the same, the nearest to its place
+    /// where there are two. A song is known by its id: one played since has
+    /// one more play to its count. A row left at its first card is to stay
+    /// there, showing what is new.
+    fn lit_among(&self, cards: &[Card]) -> Option<usize> {
+        let at = self.state.selected;
+        let lit = self.cards.get(at).filter(|_| at > 0)?.target.as_ref()?;
+        let same = |card: &Card| match lit {
+            carousel::Target::Track(track) => super::stands_for(card, &track.id),
+            lit => card.target.as_ref() == Some(lit),
+        };
+        let found = cards.iter().enumerate().filter(|(_, card)| same(card));
+        found.map(|(i, _)| i).min_by_key(|i| i.abs_diff(at))
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct HomeState {
     /// What this page is called, when it is one opened from Explore rather
@@ -103,8 +121,9 @@ impl HomeState {
     }
 
     /// Take `rows` in place of the page's. A row that was there already
-    /// keeps the card it had selected, and the selection stays on its row;
-    /// either comes back to the last when there are fewer now. A page read
+    /// keeps the card it was moved to, wherever that is now, and the
+    /// selection stays on its row. Where the one or the other is gone, its
+    /// place is kept, or the last when there are fewer now: a page read
     /// again kept a row or a card past its end selected, and enter opened
     /// nothing.
     pub fn replace_rows(&mut self, mut rows: Vec<Row>) {
@@ -133,9 +152,10 @@ impl HomeState {
             let Some(at) = old.iter().position(|r| r.heading == row.heading) else {
                 continue;
             };
-            let was = old.remove(at).state;
-            row.state.selected = was.selected.min(row.cards.len().saturating_sub(1));
-            row.state.offset = was.offset.min(row.state.selected);
+            let was = old.remove(at);
+            let selected = was.lit_among(&row.cards).unwrap_or(was.state.selected);
+            row.state.selected = selected.min(row.cards.len().saturating_sub(1));
+            row.state.offset = was.state.offset.min(row.state.selected);
         }
         self.rows = rows;
         self.row = self.row.min(self.rows.len().saturating_sub(1));
@@ -495,6 +515,42 @@ mod tests {
         (state.row, state.scroll) = (2, 0);
         state.replace_rows(rows(&["New", "A", "B", "A"]));
         assert_eq!(state.row, 3);
+    }
+
+    #[test]
+    fn a_row_read_again_finds_a_song_by_its_id_and_the_second_of_two_and_stays_at_its_start() {
+        let row = |songs: &[(&str, u64)]| {
+            let card = |&(id, plays): &(&str, u64)| {
+                let track = crate::domain::Track {
+                    id: id.into(),
+                    plays: Some(plays),
+                    ..crate::domain::Track::sample(id, "", std::time::Duration::ZERO)
+                };
+                Card {
+                    target: Some(carousel::Target::Track(Box::new(track))),
+                    ..Card::new(id, "")
+                }
+            };
+            let cards = songs.iter().map(card).collect();
+            let row = row("Listen again", None);
+            super::super::home_rows(vec![HomeRow { cards, ..row }])
+        };
+        let selected = |was: &[(&str, u64)], at, now: &[(&str, u64)]| {
+            let mut state = HomeState::default();
+            state.replace_rows(row(was));
+            state.rows[0].state.selected = at;
+            state.replace_rows(row(now));
+            state.rows[0].state.selected
+        };
+        // Played since, a song comes first with one more play to its count.
+        let first = [("c", 2), ("a", 1), ("b", 1)];
+        let played = selected(&[("a", 1), ("b", 1), ("c", 1)], 2, &first);
+        // Left on that one, the row goes on to show the next one played.
+        let start = selected(&first, 0, &[("b", 2), ("c", 2), ("a", 1)]);
+        // In a row that is as it was, the second of two is that one still.
+        let twice = [("c", 2), ("a", 1), ("c", 2)];
+        let second = selected(&twice, 2, &twice);
+        assert_eq!([played, start, second], [0, 0, 2]);
     }
 
     /// No favourites, nothing playing — what most of these tests want.

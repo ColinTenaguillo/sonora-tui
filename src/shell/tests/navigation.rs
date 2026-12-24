@@ -1702,6 +1702,35 @@ fn a_page_read_again_keeps_each_row_on_its_card_and_explore_comes_back_refreshed
 }
 
 #[test]
+fn a_row_read_again_in_another_order_keeps_its_card_lit_and_enter_opens_it() {
+    // What was played last comes first in a row of what was. The cursor
+    // kept its number, which the card before its own had by then.
+    use sidebar::Section::{Explore, Music, Picks};
+    let read = |app: &mut App, section, page| {
+        let read = match section {
+            Music => Action::HomeLoaded(page),
+            Explore => Action::ExploreLoaded(page),
+            _ => picks_read(app, Ok(page)),
+        };
+        app.update(read);
+    };
+    for section in [Music, Explore, Picks] {
+        let mut app = signed_in(section);
+        read(&mut app, section, mixes(4));
+        press(&mut app, KeyCode::Char('l'));
+        let mut again = mixes(4);
+        again.rows[0].cards.rotate_right(1);
+        read(&mut app, section, again);
+        let names = ["Mix 0", "Mix 1", "Mix 2", "Mix 3"];
+        let lit = super::collections::lit(&mut app, &names);
+        assert_eq!(lit, Some("Mix 1"), "{section:?}");
+        press(&mut app, KeyCode::Enter);
+        let opened = app.open.map(|open| open.title);
+        assert_eq!(opened.as_deref(), Some("Mix 1"), "{section:?}");
+    }
+}
+
+#[test]
 fn an_empty_home_is_built_from_the_collection_as_it_loads() {
     // Deezer answers its home page with no rows at all, so the Music
     // page was blank while Playlists and Albums had plenty.
