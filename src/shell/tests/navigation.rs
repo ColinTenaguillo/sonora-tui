@@ -760,7 +760,9 @@ fn editors_picks_that_fail_say_why_and_are_asked_for_again_on_the_way_back() {
         text.contains("has nothing to show here yet") && !text.contains("Could not"),
         "{text}"
     );
-    app.update(Action::GoBack);
+    // The way back asks for them again, though they stayed up.
+    let again = app.update(Action::GoBack);
+    assert!(matches!(again, Some(Action::LoadPicks)), "{again:?}");
     let other =
         crate::catalogue::Session::sample_with(std::sync::Arc::new(crate::catalogue::Shelf {
             picks: Some(music::GenreDetail::default()),
@@ -1806,6 +1808,11 @@ fn a_home_or_explore_page_that_fails_says_why_until_u_asks_again_and_keeps_the_r
             text.contains("has nothing to show here yet") && !text.contains("Could not load"),
             "{text}"
         );
+        // Its rows up, the page that failed is asked for again all the same
+        // once it is gone back to.
+        app.update(Action::GoToSection(sidebar::Section::Settings));
+        let back = app.update(Action::GoToSection(section));
+        assert_eq!(format!("{back:?}"), format!("Some({load})"));
     }
 }
 
