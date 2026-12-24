@@ -440,7 +440,12 @@ fn load_track(
     track.service = service.filter(|_| !crate::catalogue::Session::is_station(&track.id));
     // Remembered as it starts rather than as it ends: a track skipped half
     // way through is still one the user heard and may want to name later.
-    app.queue.remember(&track);
+    if app.queue.remember(&track) && app.history_list.selected > 0 {
+        // The cursor of the history goes down with its song. On the newest
+        // it stays there: one left open goes on showing what plays.
+        let played = app.queue.history().count();
+        super::cursor::step(&mut app.history_list.selected, true, 1, played);
+    }
     app.tally.starts += 1;
     if let Some(path) = &app.history_file {
         crate::playback::save_history(path, app.queue.history());
@@ -1970,9 +1975,13 @@ fn forget_track(
     let row = app.queue_list.selected;
     let above = places.iter().filter(|at| **at < row).count();
     app.follow_queue_cursor(None, row - above);
+    // The history's likewise, counted from its end: the song that follows
+    // the one playing takes a row over the others as it starts. On the
+    // newest it stays there.
+    let row = app.history_list.selected;
+    let older = app.queue.history().skip(row);
+    let left = older.filter(|t| t.id != *id).count();
     app.queue.forget(id);
-    let played = app.queue.history().count().saturating_sub(1);
-    app.history_list.selected = app.history_list.selected.min(played);
     if let Some(path) = &app.history_file {
         crate::playback::save_history(path, app.queue.history());
     }
@@ -1982,6 +1991,10 @@ fn forget_track(
         (true, true) => hold_next(app, cmd_tx),
         (true, false) => stop_playing(app, cmd_tx),
         (false, _) => {}
+    }
+    if row > 0 {
+        let played = app.queue.history().count();
+        app.history_list.selected = played.saturating_sub(left.max(1));
     }
 }
 
@@ -12594,20 +12607,54 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_open_queue_keeps_its_cursor_on_its_song_as_the_file_of_one_above_it_is_deleted() {
-        // Song 2 is queued twice. With one of those lit, the cursor goes to
-        // the song after them.
-        let cases = [(4, "5 Song 4", "3 Song 4"), (2, "3 Song 2", "2 Song 3")];
-        for (down, before, after) in cases {
+    async fn the_queue_and_the_history_keep_their_cursor_on_its_song_as_a_file_above_it_is_deleted()
+    {
+        let (j, k, enter) = (KeyCode::Char('j'), KeyCode::Char('k'), KeyCode::Enter);
+        // Song 2 is queued twice, and was played twice: after Song 4, then
+        // after Song 3 and before Song 1. With one of those lit, the cursor
+        // goes to the song after them. Song 1 is the first played too: with
+        // that one lit, it goes to the last left. Song 4 follows Song 3 as
+        // that one goes, and is the newest in its place.
+        let queue = [j, KeyCode::Char('e'), KeyCode::Char('Q')];
+        let played = [j, j, j, enter, k, k, enter, j, enter, k, enter, k, enter];
+        let history = [&played[..], &[KeyCode::Char('H')]].concat();
+        let skipping = [j, j, enter, KeyCode::Char('H')];
+        let cases = [
+            (&queue[..], 4, "5 Song 4", "2", "3 Song 4"),
+            (&queue[..], 2, "3 Song 2", "2", "2 Song 3"),
+            (&history[..], 4, "5 Song 4", "2", "3 Song 4"),
+            (&history[..], 3, "4 Song 2", "2", "3 Song 4"),
+            (&history[..], 5, "▸ Song 1", "1", "4 Song 4"),
+            (&skipping[..], 1, "2 Song 1", "3", "2 Song 1"),
+            (&skipping[..], 0, "▸ Song 3", "3", "▸ Song 4"),
+        ];
+        for (open, down, before, gone, after) in cases {
             let mut looped = playing(&["1", "2", "3", "4"]).await;
-            let (e, j) = (KeyCode::Char('e'), KeyCode::Char('j'));
-            keys(&mut looped, &[j, e, KeyCode::Char('Q')]).await;
+            keys(&mut looped, open).await;
             keys(&mut looped, &vec![j; down]).await;
             assert_eq!(highlighted(&mut looped), before);
-            let (id, title) = ("2".into(), "Song 2".into());
+            let (id, title) = (gone.into(), format!("Song {gone}"));
             looped.carry_out(Action::FileDeleted { id, title }).await;
             assert_eq!(highlighted(&mut looped), after);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_history_keeps_its_cursor_on_the_newest_or_on_its_song_as_another_starts() {
+        let mut looped = playing(&["1", "2", "3", "4"]).await;
+        let (j, n) = (KeyCode::Char('j'), KeyCode::Char('n'));
+        keys(&mut looped, &[n, KeyCode::Char('H'), n]).await;
+        assert_eq!(highlighted(&mut looped), "▸ Song 3");
+        key(&mut looped, j).await;
+        assert_eq!(highlighted(&mut looped), "2 Song 2");
+        key(&mut looped, n).await;
+        assert_eq!(highlighted(&mut looped), "3 Song 2");
+        // The one playing, on repeat, takes no row of its own.
+        looped.app.queue.repeat = crate::playback::Repeat::One;
+        let ended = crate::playback::PlaybackEvent::Finished(None);
+        looped.carry_out(Action::Playback(ended)).await;
+        assert!(looped.bar().contains("Song 4"));
+        assert_eq!(highlighted(&mut looped), "3 Song 2");
     }
 
     #[tokio::test(start_paused = true)]
