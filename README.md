@@ -356,9 +356,10 @@ out of the archive, and installs it into its own store only on a second yes.
 Declined, Apple Music keeps its catalogue and refuses to play. SoundCloud's
 label releases are encrypted the same way: once a SoundCloud account is in,
 the module is looked for and offered alike, and declined, those tracks do
-not play while the rest of SoundCloud does. The module runs in a process of
-its own, this binary started again, so its memory is spent only while an
-encrypted track is loaded.
+not play while the rest of SoundCloud does. Enter on the Service row in
+Settings offers it again. The module runs in a process of its own, this
+binary started again, so its memory is spent only while an encrypted track
+is loaded.
 
 ### TIDAL
 
