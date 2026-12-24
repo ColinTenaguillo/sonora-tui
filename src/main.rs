@@ -17,7 +17,7 @@ fn main() {
     }
     let code = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
     let exit = code.clone();
-    sonora_tui::shell::mediakeys_macos::run_with_main_loop(move || async move {
+    sonora_tui::shell::mediakeys_macos::run_with_main_loop(move || {
         if let Err(e) = app() {
             eprintln!("{e}");
             exit.store(1, std::sync::atomic::Ordering::Release);
@@ -111,10 +111,6 @@ fn app() -> anyhow::Result<()> {
     sonora_tui::config::make_owner_only();
     sonora_tui::catalogue::carry_tidal_sign_in_over();
 
-    // On macOS a runtime is already running on this thread -- `main` handed
-    // the app to one so the run loop could keep the main thread -- and
-    // nesting a second would panic on `block_on`.
-    #[cfg(not(target_os = "macos"))]
     let runtime = tokio::runtime::Runtime::new()?;
 
     // Probe for an image protocol BEFORE the terminal is switched to the
@@ -168,14 +164,7 @@ fn app() -> anyhow::Result<()> {
         std::process::exit(1);
     }));
 
-    #[cfg(not(target_os = "macos"))]
     let result = runtime.block_on(sonora_tui::shell::run(&mut terminal, picker));
-    // Already inside a runtime: the future is driven on this thread, which
-    // is the app's thread rather than the one pumping the run loop.
-    #[cfg(target_os = "macos")]
-    let result = tokio::task::block_in_place(|| {
-        tokio::runtime::Handle::current().block_on(sonora_tui::shell::run(&mut terminal, picker))
-    });
     // A folder still being scanned is left at the next file, and read from
     // its start again another time: the shell's prompt would wait for all of
     // them otherwise.
@@ -183,12 +172,13 @@ fn app() -> anyhow::Result<()> {
     ratatui::restore();
     // Shut down first: what the libraries print on the way out still goes
     // to the log, not under the shell prompt.
-    #[cfg(not(target_os = "macos"))]
     sonora_tui::shell::close_runtime(runtime, sonora_tui::shell::LAST_WAIT);
     if let Some(diverted) = diverted {
         diverted.restore();
     }
 
+    // Once the runtime is closed, on every system: the new version takes
+    // this process's place, and would cut short a write to the user's files.
     if result? == sonora_tui::shell::Exit::Update {
         sonora_tui::release::update_and_restart()?;
     }

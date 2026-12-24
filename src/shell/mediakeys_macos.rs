@@ -8,7 +8,6 @@
 //!
 //! That is the same shape a windowed application has, without the window.
 
-use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,22 +28,12 @@ use super::Action;
 /// it has to be the main thread -- Cocoa refuses anywhere else. So the app
 /// itself goes to another thread, and this one does nothing but pump events
 /// until the app is done.
-pub fn run_with_main_loop<F, Fut>(app: F)
-where
-    F: FnOnce() -> Fut + Send + 'static,
-    Fut: Future<Output = ()>,
-{
+pub fn run_with_main_loop(app: impl FnOnce() + Send + 'static) {
     let finished = Arc::new(AtomicBool::new(false));
 
     let done = finished.clone();
     std::thread::spawn(move || {
-        match tokio::runtime::Runtime::new() {
-            Ok(runtime) => {
-                runtime.block_on(app());
-                super::close_runtime(runtime, super::LAST_WAIT);
-            }
-            Err(e) => eprintln!("could not start the runtime: {e}"),
-        }
+        app();
         done.store(true, Ordering::Release);
         // Wake the loop below, which is otherwise asleep for up to a second.
         CFRunLoop::main().stop();
