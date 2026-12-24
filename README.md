@@ -221,7 +221,7 @@ Cookies, passwords and tokens are kept
 by the provider's own credential store, never written to the config.
 
 What each view shows is what the service answers with. The mixes are
-TIDAL's; a Subsonic server has no Explore; the local library has no radio. The quality badge shows on any service that names how its stream
+TIDAL's; the local library has no radio. The quality badge shows on any service that names how its stream
 is encoded. The audio quality in Settings is asked of every service that
 has levels to choose from, from the track playing, which is fetched again
 where it was; a server or the local files, which have none, play on. Normalisation and gapless are heard as it plays, on any
@@ -447,7 +447,7 @@ Press `?` in the app for the full list.
 | `.` / `,` | Ten seconds forward / back in the track |
 | `e` / `E` | Queue the selected track, the tracks picked with `v`, or a whole album or playlist, next or after the rest, ahead of what autoplay found |
 | `Q` | What is playing next — `j`/`k` to move, `x` to remove, enter to play, `i` to switch autoplay off or on |
-| `H` | What has been played. A song played on another service than the one in use stays listed, and `Y` still finds a link to it; the other keys that act on a track say where it was played instead, as its id there may be another song's here |
+| `H` | What has been played; Enter queues the song next, and `n` goes to it. One played on another service than the one in use stays listed, and `Y` still finds a link to it; the other keys that act on a track say where it was played instead, as its id there may be another song's here |
 | `z` | Shuffle the queue; in a folder, play the tracks of every playlist in it, however deep, shuffled |
 | `r` | Repeat: off, all, one |
 | `S` | Sleep timer: 15, 30, 45, 60 minutes, end of track, off |
@@ -593,8 +593,7 @@ match_rate = false      # on a direct output, follow each track's sample rate
 The volume moves on its row of Settings, with `h` and `l`: no key changes
 it elsewhere. The equaliser changes as you step through the presets. A preset that
 boosts can push the loudest peaks past full scale, where they clip; with
-the Limiter row on, they are turned down instead, at once. Normalisation and
-gapless restart the engine, which picks the track back up where it was.
+the Limiter row on, they are turned down instead, at once.
 
 **Bit-perfect.** The Output row lists every output the system offers, `h`
 and `l` to pick and Enter to play on it. One marked `direct` is played on past
@@ -709,7 +708,10 @@ each by what it takes:
   extension is also told of pauses, seeks and stops.
 - Apple Music is told each track that starts, for the account's recently
   played.
-- SoundCloud is told each track that starts, for the account's history.
+- SoundCloud and YouTube Music are told each track that starts, for the
+  account's history; YouTube Music as a guest is told nothing.
+- Spotify is told, as a track is left, how long it was heard and which
+  playlist or album it was played from, for the account's recently played.
 
 A server that cannot be reached only leaves a line in the log; the music
 goes on.
@@ -844,8 +846,9 @@ notifications = true   # a desktop notification when a track starts; off by defa
 
 The notification names the track, the artist and the album; "Notify on
 track change" in Settings is the same key. On Linux and Windows the cover
-is beside them, written to the temporary folder as one file that each
-track writes over, and on Linux each notification replaces the last. On
+is beside them, written as one file that each track writes over, to
+`$XDG_RUNTIME_DIR` on Linux and to the temporary folder on Windows, and on
+Linux each notification replaces the last. On
 macOS the system shows none from a program that is not an application, so
 it is sent through one that is. With
 [terminal-notifier](https://github.com/julienXX/terminal-notifier)
