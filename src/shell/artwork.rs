@@ -1818,31 +1818,18 @@ mod tests {
         assert_eq!(art.cache.len(), 2, "one URL, two shapes, two entries");
     }
 
-    #[test]
-    fn a_cover_is_requested_once_and_then_awaited() {
+    #[tokio::test]
+    async fn a_cover_is_requested_once_and_then_awaited() {
         // Before the fallback existed, a missing protocol marked every URL
-        // Failed without fetching. Now the request goes out.
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        // Failed without fetching. Now the request goes out, and the frames
+        // drawn until its answer send no other.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let mut art = Artwork::with_picker(Picker::halfblocks(), tx);
-        // No runtime here, so the spawn would panic; drive `request` inside
-        // one and only check what it recorded.
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        rt.block_on(async {
-            art.request_shaped(
-                "https://example.invalid/a.jpg",
-                Shape::Square,
-                Size::new(16, 8),
-                None,
-            );
-        });
-        assert!(
-            matches!(
-                art.cache
-                    .get(&("https://example.invalid/a.jpg".to_string(), Shape::Square)),
-                Some(Entry::Loading { .. })
-            ),
-            "a cover must be fetched, not written off"
-        );
+        for _ in 0..3 {
+            assert!(!shown(&mut art, "file:///no/such/cover.png"));
+        }
+        assert_eq!(on_their_way(&art), 1);
+        assert!(rx.recv().await.is_some());
     }
 }
 
