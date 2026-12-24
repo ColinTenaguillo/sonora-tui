@@ -645,7 +645,9 @@ impl Queue {
     /// every row of the track that has none, by its title too: a row with no
     /// service may be another's track of that number. Its play count stays
     /// behind: it was one short as soon as the track played.
-    pub fn remember(&mut self, track: &Track) {
+    ///
+    /// Gives whether it took a row, each of the others a step further down.
+    pub fn remember(&mut self, track: &Track) -> bool {
         let again = |last: &Track| {
             last.id == track.id && (last.service.is_none() || last.service == track.service)
         };
@@ -657,7 +659,7 @@ impl Queue {
         }
         if let Some(last) = self.history.front_mut().filter(|last| again(last)) {
             last.service.clone_from(&track.service);
-            return;
+            return false;
         }
         let played = Track {
             plays: None,
@@ -665,6 +667,7 @@ impl Queue {
         };
         self.history.push_front(played);
         self.history.truncate(HISTORY);
+        true
     }
 
     /// Every track queued or played, each copy of it.
