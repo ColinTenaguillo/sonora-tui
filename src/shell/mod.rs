@@ -84,7 +84,7 @@ use ratatui::widgets::Paragraph;
 use crate::domain::sorting::SortKey;
 
 pub use draw::draw;
-pub use run::{close_runtime, run, Exit, LAST_WAIT};
+pub use run::{close_runtime, let_output_go, run, Exit, LAST_WAIT};
 
 /// Everything that can change the app's state. Components emit these; only the
 /// loop applies them.

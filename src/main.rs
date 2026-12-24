@@ -156,6 +156,8 @@ fn app() -> anyhow::Result<()> {
         // user sees the app simply vanish — with nothing in the log either,
         // which makes a crash indistinguishable from a clean exit.
         tracing::error!("panic: {info}");
+        // Ahead of the restore, for nothing to come between it and the exit.
+        sonora_tui::shell::let_output_go();
         // The hook prints the message after the restore, to stderr.
         if let Some(diverted) = diverted {
             diverted.restore();

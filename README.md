@@ -600,8 +600,9 @@ and `l` to pick and Enter to play on it. One marked `direct` is played on past
 the sound server and taken from every other app while it plays: on macOS
 through CoreAudio's hog mode, on Linux as the sound card's own ALSA device.
 With Match sample rate on, a direct output switches to each track's own rate,
-so nothing resamples it on the way to the DAC. For the samples to reach it
-untouched, keep the volume full and the equaliser and normalisation off.
+so nothing resamples it on the way to the DAC, and back to its own when you
+quit. For the samples to reach it untouched, keep the volume full and the
+equaliser and normalisation off.
 
 On Linux, a volume mixer lists the stream under the song playing, as
 `sonora-tui · Title - Artist`.

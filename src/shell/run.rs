@@ -1064,7 +1064,7 @@ pub async fn run(
     let ended = run_loop(terminal, &mut app, &mut inputs, &out, &media_tx).await;
     // After a loop that failed too: the listen in progress and the rows
     // `x` held back are written all the same.
-    shut_down(&mut app).await;
+    shut_down(&mut app, let_output_go).await;
     ended?;
     Ok(match app.release {
         super::releaseview::Release::Accepted => Exit::Update,
@@ -3390,6 +3390,32 @@ pub(crate) fn choose_output(audio: &crate::config::AudioConfig) {
     music::output::choose_match_rate(audio.match_rate);
 }
 
+/// Gives a direct output back to the other apps, as the app ends: macOS
+/// would leave it at the rate of the last track, where elsewhere the rate
+/// goes with the stream. No track's rate is followed from here, as an output
+/// or a song still loading may take it once more.
+pub fn let_output_go() {
+    if cfg!(target_os = "macos") {
+        within(LAST_WAIT, || {
+            music::output::choose_match_rate(false);
+            music::output::release_hold();
+        });
+    }
+}
+
+/// `work` done on a thread of its own, left behind once `limit` is up:
+/// CoreAudio can take ten seconds to give up on a device, and the locks it
+/// is asked under may be held by the very thread whose panic ends the app.
+fn within(limit: Duration, work: impl FnOnce() + Send + 'static) {
+    // Dropped by the thread as it ends, or with it where none can start.
+    let (working, done) = std::sync::mpsc::channel::<()>();
+    let _ = std::thread::Builder::new().spawn(move || {
+        work();
+        drop(working);
+    });
+    let _ = done.recv_timeout(limit);
+}
+
 /// Opens the output picked on its row of Settings, or the one in use again,
 /// off the loop since CoreAudio can take ten seconds to give up on a
 /// device, and plays on it once it has opened.
@@ -3506,8 +3532,8 @@ fn seek_to(app: &mut App, to: Duration, cmd_tx: &std::sync::mpsc::Sender<crate::
 }
 
 /// How long quitting waits at most for what is still under way: for what
-/// goes out as the app shuts down, then for what its threads are doing once
-/// the terminal is back.
+/// goes out as the app shuts down, for the output to be let go, then for
+/// what its threads are doing once the terminal is back.
 pub const LAST_WAIT: Duration = Duration::from_secs(3);
 
 /// Shared with each write to the user's own files while it goes on.
@@ -3524,7 +3550,7 @@ fn spawn_write(write: impl std::future::Future<Output = ()> + Send + 'static) {
     });
 }
 
-async fn shut_down(app: &mut App) {
+async fn shut_down(app: &mut App, let_go: impl FnOnce()) {
     if let Some(presence) = &app.presence {
         let _ = presence.send(crate::presence::Presence::Off);
     }
@@ -3549,6 +3575,8 @@ async fn shut_down(app: &mut App) {
     if futures::future::join(listens, held).await.1.is_err() {
         tracing::warn!("closed before the service took out every track x removed");
     }
+    // Of the output, last, as the music plays on until here.
+    let_go();
 }
 
 /// End the app's runtime, whose threads get `limit` to finish what they are
@@ -6381,7 +6409,7 @@ mod tests {
         play(&mut app, 1);
         step(&mut app, started()).await;
         step(&mut app, at(10)).await;
-        super::shut_down(&mut app).await;
+        super::shut_down(&mut app, || ()).await;
 
         let heard = shelf.heard.lock().expect("heard").clone();
         // Told where it is every ten seconds as it plays through.
@@ -14609,8 +14637,36 @@ mod tests {
     async fn a_track_x_took_out_of_a_playlist_is_written_as_the_app_closes() {
         let mut looped = mine_holding(&["1", "2", "3"]).await;
         key(&mut looped, KeyCode::Char('x')).await;
-        super::shut_down(&mut looped.app).await;
+        super::shut_down(&mut looped.app, || ()).await;
         assert_eq!(looped.edits(), ["remove 1 from mine"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_output_is_let_go_as_the_app_quits() {
+        // Asked to be, that is: only a direct one shows, by its rate, what
+        // `let_output_go` does then.
+        let mut let_go = false;
+        super::shut_down(&mut App::default(), || let_go = true).await;
+        assert!(let_go, "a direct one stays at the last song's rate");
+    }
+
+    #[test]
+    fn an_output_is_waited_for_until_it_is_let_go_unless_its_time_is_up() {
+        let (done, ends) = std::sync::mpsc::channel();
+        let let_go = done.clone();
+        super::within(Duration::MAX, move || let_go.send(()).unwrap());
+        assert!(ends.try_recv().is_ok(), "the app ended ahead of it");
+
+        // A device that does not answer.
+        let (over, test_over) = std::sync::mpsc::channel::<()>();
+        super::within(Duration::ZERO, move || {
+            // Not for good, or a wait for its end would hang here rather
+            // than fail.
+            let _ = test_over.recv_timeout(Duration::from_secs(10));
+            let _ = done.send(());
+        });
+        assert!(ends.try_recv().is_err(), "the app waited for its end");
+        drop(over);
     }
 
     #[test]
