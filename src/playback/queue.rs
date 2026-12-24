@@ -227,6 +227,9 @@ pub struct Queue {
     /// the same question on every tick. A new context forgets them: what is
     /// new depends on the queue and the history, and both have moved.
     dead_ends: std::collections::HashSet<TrackId>,
+    /// The tracks no radio came back for, led nowhere for now: the network
+    /// may have been out, which some services answer as if they had none.
+    unanswered: std::collections::HashSet<TrackId>,
     /// The entry that started last, by its uid: the one the queue is on,
     /// unless that one waits to start.
     started: Option<u64>,
@@ -254,6 +257,7 @@ impl Queue {
             whole: Vec::new(),
             history: std::collections::VecDeque::new(),
             dead_ends: std::collections::HashSet::new(),
+            unanswered: std::collections::HashSet::new(),
             started: None,
         };
         q.at = q.position_of_track(q.at);
@@ -328,7 +332,7 @@ impl Queue {
         self.shuffled = false;
         self.at = start.min(self.list.len().saturating_sub(1));
         self.origin = origin.map(|origin| origin.from);
-        self.dead_ends.clear();
+        self.forget_dead_ends();
         lay_out(self);
         self.put_next(by_hand);
         tracing::debug!(
@@ -449,14 +453,30 @@ impl Queue {
         self.dead_ends.insert(seed);
     }
 
+    /// No radio came back for `seed`.
+    pub fn mark_unanswered(&mut self, seed: TrackId) {
+        self.unanswered.insert(seed);
+    }
+
+    /// A radio came back for `seed`, whatever an earlier ask came to.
+    pub fn mark_answered(&mut self, seed: &TrackId) {
+        self.unanswered.remove(seed);
+    }
+
     /// Autoplay may find something after the seeds it had after all.
     pub fn forget_dead_ends(&mut self) {
         self.dead_ends.clear();
+        self.unanswered.clear();
+    }
+
+    /// A radio may come back now for the seeds that had none.
+    pub fn forget_unanswered(&mut self) {
+        self.unanswered.clear();
     }
 
     /// Whether autoplay already found nothing to add after `id`.
     pub fn leads_nowhere(&self, id: &TrackId) -> bool {
-        self.dead_ends.contains(id)
+        self.dead_ends.contains(id) || self.unanswered.contains(id)
     }
 
     /// Take out every track `drop` names, keeping the cursor on the track

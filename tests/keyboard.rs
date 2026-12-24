@@ -1370,7 +1370,7 @@ fn a_dry_queue_starts_the_radio_when_it_lands() {
 }
 
 #[test]
-fn a_seed_that_led_nowhere_is_not_asked_about_again() {
+fn a_seed_no_radio_came_back_for_is_not_asked_about_at_every_position() {
     let mut app = app();
     app.config.playback.autoplay = true;
     app.queue = sonora_tui::playback::Queue::new(vec![radio_track(1, "One")], 0);
@@ -1405,6 +1405,15 @@ fn a_radio_of_nothing_new_is_a_dead_end_too() {
     assert!(landed.is_none(), "got {landed:?}");
     assert_eq!(app.queue.len(), 2, "nothing new to add");
     assert!(tick(&mut app).is_none(), "not asked again");
+    app.update(sonora_tui::shell::Action::Playback(
+        sonora_tui::playback::PlaybackEvent::Started {
+            id: None,
+            bit_depth: None,
+            sample_rate: 44_100,
+            delivered: sonora_tui::domain::Quality::Lossless,
+        },
+    ));
+    assert!(tick(&mut app).is_none(), "nor as the next song plays");
 
     // A track added while the question is out is a new end: the answer
     // for the old one marks nothing, adds nothing, and the new end is

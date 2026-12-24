@@ -3955,6 +3955,15 @@ fn autoplay_asks_for_more_once_few_songs_that_can_play_are_left() {
 }
 
 #[test]
+fn autoplay_asks_nothing_of_a_service_that_has_no_radio() {
+    let mut app = queue_with_pulled(&["One", "Two"], &[], 0);
+    app.config.playback.autoplay = true;
+    app.session = Some(crate::catalogue::Session::sample_without_radio());
+    let asked = app.update(at(1));
+    assert!(asked.is_none(), "{asked:?}");
+}
+
+#[test]
 fn autoplay_asks_once_signed_in_again_where_the_queue_ran_low_as_the_session_expired() {
     // Signed out, nobody answered its ask, and the wait for that answer kept
     // it from asking ever again. Refused just before, the last song was
@@ -4012,6 +4021,99 @@ fn autoplay_follows_what_shift_e_queued_where_its_own_last_song_led_nowhere() {
         });
         assert_eq!(seed(&mut app).as_deref(), then);
     }
+}
+
+/// Radio playing, the one song autoplay found, last of a queue started on
+/// One.
+fn on_autoplays_own_song() -> App {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.config.playback.autoplay = true;
+    app.queue = crate::playback::Queue::new(titled(&["One"]), 0);
+    app.queue.append_autoplay(titled(&["Radio"]));
+    app.queue.jump_to(1);
+    app.now_playing.track = app.queue.current().cloned();
+    app.now_playing.playing = true;
+    app
+}
+
+/// The song whose radio autoplay asks for at `event`.
+fn followed(app: &mut App, event: Action) -> Option<String> {
+    match app.update(event) {
+        Some(Action::Autoplay { seed }) => Some(seed.0),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_radio_still_out_as_the_queue_runs_out_is_asked_for_again_and_the_first_to_land_plays() {
+    // The first may be lost. A radio is taken for the end of the queue alone,
+    // which moves as autoplay's own last song is passed over or not.
+    let id = |title: &str| crate::domain::TrackId(title.into());
+    let radio = |seed: &str, title: &str| Action::QueueRadio {
+        seed: id(seed),
+        tracks: titled(&[title]),
+    };
+    for (seed, lost) in [
+        ("One", false),
+        ("One", true),
+        ("Radio", false),
+        ("Radio", true),
+    ] {
+        let mut app = on_autoplays_own_song();
+        assert_eq!(followed(&mut app, at(1)).as_deref(), Some("Radio"));
+        if seed == "One" {
+            app.update(Action::AutoplayFailed(id("Radio")));
+            assert_eq!(followed(&mut app, at(2)).as_deref(), Some("One"));
+        }
+        let again = followed(&mut app, finished());
+        assert_eq!(again.as_deref(), Some(seed), "asked for again");
+        if lost {
+            app.update(Action::AutoplayFailed(id(seed)));
+        }
+        let landed = app.update(radio(seed, "New"));
+        let plays = matches!(landed, Some(Action::PlayQueued));
+        assert!(plays, "{seed}, lost: {lost}: {landed:?}");
+        app.update(radio(seed, "Late"));
+        assert_eq!(app.queue.len(), 3, "a second radio adds nothing");
+    }
+}
+
+#[test]
+fn once_the_queue_is_out_autoplay_goes_on_from_its_own_last_song_to_the_last_one_asked_for() {
+    // With nothing playing, no position comes to ask about that one. A song
+    // started since asks as it plays, and a radio that landed before it did
+    // would start over it.
+    let own = || crate::domain::TrackId("Radio".into());
+    for (loading, then) in [(false, Some("One")), (true, None)] {
+        let known = Action::QueueRadio {
+            seed: own(),
+            tracks: titled(&["One"]),
+        };
+        for nothing_new in [Action::AutoplayFailed(own()), known] {
+            let mut app = on_autoplays_own_song();
+            assert_eq!(followed(&mut app, finished()).as_deref(), Some("Radio"));
+            app.unloaded = !loading;
+            assert_eq!(followed(&mut app, nothing_new).as_deref(), then);
+        }
+    }
+}
+
+#[test]
+fn a_song_shift_e_queues_once_the_queue_is_out_plays_though_a_radio_was_on_its_way_for_another() {
+    // That radio is dropped, and no position comes to ask for the one of the
+    // song queued.
+    let radio = |seed: &str| Action::QueueRadio {
+        seed: crate::domain::TrackId(seed.into()),
+        tracks: titled(&["New"]),
+    };
+    let mut app = on_autoplays_own_song();
+    app.tracks = titled(&["Hand"]);
+    assert_eq!(followed(&mut app, finished()).as_deref(), Some("Radio"));
+    press(&mut app, KeyCode::Char('E'));
+    assert_eq!(followed(&mut app, radio("Radio")).as_deref(), Some("Hand"));
+    let landed = app.update(radio("Hand"));
+    assert!(matches!(landed, Some(Action::PlayQueued)), "{landed:?}");
+    assert_eq!(app.queue.current().map(|t| &*t.title), Some("Hand"));
 }
 
 #[test]
