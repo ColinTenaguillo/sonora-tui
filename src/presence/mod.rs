@@ -7,9 +7,9 @@
 //! again later rather than reported on every track.
 
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use discord_rich_presence::{activity, DiscordIpc, DiscordIpcClient};
+use discord_rich_presence::{activity, error::Error, DiscordIpc, DiscordIpcClient};
 
 use crate::config::{DiscordBadge, DiscordConfig, DiscordName};
 use crate::domain::Track;
@@ -282,7 +282,8 @@ const APP: &str = "sonora-tui";
 /// Where the application's button takes a friend who presses it.
 const HOME: &str = "https://github.com/ColinTenaguillo/sonora-tui";
 
-/// How long to leave Discord alone after it could not be reached.
+/// How long before a status Discord could not be given is offered again. A
+/// newer one does not wait for that.
 const RETRY: Duration = Duration::from_secs(15);
 /// How long a status has to stay wanted before it is sent, as Sonora's
 /// status waits: Discord takes a few updates a minute and drops the rest,
@@ -296,61 +297,84 @@ pub fn spawn(application_id: String) -> Sender<Presence> {
     let (sender, receiver) = channel();
     if let Err(error) = std::thread::Builder::new()
         .name("sonora-tui-presence".into())
-        .spawn(move || run(application_id, receiver))
+        .spawn(move || {
+            run(
+                DiscordIpcClient::new(&application_id),
+                receiver,
+                SETTLE,
+                RETRY,
+            )
+        })
     {
         tracing::warn!("discord: cannot start the presence thread: {error}");
     }
     sender
 }
 
-fn run(application_id: String, receiver: Receiver<Presence>) {
-    let mut client = DiscordIpcClient::new(&application_id);
-    let mut connected = false;
-    let mut failed_at: Option<Instant> = None;
-    // What Discord shows, so the same status is not sent twice.
-    let mut shown: Option<Presence> = None;
-    while let Ok(first) = receiver.recv() {
-        let Some(wanted) = settled(&receiver, first, SETTLE) else {
-            break;
-        };
-        if shown.as_ref() == Some(&wanted) {
+/// Shows on `client` what the app sends, once it stays wanted for `settle`.
+/// What Discord could not be given is offered again every `retry`.
+fn run(
+    mut client: impl DiscordIpc,
+    receiver: Receiver<Presence>,
+    settle: Duration,
+    retry: Duration,
+) {
+    // What Discord shows, so the same status is not sent twice: nothing
+    // without a connection.
+    let mut shown = Presence::Off;
+    let mut owed = None;
+    let mut away = false;
+    while let Some(wanted) = next_wanted(&receiver, owed.take(), settle, retry) {
+        if wanted == shown {
             continue;
         }
-        if !connected {
-            if failed_at.is_some_and(|at| at.elapsed() < RETRY) {
-                continue;
-            }
-            match client.connect() {
-                Ok(()) => {
-                    connected = true;
-                    failed_at = None;
-                    tracing::info!("discord: connected");
-                }
-                Err(error) => {
-                    tracing::info!("discord: not reachable ({error}); trying again later");
-                    failed_at = Some(Instant::now());
-                    continue;
-                }
-            }
-        }
-        let sent = match &wanted {
-            Presence::Off => client.clear_activity(),
-            Presence::On(status) => client.set_activity(activity_of(status)),
-        };
-        match sent {
-            Ok(()) => shown = Some(wanted),
+        match offer(&mut client, &wanted) {
+            Ok(()) => (shown, away) = (wanted, false),
             Err(error) => {
-                tracing::info!("discord: lost ({error}); trying again later");
-                connected = false;
-                failed_at = Some(Instant::now());
-                shown = None;
+                // Said once, however long Discord stays closed.
+                if !away {
+                    tracing::info!("discord: not reachable ({error}); trying again later");
+                }
+                (shown, away) = (Presence::Off, true);
+                owed = Some(wanted);
             }
         }
     }
-    if connected {
-        let _ = client.clear_activity();
-        let _ = client.close();
+    let _ = client.clear_activity();
+    let _ = client.close();
+}
+
+/// The last of what the app sends next, or what Discord is still `owed` once
+/// `retry` passed with nothing newer. None once the app has let go of the
+/// channel.
+fn next_wanted(
+    receiver: &Receiver<Presence>,
+    owed: Option<Presence>,
+    settle: Duration,
+    retry: Duration,
+) -> Option<Presence> {
+    let came = match owed {
+        Some(_) => receiver.recv_timeout(retry),
+        None => receiver.recv().map_err(RecvTimeoutError::from),
+    };
+    match came {
+        Ok(first) => settled(receiver, first, settle),
+        Err(RecvTimeoutError::Timeout) => owed,
+        Err(RecvTimeoutError::Disconnected) => None,
     }
+}
+
+/// `wanted` given to Discord, over a new connection where there is none: the
+/// first one, or the next after a Discord that restarted closed its own.
+fn offer<C: DiscordIpc>(client: &mut C, wanted: &Presence) -> Result<(), Error> {
+    let give = |client: &mut C| match wanted {
+        Presence::Off => client.clear_activity(),
+        Presence::On(status) => client.set_activity(activity_of(status)),
+    };
+    give(client).or_else(|_| {
+        client.connect()?;
+        give(client).inspect(|()| tracing::info!("discord: connected"))
+    })
 }
 
 /// The last of a burst: what is wanted once nothing newer came for
@@ -882,14 +906,16 @@ mod tests {
         assert_eq!(title.as_deref(), Some("So What"));
     }
 
+    /// A status that says `title`.
+    fn named(title: &str) -> Presence {
+        Presence::On(Box::new(Status {
+            details: title.to_owned(),
+            ..Status::default()
+        }))
+    }
+
     #[test]
     fn a_status_is_sent_once_it_stays_wanted_and_nothing_to_show_at_once() {
-        let named = |name: &str| {
-            Presence::On(Box::new(Status {
-                details: name.to_owned(),
-                ..Status::default()
-            }))
-        };
         let wait = Duration::from_millis(20);
         let (sender, receiver) = channel();
         for name in ["Music", "Title", "Artist"] {
@@ -909,6 +935,136 @@ mod tests {
             None,
             "the app is gone"
         );
+    }
+
+    /// A Discord at the other end of the socket.
+    #[derive(Default)]
+    struct Fake {
+        /// Whether it turns each connection away, in turn, as while it is
+        /// closed. The ones after them it takes.
+        away: std::vec::IntoIter<bool>,
+        /// What the app goes on to as the first is turned away.
+        meanwhile: Option<(Sender<Presence>, Presence)>,
+        /// Whether it restarts after each status, which ends the connection.
+        restarts: bool,
+        connected: bool,
+        /// Where each title it is given goes, "nothing" once it is cleared.
+        given: Option<Sender<String>>,
+    }
+
+    impl DiscordIpc for Fake {
+        fn get_client_id(&self) -> &str {
+            "12"
+        }
+
+        fn connect_ipc(&mut self) -> Result<(), Error> {
+            self.connected = !self.away.next().unwrap_or(false);
+            if self.connected {
+                return Ok(());
+            }
+            if let Some((app, next)) = self.meanwhile.take() {
+                let _ = app.send(next);
+            }
+            Err(Error::IPCNotFound)
+        }
+
+        fn write(&mut self, data: &[u8]) -> Result<(), Error> {
+            if !self.connected {
+                return Err(Error::NotConnected);
+            }
+            // The head of a frame is no JSON, and a handshake no status.
+            let sent: serde_json::Value = serde_json::from_slice(data).unwrap_or_default();
+            if let Some(args) = sent.get("args") {
+                let title = args["activity"]["details"].as_str().unwrap_or("nothing");
+                let given = self.given.as_ref();
+                let _ = given.map(|given| given.send(title.to_owned()));
+                self.connected = !self.restarts;
+            }
+            Ok(())
+        }
+
+        /// Its answer to a handshake: the head of a frame, then `{}`.
+        fn read(&mut self, part: &mut [u8]) -> Result<(), Error> {
+            let head = [1, 0, 0, 0, 2, 0, 0, 0];
+            part.copy_from_slice(match part.len() == head.len() {
+                true => &head,
+                false => b"{}",
+            });
+            Ok(())
+        }
+
+        fn close(&mut self) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+
+    /// The thread at work, with `fake` for its Discord, tried again after
+    /// `retry`: where the app sends what plays, and what Discord is given.
+    /// As a connection is first turned away, the app goes on to `meanwhile`.
+    fn at_work(
+        mut fake: Fake,
+        meanwhile: Option<Presence>,
+        retry: Duration,
+    ) -> (Sender<Presence>, Receiver<String>) {
+        let (app, receiver) = channel();
+        let (given, titles) = channel();
+        fake.meanwhile = meanwhile.map(|next| (app.clone(), next));
+        fake.given = Some(given);
+        std::thread::spawn(move || run(fake, receiver, Duration::from_millis(1), retry));
+        (app, titles)
+    }
+
+    /// The next title Discord is given, waited for as long as a loaded
+    /// machine may take.
+    fn next(titles: &Receiver<String>) -> Option<String> {
+        titles.recv_timeout(Duration::from_secs(10)).ok()
+    }
+
+    #[test]
+    fn a_status_discord_was_not_there_for_is_sent_once_it_is() {
+        let closed = Fake {
+            away: vec![true, true].into_iter(),
+            ..Fake::default()
+        };
+        let (app, titles) = at_work(closed, None, Duration::from_millis(5));
+        let _ = app.send(named("So What"));
+        assert_eq!(next(&titles).as_deref(), Some("So What"));
+        drop(app);
+        assert_eq!(next(&titles).as_deref(), Some("nothing"), "as the app ends");
+    }
+
+    #[test]
+    fn a_status_sent_to_a_discord_that_restarted_goes_out_on_a_new_connection_at_once() {
+        let restarting = Fake {
+            restarts: true,
+            ..Fake::default()
+        };
+        let (app, titles) = at_work(restarting, None, Duration::from_secs(3_600));
+        for (status, title) in [
+            (named("So What"), "So What"),
+            (named("Freddie Freeloader"), "Freddie Freeloader"),
+            (Presence::Off, "nothing"),
+        ] {
+            let _ = app.send(status);
+            assert_eq!(next(&titles).as_deref(), Some(title));
+        }
+    }
+
+    #[test]
+    fn the_song_skipped_to_while_discord_was_away_is_the_one_shown() {
+        let closing = Fake {
+            away: vec![false, true].into_iter(),
+            restarts: true,
+            ..Fake::default()
+        };
+        let back = Some(named("So What"));
+        let (app, titles) = at_work(closing, back, Duration::from_secs(3_600));
+        let _ = app.send(named("So What"));
+        assert_eq!(next(&titles).as_deref(), Some("So What"));
+        // Turned away with this one, it shows nothing by the time the app
+        // is back on the one it had.
+        let _ = app.send(named("Freddie Freeloader"));
+        assert_eq!(next(&titles).as_deref(), Some("So What"));
     }
 
     #[test]
