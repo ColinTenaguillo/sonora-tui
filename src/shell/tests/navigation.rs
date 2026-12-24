@@ -233,6 +233,28 @@ fn neither_settings_nor_the_queue_nor_the_history_has_a_filter_box() {
 }
 
 #[test]
+fn slash_over_the_wait_for_a_genre_leaves_the_keys_to_its_page_which_draws_no_filter_box() {
+    // They went into a filter drawn nowhere, q among them, until Enter or
+    // Esc.
+    let mut app = signed_in(sidebar::Section::Explore);
+    app.update(Action::ExploreLoaded(rows_of(&["Pop"])));
+    let pop = carousel::Target::Page("pages/pop".into());
+    app.explore.rows[0].cards[0].target = Some(pop);
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('/'));
+    app.update(Action::PageLoaded {
+        request: open_request(&app),
+        title: "Pop".into(),
+        home: rows_of(&["Pop playlists", "Mixes"]),
+    });
+    press(&mut app, KeyCode::Char('j'));
+    let lit = app.selected_card().map(|card| card.title);
+    assert_eq!(lit.as_deref(), Some("Mixes album"));
+    let asked = key(&mut app, KeyCode::Char('q'));
+    assert!(matches!(asked, Some(Action::Quit)), "{asked:?}");
+}
+
+#[test]
 fn the_filter_finds_a_name_typed_without_its_accents() {
     // Nothing was found: ğ was not among the letters read as a g.
     let mut app = signed_in(sidebar::Section::Tracks);

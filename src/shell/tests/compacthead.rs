@@ -435,13 +435,34 @@ fn slash_on_a_page_without_tracks_leaves_the_keys_to_its_cards() {
 }
 
 #[test]
-fn a_filter_typed_over_the_wait_for_a_page_without_tracks_leaves_the_albums_behind_it() {
-    // The page has no box for the letters still to come, and one of its
-    // cards is lit, as one is among the albums it was opened from: in their
-    // filter, drawn nowhere, the letters would leave none of them.
+fn a_filter_begun_over_the_wait_for_an_album_goes_on_in_the_box_of_its_page() {
+    // The page came up with its box empty and every track listed, and the
+    // next letter began the filter anew.
     let mut app = with_albums(3);
     press(&mut app, KeyCode::Enter);
-    press(&mut app, KeyCode::Char('/'));
+    for c in "/aero".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    app.update(Action::ArtistLoaded {
+        request: open_request(&app),
+        page: Box::new(an_artist_page()),
+    });
+    press(&mut app, KeyCode::Char('d'));
+    let rows = pane(&mut app, 100, 40);
+    assert!(rows.iter().any(|r| r.contains("aerod█")), "{rows:#?}");
+    let shown = |title| row_of(&rows, title).is_some();
+    assert!(shown("Aerodynamic") && !shown("One More Time"), "{rows:#?}");
+}
+
+#[test]
+fn a_filter_typed_over_the_wait_for_a_page_without_tracks_leaves_the_albums_behind_it() {
+    // The page draws no box, and has its keys back: Enter is its card's.
+    // Nor do the letters go to the filter of the albums it was opened from,
+    // drawn nowhere, where they would leave none of them.
+    let mut app = with_albums(3);
+    for code in [KeyCode::Enter, KeyCode::Char('/'), KeyCode::Char('z')] {
+        press(&mut app, code);
+    }
     app.update(Action::ArtistLoaded {
         request: open_request(&app),
         page: Box::new(crate::library::ArtistPage {
@@ -450,9 +471,12 @@ fn a_filter_typed_over_the_wait_for_a_page_without_tracks_leaves_the_albums_behi
             ..an_artist_page()
         }),
     });
-    for code in [KeyCode::Char('z'), KeyCode::Enter, KeyCode::Esc] {
-        press(&mut app, code);
-    }
+    let asked = key(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(asked, Some(Action::ActivateSelection)),
+        "{asked:?}"
+    );
+    press(&mut app, KeyCode::Esc);
     let screen = drawn(&mut app);
     assert!(screen.contains("Artist 2"), "{screen}");
 }
