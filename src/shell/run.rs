@@ -1170,9 +1170,7 @@ fn media_state(app: &App) -> mediakeys::State {
     mediakeys::State {
         track: app.now_playing.track.clone(),
         playing: app.now_playing.playing,
-        // Of a track still loading, where it starts: until it does, the
-        // position is still the track's before it.
-        position: app.starting.unwrap_or(app.now_playing.position),
+        position: app.along(),
         can_next: app.queue.has_next(),
         can_previous: app.queue.has_previous(),
     }
@@ -3447,9 +3445,7 @@ fn reload_track(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::playback:
     use crate::playback::Cmd;
     app.forget_line_up();
     app.retuned = false;
-    // One chosen and not yet started is loaded where it was to start: until
-    // it does, the position is still the track's before it.
-    let at = app.starting.unwrap_or(app.now_playing.position);
+    let at = app.along();
     // A track waiting with nothing loaded stays so: loading it would
     // start a listen, and the bar, for a track nobody played.
     if let Some(track) = app.now_playing.track.as_ref().filter(|_| !app.unloaded) {
@@ -13032,6 +13028,36 @@ mod tests {
         looped.started().await;
         assert!(!looped.bar().contains("3:00"), "{}", looped.bar());
         assert_eq!(told_playing(&looped), [0, 0], "to the service");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_seek_before_a_song_skipped_to_has_started_counts_from_its_own_top() {
+        use crate::scrobble::Heard::Report;
+        for (key, lands, bar) in [('.', 10, "0:10"), (',', 0, "0:00")] {
+            let mut looped = playing(&["1", "2"]).await;
+            three_minutes_in(&mut looped).await;
+            looped.press('n').await;
+            looped.press(key).await;
+            let told: Vec<_> = looped.commands.try_iter().collect();
+            assert!(
+                matches!(
+                    told.as_slice(),
+                    [.., crate::playback::Cmd::Play(id), crate::playback::Cmd::Seek(at)]
+                        if id.as_str() == "2" && at.as_secs() == lands
+                ),
+                "{key}: {} told",
+                told.len()
+            );
+            looped.started().await;
+            assert!(looped.bar().contains(bar), "{key}: {}", looped.bar());
+            // The song before it was left where it was, not where that lands.
+            let mut heard = looped.app.scrobble_outbox.heard.iter();
+            let left = heard.find_map(|(_, told)| match told {
+                Report(id, music::Report::Stopped, at) if id.as_str() == "1" => Some(at.as_secs()),
+                _ => None,
+            });
+            assert_eq!(left, Some(180), "{key}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
