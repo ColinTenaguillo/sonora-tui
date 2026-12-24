@@ -2124,6 +2124,13 @@ impl Session {
         Arc::ptr_eq(&self.provider, &other.provider)
     }
 
+    /// Whether `other` comes of the same sign-in as this one, read again
+    /// since or not: see `rescanned`. One signed in again on the service
+    /// does not.
+    pub fn same_sign_in(&self, other: &Session) -> bool {
+        Arc::ptr_eq(&self.deleted, &other.deleted)
+    }
+
     /// Deletes the file of `id` from the disk, and with it the track from
     /// its playlists and the stars. The lists the folder was read into at
     /// the start leave it out from now on.
@@ -3639,6 +3646,17 @@ mod tests {
         assert_eq!(left_without(&fresh, b).await, [c]);
         let fresher = session.rescanned(Vec::new()).await.expect("read again");
         assert_eq!(listed(&fresher).await, [c]);
+    }
+
+    #[tokio::test]
+    async fn a_session_read_again_is_of_the_same_sign_in_and_one_signed_in_again_is_not() {
+        let provider = super::Session::sample_kept(Default::default());
+        let signed_in = || super::Session::sample_on(Arc::clone(&provider));
+        let (session, since) = (signed_in(), signed_in());
+        let fresh = session.rescanned(Vec::new()).await.expect("read again");
+        let fresher = fresh.rescanned(Vec::new()).await.expect("read again");
+        assert!(fresher.same_sign_in(&session));
+        assert!(since.same_service(&session) && !since.same_sign_in(&session));
     }
 
     #[tokio::test]

@@ -102,8 +102,8 @@ async fn read_playlists_again(
     load_favourite_ids(std::sync::Arc::clone(client), tx.clone()).await;
 }
 
-/// `answer` as one of `client`'s, dropped where that is no longer the
-/// session signed in when it lands.
+/// `answer` as one of `client`'s, for `App::takes` to drop where that is no
+/// longer the session signed in when it lands.
 fn from_session(client: &std::sync::Arc<crate::catalogue::Session>, answer: Action) -> Action {
     Action::FromSession {
         from: std::sync::Arc::clone(client),
@@ -6747,6 +6747,68 @@ mod tests {
         assert!(looped.app.on_key(down).is_some(), "the next move");
         let then = looped.app.update(late);
         assert!(then.is_none(), "{then:?}");
+    }
+
+    /// The tags of some file are written, and the folders were read again
+    /// into the session in hand from now on.
+    async fn tags_written(looped: &mut Looped) {
+        let session = looped.app.session.clone().expect("signed in");
+        let again = session.rescanned(Vec::new()).await.expect("read again");
+        let track = crate::domain::Track::sample("Tagged", "Someone", Duration::ZERO);
+        looped.send(Some(Action::TagsWritten {
+            session: again.into(),
+            track: Box::new(track),
+            albums: Vec::new(),
+        }));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_move_answered_once_the_folders_were_read_again_for_tags_lets_the_next_one_be_sent() {
+        // It was no answer of the session since, and nothing else ever let
+        // go of the playlist: its rows went on moving on screen alone.
+        let mut looped = mine_holding(&["1", "2", "3"]).await;
+        let moved = looped.app.on_key(KeyCode::Char('>').into());
+        looped.send(moved);
+        let late = looped.rx.recv().await;
+        tags_written(&mut looped).await;
+        looped.send(late);
+        key(&mut looped, KeyCode::Char('>')).await;
+        let sent = [
+            "reorder mine from 1 2 3 to 2 1 3",
+            "reorder mine from 2 1 3 to 2 3 1",
+        ];
+        assert_eq!(looped.edits(), sent);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_star_taken_as_the_folders_are_read_again_for_tags_has_its_heart() {
+        // Written down after they were read, it is on no listing yet.
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let song = music::Track {
+            id: Some("local:/music/1.flac".into()),
+            name: "Song 1".into(),
+            playable: true,
+            ..Default::default()
+        };
+        let songs = crate::catalogue::Shelf {
+            files: true,
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(vec![song]),
+            ..Default::default()
+        };
+        for (shelf, section, star, name) in [
+            (songs, Section::Tracks, 'A', "Song 1"),
+            (albums_that_lag(), Section::Albums, 'F', "Ascension"),
+        ] {
+            let mut looped = Looped::signed_in(shelf, section).await;
+            let starred = looped.app.on_key(KeyCode::Char(star).into());
+            looped.send(starred);
+            let late = looped.rx.recv().await;
+            tags_written(&mut looped).await;
+            looped.send(late);
+            looped.carry_out(Action::Tick).await;
+            assert_eq!(looped.hearts(&[name]), [hearted(name, true)]);
+        }
     }
 
     #[tokio::test(start_paused = true)]

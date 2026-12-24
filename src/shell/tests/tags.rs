@@ -279,6 +279,34 @@ async fn explore_on_its_way_as_tags_are_written_is_asked_of_the_folders_read_aga
 }
 
 #[tokio::test]
+async fn a_playlist_made_before_the_folders_were_read_again_is_listed_and_the_albums_of_then_are_not(
+) {
+    let mut app = on_files(1);
+    let before = app.session.clone().expect("a session");
+    let session = read_again(&app).await;
+    app.update(Action::TagsWritten {
+        session,
+        track: Box::new(beta_live()),
+        albums: Vec::new(),
+    });
+    // What was made is there all the same; the albums are as the tags were.
+    let albums = with_albums(1).albums;
+    for answer in [
+        Action::PlaylistsLoaded(vec![owned_playlist("road", "Road", true)]),
+        Action::AlbumsLoaded(albums),
+    ] {
+        let from = std::sync::Arc::clone(&before);
+        let answer = Box::new(answer);
+        if let Some(taken) = app.update(Action::FromSession { from, answer }) {
+            app.update(taken);
+        }
+    }
+    let listed: Vec<&str> = app.playlists.iter().map(|p| &*p.title).collect();
+    assert_eq!(listed, ["Road"]);
+    assert!(app.albums.is_empty(), "{:?}", app.albums);
+}
+
+#[tokio::test]
 async fn in_a_list_in_the_order_of_its_titles_the_cursor_goes_with_the_track_its_tags_move() {
     let mut app = on_files(1);
     // Sorted as O sorts it, which keeps the sort for Tracks.
