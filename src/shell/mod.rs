@@ -2470,6 +2470,9 @@ pub struct App {
     /// played or the listener starts a list of their own or a track of the
     /// queue, which wins.
     pub gathering: Option<RequestId>,
+    /// Held by a tag write while it reads the music folders again, which
+    /// would cut short the reading of another.
+    pub rescans: std::sync::Arc<tokio::sync::Mutex<()>>,
     /// Each change to the folders the service took, with when it is let
     /// go, played over every reading until the reading shows it.
     pub unlisted: Vec<(std::time::Instant, crate::library::outline::Change)>,
@@ -3405,6 +3408,8 @@ impl App {
             listening: kept.listening,
             session_link: kept.session_link,
             tally: kept.tally,
+            // A write begun on the service left may still be under way.
+            rescans: kept.rescans,
             repaint: Repaint::Wipe,
             ..App::default()
         };

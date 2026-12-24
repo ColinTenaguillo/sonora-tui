@@ -155,9 +155,6 @@ impl Memberships {
 /// How many readings of the favourites have been asked for, by every
 /// session the app has had: one from a service signed out of is older than
 /// any of the next one's.
-/// The folders read again after a tag write, one write at a time.
-static RESCANS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 static READINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The shell's state derives `Debug`; a session prints as its service.
@@ -2099,14 +2096,14 @@ impl Session {
     /// A session over `folders` read again, as a folder of music is read
     /// once when signed in to. Only what changed since is read: a file whose
     /// tags were written is, as it was dropped from the scan's index then.
-    /// One at a time: a scan's ticket cancels the one before it, so a
-    /// second write would leave the first one's folder unread.
+    /// To be asked for one at a time, whatever the session: a scan's ticket
+    /// cancels the one before it, so a second write would leave the first
+    /// one's folder unread.
     ///
     /// A file deleted once the scan went past it is still in what it read,
     /// so the new session leaves out the files deleted on this one too, but
     /// for any put back since.
     pub async fn rescanned(&self, folders: Vec<std::path::PathBuf>) -> Result<Session> {
-        let _alone = RESCANS.lock().await;
         let ticket = music::progress::reserve();
         let scanned = (self.provider)
             .scan(folders, ticket, music::ScanDepth::Quick)
