@@ -1201,13 +1201,18 @@ pub(crate) mod tests {
             read.map(|picture| picture.len())
         };
         assert_eq!(read("Content-Length: 1000", &[7; 1000]).await, Some(1000));
-        // 64 MiB of zeros and one more, as brotli packs them.
-        let packed =
+        // 64 MiB of zeros as brotli packs them, then its end, or one more.
+        let zeros: &[u8] =
             b"\xcf\xff\xff\x7f\xf8\x27\x00\xe2\xb1\x40\x20\xf7\xfe\x9f\xff\xff\xff\xf0\x4f\
             \x00\xc4\x61\x01\x80\xee\xfd\x3f\xff\xff\xff\xe1\x9f\x00\x88\xc3\x22\x00\xdd\xfb\x7f\
-            \xfe\xff\xff\xc3\x3f\x01\x10\x87\x05\x00\xba\xf7\xff\x00\x00\x08\x00\x03";
-        let headers = format!("Content-Encoding: br\r\nContent-Length: {}", packed.len());
-        assert_eq!(read(&headers, packed).await, None);
+            \xfe\xff\xff\xc3\x3f\x01\x10\x87\x05\x00\xba\xf7\xff";
+        let end: &[u8] = b"\x03";
+        let one_more: &[u8] = b"\x00\x00\x08\x00\x03";
+        for (rest, found) in [(end, Some(LARGEST_PICTURE)), (one_more, None)] {
+            let packed = [zeros, rest].concat();
+            let headers = format!("Content-Encoding: br\r\nContent-Length: {}", packed.len());
+            assert_eq!(read(&headers, &packed).await, found);
+        }
     }
 
     #[test]
