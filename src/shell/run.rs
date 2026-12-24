@@ -7877,8 +7877,7 @@ mod tests {
         rested(&mut looped).await;
         assert_eq!(read(&looped), ["playlist pc"]);
 
-        // What counts is the service signed in to, not the one picked in
-        // Settings and not switched to yet.
+        // What counts is the service signed in to, not the one configured.
         let files = crate::catalogue::Shelf {
             files: true,
             ..pinned(&[])

@@ -269,6 +269,13 @@ fn retype(app: &mut App, setting: settings::Setting, text: &str) {
     press_through(app, KeyCode::Enter);
 }
 
+/// The row of Settings called `label`, as drawn.
+fn setting_drawn(app: &mut App, label: &str) -> String {
+    let screen = drawn(app);
+    let row = screen.lines().find(|line| line.contains(label));
+    row.unwrap_or_default().to_owned()
+}
+
 /// `app` with the keys `binds` gives its actions, all of them read: what is
 /// said of them is at most that another action has none now.
 fn bound(mut app: App, binds: &[(&str, &str)]) -> App {

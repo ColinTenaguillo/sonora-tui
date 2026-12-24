@@ -2,7 +2,8 @@
 //!
 //! Everything here is written straight back to `config.toml`, so a setting
 //! changed in a session is still set in the next one. The file stays the
-//! authority — this view edits it rather than shadowing it.
+//! authority — this view edits it rather than shadowing it. A service is
+//! written once Enter switches to it, not as it is looked at.
 
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
@@ -575,6 +576,11 @@ pub fn describe(q: Quality) -> &'static str {
 #[derive(Debug, Default)]
 pub struct SettingsState {
     pub selected: usize,
+    /// The service picked on its row and waiting for Enter: switching signs
+    /// the account in again, which is not something to do at every step
+    /// through the list. The config names the one in use until then, and
+    /// the pick is forgotten once the row is left.
+    pub service: Option<crate::config::ProviderKind>,
     /// The first row drawn. Set while drawing, since only the renderer
     /// knows how many rows the pane holds, and kept between frames so the
     /// window only moves when the selection leaves it: computed afresh each
@@ -585,11 +591,24 @@ pub struct SettingsState {
 
 impl SettingsState {
     pub fn next(&mut self) {
-        super::cursor::step(&mut self.selected, true, 1, Setting::ALL.len());
+        self.step(true);
     }
 
     pub fn previous(&mut self) {
-        super::cursor::step(&mut self.selected, false, 1, Setting::ALL.len());
+        self.step(false);
+    }
+
+    fn step(&mut self, down: bool) {
+        let from = self.selected;
+        super::cursor::step(&mut self.selected, down, 1, Setting::ALL.len());
+        if self.selected != from {
+            self.forget_picks();
+        }
+    }
+
+    /// The Service row back on the one in use.
+    pub fn forget_picks(&mut self) {
+        self.service = None;
     }
 
     pub fn current(&self) -> Setting {
@@ -607,18 +626,6 @@ impl SettingsState {
 /// setting is worth.
 pub fn cycle(config: &mut crate::config::Config, setting: Setting, forward: bool) {
     match setting {
-        // Picked here, switched on Enter: the account signs in again, which
-        // is not something to do seven times on the way through the list.
-        Setting::Service => {
-            let all = crate::config::ProviderKind::ALL;
-            let at = all
-                .iter()
-                .position(|k| *k == config.provider.kind)
-                .unwrap_or(0);
-            let n = all.len();
-            let next = if forward { at + 1 } else { at + n - 1 };
-            config.provider.kind = all[next % n];
-        }
         Setting::Quality => {
             let current = config.audio.quality();
             let at = QUALITIES.iter().position(|q| *q == current).unwrap_or(0);
@@ -645,11 +652,15 @@ pub fn cycle(config: &mut crate::config::Config, setting: Setting, forward: bool
             let next = if forward { at + 1 } else { at + n - 1 };
             config.audio.equalizer = EQUALIZERS[next % n].to_string();
         }
-        // The output is stepped by the app, which holds the list of them,
-        // and the scrobble row by the app, which knows the service signed
-        // in to; the libraries and the channel are picked from the list
-        // Enter opens.
-        Setting::Output | Setting::Library | Setting::Channel | Setting::ScrobbleService => {}
+        // The service is stepped by the app, which holds the one picked
+        // until Enter, and so are the output, whose list it holds, and the
+        // scrobble row, as it knows the service signed in to; the libraries
+        // and the channel are picked from the list Enter opens.
+        Setting::Service
+        | Setting::Output
+        | Setting::Library
+        | Setting::Channel
+        | Setting::ScrobbleService => {}
         Setting::MatchRate => config.audio.match_rate = !config.audio.match_rate,
         Setting::Limiter => config.audio.limiter = !config.audio.limiter,
         Setting::Autoplay => config.playback.autoplay = !config.playback.autoplay,
@@ -915,6 +926,14 @@ fn step<T: Copy + PartialEq>(all: &[T], current: T, forward: bool) -> T {
     all[next % n]
 }
 
+/// The service after (or before) `current`.
+pub fn step_service(
+    current: crate::config::ProviderKind,
+    forward: bool,
+) -> crate::config::ProviderKind {
+    step(&crate::config::ProviderKind::ALL, current, forward)
+}
+
 /// The output after (or before) `current`, with the system's default,
 /// empty, ahead of the listed ones. One no longer listed steps from the
 /// default.
@@ -1112,6 +1131,25 @@ fn first_shown(selected: usize, first: usize, fits: usize) -> usize {
     first
 }
 
+/// What the row of `setting` shows. A service picked and not switched to
+/// comes with the key that does it, as the one in use is still on.
+fn value_shown(
+    config: &crate::config::Config,
+    state: &SettingsState,
+    keymap: &super::keymap::Keymap,
+    live: &Live,
+    setting: Setting,
+) -> String {
+    let picked = match setting {
+        Setting::Service => state.service.map(|kind| kind.label().to_owned()),
+        _ => None,
+    };
+    match picked {
+        Some(picked) => picked + &keymap.fill("  ({Enter} to switch)"),
+        None => live.value_of(config, setting),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render(
     frame: &mut Frame,
@@ -1193,7 +1231,10 @@ pub fn render(
                     format!("  {:width$}", setting.label(), width = label_width()),
                     palette.title(),
                 ),
-                Span::styled(live.value_of(config, *setting), palette.accent_text()),
+                Span::styled(
+                    value_shown(config, state, keymap, &live, *setting),
+                    palette.accent_text(),
+                ),
             ])),
             Rect {
                 x: area.x,

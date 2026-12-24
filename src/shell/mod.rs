@@ -3172,10 +3172,17 @@ impl App {
         }
     }
 
-    /// Step `which` in the config. The output steps through the list the
-    /// system gave, which the config does not hold.
+    /// Step `which` in the config, or the service picked on its row, which
+    /// waits for Enter: none is, back on the one in use. The output steps
+    /// through the list the system gave, which the config does not hold.
     fn step_setting(&mut self, which: settings::Setting, forward: bool) {
         match which {
+            settings::Setting::Service => {
+                let in_use = self.config.provider.kind;
+                let from = self.settings.service.unwrap_or(in_use);
+                let next = settings::step_service(from, forward);
+                self.settings.service = Some(next).filter(|kind| *kind != in_use);
+            }
             settings::Setting::Output => {
                 self.config.audio.output =
                     settings::step_output(&self.outputs, &self.config.audio.output, forward);
@@ -3198,10 +3205,11 @@ impl App {
         let which = self.settings.current();
         self.step_setting(which, forward);
         // The libraries and the channel are the provider's to keep, picked
-        // from the list Enter opens: h and l change nothing the config holds.
+        // from the list Enter opens, and a service is kept once Enter
+        // switches to it: h and l change nothing the config holds.
         if !matches!(
             which,
-            settings::Setting::Library | settings::Setting::Channel
+            settings::Setting::Library | settings::Setting::Channel | settings::Setting::Service
         ) {
             self.save_config();
         }
@@ -3209,8 +3217,7 @@ impl App {
         // you cannot hear yourself setting is one you set by guessing.
         match which {
             settings::Setting::Service => {
-                let switch = self.keymap.fill("{Enter} to switch to");
-                self.say(format!("{switch} {}", self.config.provider.kind.label()));
+                self.say_picked_service();
                 None
             }
             settings::Setting::Volume => Some(Action::SetVolume(self.config.audio.volume)),
@@ -3286,6 +3293,19 @@ impl App {
         }
     }
 
+    /// Say what Enter does on the Service row: switch to the one picked, or
+    /// nothing on the one in use.
+    fn say_picked_service(&mut self) {
+        let said = match self.settings.service {
+            Some(picked) => {
+                let switch = self.keymap.fill("{Enter} to switch to");
+                format!("{switch} {}", picked.label())
+            }
+            None => format!("already on {}", self.config.provider.kind.label()),
+        };
+        self.say(said);
+    }
+
     /// Drop everything that belonged to the service -- the session, the
     /// lists, the queue, the view -- and stand ready to sign in to the one
     /// the config now names. What is the app's rather than the service's
@@ -3344,6 +3364,7 @@ impl App {
             repaint: Repaint::Wipe,
             ..App::default()
         };
+        self.settings.forget_picks();
         match crate::catalogue::provider_for(&self.config) {
             Ok(provider) => self.provider = Some(provider),
             Err(error) => {
@@ -4627,6 +4648,7 @@ impl App {
         if self.list.is_some() {
             self.repaint = Repaint::Wipe;
         }
+        self.settings.forget_picks();
         // An opened view's tracks go with it, but the Tracks section's own
         // do not: they are the section's contents, read again in place, and
         // taking them left it empty until they were -- the same reason
@@ -5526,7 +5548,7 @@ impl App {
     /// already chosen signs in at once, and not in a Sonora Session, which
     /// that leaves; any other waits for Enter.
     fn next_service(&mut self) -> Option<Action> {
-        settings::cycle(&mut self.config, settings::Setting::Service, true);
+        self.config.provider.kind = settings::step_service(self.config.provider.kind, true);
         self.save_config();
         self.leave_service();
         let local = self.config.provider.kind == crate::config::ProviderKind::Local;
@@ -8356,14 +8378,16 @@ impl App {
         None
     }
 
-    /// Enter on the Service row switches to the one it names. The one in use
-    /// is left alone, its music and its queue with it, unless its server or
-    /// its user was changed in Settings: it is signed in to again then.
+    /// Enter on the Service row switches to the one picked there. The one in
+    /// use is left alone, its music and its queue with it, unless its server
+    /// or its user was changed in Settings: it is signed in to again then.
     fn activate_service(&mut self) -> Option<Action> {
-        let named = self.config.provider.kind;
-        let in_use = self.session.as_ref().and_then(|s| s.service());
-        let changed = named.server().is_some() && !self.resumes_kept_sign_in();
-        if in_use != Some(named) || changed {
+        if let Some(picked) = self.settings.service.take() {
+            self.config.provider.kind = picked;
+            self.save_config();
+            return Some(Action::SwitchProvider);
+        }
+        if self.config.provider.kind.server().is_some() && !self.resumes_kept_sign_in() {
             return Some(Action::SwitchProvider);
         }
         // The Widevine module turned down, or that would not download, is
@@ -8372,7 +8396,7 @@ impl App {
             self.cdm = drmview::Cdm::Looking;
             return Some(Action::LookForCdm);
         }
-        self.say(format!("already on {}", named.label()));
+        self.say_picked_service();
         None
     }
 

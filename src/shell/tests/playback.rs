@@ -3158,7 +3158,7 @@ fn a_service_switched_off_in_settings_still_hears_its_plays_and_the_scrobblers_n
     let mut app = on_setting(settings::Setting::ScrobbleService);
     let tidal = std::sync::Arc::new(tidal::TidalProvider::new());
     app.session = Some(crate::catalogue::Session::sample_on(tidal));
-    // Spotify picked on the Service row, and not switched to: TIDAL plays.
+    // What counts is the service signed in to, not the one configured.
     app.config.provider.kind = crate::config::ProviderKind::Spotify;
     assert!(drawn(&mut app).contains("On for TIDAL"));
     press(&mut app, KeyCode::Char('l'));
