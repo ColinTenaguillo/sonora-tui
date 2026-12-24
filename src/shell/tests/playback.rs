@@ -70,7 +70,7 @@ fn no_view_paints_under_the_now_playing_bar() {
         }
         app.update(Action::SearchLoaded(Box::new(some_results())));
         app.search.as_mut().unwrap().typing = false;
-        // Another search out, which the end of the tab row says.
+        // Another search out, which the row above the tabs says.
         app.search.as_mut().unwrap().pending = true;
         for tab in 0..searchview::Tab::ALL.len() {
             app.search.as_mut().unwrap().tab = tab;
