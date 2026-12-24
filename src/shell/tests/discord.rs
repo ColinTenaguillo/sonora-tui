@@ -444,6 +444,24 @@ fn a_song_playing_on_after_another_service_is_signed_in_to_keeps_its_own_button(
 }
 
 #[test]
+fn leaving_the_service_takes_the_song_off_discord() {
+    for leave in [
+        Action::SwitchProvider,
+        Action::ReloadSession,
+        Action::NextService,
+    ] {
+        let left = format!("{leave:?}");
+        let (mut app, presence) = playing(public(), "t-1", "https://i.scdn.co/image/kind");
+        app.tell_presence();
+        let shown = presence.try_iter().last();
+        assert!(matches!(shown, Some(Presence::On(_))), "{shown:?}");
+        app.update(leave);
+        app.tell_presence();
+        assert_eq!(presence.try_iter().last(), Some(Presence::Off), "{left}");
+    }
+}
+
+#[test]
 fn a_public_services_song_links_its_title_artist_and_cover_and_a_servers_does_not() {
     let links = |session, id: &str| {
         let (mut app, presence) = playing(session, id, "https://i.scdn.co/image/kind");
