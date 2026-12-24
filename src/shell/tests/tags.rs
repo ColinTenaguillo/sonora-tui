@@ -221,6 +221,48 @@ async fn written_tags_put_the_track_as_read_again_in_every_list_and_card_held_an
 }
 
 #[tokio::test]
+async fn tags_written_show_on_the_card_of_a_row_opened_whole_and_leave_its_cursor_on_its_card() {
+    let mut app = on_files(0);
+    app.sidebar.select(sidebar::Section::Music);
+    app.home.rows = home_with_a_track_row().home.rows;
+    press(&mut app, KeyCode::Char('o'));
+    assert!(drawn(&mut app).contains("Track 0"));
+    let session = read_again(&app).await;
+    let renamed = |app: &mut App, id: &str| {
+        app.update(Action::TagsWritten {
+            session: session.clone(),
+            track: Box::new(crate::domain::Track {
+                id: id.into(),
+                ..beta_live()
+            }),
+            albums: Vec::new(),
+        });
+    };
+    renamed(&mut app, "0");
+    // The status line names it too.
+    app.status = None;
+    let screen = drawn(&mut app);
+    assert!(
+        screen.contains("Beta (live)") && !screen.contains("Track 0"),
+        "{screen}"
+    );
+    // Kept to those named Track, the cursor on the last: one before it takes
+    // another name, then it does itself.
+    for code in "/track".chars().map(KeyCode::Char) {
+        press(&mut app, code);
+    }
+    press(&mut app, KeyCode::Enter);
+    for _ in 0..4 {
+        press(&mut app, KeyCode::Char('l'));
+    }
+    let lit = |app: &App| app.selected_card().map(|card| card.title);
+    renamed(&mut app, "1");
+    assert_eq!(lit(&app).as_deref(), Some("Track 5"));
+    renamed(&mut app, "5");
+    assert_eq!(lit(&app).as_deref(), Some("Track 4"));
+}
+
+#[tokio::test]
 async fn explore_on_its_way_as_tags_are_written_is_asked_of_the_folders_read_again() {
     // The answer owed to the session put aside is not taken.
     let mut app = on_files(1);
