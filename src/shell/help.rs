@@ -239,7 +239,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "H",
-        what: "the history: what has been played",
+        what: "the history: what has been played, enter to queue a song next",
     },
     Binding {
         keys: "i",
@@ -573,6 +573,7 @@ mod tests {
             ("refresh", "u"),
             ("queue", "Q"),
             ("history", "H"),
+            ("history queue", "H"),
             ("add to queue", "e"),
             ("add to queue", "E"),
             ("end of queue", "E"),
