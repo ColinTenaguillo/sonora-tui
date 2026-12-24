@@ -36,13 +36,17 @@ fn a_column_no_row_fills_is_left_out_and_a_filter_that_finds_nothing_keeps_the_o
     assert!(shown.contains("ARTIST"), "{shown}");
     assert!(shown.contains("TIME"), "{shown}");
 
-    // A filter that finds nothing keeps the columns of the rows it was
-    // typed over, rather than fold them away under the box.
-    press(&mut app, KeyCode::Char('/'));
-    for letter in "zzz".chars() {
-        press(&mut app, KeyCode::Char(letter));
-    }
-    assert!(!drawn(&mut app).contains("Two"), "nothing is found");
+    // A filter that finds nothing says so, and keeps the columns of the
+    // rows it was typed over, rather than fold them away under the box.
+    let type_in = |app: &mut App| {
+        for letter in "/zzz".chars() {
+            press(app, KeyCode::Char(letter));
+        }
+        drawn(app)
+    };
+    let screen = type_in(&mut app);
+    assert!(screen.contains("No matches"), "{screen}");
+    assert!(!screen.contains("Two"), "nothing is found");
     assert_eq!(headers(&mut app), shown);
 
     // A list that has no rows at all is not one searched in vain: it
@@ -53,6 +57,10 @@ fn a_column_no_row_fills_is_left_out_and_a_filter_that_finds_nothing_keeps_the_o
     let empty = headers(&mut app);
     assert!(empty.contains("ARTIST"), "{empty}");
     assert!(!empty.contains("TIME"), "{empty}");
+    // Nor is it with a filter typed over it, as the tracks may be on their
+    // way.
+    let screen = type_in(&mut app);
+    assert!(!screen.contains("No matches"), "{screen}");
 }
 
 #[test]

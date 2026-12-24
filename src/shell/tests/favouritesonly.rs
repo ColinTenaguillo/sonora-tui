@@ -184,6 +184,26 @@ fn star_keeps_tracks_to_the_favourites_only_where_the_library_lists_every_song()
 }
 
 #[test]
+fn a_playlist_or_an_album_whose_filter_or_star_keeps_no_track_says_so() {
+    for open in [a_playlist, || a_page(PageKind::Album)] {
+        let mut app = open();
+        for c in "/zzz".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        let screen = drawn(&mut app);
+        assert!(screen.contains("No matches"), "{screen}");
+
+        let mut app = open();
+        heart(&mut app, 2, false);
+        heart(&mut app, 3, false);
+        press(&mut app, KeyCode::Char('*'));
+        let screen = drawn(&mut app);
+        assert!(screen.contains("No favourites here"), "{screen}");
+        assert!(screen.contains(MARK), "{screen}");
+    }
+}
+
+#[test]
 fn a_list_opened_anew_shows_every_track_again() {
     let mut app = signed_in(sidebar::Section::Playlists);
     app.state.cards = crate::state::CardLayout::List;

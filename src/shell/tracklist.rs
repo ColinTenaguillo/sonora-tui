@@ -4,7 +4,7 @@
 //! thumbnail. `Table` paints its own cells, leaving nowhere for an image
 //! protocol to write, so the columns are laid out here instead.
 
-use ratatui::layout::{Alignment, Rect};
+use ratatui::layout::{Alignment, Margin, Rect};
 use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
@@ -102,6 +102,9 @@ pub struct TrackListState {
     /// Added then goes by that order, and no date is shown. Set from what
     /// is on screen as it is drawn.
     pub arrival: Option<music::Arrival>,
+    /// Whether it holds no track at all, as one still to be read: that it
+    /// then draws none is not the filter's doing. Set as it is drawn.
+    pub empty: bool,
     /// What `v` picked: each a track, and which of its copies in the
     /// list. Not a row, which a filter, a sort or a queue playing on gives
     /// to another track: what was picked stays picked wherever it is
@@ -139,6 +142,16 @@ impl TrackListState {
         };
         self.filled.set(filled);
         filled
+    }
+
+    /// What is said in place of the rows where the filter, or the switch to
+    /// the favourites, keeps none of its tracks.
+    fn none_kept(&self) -> Option<&'static str> {
+        match self.filter.trim().is_empty() {
+            _ if self.empty => None,
+            false => Some("No matches"),
+            true => self.favourites_only.then_some("No favourites here"),
+        }
     }
 
     /// The columns the sort key walks: those on screen, as a sort by one
@@ -811,6 +824,10 @@ fn render_rows<F>(
     F: FnMut(&mut Frame, Rect, &str, super::artwork::Shape) -> bool,
 {
     let (tracks, state) = (list.tracks, list.state);
+    if let Some(said) = state.none_kept().filter(|_| tracks.is_empty()) {
+        let said = Paragraph::new(said).style(palette.subtitle());
+        frame.render_widget(said, area.inner(Margin::new(RING_WIDTH, 0)));
+    }
     let bottom = area.y + area.height;
     // A row at the fold shows as much of itself as fits, cut off by the
     // pane's edge the way the web client leaves one half-scrolled -- and the
