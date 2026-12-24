@@ -1305,9 +1305,10 @@ mod tests {
             )
         });
         let text = geometry::text(&buf);
-        assert!(
-            text.matches("See all").count() >= 2,
-            "the tracks and the card rows both offer it:\n{text}"
+        assert_eq!(
+            text.matches("See all").count(),
+            Section::ALL.len(),
+            "the tracks and each of the card rows offer it:\n{text}"
         );
     }
 
