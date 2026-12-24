@@ -12832,6 +12832,7 @@ mod tests {
         let song = |id: &str| music::Track {
             id: Some(id.into()),
             name: format!("Song {id}"),
+            artists: "Someone".into(),
             playable: true,
             duration: Duration::from_secs(240),
             ..Default::default()
@@ -12889,6 +12890,49 @@ mod tests {
         assert_eq!(self::told(&looped), ["seek", "resume"]);
         assert_eq!(looped.app.now_playing.position.as_secs(), 83);
         assert!(looped.app.now_playing.playing);
+    }
+
+    /// Where the service was told that a song plays, each time, in seconds.
+    fn told_playing(looped: &Looped) -> Vec<u64> {
+        use crate::scrobble::Heard::Report;
+        let heard = looped.app.scrobble_outbox.heard.iter();
+        let plays = heard.filter_map(|(_, told)| match told {
+            Report(_, music::Report::Playing, at) => Some(at.as_secs()),
+            _ => None,
+        });
+        plays.collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_started_from_a_moment_is_there_as_soon_as_it_begins() {
+        let mut looped = on_a_moment().await;
+        let discord = on_discord(&mut looped);
+        looped.press_code(KeyCode::Enter).await;
+        let search = looped.app.tell_presence().cover.expect("looked up");
+        looped.started().await;
+        // The engine has yet to say where it is.
+        assert!(looped.bar().contains("1:23"), "{}", looped.bar());
+        assert_eq!(told_playing(&looped), [83], "to the service");
+        let shared = looped.app.session_here().position;
+        assert_eq!(shared.as_secs(), 83, "to a Sonora Session");
+        // Its cover found meanwhile, Discord is told again.
+        let found = crate::presence::Found {
+            query: search.query,
+            cover: Ok(Some("https://i.test/cover.jpg".into())),
+        };
+        looped.carry_out(Action::CoverFound(found)).await;
+        discord_shows(&mut looped, &discord, ("Song a", 83));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_chosen_again_while_it_plays_is_at_its_top_as_soon_as_it_begins() {
+        let mut looped = playing(&["1", "2"]).await;
+        three_minutes_in(&mut looped).await;
+        assert!(looped.bar().contains("3:00"), "{}", looped.bar());
+        looped.press_code(KeyCode::Enter).await;
+        looped.started().await;
+        assert!(!looped.bar().contains("3:00"), "{}", looped.bar());
+        assert_eq!(told_playing(&looped), [0, 0], "to the service");
     }
 
     #[tokio::test(start_paused = true)]
