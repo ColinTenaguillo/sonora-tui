@@ -32,7 +32,7 @@ use wire::{Carried, Reason, Reply, Request, Shared, VERSION};
 pub const CODE_LENGTH: usize = 6;
 /// How many upcoming tracks are shared. The server keeps no more than this
 /// either.
-const UPCOMING: usize = 100;
+pub const UPCOMING: usize = 100;
 /// How many of the list's upcoming tracks are shared after the ones queued
 /// by hand. The rest follow as playback reaches them, so starting a song
 /// from a big library does not hand the session all of it.

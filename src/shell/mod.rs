@@ -9778,14 +9778,16 @@ impl App {
         }
     }
 
-    /// What plays here, as the session reads it.
+    /// What plays here, as the session reads it. What autoplay found is left
+    /// out of what is to come: as with Sonora, everyone's app finds its own.
     pub fn session_here(&self) -> crate::listening::Here {
+        use crate::playback::Source;
         let session = self.session.as_deref();
         let shared = crate::catalogue::shared_track;
         let entries = self.queue.entries();
         let coming = entries.into_iter().skip(self.queue.position() + 1);
-        let coming =
-            coming.map(|(track, source)| (shared(track), source == crate::playback::Source::User));
+        let coming = coming.filter(|(_, source)| *source != Source::Autoplay);
+        let coming = coming.map(|(track, source)| (shared(track), source == Source::User));
         let failed = self.tally.failed.as_ref();
         crate::listening::Here {
             provider: session.map_or("", |session| session.kind()),

@@ -13829,22 +13829,60 @@ mod tests {
         assert!(drawn.contains("Removed Song d from the queue"), "{drawn}");
     }
 
+    /// What a session plays: the first of `songs`, with the others to come,
+    /// those at `by_hand` queued with e.
+    fn session_plays(songs: &str, by_hand: &[usize]) -> serde_json::Value {
+        let song = |id: char| carried(&id.to_string(), &format!("Song {id}"), "sample");
+        let mut songs: Vec<_> = songs.chars().map(song).collect();
+        serde_json::json!({
+            "track": songs.remove(0), "upcoming": songs, "queued": by_hand,
+            "playing": true, "position": 0, "at": crate::listening::link::now(),
+        })
+    }
+
+    /// `said` by the server of the session, as the app hears it.
+    fn session_says(said: serde_json::Value) -> Action {
+        let reply = serde_json::from_value(said).expect("a reply");
+        Action::SessionHeard {
+            link: 0,
+            heard: crate::listening::Heard::Reply(reply),
+        }
+    }
+
+    /// A friend has the session play that.
+    fn friend_plays(songs: &str, by_hand: &[usize]) -> Action {
+        let state = session_plays(songs, by_hand);
+        session_says(serde_json::json!({"type": "state", "by": "them", "seq": 1, "state": state}))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_songs_autoplay_finds_in_a_session_stay_here_behind_the_queue_everyone_has() {
+        let told = |looped: &Looped| -> Vec<String> {
+            let upcoming = looped.app.session_here().upcoming.into_iter();
+            upcoming.map(|(song, _)| song.name).collect()
+        };
+        let mut looped = running_low(&["3", "4"]).await;
+        let joined = session_says(session_joined(true, None));
+        looped.carry_out(joined).await;
+        at(&mut looped, 1).await;
+        let all = ["Song 1", "Song 2", "Song 3", "Song 4", "Song 5"];
+        assert_eq!(queue_drawn(&mut looped, &all).await, all[..4]);
+        assert_eq!(told(&looped), ["Song 2"], "what the others are told of");
+        // A friend queues Song 5.
+        looped.carry_out(friend_plays("125", &[1])).await;
+        let rows = ["Song 1", "Song 2", "Song 5", "Song 3", "Song 4"];
+        assert_eq!(queue_drawn(&mut looped, &all).await, rows);
+        assert_eq!(told(&looped), ["Song 2", "Song 5"]);
+        // A friend plays Song 3, found there as well: it is here once.
+        looped.carry_out(friend_plays("325", &[1])).await;
+        let rows = ["Song 1", "Song 3", "Song 2", "Song 5", "Song 4"];
+        assert_eq!(queue_drawn(&mut looped, &all).await, rows);
+        assert_eq!(looped.app.queue.len(), 5);
+        assert!(looped.bar().contains("Song 3"), "{}", looped.bar());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn the_open_queue_keeps_its_cursor_on_its_song_as_a_friend_changes_a_session_s_queue() {
-        // The first of `songs` playing and the others to come, those at
-        // `by_hand` queued with e.
-        let state = |songs: &str, by_hand: &[usize]| {
-            let song = |id: char| carried(&id.to_string(), &format!("Song {id}"), "sample");
-            let mut songs: Vec<_> = songs.chars().map(song).collect();
-            serde_json::json!({
-                "track": songs.remove(0), "upcoming": songs, "queued": by_hand,
-                "playing": true, "position": 0, "at": crate::listening::link::now(),
-            })
-        };
-        let heard = |said| Action::SessionHeard {
-            link: 0,
-            heard: crate::listening::Heard::Reply(serde_json::from_value(said).expect("a reply")),
-        };
         // What the friend leaves of a, b, c, d and e, and the row then lit
         // here, where d was.
         let cases: [(&str, &[usize], &str); 8] = [
@@ -13863,15 +13901,12 @@ mod tests {
         ];
         for (songs, by_hand, lit) in cases {
             let mut looped = beside_soloist(false).await;
-            let joined = session_joined(false, Some(state("abcde", &[])));
-            looped.carry_out(heard(joined)).await;
+            let joined = session_joined(false, Some(session_plays("abcde", &[])));
+            looped.carry_out(session_says(joined)).await;
             let j = KeyCode::Char('j');
             keys(&mut looped, &[KeyCode::Char('Q'), j, j, j]).await;
             assert_eq!(highlighted(&mut looped), "4 Song d");
-            let theirs = serde_json::json!({
-                "type": "state", "by": "them", "seq": 1, "state": state(songs, by_hand),
-            });
-            looped.carry_out(heard(theirs)).await;
+            looped.carry_out(friend_plays(songs, by_hand)).await;
             assert_eq!(highlighted(&mut looped), lit, "{songs}");
             key(&mut looped, KeyCode::Char('x')).await;
             let drawn = screen(&mut looped);
