@@ -2876,11 +2876,24 @@ fn the_box_that_takes_the_keys_is_the_one_on_top() {
         open(&mut app);
         app.cdm = drmview::Cdm::Wanted;
         assert!(drawn(&mut app).contains("y download   n not now"), "{pane}");
+        // Each of the panes closes on Esc, so it tells which is asked first.
+        let no = key(&mut app, KeyCode::Esc);
+        assert!(
+            matches!(no, Some(Action::AnswerCdm(false))),
+            "{pane}: {no:?}"
+        );
         // A box opened by an answer that came late is asked before both.
         let heading = "A new station".to_string();
         let draft = music::StationDraft::default();
         app.station_form = Some(form::Form::new(None, heading, &form::STATION, draft));
         assert!(drawn(&mut app).contains("A new station"), "{pane}");
+        let closed = key(&mut app, KeyCode::Esc);
+        assert!(closed.is_none(), "{pane}: {closed:?}");
+        let screen = drawn(&mut app);
+        assert!(
+            !screen.contains("A new station") && screen.contains("y download   n not now"),
+            "{pane}: {screen}"
+        );
     }
 }
 
