@@ -117,6 +117,11 @@ fn no_view_paints_under_the_now_playing_bar() {
             }),
         });
         assert_clear_of_the_bar(&mut app, height, "artist page");
+        // And its biography, which goes down the pane.
+        let lines: Vec<String> = (0..60).map(|n| format!("Line {n}")).collect();
+        app.artist.page.as_mut().unwrap().bio = Some(lines.join("\n"));
+        press(&mut app, KeyCode::Char('b'));
+        assert_clear_of_the_bar(&mut app, height, "artist biography");
     }
 }
 

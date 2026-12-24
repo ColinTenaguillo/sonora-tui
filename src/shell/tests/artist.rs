@@ -214,6 +214,33 @@ fn esc_closes_an_open_bio_before_leaving_the_artist() {
 }
 
 #[test]
+fn b_opens_the_bio_of_an_artist_with_no_picture_too() {
+    // Drawn beside a picture alone, it left the page as it was, and took
+    // j, k and enter from it.
+    let mut app = with_a_bio_to_open();
+    let lines: Vec<String> = (1..=60).map(|n| format!("Line {n}.")).collect();
+    let artist = app.artist.page.as_mut().unwrap();
+    assert!(artist.picture.is_none());
+    artist.bio = Some(lines.join("\n"));
+    let page = drawn(&mut app);
+    press(&mut app, KeyCode::Char('b'));
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("Daft Punk") && text.contains("Line 1."),
+        "{text}"
+    );
+    assert!(text.contains("j/k to scroll, b to close"), "{text}");
+    assert!(!text.contains("One More Time"), "{text}");
+    for _ in 0..60 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    let text = drawn(&mut app);
+    assert!(text.contains("Line 60."), "{text}");
+    press(&mut app, KeyCode::Char('b'));
+    assert_eq!(drawn(&mut app), page);
+}
+
+#[test]
 fn an_open_bio_keeps_enter_and_o_from_the_page_it_covers() {
     let mut app = with_a_bio_to_open();
     let keys = [KeyCode::Enter, KeyCode::Char('o')];
