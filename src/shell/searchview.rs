@@ -16,7 +16,6 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
-use super::carousel::Card;
 use super::theme::Palette;
 use super::{artistview, carousel, grid, tracklist};
 use crate::domain::Track;
@@ -117,24 +116,17 @@ pub fn track_rows(results: &Results, tab: Tab) -> &[Track] {
     }
 }
 
-/// The cards a tab shows, in the same shape the collection grids use.
-pub fn cards(results: &Results, tab: Tab) -> Vec<Card> {
+/// What a tab of cards shows, as the collection grids list it. No pin is
+/// marked on what was found.
+pub fn items(results: &Results, tab: Tab) -> Vec<grid::Item<'_>> {
+    use grid::Item;
+    let albums = results.albums.iter().map(|a| Item::Album(a, false));
+    let artists = results.artists.iter().map(|a| Item::Artist(a, false));
+    let playlists = results.playlists.iter().map(|p| Item::Playlist(p, false));
     match tab {
-        Tab::Albums => results
-            .albums
-            .iter()
-            .map(super::carousel::album_card)
-            .collect(),
-        Tab::Artists => results
-            .artists
-            .iter()
-            .map(super::carousel::artist_card)
-            .collect(),
-        Tab::Playlists => results
-            .playlists
-            .iter()
-            .map(super::carousel::playlist_card)
-            .collect(),
+        Tab::Albums => albums.collect(),
+        Tab::Artists => artists.collect(),
+        Tab::Playlists => playlists.collect(),
         _ => Vec::new(),
     }
 }
@@ -280,13 +272,12 @@ pub fn render<F>(
             &mut draw_cover,
         );
     } else {
-        let all = cards(view.results, tab);
+        let all = items(view.results, tab);
         if all.is_empty() {
             render_empty(frame, body, palette, view.results, view.pending);
             return;
         }
         // And the app's own card grid, likewise bare.
-        let refs: Vec<&Card> = all.iter().collect();
         grid::render(
             frame,
             body,
@@ -295,7 +286,7 @@ pub fn render<F>(
                 filtering: false,
                 heading: tab.label(),
                 filter_hint: "",
-                cards: &refs,
+                cards: &all,
                 state: view.grid,
                 focused: true,
                 lines: card_lines(tab),
@@ -470,9 +461,9 @@ fn render_top<F>(
             break;
         }
         let focused = view.top == section;
-        let (label, cards, state) = match section {
-            TopSection::Artists => ("Artists", cards(results, Tab::Artists), view.artists),
-            TopSection::Albums => ("Albums", cards(results, Tab::Albums), view.albums),
+        let (label, found, state) = match section {
+            TopSection::Artists => ("Artists", items(results, Tab::Artists), view.artists),
+            TopSection::Albums => ("Albums", items(results, Tab::Albums), view.albums),
             TopSection::Tracks => {
                 // A TRACKS heading with nothing under it is worse than no
                 // section: it reads as a list that failed to load.
@@ -515,7 +506,7 @@ fn render_top<F>(
             palette,
             carousel::Row {
                 heading: label,
-                cards: &cards,
+                cards: &found.iter().map(grid::Item::card).collect::<Vec<_>>(),
                 state,
                 focused,
                 // "See all" only when cards run past the edge: it opens the
@@ -1197,8 +1188,8 @@ mod tests {
     #[test]
     fn artists_are_round_and_albums_are_not() {
         let r = results();
-        assert!(cards(&r, Tab::Artists)[0].round);
-        assert!(!cards(&r, Tab::Albums)[0].round);
+        assert!(items(&r, Tab::Artists)[0].card().round);
+        assert!(!items(&r, Tab::Albums)[0].card().round);
     }
 
     #[test]
@@ -1207,11 +1198,11 @@ mod tests {
         // collection grid would open.
         let r = results();
         assert!(matches!(
-            &cards(&r, Tab::Albums)[0].target,
+            &items(&r, Tab::Albums)[0].card().target,
             Some(super::super::carousel::Target::Album(id)) if id == "0"
         ));
         assert!(matches!(
-            cards(&r, Tab::Playlists)[0].target,
+            items(&r, Tab::Playlists)[0].card().target,
             Some(super::super::carousel::Target::Playlist(_))
         ));
     }
@@ -1223,7 +1214,7 @@ mod tests {
         // gives the tracks — what someone searching a song wants first.
         let r = results();
         assert_eq!(track_rows(&r, Tab::Top).len(), 8);
-        assert!(cards(&r, Tab::Top).is_empty());
+        assert!(items(&r, Tab::Top).is_empty());
     }
 
     #[test]

@@ -419,51 +419,49 @@ fn draw_grid(
     section: sidebar::Section,
     area: ratatui::layout::Rect,
 ) {
+    // Taken out before the items are read, as they borrow the rest of `app`
+    // until they are drawn, and put back at the end: no early return in
+    // between.
+    let mut art = app.artwork.take();
     // An opened row brings its own cards and its own heading; the
     // sidebar's section only says which renderer draws them.
     let opened = app.opened_grid();
-    let cards = app.grid_cards(section);
-    if cards.is_empty() {
+    let items = app.grid_items(section);
+    if items.is_empty() {
         draw_empty_grid(frame, app, section, area);
     }
-    // Cloned rather than borrowed: `artwork` is taken out below and
-    // a live borrow of `app` here would hold across it.
-    let state = app.grid_state(section).clone();
-    let visible = grid::filter(&cards, &state.filter);
-    // `lines` comes from the same place the movement keys read it,
-    // so the two cannot drift: they disagreed by a whole row of
-    // cards, and the keys reached ones that were never drawn.
-    let shape = app.grid_shape(section);
-    let grid::Shape::Cards(lines) = shape else {
-        let kept = grid::filter_indices(&cards, &state.filter);
-        draw_records(frame, app, section, area, &state, &kept);
-        return;
-    };
+    let state = app.grid_state(section);
+    let visible = grid::kept(items, &state.filter);
     let opened_heading = app.opened_heading();
     let (heading, hint) = match opened {
         true => (opened_heading.as_str(), "Filter"),
         false => section_heading(section),
     };
     let liked = liked(&app.favourites);
-    let mut art = app.artwork.take();
-    grid::render(
-        frame,
-        area,
-        &app.palette,
-        grid::Grid {
-            filtering: app.filtering,
-            chrome: grid::Chrome::Full,
-            heading,
-            filter_hint: hint,
-            cards: &visible,
-            state: &state,
-            focused: MAIN_FOCUSED,
-            lines,
-            tabs: (&[], 0),
-            liked: &liked,
-        },
-        cover_drawer(&mut art),
-    );
+    // `lines` comes from the same place the movement keys read it,
+    // so the two cannot drift: they disagreed by a whole row of
+    // cards, and the keys reached ones that were never drawn.
+    match app.grid_shape(section) {
+        grid::Shape::List => draw_records(frame, app, section, area, &visible, &mut art),
+        grid::Shape::Cards(lines) => grid::render(
+            frame,
+            area,
+            &app.palette,
+            grid::Grid {
+                filtering: app.filtering,
+                chrome: grid::Chrome::Full,
+                heading,
+                filter_hint: hint,
+                cards: &visible,
+                state,
+                focused: MAIN_FOCUSED,
+                lines,
+                tabs: (&[], 0),
+                liked: &liked,
+            },
+            cover_drawer(&mut art),
+        ),
+    }
     app.artwork = art;
 }
 
@@ -489,33 +487,6 @@ fn draw_empty_grid(
     notice(frame, body, &app.palette, lines);
 }
 
-/// The rows of the records `listed`, those pinned marked.
-fn pinned_rows<T>(
-    listed: &[(&T, bool)],
-    row: fn(&T) -> crate::domain::Track,
-) -> Vec<crate::domain::Track> {
-    let marked = |&(record, pinned): &(&T, bool)| {
-        let row = row(record);
-        let title = carousel::pinned_title(&row.title, pinned);
-        crate::domain::Track { title, ..row }
-    };
-    listed.iter().map(marked).collect()
-}
-
-/// Playlists' rows, in the order of its cards: the folders, then the
-/// playlists outside them.
-fn playlist_rows(app: &App) -> Vec<crate::domain::Track> {
-    let folders = app.folder_cards(&app.outline);
-    let mut rows: Vec<_> = folders.iter().map(carousel::folder_row).collect();
-    rows.extend(pinned_rows(&app.listed_playlists(), carousel::playlist_row));
-    rows
-}
-
-/// The rows `kept` of `rows`.
-fn kept_rows(rows: Vec<crate::domain::Track>, kept: &[usize]) -> Vec<crate::domain::Track> {
-    kept.iter().map(|&i| rows[i].clone()).collect()
-}
-
 /// A collection section's heading and its filter box's hint.
 fn section_heading(section: sidebar::Section) -> (&'static str, &'static str) {
     match section {
@@ -529,19 +500,20 @@ fn section_heading(section: sidebar::Section) -> (&'static str, &'static str) {
 
 /// The Albums or Playlists view as a list: the rows every track list
 /// draws, a record to a row, under the view's own heading and filter box.
-/// `kept` is what the filter left, as positions in the section's records.
+/// `kept` is what the filter left of them.
 fn draw_records(
     frame: &mut ratatui::Frame,
-    app: &mut App,
+    app: &App,
     section: sidebar::Section,
     area: ratatui::layout::Rect,
-    state: &grid::GridState,
-    kept: &[usize],
+    kept: &[grid::Item],
+    art: &mut Option<artwork::Artwork>,
 ) {
+    let state = app.grid_state(section);
+    let rows: Vec<_> = kept.iter().map(grid::Item::row).collect();
     let (heading, hint) = section_heading(section);
-    let (rows, labels, liked): (Vec<_>, _, &std::collections::HashSet<String>) = match section {
+    let (labels, liked): (_, &std::collections::HashSet<String>) = match section {
         sidebar::Section::Albums => (
-            kept_rows(pinned_rows(&app.listed_albums(), carousel::album_row), kept),
             tracklist::Labels {
                 artist: "ARTIST",
                 album: "YEAR",
@@ -549,7 +521,6 @@ fn draw_records(
             &app.favourites.albums,
         ),
         _ => (
-            kept_rows(playlist_rows(app), kept),
             tracklist::Labels {
                 artist: "BY",
                 album: "TRACKS",
@@ -584,7 +555,6 @@ fn draw_records(
         ..Default::default()
     };
     let shown: Vec<&crate::domain::Track> = rows.iter().collect();
-    let mut art = app.artwork.take();
     tracklist::render(
         frame,
         body,
@@ -601,9 +571,8 @@ fn draw_records(
             filtering: app.filtering,
             favourites: &favourites,
         },
-        cover_drawer(&mut art),
+        cover_drawer(art),
     );
-    app.artwork = art;
 }
 
 fn draw_tracks(frame: &mut ratatui::Frame, app: &mut App, area: ratatui::layout::Rect) {

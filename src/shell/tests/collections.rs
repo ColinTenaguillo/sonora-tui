@@ -745,6 +745,51 @@ fn a_filtered_grid_opens_the_card_that_is_highlighted() {
     }
 }
 
+/// How many albums `work` makes a card of.
+fn album_cards_made(work: impl FnOnce()) -> usize {
+    let before = carousel::ALBUM_CARDS.get();
+    work();
+    carousel::ALBUM_CARDS.get() - before
+}
+
+#[test]
+fn a_grid_of_thousands_makes_only_the_cards_it_draws() {
+    // It is drawn ten times a second at rest and thirty while a track
+    // plays: a card made of each album every time was that much work for a
+    // large library merely left on screen.
+    let mut app = with_albums(5_000);
+    let mut text = String::new();
+    let made = album_cards_made(|| text = drawn(&mut app));
+    assert!(text.contains("Album 0"), "{text}");
+    assert!(made < 100, "{made} cards made for one frame");
+}
+
+#[test]
+fn a_tick_or_a_key_makes_no_card_but_the_one_under_the_cursor() {
+    // Each tick asks what the cursor rests on, whose page is read ahead,
+    // and a move asks how many cards there are.
+    let mut app = with_albums(5_000);
+    app.album_grid.selected = 4_321;
+    let made = album_cards_made(|| {
+        app.update(Action::Tick);
+    });
+    assert!(made <= 1, "{made} cards made for one tick");
+    let made = album_cards_made(|| press(&mut app, KeyCode::Char('l')));
+    assert!(made <= 1, "{made} cards made for one move");
+    let lit = app.selected_card().map(|card| card.title);
+    assert_eq!(lit.as_deref(), Some("Album 4322"));
+}
+
+#[test]
+fn the_albums_drawn_as_a_list_make_no_card() {
+    let mut app = with_albums(5_000);
+    app.state.cards = crate::state::CardLayout::List;
+    let mut text = String::new();
+    let made = album_cards_made(|| text = drawn(&mut app));
+    assert!(text.contains("Album 0"), "{text}");
+    assert_eq!(made, 0, "a row is made of each, and no card");
+}
+
 #[test]
 fn opening_an_album_names_it_from_the_card_that_was_selected() {
     // The header has to say which album this is. Taking the name from
@@ -1131,7 +1176,7 @@ fn a_row_of_covers_opens_as_a_grid_not_a_track_list() {
     assert_eq!(app.open_cards.len(), 3, "the cards are held");
     assert!(app.on_grid(), "and the movement keys drive a grid");
     assert_eq!(
-        app.grid_cards(app.sidebar.section()).len(),
+        app.grid_items(app.sidebar.section()).len(),
         3,
         "which reads the opened row rather than the section behind it"
     );

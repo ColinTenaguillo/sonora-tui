@@ -2633,17 +2633,24 @@ pub struct App {
 }
 
 impl App {
-    /// The cards a grid section shows. Built on demand rather than cached:
-    /// the lists are small, and a cache would be one more thing to keep in
-    /// step with the data behind it.
-    pub fn grid_cards(&self, section: sidebar::Section) -> Vec<carousel::Card> {
-        if let Some(held) = self.opened_folder_cards() {
-            return held;
+    /// What the grid of `section` lists, or what is open over it. Built on
+    /// demand rather than cached: a cache would be one more thing to keep in
+    /// step with the data behind it. Of the records themselves, as every
+    /// tick, key and frame asks, and a library holds thousands.
+    fn grid_items(&self, section: sidebar::Section) -> Vec<grid::Item<'_>> {
+        if let Some(id) = self.open_folder() {
+            return self.in_folder(id);
         }
         if self.opened_grid() {
-            return self.open_cards.clone();
+            return self.open_cards.iter().map(grid::Item::Card).collect();
         }
-        self.section_cards(section)
+        self.section_items(section)
+    }
+
+    /// Those of them the filter box keeps: what is drawn, in the order the
+    /// selection counts.
+    fn kept_items(&self, section: sidebar::Section) -> Vec<grid::Item<'_>> {
+        grid::kept(self.grid_items(section), &self.grid_state(section).filter)
     }
 
     /// Whether what is open over the section is drawn as a grid: a row of
@@ -2691,44 +2698,46 @@ impl App {
 
     /// What the folder `id` holds, as its page shows it: its folders, then
     /// its playlists, each in the service's order.
-    fn in_folder(&self, id: &str) -> Vec<carousel::Card> {
+    fn in_folder(&self, id: &str) -> Vec<grid::Item<'_>> {
         let Some(folder) = self.folder_path(id).and_then(|path| path.last().copied()) else {
             return Vec::new();
         };
-        let mut cards = self.folder_cards(&folder.entries);
+        let mut items = self.folder_items(&folder.entries);
         let playlist = |entry: &crate::library::Filed| match entry {
             crate::library::Filed::Playlist(id) => self.playlists.iter().find(|p| p.uuid == *id),
             crate::library::Filed::Folder(_) => None,
         };
         let playlists = folder.entries.iter().filter_map(playlist);
-        cards.extend(playlists.map(carousel::playlist_card));
-        cards
+        items.extend(playlists.map(|p| grid::Item::Playlist(p, false)));
+        items
     }
 
     /// The cards of the folder open in the pane, where one is.
     fn opened_folder_cards(&self) -> Option<Vec<carousel::Card>> {
-        self.open_folder().map(|id| self.in_folder(id))
+        let items = self.in_folder(self.open_folder()?);
+        Some(items.iter().map(grid::Item::card).collect())
     }
 
-    /// The cards the grid of `section` lists, whatever is open over it.
-    fn section_cards(&self, section: sidebar::Section) -> Vec<carousel::Card> {
+    /// What the grid of `section` lists, whatever is open over it.
+    fn section_items(&self, section: sidebar::Section) -> Vec<grid::Item<'_>> {
+        use grid::Item;
         match section {
             sidebar::Section::Playlists => {
-                let mut cards = self.folder_cards(&self.outline);
-                cards.extend(pinned_cards(
-                    self.listed_playlists(),
-                    carousel::playlist_card,
-                ));
-                cards
+                let mut items = self.folder_items(&self.outline);
+                let playlists = self.listed_playlists().into_iter();
+                items.extend(playlists.map(|(p, pinned)| Item::Playlist(p, pinned)));
+                items
             }
-            sidebar::Section::Albums => pinned_cards(self.listed_albums(), carousel::album_card),
+            sidebar::Section::Albums => {
+                let albums = self.listed_albums().into_iter();
+                albums.map(|(a, pinned)| Item::Album(a, pinned)).collect()
+            }
             sidebar::Section::Profiles => {
-                pinned_cards(self.listed_artists(), carousel::artist_card)
+                let artists = self.listed_artists().into_iter();
+                artists.map(|(a, pinned)| Item::Artist(a, pinned)).collect()
             }
-            sidebar::Section::Radio => self.stations.iter().map(carousel::station_card).collect(),
-            sidebar::Section::Releases => (self.releases.listed.iter())
-                .map(carousel::release_card)
-                .collect(),
+            sidebar::Section::Radio => self.stations.iter().map(Item::Station).collect(),
+            sidebar::Section::Releases => self.releases.listed.iter().map(Item::Release).collect(),
             _ => Vec::new(),
         }
     }
@@ -2755,22 +2764,22 @@ impl App {
         listed.into_iter().filter(unfiled).collect()
     }
 
-    /// The cards of the folders among `entries`, in the service's order.
-    pub fn folder_cards(&self, entries: &[crate::library::Filed]) -> Vec<carousel::Card> {
+    /// The folders among `entries`, in the service's order.
+    fn folder_items<'a>(&'a self, entries: &'a [crate::library::Filed]) -> Vec<grid::Item<'a>> {
         // Looked up by id once a call rather than searched once a playlist:
-        // every frame and key asks for these cards.
+        // every frame and key asks for these.
         let by_id: std::collections::HashMap<&str, &crate::library::Playlist> =
             (self.playlists.iter())
                 .map(|p| (p.uuid.as_str(), p))
                 .collect();
-        let card = |folder: &crate::library::Folder| {
-            let inside: Vec<_> = (folder.playlists().into_iter())
+        let item = |folder: &'a crate::library::Folder| {
+            let inside = (folder.playlists().into_iter())
                 .filter_map(|id| by_id.get(id).copied())
                 .collect();
-            carousel::folder_card(folder, &inside)
+            grid::Item::Folder(folder, inside)
         };
         crate::library::outline::folders(entries)
-            .map(card)
+            .map(item)
             .collect()
     }
 
@@ -2835,10 +2844,9 @@ impl App {
             self.artist.tracks.clamp(len);
         } else if self.on_grid() {
             let section = self.sidebar.section();
-            let len = grid::filter(&self.grid_cards(section), &text).len();
-            let state = self.grid_state_mut(section);
-            state.filter = text;
-            state.clamp(len);
+            self.grid_state_mut(section).filter = text;
+            let len = self.grid_len();
+            self.grid_state_mut(section).clamp(len);
         } else {
             self.tracklist.filter = text;
             let len = self.list_len();
@@ -2942,31 +2950,26 @@ impl App {
                 // to open — enter did nothing at all.
                 if tab == searchview::Tab::Top {
                     use searchview::TopSection;
-                    let (cards, row) = match state.top {
-                        TopSection::Artists => (
-                            searchview::cards(&state.results, searchview::Tab::Artists),
-                            &state.top_artists,
-                        ),
-                        TopSection::Albums => (
-                            searchview::cards(&state.results, searchview::Tab::Albums),
-                            &state.top_albums,
-                        ),
+                    let (tab, row) = match state.top {
+                        TopSection::Artists => (searchview::Tab::Artists, &state.top_artists),
+                        TopSection::Albums => (searchview::Tab::Albums, &state.top_albums),
                         // A track plays rather than opening, and the track list
                         // is read by `selected_track` instead.
                         TopSection::Tracks => return None,
                     };
-                    return cards.get(row.selected).cloned();
+                    let items = searchview::items(&state.results, tab);
+                    return items.get(row.selected).map(grid::Item::card);
                 }
                 if tab.is_tracks() {
                     return None;
                 }
-                let cards = searchview::cards(&state.results, tab);
+                let items = searchview::items(&state.results, tab);
                 let grid = match tab {
                     searchview::Tab::Albums => &state.albums,
                     searchview::Tab::Artists => &state.artists,
                     _ => &state.playlists,
                 };
-                return cards.get(grid.selected).cloned();
+                return items.get(grid.selected).map(grid::Item::card);
             }
             _ => {}
         }
@@ -2976,12 +2979,8 @@ impl App {
         }
         if self.on_grid() {
             let section = self.sidebar.section();
-            let state = self.grid_state(section);
-            let cards = self.grid_cards(section);
-            let index = grid::filter_indices(&cards, &state.filter)
-                .get(state.selected)
-                .copied()?;
-            return cards.get(index).cloned();
+            let at = self.grid_state(section).selected;
+            return self.kept_items(section).get(at).map(grid::Item::card);
         }
         None
     }
@@ -4311,11 +4310,9 @@ impl App {
     /// The rows above the links the selection is among, in a page's block of
     /// them, such as Explore's genres, or in the view `o` opens on one.
     fn above_links(&self) -> Option<u16> {
-        let opened = grid::filter(&self.open_cards, &self.open_grid.filter);
+        let links = || grid::links(&self.kept_items(self.sidebar.section())).is_some();
         match self.showing() {
-            Showing::Cards if carousel::are_links(&opened) => {
-                Some(grid::header_rows_with(grid::Chrome::Full, &[]))
-            }
+            Showing::Cards if links() => Some(grid::header_rows_with(grid::Chrome::Full, &[])),
             _ if self.on_home() => home::above_links(self.rows_on_screen()),
             _ => None,
         }
@@ -4602,8 +4599,7 @@ impl App {
 
     /// As [`list_len`], for the grid of the section showing.
     fn grid_len(&self) -> usize {
-        let section = self.sidebar.section();
-        grid::filter(&self.grid_cards(section), &self.grid_state(section).filter).len()
+        self.kept_items(self.sidebar.section()).len()
     }
 
     /// Move the selection of the grid showing: a whole row on j/k, one card
@@ -4613,19 +4609,16 @@ impl App {
         let section = self.sidebar.section();
         let (cols, rows) = self.grid_geometry();
         let width = scrollbar::content_width(self.last_main_width);
-        let cards = self.grid_cards(section);
-        let shown = grid::filter(&cards, &self.grid_state(section).filter);
+        let shown = self.kept_items(section);
+        let (len, at) = (shown.len(), self.grid_state(section).selected);
+        let across = dir.vertical().and_then(|down| {
+            let titles = grid::links(&shown)?.into_iter().map(|c| c.title.as_str());
+            Some(carousel::pill_across(titles, at, down, width).unwrap_or(at))
+        });
         let state = self.grid_state_mut(section);
-        match dir.vertical() {
-            Some(down) if carousel::are_links(&shown) => {
-                let titles = shown.iter().map(|c| c.title.as_str());
-                let across = carousel::pill_across(titles, state.selected, down, width);
-                state.selected = across.unwrap_or(state.selected);
-            }
-            vertical => {
-                let by_row = vertical.is_some();
-                state.step(dir.forward(), by_row, shown.len(), cols, rows)
-            }
+        match across {
+            Some(at) => state.selected = at,
+            None => state.step(dir.forward(), dir.vertical().is_some(), len, cols, rows),
         }
     }
 
@@ -7334,11 +7327,12 @@ impl App {
         }
     }
 
-    /// As [`Self::section_cards`], a radio station's card pointing at the
-    /// station by its id: the track it plays changes with the name, the
+    /// The cards the grid of `section` lists, a radio station's pointing at
+    /// the station by its id: the track it plays changes with the name, the
     /// address and the logo `m` gives it, and two may have one address.
     fn cards_by_id(&self, section: sidebar::Section) -> Vec<carousel::Card> {
-        let mut cards = self.section_cards(section);
+        let items = self.section_items(section);
+        let mut cards: Vec<_> = items.iter().map(grid::Item::card).collect();
         if section == sidebar::Section::Radio {
             for (card, station) in cards.iter_mut().zip(&self.stations) {
                 card.target = Some(carousel::Target::Station(station.id.clone()));
@@ -11486,10 +11480,11 @@ impl App {
 
     /// The station the selection is on in Radio.
     fn station_in_hand(&self) -> Option<&music::RadioStation> {
-        let cards = self.grid_cards(sidebar::Section::Radio);
-        let state = &self.station_grid;
-        let shown = grid::filter_indices(&cards, &state.filter);
-        self.stations.get(*shown.get(state.selected)?)
+        let shown = self.kept_items(sidebar::Section::Radio);
+        match shown.get(self.station_grid.selected)? {
+            grid::Item::Station(station) => Some(station),
+            _ => None,
+        }
     }
 
     /// The stations as the session `from` keeps them, the selection kept on
@@ -12264,15 +12259,6 @@ fn found(
 /// How far back New releases reads at first, and how much further each
 /// time it is taken past its last row, as Sonora does.
 const SIX_MONTHS: i64 = 6;
-
-/// The cards of `listed`, those pinned marked.
-fn pinned_cards<T>(listed: Vec<(&T, bool)>, card: fn(&T) -> carousel::Card) -> Vec<carousel::Card> {
-    let marked = |(item, pinned)| carousel::Card {
-        pinned,
-        ..card(item)
-    };
-    listed.into_iter().map(marked).collect()
-}
 
 /// What the status line says of the new releases read.
 fn releases_said(read: &crate::library::Releases, keymap: &keymap::Keymap) -> String {

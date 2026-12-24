@@ -77,6 +77,14 @@ const TEXT_MARGIN: u16 = 1;
 // this module only draws them.
 pub use crate::domain::{Card, Target};
 
+#[cfg(test)]
+thread_local! {
+    /// How many albums this thread has made a card of. A grid is read on
+    /// every tick and every frame, and the tests count what that costs with
+    /// a library of thousands.
+    pub(super) static ALBUM_CARDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The card for an album, wherever it is shown.
 ///
 /// Written out three times — the collection grid, the search results and an
@@ -85,6 +93,10 @@ pub use crate::domain::{Card, Target};
 /// showed its running time in one place and only its track count in
 /// another.
 pub fn album_card(a: &crate::library::Album) -> Card {
+    #[cfg(test)]
+    {
+        ALBUM_CARDS.set(ALBUM_CARDS.get() + 1);
+    }
     Card {
         title: a.title.clone(),
         subtitle: a.artist.clone(),
@@ -267,19 +279,6 @@ impl CarouselState {
         super::cursor::step(&mut self.selected, right, 1, len);
         super::cursor::scroll_into_view(&mut self.offset, self.selected, visible);
     }
-}
-
-/// Whether these cards are page links rather than things with artwork.
-///
-/// Explore's genres, moods and decades carry no image of any kind, so drawn
-/// as covers they are a grid of empty grey squares. Read off the target
-/// rather than off a missing cover: an album whose artwork failed to load
-/// is still an album, and gets its placeholder.
-pub fn are_links(cards: &[&Card]) -> bool {
-    !cards.is_empty()
-        && cards
-            .iter()
-            .all(|c| matches!(c.target, Some(Target::Page(_))))
 }
 
 /// A pill's height: the title's own line and nothing else.
@@ -1648,7 +1647,7 @@ mod tests {
             uses.any(|used| used.split_once(')').is_some_and(|(id, _)| id.contains('.')))
         };
         let (builders, _) = include_str!("carousel.rs")
-            .split_once("#[cfg(test)]")
+            .split_once("mod tests {")
             .unwrap();
         for target in ["Target::Album(", "Target::Artist(", "Target::Playlist("] {
             assert!(
