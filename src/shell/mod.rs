@@ -1007,6 +1007,15 @@ impl Dir {
 }
 
 impl App {
+    /// The track a key acts on: the one lit, or the one the lyrics or the
+    /// comments are of while they hide it, as the one that plays in Zen.
+    fn selected_track(&self) -> Option<crate::domain::Track> {
+        match self.lyrics.open || self.comments.open {
+            true => self.song_in_pane().cloned(),
+            false => self.lit_track(),
+        }
+    }
+
     /// The track the highlighted row stands for, wherever the user is.
     ///
     /// The selection indexes whatever list is on screen. In the library that
@@ -1015,7 +1024,7 @@ impl App {
     /// effect. In search it is the results, and reading the library there
     /// played whatever track sat at the same index in a list nothing was
     /// showing.
-    fn selected_track(&self) -> Option<crate::domain::Track> {
+    fn lit_track(&self) -> Option<crate::domain::Track> {
         // Read from what is drawn, as `on_grid` is: the keys act on what
         // the user can see. This read the Tracks section's list whatever
         // was on screen, so on the home page `A` favourited and `c` opened
@@ -1076,6 +1085,17 @@ impl App {
                 self.selected_card_track()
             }
         }
+    }
+
+    /// The song the lyrics or the comments over the view are of. A radio
+    /// station is none.
+    fn song_in_pane(&self) -> Option<&crate::domain::Track> {
+        let playing = self.now_playing.track.as_ref();
+        let song = match self.comments.open {
+            true => self.comments.song(playing),
+            false => playing.filter(|_| self.lyrics.open),
+        };
+        song.filter(|song| !crate::catalogue::Session::is_station(&song.id))
     }
 
     /// The track the selected card stands for, when it is a track at all.
@@ -4301,8 +4321,11 @@ impl App {
     }
 
     /// The station built on the card under the selection, when it is an
-    /// album, a playlist or an artist.
+    /// album, a playlist or an artist, and in sight.
     fn selected_collection_radio(&self) -> Option<Collection> {
+        if self.list_is_covered() {
+            return None;
+        }
         let (seed, id) = match self.selected_collection()? {
             Collection::Album(id) => (music::RadioSeed::Album, id),
             Collection::Playlist(id) => (music::RadioSeed::Playlist, id),
@@ -9655,7 +9678,7 @@ impl App {
         if (self.history_list).on_step_key(code, len, self.over_list_visible()) {
             return Some(None);
         }
-        if self.played_elsewhere(code) {
+        if self.on_history() && self.played_elsewhere(code) {
             return Some(None);
         }
         match code {
@@ -9667,6 +9690,12 @@ impl App {
             KeyCode::Char('H') => Some(Some(Action::GoBack)),
             _ => None,
         }
+    }
+
+    /// Whether the keys act on the songs of the history: it is showing, with
+    /// nothing over it.
+    fn on_history(&self) -> bool {
+        self.showing() == Showing::History && !self.list_is_covered()
     }
 
     /// Whether `code` would take by its id a song of the history played on
@@ -9712,9 +9741,9 @@ impl App {
         }
     }
 
-    /// Whether `code` moves across the view showing or opens what is lit in
-    /// it. With that view out of sight, it would play a song or change a
-    /// setting unseen.
+    /// Whether `code` moves across the view showing, opens what is lit in
+    /// it or changes it. With that view out of sight, it would play a song,
+    /// change a setting or take a track out of a playlist unseen.
     fn works_the_view(code: KeyCode) -> bool {
         matches!(
             code,
@@ -9723,6 +9752,8 @@ impl App {
                 | KeyCode::Right
                 | KeyCode::Tab
                 | KeyCode::Char('h' | 'l' | '/' | 'o' | 't')
+                | KeyCode::Char('x' | '<' | '>' | 'O' | 'I' | '*' | 'v')
+                | KeyCode::Char('m' | 'D' | 'f' | 'V' | 'X' | 'C' | 'g')
         )
     }
 
@@ -9832,19 +9863,31 @@ impl App {
     }
 
     /// What is drawn over the main pane: the help over the lyrics and the
-    /// comments, which takes the keys before them. While a pane or an open
-    /// biography hides the view, the keys of `works_the_view` reach nothing;
-    /// signed out, they are left to the sign-in screen.
+    /// comments, which takes the keys before them. A key for what a pane or
+    /// an open biography hides reaches nothing.
     fn on_pane_key(&mut self, code: KeyCode) -> Option<Option<Action>> {
         if self.showing_help {
             return Some(self.on_help_key(code));
         }
         self.on_lyrics_key(code)
             .or_else(|| self.on_comments_key(code))
-            .or_else(|| {
-                let hidden = self.session.is_some() && self.list_is_covered();
-                (hidden && Self::works_the_view(code)).then_some(None)
-            })
+            .or_else(|| self.is_for_what_is_hidden(code).then_some(None))
+    }
+
+    /// Whether `code` would act on what a pane or an open biography hides.
+    /// Signed out, the keys are left to the sign-in screen.
+    fn is_for_what_is_hidden(&self, code: KeyCode) -> bool {
+        if self.session.is_none() || !self.list_is_covered() {
+            return false;
+        }
+        match code {
+            // Those of a page are for its artist, whose biography it is.
+            KeyCode::Char('F' | '!' | 'b') => self.lyrics.open || self.comments.open,
+            KeyCode::Char(
+                'A' | 'a' | 'c' | 'w' | 'e' | 'E' | 'R' | 'P' | 'y' | 'Y' | 'd' | 'T',
+            ) => self.song_in_pane().is_none(),
+            _ => Self::works_the_view(code),
+        }
     }
 
     /// Zen draws a track's words itself, within the view, instead of a
@@ -10727,7 +10770,7 @@ impl App {
         if anywhere {
             // The history outlives a switch of service, and its songs' ids
             // name nothing, or another song, on the one signed in to now.
-            if let (Showing::History, Target::Track(track)) = (self.showing(), &mut target) {
+            if let (true, Target::Track(track)) = (self.on_history(), &mut target) {
                 track.id.0.clear();
             }
             self.say(format!("asking sono.rs for a link to {title}"));
@@ -10812,8 +10855,11 @@ impl App {
     /// They were read once, at sign-in, and an app left open all day kept
     /// the morning's mixes. A list with nothing in it is read again too.
     fn refresh_key(&mut self) -> Option<Action> {
-        // Signed out, the loop has nothing to read it with.
-        self.session.as_ref()?;
+        // Signed out, the loop has nothing to read it with; and what the
+        // lyrics or the comments hide is not read again unseen.
+        if self.session.is_none() || self.list_is_covered() {
+            return None;
+        }
         let Showing::Section(section) = self.showing() else {
             return None;
         };
@@ -11331,7 +11377,9 @@ impl App {
             // nothing was behind.
             KeyCode::Char('n') => Some(Action::QueueNext),
             KeyCode::Char('p') => Some(Action::QueuePrevious),
-            KeyCode::Char('z') if self.in_sight(self.open_folder()).is_some() => {
+            KeyCode::Char('z')
+                if self.in_sight(self.open_folder()).is_some() && !self.list_is_covered() =>
+            {
                 self.shuffle_folder_key()
             }
             KeyCode::Char('z') => Some(Action::ToggleShuffle),

@@ -633,6 +633,162 @@ fn the_lyrics_and_the_comments_keep_the_keys_that_work_the_view_they_cover() {
     }
 }
 
+/// Which of `keys` ask for something in `view`, or leave it other than it
+/// was, when each is pressed on its own while `cover` hides it.
+fn felt_under(cover: impl Fn(&mut App), view: &dyn Fn() -> App, keys: &[KeyCode]) -> Vec<KeyCode> {
+    let felt = |code: &&KeyCode| {
+        let mut app = view();
+        let before = drawn(&mut app);
+        cover(&mut app);
+        let asked = key(&mut app, **code);
+        cover(&mut app);
+        asked.is_some() || drawn(&mut app) != before
+    };
+    keys.iter().filter(felt).copied().collect()
+}
+
+/// The keys that act on the track lit, or on the one that plays in Zen.
+fn song_keys() -> Vec<KeyCode> {
+    "AacweERPyYdT".chars().map(KeyCode::Char).collect()
+}
+
+#[test]
+fn no_key_changes_the_view_the_lyrics_or_the_comments_cover() {
+    // x took the row lit under them out of a playlist, and the last music
+    // folder off Settings.
+    let queue = || {
+        let mut app = signed_in(sidebar::Section::Tracks);
+        let titles = ["One", "Two", "Three", "Four"];
+        app.queue = crate::playback::Queue::new(some_tracks(&titles), 0);
+        for c in ['Q', 'j', 'j'] {
+            press(&mut app, KeyCode::Char(c));
+        }
+        app
+    };
+    let playlist = || {
+        let mut app = super::playback::with_mine_holding(&["Beta", "Alpha", "Gamma"]);
+        drawn(&mut app);
+        press(&mut app, KeyCode::Char('j'));
+        app
+    };
+    let playlists = || {
+        let mut app = signed_in(sidebar::Section::Playlists);
+        app.playlists = vec![owned_playlist("mine", "Mine", true)];
+        app
+    };
+    let folders = || {
+        let mut app = signed_in(sidebar::Section::Settings);
+        app.config.local.folders = vec!["/music".into()];
+        go_to_setting(&mut app, settings::Setting::LocalFolders);
+        app
+    };
+    let views: [(&str, &dyn Fn() -> App); 5] = [
+        ("the queue", &queue),
+        ("a playlist", &playlist),
+        ("Playlists", &playlists),
+        ("Settings", &folders),
+        ("an artist", &with_a_bio_to_open),
+    ];
+    let keys: Vec<_> = "x<>OI*vmDfVXCgF!b".chars().map(KeyCode::Char).collect();
+    for pane in [Action::ToggleLyrics, Action::ToggleComments] {
+        let cover = |app: &mut App| drop(app.update(pane.clone()));
+        let felt = views.map(|(name, view)| (name, felt_under(cover, view, &keys)));
+        assert!(felt.iter().all(|(_, keys)| keys.is_empty()), "{felt:?}");
+        // Nor is the page under them read again.
+        let mut app = signed_in(sidebar::Section::Music);
+        assert!(key(&mut app, KeyCode::Char('u')).is_some());
+        app.update(pane);
+        let asked = key(&mut app, KeyCode::Char('u'));
+        assert!(asked.is_none(), "{asked:?}");
+    }
+}
+
+#[test]
+fn a_key_for_a_song_goes_to_the_one_the_lyrics_or_the_comments_are_of() {
+    // It went to the row lit in the list under them.
+    let song = |title: &str| crate::domain::Track {
+        id: title.into(),
+        ..some_tracks(&[title]).remove(0)
+    };
+    let listening = || {
+        let mut app = signed_in(sidebar::Section::Tracks);
+        app.tracks = some_tracks(&["Lit"]);
+        app.now_playing.track = Some(song("Playing"));
+        app
+    };
+    let mut chosen = listening();
+    chosen.comments.choose(song("Chosen"));
+    for (mut app, pane, about) in [
+        (listening(), Action::ToggleLyrics, "Playing"),
+        (listening(), Action::ToggleComments, "Playing"),
+        (chosen, Action::ToggleComments, "Chosen"),
+    ] {
+        app.update(pane);
+        press(&mut app, KeyCode::Char('E'));
+        let text = drawn(&mut app);
+        assert!(text.contains(&format!("{about} — queued")), "{text}");
+        press(&mut app, KeyCode::Char('P'));
+        let text = drawn(&mut app);
+        assert!(text.contains(&format!("Add \"{about}\" to")), "{text}");
+    }
+    // Whatever the history lists under them, the row lit there played on
+    // another service and its songs shared by their names.
+    let mut app = super::playback::on_history_of(&[Some("tidal")]);
+    app.now_playing.track = Some(song("Playing"));
+    app.update(Action::ToggleLyrics);
+    let asked = key(&mut app, KeyCode::Char('Y'));
+    let Some(Action::Share { target, .. }) = asked else {
+        panic!("{asked:?}");
+    };
+    let playing = crate::domain::Target::Track(Box::new(song("Playing")));
+    assert_eq!(target, playing);
+    press(&mut app, KeyCode::Char('E'));
+    let text = drawn(&mut app);
+    assert!(text.contains("Playing — queued"), "{text}");
+    // The radio of the song too, and not of the card under it.
+    let mut app = with_albums(2);
+    app.now_playing.track = Some(song("Playing"));
+    app.update(Action::ToggleLyrics);
+    press(&mut app, KeyCode::Char('R'));
+    app.update(Action::ToggleLyrics);
+    let text = drawn(&mut app);
+    assert!(text.contains("Playing Radio"), "{text}");
+}
+
+#[test]
+fn with_no_song_to_read_about_the_keys_for_one_reach_nothing() {
+    let tracks = || {
+        let mut app = signed_in(sidebar::Section::Tracks);
+        app.tracks = some_tracks(&["Lit"]);
+        app
+    };
+    // A radio station is none.
+    let station = || {
+        let mut app = tracks();
+        let on_air = music::RadioStation::default();
+        app.now_playing.track = Some(crate::catalogue::Session::station_track(&on_air));
+        app
+    };
+    for view in [&tracks as &dyn Fn() -> App, &|| with_albums(2), &station] {
+        for pane in [Action::ToggleLyrics, Action::ToggleComments] {
+            let cover = |app: &mut App| drop(app.update(pane.clone()));
+            assert_eq!(felt_under(cover, view, &song_keys()), []);
+        }
+    }
+}
+
+#[test]
+fn under_a_biography_only_the_keys_for_its_artist_are_felt() {
+    let cover = |app: &mut App| press(app, KeyCode::Char('b'));
+    let row_keys = "x<>OI*v".chars().map(KeyCode::Char).collect();
+    let keys = [row_keys, song_keys()].concat();
+    assert_eq!(felt_under(cover, &with_a_bio_to_open, &keys), []);
+    let mut app = with_a_bio_to_open();
+    cover(&mut app);
+    let follow = key(&mut app, KeyCode::Char('F'));
+    assert!(matches!(follow, Some(Action::ToggleFollow)), "{follow:?}");
+}
+
 #[test]
 fn keys_that_share_a_letter_do_what_the_screen_on_top_says() {
     // The search results: escape leaves search, `/` goes back to the
