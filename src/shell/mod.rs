@@ -369,6 +369,13 @@ pub enum Action {
         from: std::sync::Arc<crate::catalogue::Session>,
         answer: Box<Action>,
     },
+    /// `answer`, which counts only while `sign_in` is the one under way: one
+    /// cancelled, or left with Tab for another service, can have had its
+    /// session, its ask for a password or its window's cookies on the way.
+    FromSignIn {
+        sign_in: RequestId,
+        answer: Box<Action>,
+    },
     SidebarNext,
     SidebarPrevious,
     TrackNext,
@@ -2359,8 +2366,8 @@ pub struct App {
     /// The sign-in task under way, to stop when the service is left: a
     /// session it opened afterwards would be the wrong service's.
     pub login_task: Option<tokio::task::AbortHandle>,
-    /// The sign-in whose prompts are answered and whose failure is shown:
-    /// none once it is cancelled, and a new one when another starts.
+    /// The sign-in whose prompts, session and failure are taken: none once
+    /// it is cancelled or has failed, and a new one when another starts.
     pub signing_in: Option<RequestId>,
     /// The server and the user of the last sign-in that failed: the password
     /// kept is not offered for them again.
@@ -5407,6 +5414,7 @@ impl App {
             | Action::Typed(..)
             | Action::AskPassword
             | Action::SignInFailed { .. }
+            | Action::FromSignIn { .. }
             | Action::PasteCookies(_)) => self.on_sign_in_action(a),
             a @ (Action::SessionOpened(..)
             | Action::SessionExpired
@@ -5714,6 +5722,9 @@ impl App {
                 None
             }
             Action::SignInFailed { sign_in, message } => self.on_sign_in_failed(sign_in, &message),
+            Action::FromSignIn { sign_in, answer } => {
+                (self.signing_in == Some(sign_in)).then_some(*answer)
+            }
             Action::PasteCookies(no_window) => {
                 self.login = login::LoginState::Secret {
                     typed: login::Secret::default(),
@@ -6832,7 +6843,7 @@ impl App {
     /// The failure of the sign-in under way, or of one left since, which is
     /// dropped as its prompts are.
     fn on_sign_in_failed(&mut self, sign_in: RequestId, message: &str) -> Option<Action> {
-        if self.signing_in == Some(sign_in) {
+        if self.signing_in.take_if(|now| *now == sign_in).is_some() {
             let server = self.config.provider.kind.server();
             self.refused_account = server.map(|server| self.config.server(server).clone());
             self.login = login::LoginState::Failed(music::redact(message).into_owned());

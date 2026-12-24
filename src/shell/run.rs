@@ -111,6 +111,15 @@ fn from_session(client: &std::sync::Arc<crate::catalogue::Session>, answer: Acti
     }
 }
 
+/// `answer` as one of the sign-in `sign_in`'s, dropped where that one is no
+/// longer under way when it lands.
+fn from_sign_in(sign_in: RequestId, answer: Action) -> Action {
+    Action::FromSignIn {
+        sign_in,
+        answer: Box::new(answer),
+    }
+}
+
 fn open_collection(
     app: &App,
     target: Collection,
@@ -595,13 +604,13 @@ async fn resumed(
         Ok(Some(session)) => {
             tracing::info!("resuming the stored {name} session");
             let session = crate::catalogue::Session::open(provider, session);
-            Action::SessionOpened(std::sync::Arc::new(session))
+            from_sign_in(asking, Action::SessionOpened(std::sync::Arc::new(session)))
         }
         Ok(None) => {
             tracing::info!(
                 "the stored {name} session is no longer taken; showing the login screen"
             );
-            Action::AskPassword
+            from_sign_in(asking, Action::AskPassword)
         }
         // Not forgotten: a launch on a bad network lands here with a
         // perfectly good token on disk, and Enter tries it again.
@@ -1425,6 +1434,7 @@ fn told(app: &App, action: &Action) -> String {
         | Action::ChannelsListed(_)
         | Action::SessionHeard { .. }
         | Action::FromSession { .. }
+        | Action::FromSignIn { .. }
         | Action::ScrobblerLinked(..)
         | Action::PlaylistsLoaded(_) => whole.split('"').next().unwrap_or_default(),
         _ => &whole,
@@ -1724,13 +1734,19 @@ fn begin_login(app: &mut App, action_tx: &tokio::sync::mpsc::UnboundedSender<Act
 /// The service's sign-in page in a window, whose cookies answer the prompt.
 /// With no window to open here, the paste box comes back.
 fn open_sign_in_window(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
+    // The page is a prompt's of the sign-in under way.
+    let Some(asking) = app.signing_in else {
+        tracing::warn!("no sign-in window opened: no sign-in is under way");
+        return;
+    };
     match sign_in_window(app) {
         Some((outcome, input)) => {
-            tokio::spawn(await_window(outcome, input, action_tx.clone()));
+            tokio::spawn(await_window(outcome, input, asking, action_tx.clone()));
         }
         None => {
             let why = "none can be opened here".to_owned();
-            let _ = action_tx.send(after_window(super::signin_window::Outcome::Failed(why)));
+            let failed = after_window(super::signin_window::Outcome::Failed(why));
+            let _ = action_tx.send(from_sign_in(asking, failed));
         }
     }
 }
@@ -1750,18 +1766,19 @@ fn sign_in_window(
     Some((outcome, input))
 }
 
-/// Waits on the window, unless the sign-in is cancelled first: then
+/// Waits on the window, unless the sign-in `asking` is cancelled first: then
 /// `outcome` is dropped, which is what tells the window to close.
 async fn await_window(
     outcome: tokio::sync::oneshot::Receiver<super::signin_window::Outcome>,
     input: tokio::sync::mpsc::UnboundedSender<String>,
+    asking: RequestId,
     tx: tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
     let outcome = tokio::select! {
         outcome = outcome => outcome.unwrap_or(super::signin_window::Outcome::Closed),
         () = input.closed() => return,
     };
-    let _ = tx.send(after_window(outcome));
+    let _ = tx.send(from_sign_in(asking, after_window(outcome)));
 }
 
 /// What a window's end does: its cookies answer the prompt; closed, or
@@ -4232,7 +4249,8 @@ async fn sign_in(
                 tracing::info!("resumed the stored {name} session");
                 let session =
                     crate::catalogue::Session::open(std::sync::Arc::clone(&provider), session);
-                let _ = tx.send(Action::SessionOpened(std::sync::Arc::new(session)));
+                let opened = Action::SessionOpened(std::sync::Arc::new(session));
+                let _ = tx.send(from_sign_in(asking, opened));
                 return;
             }
             Ok(None) => {}
@@ -4250,7 +4268,7 @@ async fn sign_in(
         .iter()
         .any(|m| matches!(m, music::SignIn::Credentials { .. }));
     if server && !typed {
-        let _ = tx.send(Action::AskPassword);
+        let _ = tx.send(from_sign_in(asking, Action::AskPassword));
         return;
     }
     // The sign-in kept may still be good, which asking for another would
@@ -4279,7 +4297,8 @@ async fn sign_in(
             tracing::info!("signed in to {name}");
             let session =
                 crate::catalogue::Session::open(std::sync::Arc::clone(&provider), session);
-            let _ = tx.send(Action::SessionOpened(std::sync::Arc::new(session)));
+            let opened = Action::SessionOpened(std::sync::Arc::new(session));
+            let _ = tx.send(from_sign_in(asking, opened));
         }
         Err(e) => {
             tracing::warn!("could not sign in to {name}: {e:#}");
@@ -16008,11 +16027,70 @@ mod tests {
         let kept = crate::catalogue::Session::sample_kept(Default::default());
         let mut rx = launched(&mut app, kept);
         let opened = next(&mut rx).await.expect("the session");
+        let opened = app.update(opened).expect("its own is taken");
         assert!(matches!(opened, Action::SessionOpened(_)), "{opened:?}");
         let ready = app.update(opened);
         assert!(matches!(ready, Some(Action::SessionReady)), "{ready:?}");
         assert!(app.session.is_some());
         assert!(next(&mut rx).await.is_none(), "opened once");
+    }
+
+    /// The screen of the sign-in begun once `code` left the one `app` was
+    /// at, before and after `late`, which was on its way as the key was
+    /// pressed: giving a sign-in up calls nothing back.
+    fn left_by(app: &mut App, code: KeyCode, late: Action) -> [String; 2] {
+        let left = app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+        app.update(left.expect("a way out"));
+        app.start_signing_in();
+        app.update(Action::BeginLogin);
+        let before = drawn(app);
+        let mut told = Some(late);
+        while let Some(action) = told {
+            told = app.update(action);
+        }
+        [before, drawn(app)]
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sign_in_that_lands_as_tab_or_escape_leaves_it_is_not_taken_for_the_next_one() {
+        use crate::catalogue::Provider;
+        use std::sync::Arc;
+        let kept = || crate::catalogue::Session::sample_kept(Default::default());
+        let at = "https://jf.example.org";
+        let refused = || Arc::new(crate::shell::tests::HeldSignIn { at }) as Arc<dyn Provider>;
+        for code in [KeyCode::Tab, KeyCode::Esc] {
+            // At launch and with Enter, from the sign-in kept or, once that
+            // one has led nowhere, from another. A server's is refused, and
+            // its password asked.
+            let ways = [
+                ("launch", kept(), 0),
+                ("launch", refused(), 0),
+                ("Enter", kept(), 0),
+                ("Enter", refused(), 0),
+                ("Enter", kept(), crate::shell::TRIES + 1),
+            ];
+            for (began, provider, in_vain) in ways {
+                let mut app = App {
+                    in_vain,
+                    ..App::default()
+                };
+                let mut rx = if began == "launch" {
+                    launched(&mut app, provider)
+                } else {
+                    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+                    app.provider = Some(provider);
+                    app.update(Action::BeginLogin);
+                    super::start_sign_in(&mut app, music::SignIn::Path(Vec::new()), &tx);
+                    rx
+                };
+                let late = next(&mut rx).await.expect("an answer");
+                let what = format!("{began}, {code:?}: {late:?}");
+                let [left, after] = left_by(&mut app, code, late);
+                assert!(left.contains("Contacting"), "{what}: {left}");
+                assert_eq!(after, left, "{what}");
+                assert!(app.session.is_none(), "{what}");
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -16041,8 +16119,10 @@ mod tests {
             app.config.jellyfin.server = at.into();
             app.config.jellyfin.username = "colin".into();
             let mut rx = launched(&mut app, provider);
-            let answer = next(&mut rx).await.expect("an answer");
-            app.update(answer);
+            let mut told = next(&mut rx).await;
+            while let Some(answer) = told {
+                told = app.update(answer);
+            }
             let screen = drawn(&mut app);
             assert!(screen.contains(asked), "{asked}: {screen}");
         }
@@ -16937,8 +17017,10 @@ mod tests {
 
     #[test]
     fn the_cookies_a_sign_in_window_hands_back_are_not_in_the_debug_log() {
+        let mut app = App::default();
         let answer = after_window(Outcome::Cookies("arl=s3cret".into()));
-        let log = logged(&mut App::default(), [answer]);
+        let answer = super::from_sign_in(app.start_signing_in(), answer);
+        let log = logged(&mut app, [answer]);
         assert!(log.contains("Answer"), "{log}");
         assert!(!log.contains("s3cret"), "{log}");
         // A key that goes into no box is told whole: a run is replayed
@@ -17116,12 +17198,47 @@ mod tests {
 
     #[test]
     fn with_no_window_to_open_the_paste_box_comes_back() {
-        // No provider, no sign-in under way, no main-thread host: the
-        // screen must not be left waiting on a window that never comes, nor
-        // the box say that Enter opens one.
+        // No provider, no main-thread host: the screen must not be left
+        // waiting on a window that never comes, nor the box say that Enter
+        // opens one.
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        open_sign_in_window(&App::default(), &tx);
-        assert!(matches!(rx.try_recv(), Ok(Action::PasteCookies(Some(_)))));
+        let mut app = App::default();
+        app.start_signing_in();
+        open_sign_in_window(&app, &tx);
+        let told = app.update(rx.try_recv().expect("an answer"));
+        assert!(matches!(told, Some(Action::PasteCookies(Some(_)))));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sign_in_window_that_ends_as_its_sign_in_is_left_does_not_touch_the_next_one() {
+        for code in [KeyCode::Tab, KeyCode::Esc] {
+            for ended in [
+                Outcome::Cookies("arl=q".into()),
+                Outcome::Closed,
+                Outcome::Failed("no webkit".into()),
+            ] {
+                let mut app = App::default();
+                let asking = app.start_signing_in();
+                app.update(Action::OpenSignInWindow);
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                let (end, window) = tokio::sync::oneshot::channel();
+                let (input, _asked) = tokio::sync::mpsc::unbounded_channel();
+                assert!(end.send(ended).is_ok());
+                super::await_window(window, input, asking, tx).await;
+                let late = rx.try_recv().expect("an answer");
+                let what = format!("{code:?}: {late:?}");
+                let [left, after] = left_by(&mut app, code, late);
+                assert!(left.contains("Contacting"), "{what}: {left}");
+                assert_eq!(after, left, "{what}");
+            }
+        }
+        // Nor does it cover why its own sign-in failed.
+        let mut app = App::default();
+        let sign_in = app.start_signing_in();
+        let message = "the cookies are no longer taken".into();
+        app.update(Action::SignInFailed { sign_in, message });
+        let late = after_window(Outcome::Closed);
+        assert!(app.update(super::from_sign_in(sign_in, late)).is_none());
     }
 
     use crate::shell::Repaint;
