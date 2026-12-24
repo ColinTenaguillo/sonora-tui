@@ -6427,12 +6427,8 @@ impl App {
     fn on_typed(&mut self, field: login::Field, typed: String) -> Option<Action> {
         match field {
             login::Field::Folder => {
-                let probe = crate::config::LocalConfig {
-                    folders: vec![typed.clone()],
-                    ..Default::default()
-                };
-                if !probe.folders().first().is_some_and(|p| p.is_dir()) {
-                    self.login = login::LoginState::Failed(format!("{typed} is not a folder"));
+                if let Err(why) = crate::config::check_folder(&typed) {
+                    self.login = login::LoginState::Failed(why);
                     self.folder_refused = Some(typed);
                     return None;
                 }

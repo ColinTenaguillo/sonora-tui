@@ -583,6 +583,20 @@ pub fn home_path(typed: &str) -> PathBuf {
     }
 }
 
+/// Why `typed` cannot go on the list of music folders, if it cannot: the
+/// library would be read without it and nothing said, at once, or from the
+/// next start where it is only found from the folder the app is started in.
+pub fn check_folder(typed: &str) -> Result<(), String> {
+    let path = home_path(typed);
+    if path.is_relative() {
+        return Err(format!("{typed}: type the whole path, or one from ~/"));
+    }
+    if !path.is_dir() {
+        return Err(format!("{typed} is not a folder"));
+    }
+    Ok(())
+}
+
 /// The scrobbling services to report listens to, each with what it needs
 /// to link. The accounts they link to are kept beside the token, not here.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1242,6 +1256,21 @@ pub(crate) mod tests {
         let music = std::env::home_dir().expect("a home").join("Music");
         let spelt_out = music.display().to_string();
         assert_eq!(folders_read(&["~/Music", &spelt_out]), [music]);
+    }
+
+    #[test]
+    fn a_music_folder_is_one_that_is_there_and_typed_whole() {
+        let here = env!("CARGO_MANIFEST_DIR");
+        assert_eq!(check_folder(here), Ok(()));
+        let file = format!("{here}/Cargo.toml");
+        let refused = Err(format!("{file} is not a folder"));
+        assert_eq!(check_folder(&file), refused);
+        // There or not from where the app was started, it is the whole path
+        // that is missing.
+        for typed in ["src", "Music"] {
+            let refused = format!("{typed}: type the whole path, or one from ~/");
+            assert_eq!(check_folder(typed), Err(refused));
+        }
     }
 
     #[test]
