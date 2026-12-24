@@ -542,10 +542,11 @@ impl MusicProvider for Sample {
         Ok(self.shelf.clone().map(Self::shelved))
     }
     /// Folders read again, as a scan does: the same shelf, as its tags
-    /// are now.
+    /// are now. A password is refused, saying which it was.
     async fn sign_in(&self, way: SignIn, _: PromptSink, _: InputSource) -> Result<ProviderSession> {
         match (&self.shelf, way) {
             (Some(shelf), SignIn::Path(_)) => Ok(Self::shelved(Arc::clone(shelf))),
+            (_, SignIn::Credentials { password, .. }) => bail!("asked with {password}"),
             _ => nothing!(),
         }
     }

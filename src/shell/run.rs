@@ -14402,6 +14402,23 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_password_typed_is_the_one_tried_where_a_sign_in_is_kept() {
+        // Resumed in its place, the sign-in kept would let any password in.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App {
+            provider: Some(crate::catalogue::Session::sample_kept(Default::default())),
+            ..App::default()
+        };
+        app.config.provider.kind = crate::config::ProviderKind::Jellyfin;
+        app.config.jellyfin.server = "https://jf.example.org".into();
+        super::connect(&mut app, &crate::shell::login::Secret("typed".into()), &tx);
+        match next(&mut rx).await {
+            Some(Action::SignInFailed { message, .. }) => assert_eq!(message, "asked with typed"),
+            other => panic!("{other:?}"),
+        }
+    }
+
     /// `app` as a launch leaves it on `provider`, and what comes back to its
     /// loop: nothing more once the resume is over or given up.
     fn launched(
