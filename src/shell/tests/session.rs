@@ -687,6 +687,9 @@ fn the_history_lets_go_of_the_covers_of_an_address_the_server_is_no_longer_at() 
         app.config.subsonic.server = server.into();
         let read = crate::playback::load_history(&file);
         app.queue.restore_history(read);
+        // Out of the way, to see whether it is written again: another copy
+        // of the app may have added to it since, and would lose that.
+        std::fs::remove_file(&file).expect("the file");
         if switched {
             app.update(Action::SwitchProvider);
         }
@@ -695,9 +698,11 @@ fn the_history_lets_go_of_the_covers_of_an_address_the_server_is_no_longer_at() 
         assert_eq!(covers.len(), 3, "{server:?}: every song is still listed");
         assert_eq!(covers[1].as_deref(), Some(streamed), "{server:?}");
         assert_eq!(covers[2].as_deref(), Some(on_disk), "{server:?}");
-        let saved = std::fs::read_to_string(&file).expect("the file");
+        let saved = std::fs::read_to_string(&file).ok();
         let shown = covers[0].is_some();
-        assert_eq!(saved.contains("s3cret"), shown, "{server:?}: on disk");
+        // Written without that cover, or not at all.
+        let named = saved.map(|saved| saved.contains("s3cret"));
+        assert_eq!(named, (!shown).then_some(false), "{server:?}: on disk");
         shown
     };
     for (server, kept, stays) in [
