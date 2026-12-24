@@ -310,7 +310,9 @@ fn queue_collection(
 /// play: one that fails or does not answer in time is left out rather
 /// than failing the lot, and their order does not matter, as they are
 /// shuffled. With no track from the others, its failure is the answer: the
-/// folder is not known to be empty.
+/// folder is not known to be empty. A session the service no longer takes
+/// is the answer whatever was read before, as nothing of it would play, and
+/// signs out, as a load does.
 fn gather_folder(
     app: &App,
     request: RequestId,
@@ -340,18 +342,19 @@ fn gather_folder(
                 });
             (uuid, read)
         });
-        let (mut tracks, mut failed) = (Vec::new(), None);
+        let (mut tracks, mut failed, mut expired) = (Vec::new(), None, false);
         for (uuid, read) in futures::future::join_all(reads).await {
             match read {
                 Ok(read) => tracks.extend(read),
                 Err(e) => {
                     tracing::warn!("cannot read {uuid} in {name}: {e}");
+                    expired |= matches!(e, crate::catalogue::Error::Unauthorized);
                     failed = Some(e.to_string());
                 }
             }
         }
         let tracks = match failed {
-            Some(why) if tracks.is_empty() => Err(why),
+            Some(why) if expired || tracks.is_empty() => Err(why),
             _ => Ok(tracks),
         };
         let _ = tx.send(Action::FolderGathered {
@@ -359,6 +362,9 @@ fn gather_folder(
             name,
             tracks,
         });
+        if expired {
+            let _ = tx.send(from_session(client, Action::SessionExpired));
+        }
     });
 }
 
@@ -11266,6 +11272,26 @@ mod tests {
             let said = format!("Moods could not be read: {why}");
             assert!(drawn.contains(&said), "{said}\n{drawn}");
             assert!(looped.app.queue.is_empty());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn z_in_a_folder_refused_for_an_expired_session_signs_out_and_plays_nothing_of_it() {
+        // The refusal alone was said, and z met it again. Of Rain, read
+        // ahead as the cursor rests on its card, the songs would only stop
+        // what plays: the service refuses them as well.
+        for read_ahead in [false, true] {
+            let mut looped = Looped::signed_in(moods(), Section::Playlists).await;
+            looped.press('h').await;
+            looped.press_code(KeyCode::Enter).await;
+            if read_ahead {
+                rested(&mut looped).await;
+            }
+            looped.shelf.expired.store(true, Ordering::Relaxed);
+            looped.press('z').await;
+            let drawn = screen(&mut looped);
+            assert!(drawn.contains("your session expired"), "{drawn}");
+            assert_eq!(played(&looped), [""; 0], "Rain read ahead: {read_ahead}");
         }
     }
 
