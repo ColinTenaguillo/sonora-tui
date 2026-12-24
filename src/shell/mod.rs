@@ -9018,7 +9018,8 @@ impl App {
     }
 
     /// What the section just moved to still needs fetching: what it has
-    /// nothing to show of, unless that is on its way or was read as empty.
+    /// nothing to show of, or could not read the last time, unless that is
+    /// on its way or was read as empty.
     fn load_if_needed(&mut self) -> Option<Action> {
         let section = self.sidebar.section();
         match section {
@@ -9032,15 +9033,16 @@ impl App {
         }
     }
 
-    /// Whether what `section` shows is not in hand.
+    /// Whether what `section` shows is not in hand, or is left from before a
+    /// reading that failed.
     fn missing(&self, section: sidebar::Section) -> bool {
         match section {
+            _ if matches!(self.readings.get(&section), Some(Reading::Failed(_))) => true,
             sidebar::Section::Music => self.home.rows.is_empty(),
             sidebar::Section::Explore => self.explore.rows.is_empty(),
-            // Those read before stay up over a reading that failed, which
-            // is made again all the same, as is that of the tracks once a
-            // view was opened over them.
-            sidebar::Section::Picks | sidebar::Section::Tracks => true,
+            sidebar::Section::Picks => self.picks.rows.is_empty(),
+            // Read again once a view was opened over them.
+            sidebar::Section::Tracks => true,
             _ => self.lists_none(section),
         }
     }
@@ -10994,7 +10996,8 @@ impl App {
     /// `u` on the home page or Explore: the page read again, as a browser
     /// reloads one, for what the service recommends since it was read.
     /// They were read once, at sign-in, and an app left open all day kept
-    /// the morning's mixes. A list with nothing in it is read again too.
+    /// the morning's mixes. A list that is empty, or could not be read the
+    /// last time, is read again too.
     fn refresh_key(&mut self) -> Option<Action> {
         // Signed out, the loop has nothing to read it with; and what the
         // lyrics or the comments hide is not read again unseen.
@@ -11012,11 +11015,17 @@ impl App {
             (sidebar::Section::Music | sidebar::Section::Explore | sidebar::Section::Picks, _) => {
                 self.ask(section)
             }
-            // The tracks read before stay up over a reading that failed, and
-            // so do the stations, read again after an edit of one.
-            (sidebar::Section::Tracks | sidebar::Section::Radio, Some(Reading::Failed(_))) => {
-                self.ask(section)
-            }
+            // What was read before stays up over a reading that failed, as
+            // the one made after an edit of the list can. Not New releases,
+            // where `j` past the last one asks again for what was not read.
+            (
+                sidebar::Section::Playlists
+                | sidebar::Section::Albums
+                | sidebar::Section::Tracks
+                | sidebar::Section::Profiles
+                | sidebar::Section::Radio,
+                Some(Reading::Failed(_)),
+            ) => self.ask(section),
             (_, reading) if self.lists_none(section) && reading != Some(&Reading::Asked) => {
                 self.readings.remove(&section);
                 self.load_if_needed()?

@@ -262,6 +262,41 @@ fn albums_read_again_in_vain_stay_up_and_nothing_is_said_of_it() {
     );
 }
 
+#[test]
+fn a_list_read_again_in_vain_is_asked_for_by_u_and_by_the_next_visit() {
+    // As the albums are after `F` on another one, which the service took and
+    // then could not list: what was read before stayed up for good.
+    use sidebar::Section::{Albums, Playlists, Profiles, Radio, Settings};
+    let in_vain = |section| {
+        let mut app = signed_in(section);
+        read(&mut app, section, &["One"]);
+        app.update(Action::LoadFailed {
+            section,
+            why: "down".into(),
+        });
+        app
+    };
+    let loads = [
+        (Playlists, "LoadList(Playlists)"),
+        (Albums, "LoadList(Albums)"),
+        (Profiles, "LoadList(Profiles)"),
+        (Radio, "LoadStations"),
+    ];
+    let asked = loads.map(|(section, _)| {
+        let mut stayed = in_vain(section);
+        let by_u = key(&mut stayed, KeyCode::Char('u'));
+        let mut left = in_vain(section);
+        left.update(Action::GoToSection(Settings));
+        let by_visit = left.update(Action::GoToSection(section));
+        for app in [&mut stayed, &mut left] {
+            assert!(drawn(app).contains("One"), "{section:?} goes on listing it");
+        }
+        [by_u, by_visit].map(|asked| format!("{asked:?}"))
+    });
+    let each = loads.map(|(_, load)| [(); 2].map(|()| format!("Some({load})")));
+    assert_eq!(asked, each);
+}
+
 /// The sections whose cards are a list the service keeps.
 const LISTED: [sidebar::Section; 5] = [
     sidebar::Section::Playlists,
