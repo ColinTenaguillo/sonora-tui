@@ -1667,6 +1667,31 @@ fn a_link_prompt_waits_on_the_browser_and_a_guest_key_needs_a_guest_service() {
 }
 
 #[test]
+fn a_refused_account_sign_in_still_offers_the_guest_way_in() {
+    let refused = |app: &mut App| {
+        let sign_in = app.start_signing_in();
+        let message = "cookies were not accepted; sign in to the browser first".into();
+        app.update(Action::SignInFailed { sign_in, message });
+        let text = drawn(app);
+        assert!(text.contains("cookies were not accepted"), "{text}");
+        assert!(text.contains("Enter to retry"), "{text}");
+        text
+    };
+    let mut app = App {
+        provider: Some(std::sync::Arc::new(youtube::YouTubeProvider::new())),
+        ..App::default()
+    };
+    let text = refused(&mut app);
+    assert!(text.contains("g to continue as a guest"), "{text}");
+    let guest = key(&mut app, KeyCode::Char(App::GUEST_KEY));
+    assert!(matches!(guest, Some(Action::BeginGuest)), "{guest:?}");
+
+    // Named only where the service has one, which TIDAL does not.
+    let text = refused(&mut App::default());
+    assert!(!text.contains("guest"), "{text}");
+}
+
+#[test]
 fn a_protected_service_opened_over_new_releases_reads_them_once_the_module_is_looked_for() {
     let mut app = signed_in(sidebar::Section::Releases);
     app.provider = Some(std::sync::Arc::new(apple::AppleProvider::new()));
