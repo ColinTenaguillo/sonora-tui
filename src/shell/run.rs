@@ -3452,7 +3452,7 @@ fn reload_track(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::playback:
         let id = track.id.clone();
         let load = match app.now_playing.playing {
             true => Cmd::Reload(id, at),
-            false => Cmd::PausedAt(id, at),
+            false => Cmd::ReloadPaused(id, at),
         };
         let _ = cmd_tx.send(load);
     }
@@ -5745,7 +5745,7 @@ mod tests {
             Cmd::Stop => Some("stop".to_owned()),
             Cmd::Play(id) => Some(format!("play {id}")),
             Cmd::PlayAt(id, _) | Cmd::Reload(id, _) => Some(format!("load {id}")),
-            Cmd::PausedAt(id, _) => Some(format!("load {id} paused")),
+            Cmd::PausedAt(id, _) | Cmd::ReloadPaused(id, _) => Some(format!("load {id} paused")),
             Cmd::Preload(id) => Some(format!("preload {id}")),
             Cmd::Pause => Some("pause".to_owned()),
             Cmd::Resume => Some("resume".to_owned()),
@@ -14955,7 +14955,7 @@ mod tests {
         super::reload_track(&mut app, &tx);
         assert!(matches!(
             told().as_slice(),
-            [Cmd::PausedAt(id, at)] if *id == track.id && at.as_secs() == 40
+            [Cmd::ReloadPaused(id, at)] if *id == track.id && at.as_secs() == 40
         ));
         app.now_playing.playing = true;
 
