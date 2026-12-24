@@ -29,7 +29,7 @@ pub enum Shape {
 pub struct Loaded {
     pub url: String,
     pub shape: Shape,
-    decoded: Option<image::DynamicImage>,
+    decoded: Option<Ready>,
 }
 
 impl std::fmt::Debug for Loaded {
@@ -238,6 +238,8 @@ pub struct Artwork {
     /// The last frame a cover was on screen in, by ratatui's count: those
     /// that were in it still are.
     frame: usize,
+    /// The part last shown of a cover at the fold, by the size of the whole.
+    folds: HashMap<Size, Size>,
     /// Where a message is drawn over the page in this frame.
     pub covered: Rect,
 }
@@ -311,6 +313,7 @@ impl Artwork {
             tx,
             larger: None,
             frame: 0,
+            folds: HashMap::new(),
             covered: Rect::ZERO,
         }
     }
@@ -408,7 +411,8 @@ impl Artwork {
             return false;
         }
         self.frame = frame.count();
-        self.request_shaped(url, shape);
+        let cut = self.cut_of(area.into(), whole);
+        self.request_shaped(url, shape, whole, cut);
         if self.gives_way(area) {
             return false;
         }
@@ -445,6 +449,19 @@ impl Artwork {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// What to have encoded of a cover beside the whole of it: the part
+    /// `area` shows or, when that is all of it, the part last shown of one as
+    /// large at the fold, where scrolling a row at a time may take this one.
+    fn cut_of(&mut self, area: Size, whole: Size) -> Option<Size> {
+        if area.height < whole.height {
+            self.folds.insert(whole, area);
+        }
+        match area == whole {
+            true => self.folds.get(&whole).copied(),
+            false => Some(area),
         }
     }
 
@@ -652,10 +669,11 @@ fn square_cols(rows: u16, cell: ratatui_image::FontSize) -> u16 {
 const AT_ONCE: usize = 32;
 
 impl Artwork {
-    /// Start a fetch of this URL in this shape, unless it is here, on its
-    /// way, or failed a moment ago. With [`AT_ONCE`] on their way, the next
-    /// frame that draws it asks again.
-    fn request_shaped(&mut self, url: &str, shape: Shape) {
+    /// Start a fetch of this URL in this shape, to be drawn at the size of
+    /// `whole` and as `cut` shows it, unless it is here, on its way, or
+    /// failed a moment ago. With [`AT_ONCE`] on their way, the next frame
+    /// that draws it asks again.
+    fn request_shaped(&mut self, url: &str, shape: Shape, whole: Size, cut: Option<Size>) {
         let key = (url.to_string(), shape);
         let wait = match self.cache.get_mut(&key) {
             None => RETRY_AFTER,
@@ -683,7 +701,7 @@ impl Artwork {
 
         let mut task = tokio::task::JoinSet::new();
         task.spawn(async move {
-            let decoded = fetch_and_decode(&http, &picker, &url, shape).await;
+            let decoded = fetch_and_decode(&http, &picker, &url, shape, whole, cut).await;
             if decoded.is_none() {
                 tracing::debug!("no cover from {url}");
             }
@@ -724,10 +742,7 @@ impl Artwork {
             return;
         };
         let entry = match loaded.decoded {
-            Some(image) => Entry::Ready(Ready {
-                drawn,
-                ..Ready::new(image)
-            }),
+            Some(ready) => Entry::Ready(Ready { drawn, ..ready }),
             None => Entry::Failed {
                 at: Instant::now(),
                 wait,
@@ -804,12 +819,16 @@ pub async fn cover_bytes(http: &reqwest::Client, url: &str) -> Option<Vec<u8>> {
 /// cover taking a few milliseconds.
 static DECODING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
+/// The cover at `url`, encoded at the size of `whole` and, where there is
+/// one, as `cut` shows it.
 async fn fetch_and_decode(
     http: &reqwest::Client,
     picker: &Picker,
     url: &str,
     shape: Shape,
-) -> Option<image::DynamicImage> {
+    whole: Size,
+    cut: Option<Size>,
+) -> Option<Ready> {
     let bytes = cover_bytes(http, url).await?;
     let picker = picker.clone();
     let turn = DECODING.acquire().await;
@@ -833,7 +852,15 @@ async fn fetch_and_decode(
             }
             Shape::Round => round_off(image),
         };
-        Some(image)
+        // So is encoding, which the first draw would do on the render loop:
+        // a row of covers scrolled into view held up the keys. Any other
+        // size the cover is drawn at is still encoded there, once.
+        let mut ready = Ready::new(image);
+        ready.whole(whole, &picker);
+        if let Some(cut) = cut {
+            ready.cut(cut.height, cut.width, whole, &picker);
+        }
+        Some(ready)
     })
     .await
     .ok()?
@@ -929,6 +956,8 @@ mod tests {
             &Picker::halfblocks(),
             &url,
             Shape::Square,
+            Size::new(16, 8),
+            None,
         )
         .await;
         let _ = std::fs::remove_dir_all(&dir);
@@ -946,8 +975,9 @@ mod tests {
             let path = dir.join(format!("{name}.png"));
             image::RgbImage::new(w, h).save(&path).unwrap();
             let (http, url) = (crate::config::http(), format!("file://{}", path.display()));
-            let decoded = fetch_and_decode(&http, &Picker::halfblocks(), &url, Shape::Square).await;
-            let image = decoded.expect("read");
+            let (picker, card) = (Picker::halfblocks(), Size::new(16, 8));
+            let decoded = fetch_and_decode(&http, &picker, &url, Shape::Square, card, None).await;
+            let image = decoded.expect("read").image;
             sides.push((image.width(), image.height()));
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -1615,7 +1645,7 @@ mod tests {
         art.insert(Loaded {
             url: "original".into(),
             shape: Shape::Square,
-            decoded: Some(image::DynamicImage::new_rgb8(8, 8)),
+            decoded: Some(Ready::new(image::DynamicImage::new_rgb8(8, 8))),
         });
         assert!(!held(&art, "original"), "it came too late to be drawn");
 
@@ -1630,7 +1660,7 @@ mod tests {
         art.insert(Loaded {
             url: url.to_owned(),
             shape: Shape::Square,
-            decoded: Some(image::DynamicImage::new_rgb8(1500, 1500)),
+            decoded: Some(Ready::new(image::DynamicImage::new_rgb8(1500, 1500))),
         });
     }
 
@@ -1723,6 +1753,55 @@ mod tests {
         assert_eq!(kept, sizes[2..]);
     }
 
+    #[tokio::test]
+    async fn a_cover_comes_encoded_whole_and_as_its_page_cuts_it_at_the_fold() {
+        let (file, url) = on_disk("fold");
+        image::RgbImage::new(64, 64).save(&file).unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut art = Artwork::with_picker(kitty(), tx);
+        let draws = |art: &mut Artwork, area| {
+            let mut drawn = false;
+            crate::shell::geometry::draw(16, 8, |f, _, _| {
+                drawn = art.render_shaped(f, area, &url, Shape::Square);
+            });
+            drawn
+        };
+        let encoded = |art: &Artwork| match art.cache.values().next() {
+            Some(Entry::Ready(ready)) => {
+                let whole: Vec<Size> = ready.whole.iter().map(|(size, _)| *size).collect();
+                (whole, ready.cut.as_ref().map(|(size, _)| *size))
+            }
+            _ => panic!("not decoded"),
+        };
+
+        let mut came = Vec::new();
+        for (cols, rows) in [(16, 5), (9, 8), (10, 3), (16, 8), (4, 2)] {
+            let area = Rect::new(0, 0, cols, rows);
+            art.cache.clear();
+            assert!(!draws(&mut art, area));
+            art.insert(rx.recv().await.unwrap());
+            came.push(encoded(&art));
+            assert!(draws(&mut art, area));
+            assert_eq!(came.last(), Some(&encoded(&art)), "drawn from what came");
+        }
+        let _ = std::fs::remove_file(&file);
+
+        let (card, track) = (vec![Size::new(16, 8)], vec![Size::new(4, 2)]);
+        let at_the_fold = Some(Size::new(16, 5));
+        let expected = [
+            (card.clone(), at_the_fold),
+            // The last of a shelf.
+            (card.clone(), Some(Size::new(9, 8))),
+            // The last of one at the fold, taken for a smaller cover.
+            (vec![Size::new(10, 5)], Some(Size::new(10, 3))),
+            // Drawn whole, and scrolling may take it to the fold.
+            (card, at_the_fold),
+            // Of a size the page cuts nowhere.
+            (track, None),
+        ];
+        assert_eq!(came, expected);
+    }
+
     #[test]
     fn the_same_cover_can_be_held_both_square_and_round() {
         // An album cover stands in for a missing artist portrait, so one URL
@@ -1731,9 +1810,10 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let mut art = Artwork::with_picker(Picker::halfblocks(), tx);
         let rt = tokio::runtime::Runtime::new().unwrap();
+        let card = Size::new(16, 8);
         rt.block_on(async {
-            art.request_shaped("https://example.invalid/a.jpg", Shape::Square);
-            art.request_shaped("https://example.invalid/a.jpg", Shape::Round);
+            art.request_shaped("https://example.invalid/a.jpg", Shape::Square, card, None);
+            art.request_shaped("https://example.invalid/a.jpg", Shape::Round, card, None);
         });
         assert_eq!(art.cache.len(), 2, "one URL, two shapes, two entries");
     }
@@ -1748,7 +1828,12 @@ mod tests {
         // one and only check what it recorded.
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
-            art.request_shaped("https://example.invalid/a.jpg", Shape::Square);
+            art.request_shaped(
+                "https://example.invalid/a.jpg",
+                Shape::Square,
+                Size::new(16, 8),
+                None,
+            );
         });
         assert!(
             matches!(
