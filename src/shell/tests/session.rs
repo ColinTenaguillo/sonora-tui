@@ -670,6 +670,23 @@ fn session_expired_clears_the_session_and_tracks_and_shows_the_login_modal() {
 }
 
 #[test]
+fn the_tracks_an_expired_session_took_away_are_said_neither_to_load_nor_to_be_none() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.update(Action::TracksLoaded {
+        tracks: some_tracks(&["One"]),
+        favourites: None,
+        asked: 1,
+    });
+    app.update(Action::SessionExpired);
+    // Tall enough for the sign-in box to leave what the page says in sight.
+    let screen = geometry::text(&geometry::draw(120, 60, |f, _, _| draw(f, &mut app)));
+    assert!(screen.contains("your session expired"), "{screen}");
+    for said in ["Loading", "nothing to show"] {
+        assert!(!screen.contains(said), "{said}:\n{screen}");
+    }
+}
+
+#[test]
 fn enter_signs_in_again_when_the_session_expires_under_the_queue_the_history_or_zen() {
     // The box that says to press Enter is drawn over them, and they took it.
     for letter in ['Q', 'H', 'Z'] {

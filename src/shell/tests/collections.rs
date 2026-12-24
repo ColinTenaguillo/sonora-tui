@@ -217,19 +217,25 @@ fn a_filter_that_keeps_no_card_says_no_matches() {
 }
 
 #[test]
-fn an_empty_grid_says_it_is_loading_then_that_there_is_nothing() {
+fn an_empty_list_says_it_is_loading_then_that_there_is_nothing() {
     use crate::state::CardLayout::{Grid, List};
-    use sidebar::Section::{Albums, Playlists, Profiles, Radio};
+    use sidebar::Section::{Albums, Playlists, Profiles, Radio, Tracks};
     let session = sample_session();
     let no_station = Action::StationsLoaded {
         from: session.clone(),
         stations: Vec::new(),
+    };
+    let no_track = Action::TracksLoaded {
+        tracks: Vec::new(),
+        favourites: None,
+        asked: 1,
     };
     for (section, empty) in [
         (Playlists, Action::PlaylistsLoaded(Vec::new())),
         (Albums, Action::AlbumsLoaded(Vec::new())),
         (Profiles, Action::ArtistsLoaded(Vec::new())),
         (Radio, no_station),
+        (Tracks, no_track),
     ] {
         for layout in [Grid, List] {
             let mut app = signed_in(section);
@@ -534,8 +540,30 @@ fn older_releases_a_filter_finds_better_leave_the_card_lit_where_it_was() {
 }
 
 #[test]
+fn a_playlist_with_no_track_says_nothing_of_how_the_tracks_section_was_read() {
+    // An open playlist is drawn by what draws the section under it.
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.update(Action::LoadFailed {
+        section: sidebar::Section::Tracks,
+        why: "down".into(),
+    });
+    with_open_playlist(&mut app, "road");
+    let request = open_request(&app);
+    app.update(Action::CollectionLoaded {
+        request,
+        tracks: Vec::new(),
+    });
+    let screen = drawn(&mut app);
+    assert!(
+        screen.contains("Road") && !screen.contains("Could not load"),
+        "{screen}"
+    );
+}
+
+#[test]
 fn why_a_page_is_empty_is_never_drawn_over_the_player_bar() {
-    for section in [sidebar::Section::Music, sidebar::Section::Albums] {
+    use sidebar::Section::{Albums, Music, Tracks};
+    for section in [Music, Albums, Tracks] {
         let mut told = Vec::new();
         for rows in 6..=20 {
             let mut app = signed_in(section);
@@ -552,11 +580,12 @@ fn why_a_page_is_empty_is_never_drawn_over_the_player_bar() {
             assert!(at.is_none_or(|at| at < bar), "{rows} rows:\n{text}");
             told.extend(at.map(|_| rows));
         }
-        // From where its three lines fit.
-        let under_the_box = grid::header_rows_with(grid::Chrome::Full);
+        // From where its three lines fit, under the box and, on a list of
+        // tracks, the column headers.
         let head = match section {
-            sidebar::Section::Music => 0,
-            _ => under_the_box,
+            Music => 0,
+            Tracks => tracklist::header_rows_of(None, tracklist::Chrome::Full),
+            _ => grid::header_rows_with(grid::Chrome::Full),
         };
         let first = layout::NOW_PLAYING_HEIGHT + head + 3;
         assert_eq!(told.first(), Some(&first), "{section:?}");

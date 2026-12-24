@@ -32,14 +32,20 @@ fn cover_drawer(
     }
 }
 
-/// A line or two in the middle of an otherwise empty pane: loading,
-/// nothing here, no such page on this service.
+/// A line or two in the middle of a pane with nothing under its first `top`
+/// rows: loading, nothing here, no such page on this service.
 fn notice(
     frame: &mut ratatui::Frame,
     area: ratatui::layout::Rect,
+    top: u16,
     palette: &theme::Palette,
     lines: Vec<String>,
 ) {
+    let area = ratatui::layout::Rect {
+        y: area.y + top,
+        height: area.height.saturating_sub(top),
+        ..area
+    };
     // Wrapped, as why a reading failed is often longer than the pane is wide.
     let lines = ratatui::widgets::Paragraph::new(ratatui::text::Text::from_iter(lines))
         .style(palette.subtitle())
@@ -393,7 +399,7 @@ fn draw_rows(
     let palette = app.palette;
     // No early return: the bar below is drawn after this.
     if let Some(lines) = rows_notice(app, section) {
-        notice(frame, area, &palette, lines);
+        notice(frame, area, 0, &palette, lines);
     } else {
         // `artwork` needs &mut to cache what it decodes, and the closure
         // is handed to a renderer that also borrows `app` — so take it
@@ -482,12 +488,7 @@ fn draw_empty_grid(
         None => empty_notice(app, section, app.readings.get(&section)),
     };
     let top = grid::header_rows_with(grid::Chrome::Full);
-    let body = ratatui::layout::Rect {
-        y: area.y + top,
-        height: area.height.saturating_sub(top),
-        ..area
-    };
-    notice(frame, body, &app.palette, lines);
+    notice(frame, area, top, &app.palette, lines);
 }
 
 /// A collection section's heading and its filter box's hint.
@@ -580,6 +581,14 @@ fn draw_records(
 fn draw_tracks(frame: &mut ratatui::Frame, app: &mut App, area: ratatui::layout::Rect) {
     app.tracklist.arrival = app.arrival();
     app.tracklist.empty = app.tracks.is_empty();
+    // The section alone says how far its reading has got: a view opened over
+    // it is drawn here too, and an expired session took its tracks away.
+    if app.tracklist.empty && app.open.is_none() && app.session.is_some() {
+        let section = sidebar::Section::Tracks;
+        let lines = empty_notice(app, section, app.readings.get(&section));
+        let top = tracklist::header_rows_of(None, tracklist::Chrome::Full);
+        notice(frame, area, top, &app.palette, lines);
+    }
     let visible = tracklist::visible(&app.tracks, &app.tracklist, &app.favourites.tracks);
     let rooms = app.list_rooms();
     (app.tracklist).settle_under(visible.len(), rooms, app.filtering);
