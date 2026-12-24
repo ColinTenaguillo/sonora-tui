@@ -276,6 +276,31 @@ fn the_row_under_the_cursor_is_drawn_whatever_the_size_of_the_terminal() {
 }
 
 #[test]
+fn k_from_the_end_of_a_list_moves_the_cursor_and_not_the_list() {
+    // The keys count the rows a header leaves, and one row too many has the
+    // list move under a cursor that stays put. The header of a playlist
+    // without a cover is as tall as neither the one with a cover nor none.
+    let mut bare = a_playlist(20);
+    bare.open.as_mut().expect("a playlist").cover = None;
+    let mut tracks = signed_in(sidebar::Section::Tracks);
+    tracks.tracks = numbered(20);
+    for mut app in [an_album(20), a_playlist(20), bare, tracks] {
+        // Too narrow for the compact header, which would come and go.
+        let mut after = |code| {
+            press(&mut app, KeyCode::Char(code));
+            pane(&mut app, 70, 44)
+        };
+        for _ in 0..18 {
+            after('j');
+        }
+        let (end, up) = (after('j'), after('k'));
+        assert_eq!(listed(&up), listed(&end), "{end:#?} {up:#?}");
+        let row = |rows| cursor_row(rows).expect("the cursor's track");
+        assert_eq!(row(&up) + 3, row(&end), "{end:#?} {up:#?}");
+    }
+}
+
+#[test]
 fn a_pane_too_narrow_for_the_compact_header_keeps_the_whole_one() {
     let mut app = an_album(30);
     walk(&mut app, KeyCode::Char('j'), 20);
