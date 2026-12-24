@@ -43,6 +43,16 @@ fn tests_away_from_home() {
     }
 }
 
+/// The two times `round` takes, each the shortest of three rounds, as a busy
+/// machine can hold up any of them.
+#[cfg(test)]
+pub(crate) fn shortest_of_three(
+    mut round: impl FnMut() -> [std::time::Duration; 2],
+) -> [std::time::Duration; 2] {
+    let rounds = [round(), round(), round()];
+    [0, 1].map(|i| rounds.iter().map(|times| times[i]).min().expect("three"))
+}
+
 #[cfg(test)]
 mod tests {
     /// The first time a provider names its accounts folder, sonora moves

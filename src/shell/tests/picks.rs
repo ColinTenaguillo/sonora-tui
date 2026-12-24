@@ -250,7 +250,7 @@ fn p_with_a_library_of_thousands_picked_opens_its_box_at_once() {
         ..crate::domain::Track::sample("Song", "An Artist", Duration::from_secs(100))
     };
     app.tracks = (0..20_000).map(song).collect();
-    let at_once = |_| {
+    let timed = || {
         let picking = std::time::Instant::now();
         ctrl(&mut app, 'a');
         let picking = picking.elapsed();
@@ -261,12 +261,12 @@ fn p_with_a_library_of_thousands_picked_opens_its_box_at_once() {
         assert!(text.contains("Add 20000 tracks to a playlist"), "{text}");
         press(&mut app, KeyCode::Esc);
         press(&mut app, KeyCode::Esc);
-        asking < picking * 10
+        [picking, asking]
     };
+    let [picking, asking] = crate::shortest_of_three(timed);
     // Both go through the list once and take about as long; with each track
-    // looked for among those before it, P takes dozens of times longer. A
-    // busy machine can hold up a round, not three.
-    assert!((0..3).any(at_once));
+    // looked for among those before it, P takes dozens of times longer.
+    assert!(asking < picking * 10, "{asking:?} against {picking:?}");
 }
 
 #[test]
