@@ -349,7 +349,8 @@ pub enum Action {
     SessionExpired,
     /// `answer`, which counts only while `from` is the session in hand: a
     /// request ends when its service answers, and by then the listener may
-    /// be signed in elsewhere.
+    /// be signed in elsewhere. What it changed counts too once its folders
+    /// were read again into another, for tags: see `App::takes`.
     FromSession {
         from: std::sync::Arc<crate::catalogue::Session>,
         answer: Box<Action>,
@@ -5279,7 +5280,7 @@ impl App {
             | Action::ScrobblerLinked(..)
             | Action::ScrobblerAnswered(..)
             | Action::ReleaseOut(..)) => self.on_session_action(a),
-            Action::FromSession { from, answer } => self.ours(&from).then_some(*answer),
+            Action::FromSession { from, answer } => self.takes(&from, &answer).then_some(*answer),
             a @ (Action::CdmFound(..)
             | Action::AnswerCdm(..)
             | Action::CdmOffered { .. }
@@ -7368,6 +7369,24 @@ impl App {
     fn ours(&self, from: &std::sync::Arc<crate::catalogue::Session>) -> bool {
         let current = self.session.as_ref();
         current.is_some_and(|s| std::sync::Arc::ptr_eq(s, from))
+    }
+
+    /// Whether `answer` is taken from the session `from`: any is while that
+    /// is the one signed in. Once its folders were read again into another,
+    /// for tags just written, what it changed still counts: a playlist waits
+    /// for the word of its last move to send the next, and the hearts and
+    /// the playlists show no change they are not told of. What it read is as
+    /// the tags were, and is asked again.
+    fn takes(&self, from: &std::sync::Arc<crate::catalogue::Session>, answer: &Action) -> bool {
+        let tells_a_change = matches!(
+            answer,
+            Action::PlaylistReordered { .. }
+                | Action::PlaylistsLoaded(..)
+                | Action::FavouriteChanged { .. }
+                | Action::FollowChanged { .. }
+        );
+        let current = self.session.as_ref();
+        self.ours(from) || (tells_a_change && current.is_some_and(|s| s.same_sign_in(from)))
     }
 
     /// The pins as `change` leaves them, each grid they order kept on the
@@ -11980,8 +11999,8 @@ impl App {
             return None;
         }
         self.session = Some(session);
-        // What was asked of the one replaced is not taken: it is asked of
-        // this one.
+        // What the one replaced was reading is read again from this one: see
+        // `takes`.
         self.readings.clear();
         self.say(format!("tags of {} written", fresh.title));
         let retag = |tracks: &mut [crate::domain::Track]| {
