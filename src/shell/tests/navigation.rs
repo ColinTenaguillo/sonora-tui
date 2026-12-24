@@ -812,6 +812,38 @@ fn pressing_the_number_of_the_section_already_showing_does_nothing() {
 }
 
 #[test]
+fn k_on_the_first_section_and_j_on_the_last_record_no_step() {
+    use sidebar::Section::{Explore, Music, Settings};
+    let press_all = |app: &mut App, keys: &str| {
+        for key in keys.chars() {
+            press(app, KeyCode::Char(key));
+        }
+    };
+    // Each K on Music was a step to take back, over the same page.
+    let mut app = with_albums(3);
+    app.update(Action::ActivateSelection);
+    let title = app.open.as_ref().expect("open").title.clone();
+    press_all(&mut app, "1KKK");
+    assert_eq!(app.showing(), Showing::Section(Music));
+    press(&mut app, KeyCode::Esc);
+    let open = app.open.as_ref().map(|open| open.title.as_str());
+    assert_eq!(open, Some(title.as_str()), "the album 1 was pressed over");
+    // And it dropped what ] steps forward to.
+    let mut app = signed_in(Music);
+    press_all(&mut app, "J[K]");
+    assert_eq!(app.sidebar.section(), Explore, "after K on the first");
+    let mut app = signed_in(Settings);
+    press_all(&mut app, "1[J]");
+    assert_eq!(app.sidebar.section(), Music, "after J on the last");
+    // Over the queue it does lead somewhere: back to the section under it.
+    let mut app = signed_in(Music);
+    press_all(&mut app, "QK");
+    assert_eq!(app.showing(), Showing::Section(Music));
+    press_all(&mut app, "[");
+    assert_eq!(app.showing(), Showing::Queue, "which back returns to");
+}
+
+#[test]
 fn the_number_of_the_section_under_a_list_or_a_search_comes_back_to_it() {
     // The queue over the home page is not the home page: 1 did nothing
     // there, where every other number left.

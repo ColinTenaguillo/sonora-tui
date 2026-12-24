@@ -4828,6 +4828,11 @@ impl App {
     /// stayed on top — the keys looked like they did nothing at all. The
     /// view goes on the history, so back returns to it.
     fn go_to_section(&mut self, down: bool) {
+        let shown = self.sidebar.shown();
+        let end = if down { shown.last() } else { shown.first() };
+        if end.is_some_and(|end| self.showing() == Showing::Section(*end)) {
+            return; // Nowhere further and nothing to close: no step to record.
+        }
         self.leave_for_a_new_place();
         if down {
             self.sidebar.next();
