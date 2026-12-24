@@ -3846,19 +3846,24 @@ impl App {
     /// so. A replay starts after the end, or a failure, has settled the
     /// listen.
     fn listen_from_start(&mut self) {
+        // Where the one chosen starts: the engine has yet to say it is there.
+        let from = self.starting.take();
         if self.listening_to_now_playing() {
+            if let Some(from) = from {
+                self.now_playing.place(from);
+            }
             return self.tell_moved();
         }
         self.now_playing.playing = true;
         // The track before this one is over, however far it
         // got: the position is still its own here.
         self.settle_listen(self.now_playing.position, music::Cause::Skipped);
-        // A new stream starts at the beginning. Without this
-        // the previous track's position survived into the new
-        // one, and if that track was the longer of the two
-        // the ratio saturated and drew a full bar over a
-        // track that had barely started.
-        self.now_playing.place(std::time::Duration::ZERO);
+        // A new stream starts at the beginning, or at the moment chosen in
+        // it. Without this the previous track's position survived into the
+        // new one, and if that track was the longer of the two the ratio
+        // saturated and drew a full bar over a track that had barely
+        // started.
+        self.now_playing.place(from.unwrap_or_default());
         self.begin_listen();
     }
 
@@ -8264,7 +8269,6 @@ impl App {
         self.show_stream(bit_depth, sample_rate, delivered);
         self.ran_dry = false;
         self.gave_way = None;
-        self.starting = None;
         self.listen_from_start();
         // A new track: the lyrics pane follows it from the
         // top, and asks for its words if it is open; the comments are
