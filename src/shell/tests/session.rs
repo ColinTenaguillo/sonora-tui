@@ -1771,6 +1771,10 @@ fn a_protected_service_asks_for_the_module_and_the_keys_answer_it() {
     app.update(Action::AnswerCdm(false));
     assert_eq!(app.cdm, drmview::Cdm::Declined);
     assert!(!app.cdm.shown(), "and the screen is clear again");
+    // SoundCloud asks too, for its label releases alone.
+    let text = drawn(&mut app);
+    assert!(text.contains("encrypted tracks will not play"), "{text}");
+    assert!(!text.contains("this service will not play"), "{text}");
 
     let mut app = signed_in(sidebar::Section::Tracks);
     app.cdm = drmview::Cdm::Looking;

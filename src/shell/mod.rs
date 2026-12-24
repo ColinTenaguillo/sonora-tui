@@ -6602,7 +6602,7 @@ impl App {
                     let _ = answer.send(false);
                 }
                 self.cdm = drmview::Cdm::Declined;
-                self.say("without the Widevine module, this service will not play");
+                self.say("without the Widevine module, encrypted tracks will not play");
             }
         }
         None
