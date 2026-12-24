@@ -201,6 +201,43 @@ fn a_notice_comes_down_on_its_own() {
 }
 
 #[test]
+fn a_message_that_waits_stays_up_until_its_answer_or_for_a_minute() {
+    // Gone after six seconds, an album still being added to a playlist
+    // looked dropped, and asked for again went in twice.
+    let up_for = |app: &mut App, seconds| {
+        let since = std::time::Instant::now() - std::time::Duration::from_secs(seconds);
+        app.status_since = Some(since);
+        app.update(Action::Tick);
+        drawn(app)
+    };
+    let edited = |said: &str, count_delta| Action::PlaylistEdited {
+        message: said.into(),
+        uuid: "mine".into(),
+        deleted: false,
+        count_delta,
+    };
+    let mut app = signed_in(sidebar::Section::Music);
+    app.update(Action::Edit(playlistedit::Edit::AddTo {
+        uuid: "mine".into(),
+        title: "Mine".into(),
+        what: playlistedit::Addable::Track(crate::domain::TrackId::from(1)),
+    }));
+    // The answer to a track taken out, which has no word, is not its own.
+    app.update(edited("", -1));
+    let screen = up_for(&mut app, 10);
+    assert!(screen.contains("adding to Mine"), "{screen}");
+    app.update(edited("added to Mine", 1));
+    assert!(drawn(&mut app).contains("added to Mine"));
+    let screen = up_for(&mut app, 10);
+    assert!(!screen.contains("added to Mine"), "{screen}");
+
+    // An answer may never come.
+    app.say("adding to Mine…");
+    let screen = up_for(&mut app, 60);
+    assert!(!screen.contains("adding to Mine"), "{screen}");
+}
+
+#[test]
 fn a_second_notice_gets_the_whole_time_to_itself() {
     // The clock is the message's, not the app's: a new one arriving
     // late in the last one's life would otherwise vanish immediately.

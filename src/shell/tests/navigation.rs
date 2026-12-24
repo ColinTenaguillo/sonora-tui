@@ -1509,6 +1509,46 @@ fn u_reads_the_home_page_or_explore_again_and_keeps_the_selection_on_it() {
     assert_eq!(app.status, None);
 }
 
+#[test]
+fn the_word_of_a_page_read_again_goes_as_it_comes_or_fails() {
+    use sidebar::Section::{Explore, Music, Picks, Settings, Tracks};
+    for section in [Music, Explore, Picks, Tracks] {
+        let refreshing = || {
+            let mut app = signed_in(section);
+            press(&mut app, KeyCode::Char('u'));
+            let screen = drawn(&mut app);
+            assert!(screen.contains("refreshing"), "{section:?}:\n{screen}");
+            app
+        };
+        let mut app = refreshing();
+        let read = match section {
+            Music => Action::HomeLoaded(rows_of(&["Fresh"])),
+            Explore => Action::ExploreLoaded(rows_of(&["Fresh"])),
+            Picks => picks_read(&app, Ok(rows_of(&["Fresh"]))),
+            _ => Action::TracksLoaded {
+                tracks: some_tracks(&["Fresh"]),
+                favourites: None,
+                asked: 1,
+            },
+        };
+        app.update(read);
+        let screen = drawn(&mut app);
+        assert!(
+            screen.contains("Fresh") && !screen.contains("refreshing"),
+            "{section:?}:\n{screen}"
+        );
+
+        // One that fails is told of on its page alone, left since.
+        let mut app = refreshing();
+        app.update(Action::GoToSection(Settings));
+        app.update(Action::LoadFailed {
+            section,
+            why: "down".into(),
+        });
+        assert_eq!(app.status, None, "{section:?}");
+    }
+}
+
 /// A home page of one row, "Mixes", of `n` album cards.
 fn mixes(n: usize) -> Box<crate::browse::Home> {
     let card = |i: usize| {

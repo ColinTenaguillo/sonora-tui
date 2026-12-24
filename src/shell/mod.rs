@@ -3889,6 +3889,16 @@ impl App {
         self.status_since = Some(std::time::Instant::now());
     }
 
+    /// Take down the word of a wait that is over with nothing to say: the
+    /// message that starts with `word`, and no other request's.
+    fn end_wait(&mut self, word: &str) {
+        let waits = |said: &str| said.starts_with(word);
+        if self.status.as_deref().is_some_and(waits) {
+            self.status = None;
+            self.status_since = None;
+        }
+    }
+
     /// The page of the card the cursor rests on, read once it rested
     /// there a moment, as Sonora reads the page of the link its pointer
     /// rests on: Enter then opens it at once.
@@ -4126,19 +4136,22 @@ impl App {
     /// Take the message down once it has been up long enough.
     ///
     /// Long enough to read twice at a glance, and short enough that it is
-    /// gone before it is furniture. Nothing depends on the message staying:
-    /// what it reports has already happened, and the log keeps it.
+    /// gone before it is furniture: what it reports has already happened,
+    /// and the log keeps it. One that ends in `…` reports what is still
+    /// under way, and stays for its answer to take down. Not for good: an
+    /// answer may never come, and a finished message ends in `…` as well
+    /// where the title it ends with does.
     fn expire_status(&mut self) {
         const SHOWN_FOR: std::time::Duration = std::time::Duration::from_secs(6);
+        const WAITED_FOR: std::time::Duration = std::time::Duration::from_secs(60);
         // Dark behind the question about a release, where it goes unread:
         // its time starts once that is answered.
         if self.release_asked_about().is_some() {
             self.status_since = self.status_since.map(|_| std::time::Instant::now());
         }
-        if self
-            .status_since
-            .is_some_and(|at| at.elapsed() >= SHOWN_FOR)
-        {
+        let waits = (self.status.as_deref()).is_some_and(|said| said.ends_with('…'));
+        let limit = if waits { WAITED_FOR } else { SHOWN_FOR };
+        if self.status_since.is_some_and(|at| at.elapsed() >= limit) {
             // Read in full with a session up, a held notice is done; one
             // that ran out under the sign-in screen is said again.
             if self.session.is_some() && self.status.as_ref() == self.held.front() {
@@ -5714,10 +5727,16 @@ impl App {
         }
     }
 
+    /// `section` was read, or could not be, as `reading` says: the word `u`
+    /// put up comes down, whatever is on screen by then.
+    fn reading_over(&mut self, section: sidebar::Section, reading: Reading) {
+        self.end_wait(&format!("refreshing {}", page_name(section)));
+        self.readings.insert(section, reading);
+    }
+
     fn on_explore_loaded(&mut self, home: crate::browse::Home) -> Option<Action> {
         self.explore.replace_rows(home_rows(home.rows));
-        self.readings
-            .insert(sidebar::Section::Explore, Reading::Read);
+        self.reading_over(sidebar::Section::Explore, Reading::Read);
         None
     }
 
@@ -5736,7 +5755,7 @@ impl App {
         match read {
             Ok(page) => {
                 self.picks.replace_rows(home_rows(page.rows));
-                self.readings.insert(sidebar::Section::Picks, Reading::Read);
+                self.reading_over(sidebar::Section::Picks, Reading::Read);
             }
             Err(why) => self.on_load_failed(sidebar::Section::Picks, &why),
         }
@@ -5745,7 +5764,7 @@ impl App {
     }
 
     fn on_home_loaded(&mut self, home: crate::browse::Home) -> Option<Action> {
-        self.readings.insert(sidebar::Section::Music, Reading::Read);
+        self.reading_over(sidebar::Section::Music, Reading::Read);
         self.home_from_collection = home.rows.is_empty();
         self.home_feed = home.rows;
         self.compose_home();
@@ -5817,7 +5836,7 @@ impl App {
         if awaited && self.showing() == Showing::Section(section) {
             self.say(format!("could not load {}: {why}", page_name(section)));
         }
-        self.readings.insert(section, Reading::Failed(why));
+        self.reading_over(section, Reading::Failed(why));
     }
 
     /// The account's lists and pages arriving.
@@ -5851,15 +5870,13 @@ impl App {
                 further
             }
             Action::AlbumsLoaded(albums) => {
-                self.readings
-                    .insert(sidebar::Section::Albums, Reading::Read);
+                self.reading_over(sidebar::Section::Albums, Reading::Read);
                 self.keep_lit(|app| app.albums = albums);
                 self.refresh_collection_home();
                 None
             }
             Action::ArtistsLoaded(artists) => {
-                self.readings
-                    .insert(sidebar::Section::Profiles, Reading::Read);
+                self.reading_over(sidebar::Section::Profiles, Reading::Read);
                 self.keep_lit(|app| app.artists = artists);
                 self.refresh_collection_home();
                 None
@@ -6632,8 +6649,7 @@ impl App {
         if let Some(favourites) = favourites {
             self.favourites.tracks.read(favourites, asked);
         }
-        self.readings
-            .insert(sidebar::Section::Tracks, Reading::Read);
+        self.reading_over(sidebar::Section::Tracks, Reading::Read);
         // The section's tracks only fill the Tracks view. Writing them in
         // while an album is open would replace its contents with
         // something else entirely.
@@ -6831,8 +6847,7 @@ impl App {
         &mut self,
         mut playlists: Vec<crate::library::Playlist>,
     ) -> Option<Action> {
-        self.readings
-            .insert(sidebar::Section::Playlists, Reading::Read);
+        self.reading_over(sidebar::Section::Playlists, Reading::Read);
         let known: std::collections::HashMap<&str, (u32, std::time::Duration)> = self
             .playlists
             .iter()
@@ -7068,6 +7083,9 @@ impl App {
         answer: Result<Option<crate::scrobble::Linked>, String>,
     ) -> Option<Action> {
         self.linking.retain(|service| *service != id);
+        if self.linking.is_empty() {
+            self.end_wait("linking the scrobblers");
+        }
         let known = self.scrobblers.iter().any(|l| l.service.id() == id);
         if !known && matches!(answer, Ok(None)) {
             // Half of a pair typed: nothing is linked by it, nor taken out.
@@ -7759,6 +7777,16 @@ impl App {
         let answered = |out: &Removal| out.stage == Stage::Answered;
         if self.removing.get(uuid).is_some_and(answered) {
             self.removing.remove(uuid);
+            self.end_removal_wait();
+        }
+    }
+
+    /// The word that refused a key while rows `x` took out were on their
+    /// way comes down once the service has answered for them all.
+    fn end_removal_wait(&mut self) {
+        let answered = |out: &Removal| out.stage == Stage::Answered;
+        if self.removing.values().all(answered) {
+            self.end_wait("still taking the last track out");
         }
     }
 
@@ -7842,6 +7870,7 @@ impl App {
             if let Some(out) = self.removing.get_mut(&uuid).filter(sent) {
                 out.stage = Stage::Answered;
             }
+            self.end_removal_wait();
         }
         self.read_playlist_again(&uuid);
         None
@@ -8736,7 +8765,7 @@ impl App {
         self.queue_what_was_asked();
         // Still behind it, or the key would look as if it did nothing.
         if let Some(first) = self.asked.front() {
-            self.say(format!("{title} — waiting for {}", first.title));
+            self.say(format!("{title} — waiting for {}…", first.title));
         }
     }
 
@@ -10747,6 +10776,13 @@ impl App {
         }
     }
 
+    /// The listener's own start wins over a folder still being read, which
+    /// is waited for no longer.
+    fn give_up_folder(&mut self) {
+        self.gathering = None;
+        self.end_wait("reading the playlists in");
+    }
+
     /// The tracks of the folder `z` asked for, played in an order of their
     /// own as a new list, unless the listener started something since.
     /// Shuffled here rather than by the queue's shuffle, which keeps the
@@ -10866,7 +10902,7 @@ impl App {
             if let (true, Target::Track(track)) = (self.on_history(), &mut target) {
                 track.id.0.clear();
             }
-            self.say(format!("asking sono.rs for a link to {title}"));
+            self.say(format!("asking sono.rs for a link to {title}…"));
         }
         let request = self.next_request();
         self.share_asked = request;
@@ -11586,7 +11622,7 @@ impl App {
         if let Some(said) = said {
             self.say(said);
         }
-        self.readings.insert(sidebar::Section::Radio, Reading::Read);
+        self.reading_over(sidebar::Section::Radio, Reading::Read);
         self.keep_lit(|app| app.stations = stations);
         None
     }
@@ -11657,6 +11693,7 @@ impl App {
             return None;
         }
         self.releases_waiting = false;
+        self.end_wait("reading what the artists you follow brought out");
         let refused = match read {
             Ok(heard) => {
                 self.keep_lit(|app| app.releases.take(heard, months, today));
@@ -11678,7 +11715,7 @@ impl App {
         let reading = failed.map_or(Reading::Read, |why| {
             Reading::Failed(music::redact(&why).into_owned())
         });
-        self.readings.insert(sidebar::Section::Releases, reading);
+        self.reading_over(sidebar::Section::Releases, reading);
         None
     }
 
@@ -11746,6 +11783,7 @@ impl App {
     fn new_smart_key(&mut self) -> Option<Action> {
         let vocabulary = self.smart_vocabulary()?;
         self.form_asked = self.next_request();
+        self.end_wait("reading the rules");
         self.smart_form = Some(smartedit::SmartForm::new(vocabulary));
         None
     }
@@ -11790,7 +11828,7 @@ impl App {
             return None;
         }
         let vocabulary = current.smart_vocabulary()?;
-        self.status = None;
+        self.end_wait("reading the rules");
         self.smart_form = Some(smartedit::SmartForm::of(playlist, vocabulary));
         None
     }
@@ -11869,6 +11907,7 @@ impl App {
         tags: music::TrackTags,
     ) -> Option<Action> {
         if request == self.form_asked {
+            self.end_wait("reading the tags");
             let file = crate::catalogue::Session::file_of(&id).to_owned();
             let keep = self.state.keep_tag_dates;
             self.tag_form = Some(form::TagForm::tags(id, title, file, tags, keep));

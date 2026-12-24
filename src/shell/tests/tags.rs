@@ -30,6 +30,7 @@ fn t_reads_the_tags_of_the_track_under_the_cursor_into_a_form_that_takes_every_k
     app.update(sent.expect("sent"));
     assert_eq!(app.status.as_deref(), Some("reading the tags of Beta…"));
     read(&mut app);
+    assert_eq!(app.status, None, "read");
     let screen = drawn(&mut app);
     for line in [
         "╭ Tags ",

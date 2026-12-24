@@ -38,7 +38,8 @@ fn shift_y_asks_for_a_link_on_any_service_naming_who_the_track_or_the_album_is_b
         "Someone".into(),
     );
     assert_eq!(asked_anywhere(&mut app), wanted);
-    // The lookup can take seconds.
+    // The lookup can take longer than any other message is up.
+    super::playback::word_gone(&mut app);
     let screen = drawn(&mut app);
     assert!(
         screen.contains("asking sono.rs for a link to Song"),
