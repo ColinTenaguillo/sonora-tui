@@ -11670,6 +11670,23 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_session_s_seek_and_resume_move_the_song_here_and_its_bar() {
+        use crate::listening::Order;
+        let mut looped = playing(&["1", "2"]).await;
+        looped.press(' ').await;
+        assert_eq!(looped.played(), ["pause"]);
+        let minute = Duration::from_secs(60);
+        super::carry_out(&mut looped.app, Order::Seek(minute), &looped.out);
+        assert_eq!(seeks(&looped), [minute]);
+        let bar = looped.bar();
+        assert!(bar.contains("1:00"), "{bar}");
+        super::carry_out(&mut looped.app, Order::Resume, &looped.out);
+        assert_eq!(looped.played(), ["resume"]);
+        let bar = looped.bar();
+        assert!(bar.contains(crate::shell::icons::play()), "playing: {bar}");
+    }
+
     /// Signed in to a public service or to a server of the listener's own,
     /// on its list of one song.
     async fn listing(public: bool, name: &str, cover: Option<&str>) -> Looped {
