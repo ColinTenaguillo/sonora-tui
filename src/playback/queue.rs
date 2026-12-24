@@ -1124,6 +1124,9 @@ impl Queue {
                 // One the shuffle left before it would never play.
                 self.order.swap(0, self.at);
                 self.at = 0;
+                // What autoplay found stays behind everything else.
+                let found = |i: &usize| self.list[*i].source == Source::Autoplay;
+                self.order[1..].sort_by_key(found);
             }
         }
     }
@@ -1833,6 +1836,14 @@ mod tests {
         assert_eq!(&after[..4], &before[..], "the order was not touched");
         assert_eq!(after[4], TrackId::from(50), "the radio is last");
         assert_eq!(after.len(), 5, "and nothing after it");
+    }
+
+    #[test]
+    fn shuffle_leaves_what_autoplay_found_behind_the_rest() {
+        let mut q = Queue::new(tracks(4), 0);
+        q.append_autoplay(vec![named("A", 50), named("B", 51)]);
+        q.set_shuffled(true, &mut |_| 0);
+        assert_eq!(rows(&q), ["0", "2", "3", "1", "A~", "B~"]);
     }
 
     #[test]
@@ -2642,16 +2653,16 @@ mod tests {
         assert_eq!(rows(&q), ["0", "1", "A~", "Hand+", "B~"]);
         assert_eq!(q.current().map(|t| t.title.as_str()), Some("A"));
 
-        // Shuffled in among the album, one of autoplay's plays with some of
-        // the album to come: the track goes after that, and is still to
-        // come out of shuffle, where the album is behind.
+        // Shuffled as one of autoplay's plays, the album is to come again:
+        // the track goes after that, and is still to come out of shuffle,
+        // where the album is behind.
         let mut q = Queue::new(tracks(3), 0);
         q.append_autoplay(radio());
+        q.jump_to(3);
         q.set_shuffled(true, &mut |_| 0);
-        q.jump_to(2);
-        assert_eq!(rows(&q), ["0", "2", "A~", "B~", "1"]);
+        assert_eq!(rows(&q), ["A~", "2", "1", "0", "B~"]);
         q.play_last(named("Hand", 9));
-        assert_eq!(rows(&q), ["0", "2", "A~", "B~", "1", "Hand+"]);
+        assert_eq!(rows(&q), ["A~", "2", "1", "0", "Hand+", "B~"]);
         q.set_shuffled(false, &mut |_| 0);
         assert_eq!(rows(&q), ["0", "1", "2", "A~", "Hand+", "B~"]);
         assert_eq!(q.current().map(|t| t.title.as_str()), Some("A"));
