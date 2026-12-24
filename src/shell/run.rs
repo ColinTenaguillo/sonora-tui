@@ -2190,7 +2190,8 @@ async fn add_all(
 /// `what` into the playlist `uuid`, whose size is read back after rather
 /// than counted: the service may have left out what it could not add, and
 /// a playlist of files, or on YouTube Music, holds a track once and leaves
-/// out one it holds already.
+/// out one it holds already. Some of several may be in when the service
+/// refuses the rest, which is said; a track alone is in or it is not.
 async fn add_to(
     client: &crate::catalogue::Session,
     uuid: String,
@@ -2198,7 +2199,11 @@ async fn add_to(
     what: &playlistedit::Addable,
 ) -> crate::catalogue::Result<Edited> {
     let ids = ids_of(client, what).await?;
-    add_all(client, &uuid, &ids).await?;
+    let added = add_all(client, &uuid, &ids).await;
+    added.map_err(|error| match ids.len() {
+        1 => error,
+        _ => partly(format!("not every track was added to {title}"), error),
+    })?;
     Ok(Edited::of(format!("added to {title}"), uuid))
 }
 
@@ -2224,8 +2229,9 @@ async fn create(
 }
 
 /// `error`, met once `done` was, which it says first: the refusal alone
-/// would read as if nothing had been made, and making it again would make
-/// two. A session the service no longer takes stays as it is, to sign out.
+/// would read as if nothing had been made or added, and trying again would
+/// do it twice. A session the service no longer takes stays as it is, to
+/// sign out.
 fn partly(done: String, error: crate::catalogue::Error) -> crate::catalogue::Error {
     match error {
         crate::catalogue::Error::Other(why) => {
@@ -6873,6 +6879,43 @@ mod tests {
         let said = "Road made, but not every track was added: the service refused stuck";
         let drawn = screen(&mut looped);
         assert!(drawn.contains(said), "{drawn}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_album_refused_once_part_of_it_is_in_the_playlist_is_said_to_be_there_in_part() {
+        // The refusal alone was said, as if nothing had gone in, and adding
+        // the album again put its first hundred songs there twice. Of an
+        // album of one song, it says it all.
+        let refused = "the service refused stuck";
+        let in_part = format!("not every track was added to Mine: {refused}");
+        for (before, sent) in [(super::ADD_CHUNK, 1), (0, 0)] {
+            let ids = (1..=before).map(|n| n.to_string());
+            let songs = ids.chain(["stuck".into()]).map(|id| music::Track {
+                id: Some(id.as_str().into()),
+                playable: true,
+                ..Default::default()
+            });
+            let shelf = crate::catalogue::Shelf {
+                playlists: vec![music::Playlist {
+                    id: music::ItemId::provider("mine"),
+                    name: "Mine".into(),
+                    owned: true,
+                    ..Default::default()
+                }],
+                tracks: [("album".to_owned(), songs.collect())].into(),
+                ..starred(Default::default())
+            };
+            let mut looped = Looped::signed_in(shelf, Section::Albums).await;
+            // Mine is under the row of P's list that makes a playlist.
+            typed(&mut looped, "Pj");
+            let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+            let picked = looped.app.on_key(enter).expect("picked");
+            looped.carry_out_refused(picked).await;
+            assert_eq!(looped.edits().len(), sent);
+            let drawn = screen(&mut looped);
+            assert!(drawn.contains(refused), "{drawn}");
+            assert_eq!(drawn.contains(&in_part), sent > 0, "{drawn}");
+        }
     }
 
     /// An app signed in to a sample shelf, driven as the event loop drives
