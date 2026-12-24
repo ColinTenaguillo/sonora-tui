@@ -3639,13 +3639,7 @@ async fn load_tracks(
             };
             let _ = t.send(from_session(&client, read));
         }
-        Err(crate::catalogue::Error::Unauthorized) => {
-            let _ = t.send(from_session(&client, Action::SessionExpired));
-        }
-        Err(e) => {
-            let _ = t.send(Action::Error(e.to_string()));
-            load_failed(&client, sidebar::Section::Tracks, &e, &t);
-        }
+        Err(e) => load_failed(&client, sidebar::Section::Tracks, &e, &t),
     }
 }
 
@@ -8620,6 +8614,7 @@ mod tests {
             (Section::Playlists, no_service),
             (Section::Albums, no_service),
             (Section::Profiles, no_service),
+            (Section::Tracks, no_service),
             (Section::Radio, "this service keeps no radio stations"),
         ] {
             looped.carry_out(Action::GoToSection(section)).await;
@@ -8646,11 +8641,12 @@ mod tests {
         let mut looped = Looped::signed_in(empty(), Section::Music).await;
         let refused = crate::catalogue::Shelf {
             feed: vec![shelf_of("down", &[], None)],
+            saved_tracks: None,
             saved_albums: None,
             ..empty()
         };
         looped.answered_late(refused, Action::LoadFavourites).await;
-        for section in [Section::Music, Section::Albums] {
+        for section in [Section::Music, Section::Albums, Section::Tracks] {
             looped.app.sidebar.select(section);
             let drawn = screen(&mut looped);
             assert!(drawn.contains("has nothing to show here yet."), "{drawn}");

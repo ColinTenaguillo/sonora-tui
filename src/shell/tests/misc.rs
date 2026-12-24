@@ -60,7 +60,10 @@ fn a_column_no_row_fills_is_left_out_and_a_filter_that_finds_nothing_keeps_the_o
     // Nor is it with a filter typed over it, as the tracks may be on their
     // way.
     let screen = type_in(&mut app);
-    assert!(!screen.contains("No matches"), "{screen}");
+    assert!(
+        screen.contains("Loading") && !screen.contains("No matches"),
+        "{screen}"
+    );
 }
 
 #[test]
