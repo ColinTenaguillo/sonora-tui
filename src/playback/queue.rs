@@ -1497,7 +1497,7 @@ mod tests {
 
     #[test]
     fn starting_a_song_over_a_long_queue_does_not_search_it_once_per_track() {
-        let in_one_go = |_| {
+        let timed = || {
             let filling = std::time::Instant::now();
             let mut q = Queue::new(tracks(40_000), 0);
             let filling = filling.elapsed();
@@ -1506,12 +1506,12 @@ mod tests {
             q.start_context(tracks(1), 0, None);
             let starting = starting.elapsed();
             assert_eq!(rows(&q), ["0", "By hand+"]);
-            starting < filling * 20
+            [filling, starting]
         };
+        let [filling, starting] = crate::shortest_of_three(timed);
         // Gone through once, the old queue goes about as fast as it filled;
-        // searched for each of its tracks, a hundred times slower. A busy
-        // machine can hold up a round, not three.
-        assert!((0..3).any(in_one_go));
+        // searched for each of its tracks, a hundred times slower.
+        assert!(starting < filling * 20, "{starting:?} against {filling:?}");
     }
 
     #[test]
