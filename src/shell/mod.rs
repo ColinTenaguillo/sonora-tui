@@ -1087,6 +1087,21 @@ impl App {
         }
     }
 
+    /// The lyrics or the comments shut, as the search box opens in the view
+    /// under them: what was typed there was out of sight, the keys that
+    /// shut them letters of it.
+    fn shut_panes(&mut self) {
+        if self.lyrics.open {
+            self.lyrics.toggle();
+        } else if self.comments.open {
+            self.comments.toggle();
+        } else {
+            return;
+        }
+        // The cells they were on, which the image protocols skip.
+        self.repaint = self.repaint.max(Repaint::Redraw);
+    }
+
     /// The song the lyrics or the comments over the view are of. A radio
     /// station is none.
     fn song_in_pane(&self) -> Option<&crate::domain::Track> {
@@ -5980,6 +5995,7 @@ impl App {
     fn on_search_action(&mut self, action: Action) -> Option<Action> {
         match action {
             Action::BeginSearch => {
+                self.shut_panes();
                 // Opening the box does not clear what a previous search
                 // found: reopening it to refine a query should not blank
                 // the results being refined.
