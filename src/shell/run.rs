@@ -1296,6 +1296,11 @@ fn play_for_session(
     let lit = app.queue.uid_at(app.queue_list.selected);
     app.queue.follow(Some((track.clone(), ahead)), upcoming);
     app.follow_queue_cursor(lit, app.queue.position());
+    // A radio station the session has paused waits as one paused here does.
+    let (_, playing) = from;
+    if !playing && crate::catalogue::Session::is_station(&track.id) {
+        return hold_next(app, &out.cmd_tx);
+    }
     load_track(app, Some(track), from, &out.cmd_tx);
 }
 
@@ -1308,6 +1313,9 @@ fn ours(upcoming: Vec<(music::Track, bool)>) -> Vec<(crate::domain::Track, bool)
 
 fn pause_for_session(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>) {
     if app.now_playing.playing && !app.unloaded {
+        if app.plays_station() {
+            return hold_next(app, cmd_tx);
+        }
         let _ = cmd_tx.send(crate::playback::Cmd::Pause);
         app.now_playing.playing = false;
         app.tell_moved();
@@ -1570,6 +1578,7 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         Action::ActivateSelection => activate_selection(app, Duration::ZERO, cmd_tx),
         Action::StartFrom(at) => activate_selection(app, *at, cmd_tx),
         Action::PlayQueued => play_queued(app, cmd_tx),
+        Action::HoldQueued => hold_next(app, cmd_tx),
         Action::Autoplay { seed } => autoplay(app, seed, action_tx),
         Action::RunSearch(query) => run_search(app, query, action_tx),
         Action::LoadHome => load_list(app, sidebar::Section::Music, action_tx),
@@ -1949,7 +1958,7 @@ fn play_queued(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::playback::
 
 /// The queue's current track waiting in the bar with nothing loaded, as
 /// the end-of-track sleep timer leaves the next: after a paused one whose
-/// file went, or signed out. Play loads it.
+/// file went, or signed out, or a radio station let go of. Play loads it.
 fn hold_next(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>) {
     stop_playing(app, cmd_tx);
     app.left = None;
@@ -1966,9 +1975,10 @@ fn stop_playing(app: &mut App, cmd_tx: &std::sync::mpsc::Sender<crate::playback:
     app.settle_listen(app.now_playing.position, music::Cause::Listener);
     app.now_playing.playing = false;
     app.now_playing.track = None;
-    // Nothing is loaded now: play loads what the queue holds, as at its
-    // end, instead of resuming nothing.
+    // Nothing is loaded now, nor on its way: play loads what the queue holds,
+    // as at its end, instead of resuming nothing.
     app.unloaded = true;
+    app.starting = None;
     app.show_now_playing();
 }
 
@@ -3150,8 +3160,9 @@ fn edit_station(
 }
 
 fn toggle_pause(app: &App, cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>) {
-    // Nothing loaded to pause or resume: play loads the track held.
-    if app.unloaded {
+    // Nothing loaded to pause or resume: play loads the track held. A radio
+    // station is let go of instead.
+    if app.unloaded || app.plays_station() {
         return;
     }
     let cmd = if app.now_playing.playing {
@@ -6279,6 +6290,17 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_station_queued_behind_another_is_not_fetched_before_its_turn() {
+        // Its broadcast would come in for as long as it waited, and be heard
+        // from there.
+        let mut looped = tuned_in().await;
+        looped.all_fetched().await;
+        assert!(looped.line_up().is_empty());
+        looped.press('n').await;
+        assert_eq!(told(&looped), [format!("play {TALK}")]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn the_end_of_a_song_already_skipped_does_not_skip_the_next_one_too() {
         // Next pressed as a song ends: the key can be read before the end is.
         let ended =
@@ -9149,6 +9171,40 @@ mod tests {
         assert_eq!(renamed(&mut looped), (true, false));
         looped.carry_out(titled(jazz, None)).await;
         assert_eq!(renamed(&mut looped), (true, false), "{}", looped.bar());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn space_lets_go_of_a_station_and_tunes_in_to_it_again_where_it_is_on_air() {
+        use crate::playback::PlaybackEvent;
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = tuned_in().await;
+        three_minutes_in(&mut looped).await;
+        looped
+            .carry_out(titled(JAZZ, Some("Miles Davis - So What")))
+            .await;
+        looped.press(' ').await;
+        assert_eq!(told(&looped), ["stop"], "held, it would go on coming in");
+        // Word of it already on its way by then comes too late.
+        looped.started().await;
+        looped.carry_out(titled(JAZZ, Some("Blue in Green"))).await;
+        for said in [
+            PlaybackEvent::Position(Duration::from_secs(181)),
+            PlaybackEvent::Finished(Some(JAZZ.into())),
+        ] {
+            looped.carry_out(Action::Playback(said)).await;
+        }
+        gives_up(&mut looped, JAZZ).await;
+        assert!(told(&looped).is_empty(), "paused, it stays quiet");
+        let bar = looped.bar();
+        assert!(bar.contains("Jazz FM"), "{bar}");
+        assert!(bar.contains(crate::shell::icons::pause()), "paused: {bar}");
+        for gone in ["So What", "Blue in Green", "3:00", "3:01"] {
+            assert!(!bar.contains(gone), "{gone}: {bar}");
+        }
+        looped.press(' ').await;
+        assert_eq!(told(&looped), [format!("play {JAZZ}")]);
+        let bar = looped.bar();
+        assert!(bar.contains(crate::shell::icons::play()), "playing: {bar}");
     }
 
     /// Discord, for the app to tell from here on.
@@ -12803,6 +12859,31 @@ mod tests {
         assert_eq!(looped.played(), ["resume"]);
         let bar = looped.bar();
         assert!(bar.contains(crate::shell::icons::play()), "playing: {bar}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_s_pause_lets_go_of_a_station_and_its_resume_tunes_in_to_it_again() {
+        use crate::listening::Order;
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = tuned_in().await;
+        assert!(looped.app.session_here().loading, "not heard yet");
+        super::carry_out(&mut looped.app, Order::Pause, &looped.out);
+        assert_eq!(told(&looped), ["stop"]);
+        assert!(!looped.app.session_here().loading, "nor on its way now");
+        super::carry_out(&mut looped.app, Order::Resume, &looped.out);
+        assert_eq!(told(&looped), [format!("play {JAZZ}")]);
+        // One paused there as it is joined waits here for its resume.
+        super::carry_out(
+            &mut looped.app,
+            shared_station(TALK, "Talk", false),
+            &looped.out,
+        );
+        assert_eq!(told(&looped), ["stop"]);
+        let bar = looped.bar();
+        assert!(bar.contains("Talk"), "{bar}");
+        assert!(bar.contains(crate::shell::icons::pause()), "paused: {bar}");
+        super::carry_out(&mut looped.app, Order::Resume, &looped.out);
+        assert_eq!(told(&looped), [format!("play {TALK}")]);
     }
 
     /// Signed in to a public service or to a server of the listener's own,
