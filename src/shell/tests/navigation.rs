@@ -1849,7 +1849,13 @@ fn local_files_without_a_folder_ask_for_one_and_write_it() {
     for _ in 0..7 {
         key(&mut app, KeyCode::Backspace);
     }
-    for c in "/nowhere".chars() {
+    // Whole on each system: with no drive, a path is not on Windows.
+    let nowhere = if cfg!(windows) {
+        r"C:\nowhere"
+    } else {
+        "/nowhere"
+    };
+    for c in nowhere.chars() {
         assert!(
             key(&mut app, KeyCode::Char(c)).is_none(),
             "{c} is typed, not bound"
@@ -1859,7 +1865,7 @@ fn local_files_without_a_folder_ask_for_one_and_write_it() {
         Some(Action::Typed(login::Field::Folder, path)) => path,
         other => panic!("Enter sends the folder, got {other:?}"),
     };
-    assert_eq!(sent, "/nowhere");
+    assert_eq!(sent, nowhere);
     assert!(app
         .update(Action::Typed(login::Field::Folder, sent))
         .is_none());
@@ -1873,17 +1879,19 @@ fn local_files_without_a_folder_ask_for_one_and_write_it() {
         "nothing is written for a path that is not there"
     );
     let screen = drawn(&mut app);
-    assert!(screen.contains("/nowhere is not a folder"), "{screen}");
+    let refused = format!("{nowhere} is not a folder");
+    assert!(screen.contains(&refused), "{screen}");
     // Asked again, the box holds that path, to put right rather than type
     // whole.
     press(&mut app, KeyCode::Enter);
     let screen = drawn(&mut app);
-    assert!(screen.contains("folder: /nowhere "), "{screen}");
+    let again = format!("folder: {nowhere} ");
+    assert!(screen.contains(&again), "{screen}");
     assert!(!screen.contains("~/Music"), "{screen}");
     key(&mut app, KeyCode::Backspace);
     let sent = key(&mut app, KeyCode::Enter);
     assert!(
-        matches!(&sent, Some(Action::Typed(login::Field::Folder, path)) if path == "/nowher"),
+        matches!(&sent, Some(Action::Typed(login::Field::Folder, path)) if format!("{path}e") == nowhere),
         "{sent:?}"
     );
 
