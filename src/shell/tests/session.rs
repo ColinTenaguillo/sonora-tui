@@ -273,6 +273,7 @@ fn a_setting_that_could_not_be_saved_is_said_whatever_is_said_or_drawn_over_it()
     let (mut app, path) = on_the_volume_of("");
     std::fs::write(&path, "[audio\n").expect("edited");
     let why = "could not save settings: line 1 of config.toml is not valid TOML";
+    press(&mut app, KeyCode::Char('l'));
     while app.settings.current() != settings::Setting::Service {
         app.settings.previous();
     }
@@ -284,6 +285,51 @@ fn a_setting_that_could_not_be_saved_is_said_whatever_is_said_or_drawn_over_it()
     app.update(Action::NextService);
     app.update(Action::SessionOpened(sample_session()));
     assert_eq!(read_out(&mut app), [why]);
+    let _ = path.parent().map(std::fs::remove_dir_all);
+}
+
+/// `l` on the row of `setting`, called `label`, which then shows `picked`:
+/// left without Enter, the row is back on `in_use` and the file never held
+/// the pick. Picked once more, it waits for Enter.
+#[track_caller]
+fn looked_at(
+    setting: settings::Setting,
+    [label, in_use, picked]: [&str; 3],
+) -> (App, std::path::PathBuf) {
+    let (mut app, path) = on_the_volume_of("[audio]\nvolume = 0.5\n");
+    let written = || std::fs::read_to_string(&path).expect("a config");
+    let shows = |app: &mut App, value: &str| {
+        go_to_setting(app, setting);
+        let row = setting_drawn(app, label);
+        assert!(row.contains(value), "{value}: {row}");
+    };
+    let pick = |app: &mut App| {
+        shows(app, in_use);
+        press(app, KeyCode::Char('l'));
+        shows(app, picked);
+    };
+    // Left for another row, whose change is saved without it.
+    pick(&mut app);
+    go_to_setting(&mut app, settings::Setting::Volume);
+    press(&mut app, KeyCode::Char('l'));
+    assert_eq!(written(), "[audio]\nvolume = 0.55\n");
+    // Left for another view.
+    pick(&mut app);
+    press(&mut app, KeyCode::Char('K'));
+    press(&mut app, KeyCode::Char('J'));
+
+    pick(&mut app);
+    (app, path)
+}
+
+#[test]
+fn a_service_looked_at_and_not_switched_to_is_not_written_to_the_file() {
+    let row = ["Service", "TIDAL", "Spotify"];
+    let (mut app, path) = looked_at(settings::Setting::Service, row);
+    press(&mut app, KeyCode::Enter);
+    let written = std::fs::read_to_string(&path).expect("a config");
+    let switched = "[audio]\nvolume = 0.55\n\n[provider]\nkind = \"spotify\"\n";
+    assert_eq!(written, switched);
     let _ = path.parent().map(std::fs::remove_dir_all);
 }
 
@@ -670,6 +716,18 @@ fn tab_on_the_sign_in_screen_moves_to_the_next_service_without_signing_in() {
         Some(Action::BeginLogin)
     ));
     assert_eq!(app.config.provider.kind, crate::config::ProviderKind::Local);
+}
+
+#[test]
+fn a_service_gone_to_with_tab_is_in_use_on_the_row_that_was_left_waiting_on_it() {
+    let mut app = signed_in(sidebar::Section::Settings);
+    press(&mut app, KeyCode::Char('l'));
+    app.update(Action::SessionExpired);
+    press(&mut app, KeyCode::Tab);
+    app.update(Action::SessionOpened(sample_session()));
+    let row = setting_drawn(&mut app, "Service");
+    assert!(row.contains("Spotify"), "{row}");
+    assert!(!row.contains("Enter to switch"), "{row}");
 }
 
 #[test]
@@ -1655,12 +1713,17 @@ fn the_service_row_picks_a_service_and_enter_switches_to_it() {
     ));
     app.tracks = some_tracks(&["One"]);
 
-    // Picking changes the config and nothing else yet.
+    // Picking changes the row and nothing else yet. There is nothing above
+    // it to leave it for.
     app.update(Action::CarouselNext);
-    assert_eq!(
-        app.config.provider.kind,
-        crate::config::ProviderKind::Spotify
-    );
+    press(&mut app, KeyCode::Char('k'));
+    let row = setting_drawn(&mut app, "Service");
+    assert!(row.contains("Spotify  (Enter to switch)"), "{row}");
+    app.update(Action::CarouselPrevious);
+    let row = setting_drawn(&mut app, "Service");
+    assert!(row.contains("TIDAL") && !row.contains("(Enter"), "{row}");
+    app.update(Action::CarouselNext);
+    assert_eq!(app.config.provider.kind, crate::config::ProviderKind::Tidal);
     assert!(app.session.is_some(), "still signed in to the old one");
     assert!(app.status.as_deref().unwrap_or("").contains("Spotify"));
 
@@ -1753,10 +1816,6 @@ fn soundcloud_comes_after_deezer_on_the_service_row() {
     app.config_path = None;
     app.config.provider.kind = crate::config::ProviderKind::Deezer;
     app.update(Action::CarouselNext);
-    assert_eq!(
-        app.config.provider.kind,
-        crate::config::ProviderKind::Soundcloud
-    );
     let screen = drawn(&mut app);
     let row = screen.lines().find(|l| l.contains("Service")).unwrap_or("");
     assert!(row.contains("SoundCloud"), "the row names it: {row:?}");

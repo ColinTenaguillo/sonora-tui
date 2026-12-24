@@ -534,7 +534,9 @@ and the music folders. `h`/`l` step a value, Enter opens a box on a text row and
 saves on Enter, `x` drops the last music folder. A secret is drawn as dots
 and never shown back. What something reads live follows at once: the
 colours, the scrobblers (linked again, through the browser where needed),
-the Discord presence, the library of local files.
+the Discord presence, the library of local files. A service stepped to waits
+for Enter: until then nothing is written, and leaving its row puts it back
+on the one in use.
 
 Only the values that change are rewritten, a list as a whole: your comments,
 and the lines you edit while the app runs, stay as they are, to be read at
