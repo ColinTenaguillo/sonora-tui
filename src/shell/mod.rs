@@ -360,6 +360,7 @@ pub enum Action {
     TrackNext,
     TrackPrevious,
     ActivateSelection,
+    /// The opened view closed for good: what it shows was deleted.
     CloseCollection,
     /// One step back through the views and sections the user has been in,
     /// and one step forward again.
@@ -5046,7 +5047,7 @@ impl App {
         self.forward.clear();
     }
 
-    /// Back to the sidebar's section: nothing opened, nothing to go back to.
+    /// Back to the sidebar's section: nothing opened over it.
     fn clear_open(&mut self) {
         if let Some(open) = self.open.take() {
             self.sidebar.select(open.came_from);
@@ -5739,7 +5740,7 @@ impl App {
                 self.on_artists_credited(request, artists)
             }
             Action::OpenFailed { request, message } => self.on_open_failed(request, message),
-            Action::CloseCollection => self.close_collection(),
+            Action::CloseCollection => self.close_for_good(),
             other => unreachable!("{other:?} is routed elsewhere by update"),
         }
     }
@@ -7893,8 +7894,7 @@ impl App {
         }
         if deleted {
             self.left_library(&uuid);
-            let open_is_it = self.open.as_ref().is_some_and(|o| o.is_playlist(&uuid));
-            return open_is_it.then_some(Action::CloseCollection);
+            return self.close_deleted(&Collection::Playlist(uuid));
         }
         // The answer to the track `x` sent out, which the list drawn shows
         // once the read asked for below lands.
@@ -8717,23 +8717,43 @@ impl App {
         // An error often quotes the address it failed on, token included.
         self.say(music::redact(&message).into_owned());
         if self.wait_in_sight() {
-            return self.step_out_of_the_wait();
+            return self.close_for_good();
         }
         self.awaiting = false;
         None
     }
 
-    /// Leave the wait for the view under it, for good: back does not
-    /// return to a wait nothing will fill. What back would read again is
-    /// asked for. With nothing under it, past the history's length, the
-    /// wait is closed where it stands and what is ahead is kept.
-    fn step_out_of_the_wait(&mut self) -> Option<Action> {
-        if self.go_back() {
+    /// Close the opened view for the one under it, for good: forward does
+    /// not return to a wait nothing will fill, nor to what was deleted. What
+    /// back would read again is asked for. With nothing under it, past the
+    /// history's length, or with a search over it, which stays up, it is
+    /// closed where it stands and the history is kept.
+    fn close_for_good(&mut self) -> Option<Action> {
+        if self.search.is_none() && self.go_back() {
             self.forward.pop();
         } else {
             self.clear_open();
         }
         self.load_if_needed()
+    }
+
+    /// `gone` was deleted: the opened view closes if it is of it, and those
+    /// left in the history go, which back and forward would come to.
+    fn close_deleted(&mut self, gone: &Collection) -> Option<Action> {
+        let kept = |level: &mut Level| {
+            if !is_view_of(gone, level.open.as_ref(), &level.song) {
+                return true;
+            }
+            // A search left over it stays, over the section.
+            level.open = None;
+            level.song = songview::Open::default();
+            level.tracks = LevelTracks::Section(None);
+            level.tracklist = tracklist::TrackListState::default();
+            level.search.is_some()
+        };
+        self.back.retain_mut(kept);
+        self.forward.retain_mut(kept);
+        is_view_of(gone, self.open.as_ref(), &self.song).then_some(Action::CloseCollection)
     }
 
     /// Whether the pane's wait is what the user sees: under no search, help
@@ -8782,7 +8802,7 @@ impl App {
             return self.on_open_target(request, target, first.name, String::new(), None);
         }
         self.artist_pick = Some(artistpick::Pick::new(artists));
-        self.step_out_of_the_wait()
+        self.close_for_good()
     }
 
     /// The highlighted track, in its turn: after an album asked for before
@@ -8854,18 +8874,6 @@ impl App {
         }
         self.leave_for_a_new_place();
         self.sidebar.select(section);
-        self.load_if_needed()
-    }
-
-    fn close_collection(&mut self) -> Option<Action> {
-        // One step back, to whatever was on screen when this view
-        // was opened — the view below it when they are nested, and
-        // the sidebar's section at the bottom of the stack. Its own
-        // selection comes back with it, and what back reads again is
-        // asked for.
-        if !self.go_back() {
-            self.clear_open();
-        }
         self.load_if_needed()
     }
 
@@ -10669,16 +10677,16 @@ impl App {
         said: Option<String>,
     ) -> Option<Action> {
         self.folders_writing = false;
-        let open = self.open_folder().map(String::from);
-        let gone = changes.iter().any(|change| {
-            matches!(change, crate::library::outline::Change::Dissolve(id) if open.as_ref() == Some(id))
+        let gone = changes.iter().find_map(|change| match change {
+            crate::library::outline::Change::Dissolve(id) => Some(Collection::Folder(id.clone())),
+            _ => None,
         });
         self.mark_filed(&changes);
         changes.into_iter().for_each(|change| self.confirm(change));
         if let Some(said) = said {
             self.say(said);
         }
-        gone.then_some(Action::CloseCollection)
+        self.close_deleted(&gone?)
     }
 
     /// A playlist filed is one the library lists, and every one it lists
@@ -12099,12 +12107,7 @@ impl App {
         }
         // The page of the song deleted closes, as a playlist deleted while
         // open does: enter there played a file that is gone.
-        let shown = self
-            .song
-            .page
-            .as_ref()
-            .is_some_and(|page| page.track.id == *id);
-        shown.then_some(Action::CloseCollection)
+        self.close_deleted(&Collection::Song(id.clone()))
     }
 
     /// The rows of cards opened whole, each with its cursor: the one on
@@ -12231,6 +12234,16 @@ fn page_shows(page: &crate::library::ArtistPage, target: &Collection, title: &st
         _ => return false,
     };
     page.kind == kind && (page.name == title || id == Some(&page.id))
+}
+
+/// Whether the view `open`, with the song's page `song` where it is one, is
+/// of `what`. A file moved since its row was read is asked for by the id it
+/// had then, and its page has the one it has now.
+fn is_view_of(what: &Collection, open: Option<&OpenCollection>, song: &songview::Open) -> bool {
+    let asked = open.and_then(|open| open.target.as_ref());
+    let page = song.page.as_ref();
+    let page = page.map(|page| Collection::Song(page.track.id.clone()));
+    [asked, page.as_ref()].contains(&Some(what))
 }
 
 fn album_of(track: &crate::domain::Track) -> Option<(Collection, String)> {

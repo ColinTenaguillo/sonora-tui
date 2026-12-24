@@ -1271,6 +1271,64 @@ fn a_playlist_deleted_from_a_search_over_the_tracks_leaves_them_to_be_read_again
     assert_eq!(app.showing(), Showing::Search(searchview::Tab::Playlists));
 }
 
+/// Tracks holding Own Song, and Mine, a playlist holding Its Song, opened
+/// over it from a search.
+fn mine_opened_from_a_search() -> App {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.tracks = some_tracks(&["Own Song"]);
+    let mut results = some_results();
+    results.playlists = vec![owned_playlist("mine", "Mine", true)];
+    search_over(&mut app, results, searchview::Tab::Playlists);
+    press(&mut app, KeyCode::Enter);
+    app.update(Action::CollectionLoaded {
+        request: open_request(&app),
+        tracks: some_tracks(&["Its Song"]),
+    });
+    assert!(drawn(&mut app).contains("Its Song"));
+    app
+}
+
+#[test]
+fn a_search_begun_over_a_playlist_goes_on_as_the_playlist_is_deleted() {
+    // Asked for before `s`, the deletion is answered as the words are typed:
+    // the box went with the page under it, and the rest of them were
+    // commands.
+    let mut app = mine_opened_from_a_search();
+    press(&mut app, KeyCode::Char('s'));
+    press(&mut app, KeyCode::Char('d'));
+    let close = app.update(playlist_deleted("mine"));
+    app.update(close.expect("the playlist closes"));
+    press(&mut app, KeyCode::Char('u'));
+    let query = app.search.as_ref().map(|search| search.query.as_str());
+    assert_eq!(query, Some("du"));
+    press(&mut app, KeyCode::Esc);
+    assert!(drawn(&mut app).contains("Own Song"));
+    // The search the playlist was opened from is a step back, as it was.
+    press(&mut app, KeyCode::Char('['));
+    assert_eq!(app.showing(), Showing::Search(searchview::Tab::Playlists));
+}
+
+#[test]
+fn a_search_left_over_a_playlist_deleted_since_is_come_back_to_without_it() {
+    let mut app = mine_opened_from_a_search();
+    // Its filter is not for the section's tracks either.
+    for c in "/its".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    press(&mut app, KeyCode::Enter);
+    search_over(&mut app, some_results(), searchview::Tab::Albums);
+    press(&mut app, KeyCode::Enter);
+    app.update(playlist_deleted("mine"));
+    press(&mut app, KeyCode::Char('['));
+    assert_eq!(app.showing(), Showing::Search(searchview::Tab::Albums));
+    press(&mut app, KeyCode::Esc);
+    let screen = drawn(&mut app);
+    assert!(
+        screen.contains("Own Song") && !screen.contains("Its Song"),
+        "{screen}"
+    );
+}
+
 #[test]
 fn the_three_grid_tabs_each_hold_their_own_selection() {
     // Albums, Artists and Playlists are three separate grids. Pointing

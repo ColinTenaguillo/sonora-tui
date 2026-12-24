@@ -2121,6 +2121,46 @@ fn a_song_s_page_closes_once_its_file_is_deleted() {
 }
 
 #[test]
+fn neither_back_nor_forward_comes_to_the_page_of_a_song_whose_file_was_deleted_since() {
+    let mut found = Vec::new();
+    for (left_by, looked_for_by) in [("", "]"), ("[", "]"), ("75", "[[")] {
+        let mut app = on_its_page();
+        // Moved since its row was read: the page was asked for by the id it
+        // had, and has the one it has now.
+        let id = crate::domain::TrackId::from("local:/music/moved.flac");
+        app.song.page.as_mut().expect("its page").track.id = id.clone();
+        for c in left_by.chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        let title = "Gamma".into();
+        if let Some(close) = app.update(Action::FileDeleted { id, title }) {
+            app.update(close);
+        }
+        for c in looked_for_by.chars() {
+            press(&mut app, KeyCode::Char(c));
+            if app.showing() == Showing::Song {
+                found.push((left_by, looked_for_by));
+            }
+        }
+    }
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
+fn a_search_left_over_the_page_of_a_song_whose_file_was_deleted_since_is_come_back_to_without_it() {
+    let mut app = on_its_page();
+    let id = app.song.page.as_ref().expect("its page").track.id.clone();
+    search_over(&mut app, some_results(), searchview::Tab::Albums);
+    press(&mut app, KeyCode::Enter);
+    let title = "Gamma".into();
+    app.update(Action::FileDeleted { id, title });
+    press(&mut app, KeyCode::Char('['));
+    assert_eq!(app.showing(), Showing::Search(searchview::Tab::Albums));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.showing(), Showing::Section(sidebar::Section::Tracks));
+}
+
+#[test]
 fn a_row_just_under_the_pane_is_scrolled_to_and_no_further() {
     let mut app = on_its_page();
     let page = app.song.page.as_mut().expect("its page");
