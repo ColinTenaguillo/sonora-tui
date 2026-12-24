@@ -2471,7 +2471,7 @@ fn write_tags(
     let folders = app.config.local.folders();
     let keep_dates = app.state.keep_tag_dates;
     let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
-    let held = app.albums_listing(id);
+    let (held, rescans) = (app.albums_listing(id), std::sync::Arc::clone(&app.rescans));
     let (id, title, tags) = (id.clone(), title.to_owned(), tags.clone());
     spawn_write(async move {
         let done = client.set_track_tags(&id, tags, keep_dates).await;
@@ -2482,7 +2482,10 @@ fn write_tags(
             return;
         }
         let fresh = async {
-            let session = client.rescanned(folders).await?;
+            let session = {
+                let _alone = rescans.lock().await;
+                client.rescanned(folders).await?
+            };
             let track = session.track(&id).await?;
             let mut albums = Vec::new();
             for album in held {
@@ -13632,6 +13635,42 @@ mod tests {
         assert_eq!(queued, ["Song 1"]);
         let played: Vec<&str> = looped.app.queue.history().map(|t| &*t.title).collect();
         assert_eq!(played, ["Song 1"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tags_written_wait_for_the_folder_being_read_again_after_others_even_on_a_service_left()
+    {
+        let shelf = crate::catalogue::Shelf {
+            files: true,
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(vec![music::Track {
+                id: Some("local:/music/1.flac".into()),
+                name: "Song 1".into(),
+                playable: true,
+                ..Default::default()
+            }]),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        let rescans = std::sync::Arc::clone(&looped.app.rescans);
+        let reading = rescans.lock().await;
+        let tags = music::TrackTags {
+            title: "Song 1 (live)".into(),
+            ..Default::default()
+        };
+        let written = Action::WriteTags {
+            request: crate::shell::RequestId::default(),
+            id: looped.app.tracks[0].id.clone(),
+            title: "Song 1".into(),
+            tags: Box::new(tags),
+        };
+        looped.carry_out(written).await;
+        assert_eq!(looped.app.tracks[0].title, "Song 1");
+        drop(reading);
+        looped.carry_out(Action::Tick).await;
+        assert_eq!(looped.app.tracks[0].title, "Song 1 (live)");
+        looped.app.leave_service();
+        assert!(std::sync::Arc::ptr_eq(&rescans, &looped.app.rescans));
     }
 
     type Search = tokio::task::JoinHandle<()>;
