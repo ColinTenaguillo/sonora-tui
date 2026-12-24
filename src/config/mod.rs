@@ -544,14 +544,26 @@ pub struct LocalConfig {
 }
 
 impl LocalConfig {
-    /// The folders as paths, `~` expanded. Blank entries are skipped.
+    /// The folders as paths, `~` expanded. Blank entries are skipped, and so
+    /// is a folder that another on the list holds or repeats: sonora reads
+    /// each to its end, and would list the songs of both twice. Their names
+    /// alone say so: a disk asked here would hold up the keys where it is a
+    /// network one that no longer answers. One that a link leads to as well
+    /// is still read twice.
     pub fn folders(&self) -> Vec<PathBuf> {
-        self.folders
-            .iter()
-            .map(|f| f.trim())
-            .filter(|f| !f.is_empty())
-            .map(home_path)
-            .collect()
+        let within = |folder: &std::path::Path, other: &std::path::Path| {
+            let up = std::path::Component::ParentDir;
+            folder.starts_with(other) && !folder.components().any(|part| part == up)
+        };
+        let typed = self.folders.iter().map(|f| f.trim());
+        let mut read: Vec<PathBuf> = Vec::new();
+        for folder in typed.filter(|f| !f.is_empty()).map(home_path) {
+            if !read.iter().any(|held| within(&folder, held)) {
+                read.retain(|held| !within(held, &folder));
+                read.push(folder);
+            }
+        }
+        read
     }
 }
 
@@ -1184,28 +1196,52 @@ pub(crate) mod tests {
         assert_eq!(left, text);
     }
 
+    /// What is read of the music folders written as `typed`.
+    fn folders_read(typed: &[&str]) -> Vec<PathBuf> {
+        let folders = typed.iter().map(|folder| (*folder).to_owned());
+        LocalConfig {
+            folders: folders.collect(),
+            ..Default::default()
+        }
+        .folders()
+    }
+
     #[test]
     fn local_folders_expand_the_tilde_and_skip_blanks() {
         let home = std::env::home_dir().expect("a home");
-        let local = LocalConfig {
-            folders: vec![
-                "~/Music".into(),
-                " ".into(),
-                "/media/flac".into(),
-                "~".into(),
-                "~\\Videos".into(),
-            ],
-            ..Default::default()
-        };
         assert_eq!(
-            local.folders(),
-            vec![
+            folders_read(&["~/Music", " ", "/media/flac", "~\\Videos"]),
+            [
                 home.join("Music"),
                 PathBuf::from("/media/flac"),
-                home.clone(),
                 home.join("Videos"),
             ]
         );
+        assert_eq!(folders_read(&["~"]), [home]);
+    }
+
+    #[test]
+    fn a_music_folder_inside_another_or_there_twice_is_read_once() {
+        let jazz = PathBuf::from("/music/jazz");
+        for twice in [
+            ["/music/jazz", "/music/jazz/live"],
+            ["/music/jazz/live", "/music/jazz"],
+            ["/music/jazz", "/music/jazz/"],
+        ] {
+            assert_eq!(
+                folders_read(&twice),
+                std::slice::from_ref(&jazz),
+                "{twice:?}"
+            );
+        }
+        // Whatever it is called, neither of these holds the other.
+        for beside in ["/music/jazzy", "/music/jazz/../rock"] {
+            let both = [jazz.clone(), beside.into()];
+            assert_eq!(folders_read(&["/music/jazz", beside]), both);
+        }
+        let music = std::env::home_dir().expect("a home").join("Music");
+        let spelt_out = music.display().to_string();
+        assert_eq!(folders_read(&["~/Music", &spelt_out]), [music]);
     }
 
     #[test]
