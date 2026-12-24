@@ -710,6 +710,34 @@ mod tests {
     }
 
     #[test]
+    fn a_block_of_links_taller_than_the_pane_scrolls_to_the_one_selected() {
+        let palette = crate::shell::theme::Palette::detect();
+        let block = |selected| {
+            let mut home = home_with_rows(1);
+            home.rows[0].kind = crate::browse::RowKind::Links;
+            home.rows[0].cards = (0..40)
+                .map(|n| carousel::Card::new(format!("Genre {n:02}"), ""))
+                .collect();
+            home.rows[0].state.selected = selected;
+            crate::shell::geometry::draw(52, 18, move |f, area, p| {
+                render(f, area, p, &home, true, &carousel::nobody, |_, _, _, _| {
+                    false
+                })
+            })
+        };
+        // The bar runs beside the links, under their heading.
+        for (selected, bar) in [(0, 2), (39, 17)] {
+            let buf = block(selected);
+            let text = crate::shell::geometry::text(&buf);
+            let title = format!("Genre {selected:02}");
+            let link = crate::shell::geometry::find(&buf, &title)
+                .unwrap_or_else(|| panic!("{title} is drawn:\n{text}"));
+            assert_eq!(buf[(link.start, link.row)].bg, palette.selection, "{title}");
+            assert_eq!(buf[(51, bar)].symbol(), "\u{2588}", "{title}:\n{text}");
+        }
+    }
+
+    #[test]
     fn pills_wrap_by_the_width_of_their_titles() {
         // Pills are as wide as their titles, so where a line breaks depends
         // on the titles rather than on a fixed card width.

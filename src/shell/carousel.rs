@@ -346,6 +346,11 @@ pub fn pill_block_height(cards: &[Card], width: u16) -> u16 {
     lines * (PILL_HEIGHT + LINE_GAP) - LINE_GAP
 }
 
+/// How many lines of pills fit in `height`.
+pub fn pill_lines(height: u16) -> usize {
+    super::cursor::fit(height, PILL_HEIGHT, LINE_GAP).0
+}
+
 /// The columns a pill takes: its title, plus a space either side inside
 /// the rounded ends.
 fn pill_width(title: &str) -> u16 {
@@ -357,6 +362,11 @@ fn pill_width(title: &str) -> u16 {
 /// opens. The web draws a single line and cuts the rest; with every
 /// service's Explore being one row of genres, the whole set on screen is
 /// worth more than the resemblance.
+///
+/// With more lines than that, the window is the one that shows the line of
+/// the pill selected. A bar beside `area`, which must have been through
+/// [`super::scrollbar::reserve`], says where it is, unless the page around
+/// it scrolls by its rows and draws its own over it.
 pub fn render_pills_wrapped(
     frame: &mut Frame,
     area: Rect,
@@ -368,11 +378,21 @@ pub fn render_pills_wrapped(
         return;
     }
     let laid = pill_layout(cards.iter().map(|c| c.title.as_str()), area.width);
+    let lines = laid.last().map_or(0, |&(line, _, _)| usize::from(line) + 1);
+    let shown = pill_lines(area.height);
+    let mut first = 0;
+    if let Some(&(line, _, _)) = selected.and_then(|i| laid.get(i)) {
+        super::cursor::scroll_into_view(&mut first, line.into(), shown);
+    }
+    super::scrollbar::render(frame, area, palette, lines, first, shown);
     for (i, (card, &(line, x, w))) in cards.iter().zip(&laid).enumerate() {
-        let y = area.y + line * (PILL_HEIGHT + LINE_GAP);
-        if y >= area.y + area.height {
+        let Some(line) = usize::from(line).checked_sub(first) else {
+            continue;
+        };
+        if line >= shown {
             break;
         }
+        let y = area.y + line as u16 * (PILL_HEIGHT + LINE_GAP);
         let x = area.x + x;
         render_pill(
             frame,
