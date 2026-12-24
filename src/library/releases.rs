@@ -32,7 +32,8 @@ pub struct Heard {
 /// The new releases read so far.
 #[derive(Debug, Clone, Default)]
 pub struct Releases {
-    /// Each followed artist, in the order the service lists them.
+    /// Each followed artist, in the order the service lists them, one
+    /// followed since the first reading last.
     pub heard: Vec<Heard>,
     /// How many months back from which day the listing reaches: the day
     /// of the last answer. None until there is one.
@@ -40,6 +41,11 @@ pub struct Releases {
     /// What came out in the window, newest first and then by title, each
     /// once.
     pub listed: Vec<Release>,
+}
+
+/// The day it is where the listener is.
+pub fn today() -> Date {
+    jiff::ZonedDateTime::now().date()
 }
 
 /// The first day listed `months` back from `today`: each anchored to
@@ -66,6 +72,13 @@ impl Releases {
             }
         }
         self.reach(months, today);
+    }
+
+    /// Lets go of the artists that `heard`, a reading of every one
+    /// followed, leaves out: they are followed no more.
+    pub fn keep_followed(&mut self, heard: &[Heard]) {
+        let followed = |h: &Heard| heard.iter().any(|fresh| fresh.artist.id == h.artist.id);
+        self.heard.retain(followed);
     }
 
     /// The listing `months` back from `today`, out of what was read.
@@ -106,6 +119,12 @@ impl Releases {
             .filter(|h| h.older || h.trouble.is_some())
             .map(|h| h.artist.clone())
             .collect()
+    }
+
+    /// Whether the artists were read on another day than today: more came
+    /// out since, if only what was announced for a day gone by.
+    pub fn outdated(&self) -> bool {
+        self.window.is_some_and(|(_, day)| day != today())
     }
 
     /// The first day listed.

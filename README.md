@@ -236,7 +236,8 @@ On Spotify, Apple Music and YouTube Music (signed in, not as a guest), a
 nav entry New releases sits just above Settings: what the artists you
 follow brought out in the last six months, newest first, each card with
 the day it came out and, unless it is an album, whether it is a single,
-an EP or a compilation. A record announced for a later day waits for it.
+an EP or a compilation. A record announced for a later day waits for it:
+the list is read again the first time you go to it each day, and by `u`.
 Enter opens the album, and `j` past the last row reaches six months
 further back while some artist has older ones, asking the service again
 only about those, and about any it could not answer for, which the
@@ -423,7 +424,7 @@ Press `?` in the app for the full list.
 | `t`, `Tab` | Next tab in search; on the sign-in screen, `Tab` alone goes to the next service |
 | `v` | Playlists and Albums as covers, or as rows like a track list's (an album's year; a playlist's count, and its length once it has been opened); kept for next time. In a track list, the queue and the history: pick the highlighted row, marked `✓` where its number was, or let it go, and step to the next. `e`, `E`, `P`, `x`, `<` and `>` then act on every picked row on screen instead of the highlighted one, as Enter does in the history. A track stays picked through a filter, a sort or a queue playing on, until `Esc` |
 | `Ctrl-a` | Pick every row of the track list, the queue or the history on screen |
-| `u` | On the home page, Explore or Editors' picks, read it again for what the service recommends now; on any other list that is empty or could not be read, look again; in the queue or a playlist, put back what `x` took out, while the status line still says so |
+| `u` | On the home page, Explore or Editors' picks, read it again for what the service recommends now, and New releases for what came out since; on any other list that is empty or could not be read, look again; in the queue or a playlist, put back what `x` took out, while the status line still says so |
 | `Space` | Pause / resume |
 | `A` | Favourite the track, or take it out again |
 | `F` | Favourite the artist, album, playlist or mix under the cursor, or the one whose view is open; again to take it out. A playlist of your own stays in the library until `D` deletes it |

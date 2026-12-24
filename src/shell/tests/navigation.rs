@@ -559,6 +559,40 @@ fn new_releases_the_home_page_could_not_read_say_why_on_their_entry_only() {
 }
 
 #[test]
+fn u_on_the_home_page_reads_its_new_releases_again_once_another_day_has_come() {
+    use super::collections::{answer_releases, heard};
+    let mut app = signed_in(sidebar::Section::Music);
+    app.session = Some(crate::catalogue::Session::sample_with(std::sync::Arc::new(
+        crate::catalogue::Shelf {
+            releases: Some(Default::default()),
+            ..Default::default()
+        },
+    )));
+    let today = crate::library::today();
+    let yesterday = today.yesterday().expect("a day");
+    let home_read = |app: &mut App| app.update(Action::HomeLoaded(Box::new(picks_of_one())));
+    assert!(home_read(&mut app).is_some(), "with the home page");
+    let read = heard("Nina", yesterday, &[("Azure", 1)]);
+    answer_releases(&mut app, (6, yesterday), Ok(vec![read]));
+    press(&mut app, KeyCode::Char('j'));
+    assert!(drawn(&mut app).contains("Azure"));
+
+    let u = key(&mut app, KeyCode::Char('u'));
+    assert!(matches!(u, Some(Action::LoadHome)), "{u:?}");
+    let asked = home_read(&mut app);
+    assert!(
+        matches!(asked, Some(Action::LoadReleases { of: None, .. })),
+        "{asked:?}"
+    );
+    let read = heard("Nina", today, &[("Cobalt", 0), ("Azure", 2)]);
+    answer_releases(&mut app, (6, today), Ok(vec![read]));
+    assert!(drawn(&mut app).contains("Cobalt"));
+    // Not again the same day.
+    let asked = home_read(&mut app);
+    assert!(asked.is_none(), "{asked:?}");
+}
+
+#[test]
 fn new_releases_say_on_their_page_that_they_load_why_they_cannot_or_that_there_are_none() {
     let mut app = signed_in(sidebar::Section::Releases);
     let from =

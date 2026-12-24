@@ -3089,7 +3089,7 @@ fn load_releases(
 ) {
     if let Some(session) = &app.session {
         let (client, t) = (std::sync::Arc::clone(session), action_tx.clone());
-        let today = jiff::ZonedDateTime::now().date();
+        let today = crate::library::today();
         let since = crate::library::months_before(today, months);
         tokio::spawn(async move {
             let read = client.new_releases(since, of.clone()).await;

@@ -5907,12 +5907,12 @@ impl App {
     }
 
     /// The new releases read for the home page's row, where the service
-    /// lists them and they are neither read nor being read.
+    /// lists them and they were neither read today nor are being read.
     fn home_releases(&mut self) -> Option<Action> {
         let listed = self.session.as_ref().is_some_and(|s| s.lists_releases());
         let wanted = listed && self.home_lacks(crate::browse::More::Releases);
         match wanted && self.unread(sidebar::Section::Releases) {
-            true => self.read_releases(SIX_MONTHS, None),
+            true => self.read_all_releases(),
             false => None,
         }
     }
@@ -9207,10 +9207,14 @@ impl App {
     }
 
     /// Whether what `section` shows is to be read: until it is, and again
-    /// after it could not be, unless it is being read.
+    /// after it could not be, unless it is being read; New releases every
+    /// day, for what came out since.
     fn unread(&self, section: sidebar::Section) -> bool {
         match self.readings.get(&section) {
             Some(Reading::Asked) => false,
+            Some(Reading::Read) if section == sidebar::Section::Releases => {
+                self.releases.outdated()
+            }
             // Read as empty before the service listed what is hearted
             // there, which it can do a while after.
             Some(Reading::Read) => self.lists_none(section) && self.hearted(section),
@@ -9248,14 +9252,14 @@ impl App {
         self.readings.extend(asked);
     }
 
-    /// New releases gone to: read unless they are or are being read, and
-    /// told of where the home page's row read them.
+    /// New releases gone to: read unless they were today or are being
+    /// read, and told of where the home page's row read them.
     fn releases_opened(&mut self) -> Option<Action> {
         if std::mem::take(&mut self.releases_untold) {
             self.say(releases_said(&self.releases, &self.keymap));
         }
         match self.unread(sidebar::Section::Releases) {
-            true => self.read_releases(SIX_MONTHS, None),
+            true => self.read_all_releases(),
             false => None,
         }
     }
@@ -11163,11 +11167,11 @@ impl App {
         }
     }
 
-    /// `u` on the home page or Explore: the page read again, as a browser
-    /// reloads one, for what the service recommends since it was read.
-    /// They were read once, at sign-in, and an app left open all day kept
-    /// the morning's mixes. A list that is empty, or could not be read the
-    /// last time, is read again too.
+    /// `u` on the home page, Explore or New releases: the page read again,
+    /// as a browser reloads one, for what the service recommends or came
+    /// out since it was read. They were read once, at sign-in, and an app
+    /// left open all day kept the morning's mixes. A list that is empty, or
+    /// could not be read the last time, is read again too.
     fn refresh_key(&mut self) -> Option<Action> {
         // Signed out, the loop has nothing to read it with; and what the
         // lyrics or the comments hide is not read again unseen.
@@ -11185,21 +11189,11 @@ impl App {
             (sidebar::Section::Music | sidebar::Section::Explore | sidebar::Section::Picks, _) => {
                 self.ask(section)
             }
+            (sidebar::Section::Releases, _) => self.read_all_releases()?,
             // What was read before stays up over a reading that failed, as
-            // the one made after an edit of the list can. Not New releases,
-            // where `j` past the last one asks again for what was not read.
-            (
-                sidebar::Section::Playlists
-                | sidebar::Section::Albums
-                | sidebar::Section::Tracks
-                | sidebar::Section::Profiles
-                | sidebar::Section::Radio,
-                Some(Reading::Failed(_)),
-            ) => self.ask(section),
-            (_, reading) if self.lists_none(section) && reading != Some(&Reading::Asked) => {
-                self.readings.remove(&section);
-                self.load_if_needed()?
-            }
+            // the one made after an edit of the list can.
+            (_, Some(Reading::Failed(_))) => self.ask(section),
+            (_, None | Some(Reading::Read)) if self.lists_none(section) => self.ask(section),
             _ => return None,
         };
         self.say(format!("refreshing {}…", page_name(section)));
@@ -11832,17 +11826,26 @@ impl App {
         self.showing() == Showing::Section(sidebar::Section::Releases)
     }
 
+    /// The releases of every artist followed, as far back as they are
+    /// listed, unless some are being read.
+    fn read_all_releases(&mut self) -> Option<Action> {
+        if self.releases_waiting {
+            return None;
+        }
+        let listed = self.releases.window.map(|(months, _)| months);
+        self.read_releases(listed.unwrap_or(SIX_MONTHS), None)
+    }
+
     /// The releases of `of`, or of every artist followed, `months` back;
-    /// every artist's starts the listing over. A reading that fails leaves
-    /// a first one unread, which going to New releases again reads, and a
-    /// further one to be asked again from the last row.
+    /// those listed stay up until the answer is in. A reading of them all
+    /// that fails leaves them unread, which going to New releases again
+    /// reads, and a further one to be asked again from the last row.
     fn read_releases(
         &mut self,
         months: i64,
         of: Option<Vec<crate::library::Artist>>,
     ) -> Option<Action> {
         if of.is_none() {
-            self.releases = Default::default();
             self.readings
                 .insert(sidebar::Section::Releases, Reading::Asked);
         }
@@ -11857,9 +11860,12 @@ impl App {
 
     /// Six months further back: asked of the service for the artists it
     /// has older ones of or could not read, out of what was read for the
-    /// others.
+    /// others, unless that was on another day.
     fn further_releases(&mut self) -> Option<Action> {
         let months = self.releases.window?.0 + SIX_MONTHS;
+        if self.releases.outdated() {
+            return self.read_releases(months, None);
+        }
         let ask = self.releases.to_ask();
         if !ask.is_empty() {
             return self.read_releases(months, Some(ask));
@@ -11893,11 +11899,21 @@ impl App {
         }
         self.releases_waiting = false;
         self.end_wait("reading what the artists you follow brought out");
-        let refused = match read {
+        // An answer about every artist followed, not only about those with
+        // older ones.
+        let of_all = self.readings.get(&sidebar::Section::Releases) == Some(&Reading::Asked);
+        let failed = match read {
             Ok(heard) => {
-                self.keep_lit(|app| app.releases.take(heard, months, today));
+                self.keep_lit(|app| {
+                    if of_all {
+                        app.releases.keep_followed(&heard);
+                    }
+                    app.releases.take(heard, months, today);
+                });
                 self.tell_releases();
-                self.releases.failed().1.map(str::to_owned)
+                // It did not fail with some of the artists read.
+                let trouble = self.releases.failed().1.map(str::to_owned);
+                trouble.filter(|_| !self.releases.read())
             }
             Err(message) => {
                 // Read for the home page's row: their entry reads them again,
@@ -11908,13 +11924,13 @@ impl App {
                 Some(message)
             }
         };
-        // Not over what an earlier reading brought, nor with some of the
-        // artists read.
-        let failed = refused.filter(|_| !self.releases.read());
-        let reading = failed.map_or(Reading::Read, |why| {
-            Reading::Failed(music::redact(&why).into_owned())
-        });
-        self.reading_over(sidebar::Section::Releases, reading);
+        // How a further reading went says nothing of the other artists.
+        if of_all {
+            let reading = failed.map_or(Reading::Read, |why| {
+                Reading::Failed(music::redact(&why).into_owned())
+            });
+            self.reading_over(sidebar::Section::Releases, reading);
+        }
         None
     }
 
