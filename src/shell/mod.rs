@@ -3446,13 +3446,14 @@ impl App {
     }
 
     /// Say what Enter does on the Service row: switch to the one picked, or
-    /// nothing on the one in use.
+    /// on the one in use sign a guest in to an account, and nothing else.
     fn say_picked_service(&mut self) {
         let said = match self.settings.service {
             Some(picked) => {
                 let switch = self.keymap.fill("{Enter} to switch to");
                 format!("{switch} {}", picked.label())
             }
+            None if self.is_guest() => self.keymap.fill("{Enter} to sign in to an account"),
             None => format!("already on {}", self.config.provider.kind.label()),
         };
         self.say(said);
@@ -5778,11 +5779,20 @@ impl App {
                 }
                 None
             }
-            Action::SwitchProvider | Action::ReloadSession => {
-                self.leave_service();
-                Some(Action::BeginLogin)
-            }
+            Action::SwitchProvider | Action::ReloadSession => Some(self.switch_service()),
             other => unreachable!("{other:?} is routed elsewhere by update"),
+        }
+    }
+
+    /// Leaves the service and signs in to the one the config names. A guest
+    /// there comes back from another as one still; signing in again to the
+    /// one in use, they want an account.
+    fn switch_service(&mut self) -> Action {
+        let was_guest = self.is_guest();
+        self.leave_service();
+        match self.is_guest() && !was_guest {
+            true => Action::BeginGuest,
+            false => Action::BeginLogin,
         }
     }
 
@@ -8909,14 +8919,16 @@ impl App {
 
     /// Enter on the Service row switches to the one picked there. The one in
     /// use is left alone, its music and its queue with it, unless its server
-    /// or its user was changed in Settings: it is signed in to again then.
+    /// or its user was changed in Settings, or it is used as a guest: it is
+    /// signed in to again then.
     fn activate_service(&mut self) -> Option<Action> {
         if let Some(picked) = self.settings.service.take() {
             self.config.provider.kind = picked;
             self.save_config();
             return Some(Action::SwitchProvider);
         }
-        if self.config.provider.kind.server().is_some() && !self.resumes_kept_sign_in() {
+        let changed = self.config.provider.kind.server().is_some() && !self.resumes_kept_sign_in();
+        if changed || self.is_guest() {
             return Some(Action::SwitchProvider);
         }
         // The Widevine module turned down, or that would not download, is

@@ -4190,7 +4190,8 @@ async fn load_home_rows(
 
 /// Signs in to `provider`, in its own task so the UI stays responsive. A
 /// stored session is tried first: a launch on a bad network lands here with
-/// a perfectly good token on disk. What the service shows on the way -- the
+/// a perfectly good token on disk. Not a guest's, which `g` opens: with it in
+/// the way, no account could ever be signed in to. What the service shows on the way -- the
 /// code to confirm in the browser -- reaches the login screen as actions;
 /// so does the outcome.
 fn start_sign_in(
@@ -4201,7 +4202,7 @@ fn start_sign_in(
     if let Some(provider) = app.provider.clone() {
         let (typed, input) = tokio::sync::mpsc::unbounded_channel();
         app.login_input = Some(typed);
-        let resumes = app.resumes() && provider.stored();
+        let resumes = app.resumes() && provider.stored() && !provider.stored_guest();
         let asking = app.start_signing_in();
         let signed = sign_in(provider, method, resumes, input, asking, action_tx.clone());
         let task = tokio::spawn(signed);
@@ -15922,6 +15923,29 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn enter_asks_a_guest_for_an_account_and_g_goes_on_as_the_guest() {
+        // Once `g` was pressed, Enter opened the guest's session each time.
+        let in_as = [(KeyCode::Enter, false), (KeyCode::Char('g'), true)];
+        for (pressed, as_guest) in in_as {
+            let mut looped = playing(&["1", "2"]).await;
+            let guest = Kept {
+                guest: true,
+                ..Default::default()
+            };
+            keeping(&mut looped, guest).await;
+            looped.app.session = None;
+            let offered = screen(&mut looped);
+            let ways = "Press Enter to begin, or g to continue as a guest.";
+            assert!(offered.contains(ways), "{offered}");
+            looped.press_code(pressed).await;
+            let drawn = screen(&mut looped);
+            let asked = drawn.contains("asked for another");
+            assert_eq!(asked, !as_guest, "{pressed:?}: {drawn}");
+            assert_eq!(looped.app.session.is_some(), as_guest, "{pressed:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_password_typed_is_the_one_tried_where_a_sign_in_is_kept() {
         // Resumed in its place, the sign-in kept would let any password in.
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -16207,7 +16231,10 @@ mod tests {
             }
         }
         fn sign_in_options(&self) -> Vec<music::SignIn> {
-            vec![music::SignIn::Default]
+            match self.kept.guest {
+                true => vec![music::SignIn::Anonymous, music::SignIn::Secret],
+                false => vec![music::SignIn::Default],
+            }
         }
         fn stored(&self) -> bool {
             !self.kept.forgotten()
@@ -16250,10 +16277,13 @@ mod tests {
         }
         async fn sign_in(
             &self,
-            _: music::SignIn,
+            method: music::SignIn,
             prompt: music::PromptSink,
             _: music::InputSource,
         ) -> anyhow::Result<music::ProviderSession> {
+            if method == music::SignIn::Anonymous {
+                return Ok(self.restore().await?.expect("a session"));
+            }
             prompt(music::SignInPrompt::Code {
                 code: "AB12".into(),
                 url: "https://spotify.test/pair".into(),
