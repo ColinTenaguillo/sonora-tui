@@ -673,6 +673,18 @@ fn enter_signs_in_again_when_the_session_expires_while_a_search_or_a_filter_is_t
 }
 
 #[test]
+fn enter_signs_in_again_when_the_session_expires_under_the_lyrics() {
+    // The view they keep it from is gone, and the sign-in screen is up.
+    let mut app = signed_in(sidebar::Section::Tracks);
+    press(&mut app, KeyCode::Char('L'));
+    app.update(Action::SessionExpired);
+    let enter = key(&mut app, KeyCode::Enter);
+    assert!(matches!(enter, Some(Action::BeginLogin)), "{enter:?}");
+    let tab = key(&mut app, KeyCode::Tab);
+    assert!(matches!(tab, Some(Action::NextService)), "{tab:?}");
+}
+
+#[test]
 fn a_session_that_expires_is_signed_in_to_again_whatever_the_service_row_was_left_on() {
     let mut app = on_jellyfin();
     press(&mut app, KeyCode::Char('h'));
