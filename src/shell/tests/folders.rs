@@ -440,6 +440,14 @@ fn z_in_a_folder_asks_once_for_every_playlist_inside_it_that_the_library_lists()
 }
 
 #[test]
+fn z_over_the_lyrics_is_the_queue_s_shuffle_and_not_that_of_the_folder_under_them() {
+    let mut app = in_moods();
+    app.update(Action::ToggleLyrics);
+    let asked = key(&mut app, KeyCode::Char('z'));
+    assert!(matches!(asked, Some(Action::ToggleShuffle)), "{asked:?}");
+}
+
+#[test]
 fn the_tracks_read_play_shuffled_with_every_one_ahead_and_an_answer_not_awaited_plays_nothing() {
     let mut app = in_moods();
     let asked = key(&mut app, KeyCode::Char('z')).expect("asked");

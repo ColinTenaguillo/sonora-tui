@@ -447,7 +447,7 @@ Press `?` in the app for the full list.
 | `z` | Shuffle the queue; in a folder, play the tracks of every playlist in it, however deep, shuffled |
 | `r` | Repeat: off, all, one |
 | `S` | Sleep timer: 15, 30, 45, 60 minutes, end of track, off |
-| `L` | The lyrics, synced where they are — `j`/`k` to scroll, `Esc` to close |
+| `L` | The lyrics, synced where they are — `j`/`k` to scroll, `Esc` to close. Over them, as over the comments, the keys for a track (`A`, `P`, `e`, `w`…) act on the song they are of, and those for the list behind do nothing |
 | `W` | YouTube Music, SoundCloud: what listeners wrote about the song playing — `j`/`k` to move, `l`/`h` to show and hide the replies, `m` to read a long comment in full and to cut it again, `Enter` to play from the moment a comment was left at, `Esc` to close |
 | `Z` | Zen: the playing track's cover alone over the bar; `Space`, `A`, `P` and `S` act on it there, `L` puts its lyrics beside the cover — `Z` or `Esc` to leave |
 | `B` | Put the sidebar away, the pane taking its width; again to bring it back. Kept for the next start |

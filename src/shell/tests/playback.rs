@@ -1262,7 +1262,7 @@ fn the_history_is_a_list_the_keys_work_in() {
 
 /// The history open on Song 1, Song 2 and so on, one played on each of
 /// `services`, by its slug, or before the service was kept.
-fn on_history_of(services: &[Option<&str>]) -> App {
+pub(super) fn on_history_of(services: &[Option<&str>]) -> App {
     let mut app = signed_in(sidebar::Section::Tracks);
     let songs = services.iter().zip(1u64..).map(|(service, n)| {
         let title = format!("Song {n}");
