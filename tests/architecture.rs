@@ -323,6 +323,26 @@ fn no_unwrap_outside_tests_and_main() {
 }
 
 #[test]
+fn a_new_version_takes_over_once_the_runtime_is_closed_on_every_system() {
+    // Closing it is what waits for the tags, the export or the deletion
+    // still being written, and the new version takes this process's place.
+    // On macOS `app` ran in a runtime made around it, and updated first.
+    let main = std::fs::read_to_string("src/main.rs").expect("main.rs is read");
+    let app = &main[main.find("fn app()").expect("the app")..];
+    let open = app.find('{').expect("a body");
+    let app = &app[..open + end_of_block(&app[open..]).expect("its end")];
+    let at = |call: &str| app.find(call).expect(call);
+    assert!(
+        at("close_runtime(") < at("update_and_restart("),
+        "app() updates before it closes the runtime"
+    );
+    assert!(
+        !app.contains("#[cfg("),
+        "app() ends its own way on some system: leave to main() what differs"
+    );
+}
+
+#[test]
 fn the_flake_takes_git_crates_from_the_lockfile() {
     // Cargo.lock names the commit of each. A hash copied into the flake is
     // that of one commit, and once a pin has moved past it Nix refuses to
