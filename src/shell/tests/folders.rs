@@ -848,6 +848,35 @@ fn the_folder_open_closes_once_the_service_deleted_it() {
         matches!(closed, Some(Action::CloseCollection)),
         "{closed:?}"
     );
+    // For good: forward does not come to it again.
+    app.update(closed.expect("its page closes"));
+    press(&mut app, KeyCode::Char(']'));
+    let section = Showing::Section(sidebar::Section::Playlists);
+    assert_eq!(app.showing(), section);
+}
+
+#[test]
+fn back_does_not_come_to_a_folder_deleted_since_it_was_left() {
+    let mut app = with_folders();
+    press(&mut app, KeyCode::Char('h'));
+    press(&mut app, KeyCode::Enter);
+    let heading = |app: &mut App| {
+        let screen = drawn(app);
+        screen.lines().next().unwrap_or_default().to_owned()
+    };
+    assert!(heading(&mut app).contains("Moods"));
+    app.update(Action::GoToSection(sidebar::Section::Settings));
+    app.update(Action::GoToSection(sidebar::Section::Playlists));
+    app.update(Action::FoldersEdited {
+        from: app.session.clone().expect("signed in"),
+        changes: vec![Change::Dissolve("f1".into())],
+        said: None,
+    });
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Char('['));
+        let heading = heading(&mut app);
+        assert!(!heading.contains("Moods"), "{heading}");
+    }
 }
 
 #[test]

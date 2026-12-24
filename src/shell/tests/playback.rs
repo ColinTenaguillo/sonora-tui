@@ -2495,6 +2495,36 @@ fn the_playlist_keys_open_their_prompts_and_x_takes_a_track_out() {
 }
 
 #[test]
+fn neither_back_nor_forward_comes_to_a_playlist_deleted_since_it_was_open() {
+    // `]` opened it again, with its tracks, once its page had closed; and
+    // `[` where it had been left for Settings, then deleted from the list.
+    let mut found = Vec::new();
+    for (left_by, looked_for_by) in [("", "]"), ("[", "]"), ("73", "[[")] {
+        let mut app = signed_in(sidebar::Section::Playlists);
+        app.playlists = vec![owned_playlist("mine", "Mine", true)];
+        press(&mut app, KeyCode::Enter);
+        app.update(Action::CollectionLoaded {
+            request: open_request(&app),
+            tracks: some_tracks(&["A Song"]),
+        });
+        assert!(drawn(&mut app).contains("A Song"));
+        for c in left_by.chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        if let Some(close) = app.update(playlist_deleted("mine")) {
+            app.update(close);
+        }
+        for c in looked_for_by.chars() {
+            press(&mut app, KeyCode::Char(c));
+            if drawn(&mut app).contains("A Song") {
+                found.push((left_by, looked_for_by));
+            }
+        }
+    }
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
 fn the_playlist_lit_in_p_s_list_stays_lit_as_the_playlists_are_read_again() {
     // The playlist made for the last song lands while the next one's is
     // being chosen, at the top, as TIDAL lists the newest first.

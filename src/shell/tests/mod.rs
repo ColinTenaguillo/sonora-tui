@@ -596,6 +596,16 @@ fn owned_playlist(uuid: &str, title: &str, owned: bool) -> crate::library::Playl
     p
 }
 
+/// The word that the playlist `uuid` was deleted, as the loop sends it.
+fn playlist_deleted(uuid: &str) -> Action {
+    Action::PlaylistEdited {
+        message: "playlist deleted".into(),
+        uuid: uuid.into(),
+        deleted: true,
+        count_delta: 0,
+    }
+}
+
 fn with_open_playlist(app: &mut App, uuid: &str) {
     app.open = Some(OpenCollection {
         title: "Road".into(),
