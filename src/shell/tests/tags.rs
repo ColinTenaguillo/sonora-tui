@@ -440,3 +440,29 @@ fn tags_that_arrive_over_a_list_to_pick_from_come_up_over_it() {
         assert!(screen.contains("╭ Tags "), "{name}:\n{screen}");
     }
 }
+
+#[test]
+fn a_cover_in_the_list_p_opens_waits_for_the_tags_over_it_to_close() {
+    // Kitty is sent a picture once, in the first cell of its cover, which the
+    // form had taken. The list takes that cell of the page as well, and must
+    // not be counted as over its own covers.
+    let mut app = on_files(1);
+    app.playlists = vec![owned_playlist("mine", "Mine", true)];
+    app.playlists[0].cover = Some("u".into());
+    let mut picker = ratatui_image::picker::Picker::halfblocks();
+    picker.set_protocol_type(ratatui_image::picker::ProtocolType::Kitty);
+    let picture = image::DynamicImage::ImageRgb8(image::RgbImage::new(8, 8));
+    app.artwork = Some(artwork::Artwork::holding(picker, "u", picture));
+    press(&mut app, KeyCode::Char('T'));
+    press(&mut app, KeyCode::Char('P'));
+    read(&mut app);
+    let screen = drawn(&mut app);
+    assert!(screen.contains("╭ Tags "), "{screen}");
+
+    press(&mut app, KeyCode::Esc);
+    // Sent, then only placed.
+    for mark in ["\x1b_G", "\u{10EEEE}"] {
+        let screen = drawn(&mut app);
+        assert!(screen.contains(mark), "{mark:?}:\n{screen}");
+    }
+}

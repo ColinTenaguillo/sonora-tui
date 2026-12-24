@@ -1387,15 +1387,9 @@ fn every_overlay_asks_for_a_repaint_when_it_closes() {
     // The next frame marks them `Skip` again and writes nothing, so
     // whatever the modal put there stays on the artwork until a full
     // repaint.
-    let mut overlays = super::session::boxes();
-    overlays.extend::<[(&str, fn(&mut App)); 3]>([
-        ("the help", |app| app.showing_help = true),
-        ("the lyrics", |app| app.lyrics.open = true),
-        ("the comments", |app| app.comments.open = true),
-    ]);
     let up = |app: &App| app.keys_are_spoken_for() || app.list_is_covered();
     let mut left = Vec::new();
-    for (name, open) in overlays {
+    for (name, open) in super::session::overlays() {
         let mut app = signed_in(sidebar::Section::Tracks);
         open(&mut app);
         // Twice at most: a new smart playlist opens on its name, which the

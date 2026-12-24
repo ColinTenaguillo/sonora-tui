@@ -145,6 +145,42 @@ fn in_zen_the_movement_keys_reach_nothing_hidden() {
     ));
 }
 
+#[test]
+fn a_cover_on_screen_stays_behind_the_box_that_opens_over_it_and_the_next_waits_for_it() {
+    // iTerm2 paints a picture over every cell of its cover when it is sent
+    // it. One it has already is not sent again, and the box is written over
+    // it; the next song's would hide what the box says.
+    let mut app = playing(sidebar::Section::Tracks);
+    let mut picker = ratatui_image::picker::Picker::halfblocks();
+    picker.set_protocol_type(ratatui_image::picker::ProtocolType::Iterm2);
+    let picture =
+        |c| image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(8, 8, image::Rgb([c; 3])));
+    let mut art = artwork::Artwork::holding(picker, "now", picture(0));
+    art.hold("next", picture(255));
+    app.artwork = Some(art);
+    let play = |app: &mut App, cover: &str| {
+        let track = app.now_playing.track.as_mut().expect("playing");
+        track.cover = Some(cover.into());
+    };
+    let shown = |app: &mut App| {
+        let screen = geometry::text(&frame(app));
+        (
+            screen.contains("1337;File="),
+            screen.contains("to a playlist"),
+        )
+    };
+    play(&mut app, "now");
+    key(&mut app, KeyCode::Char('Z'));
+    assert_eq!(shown(&mut app), (true, false));
+    press(&mut app, KeyCode::Char('P'));
+    assert_eq!(shown(&mut app), (true, true), "behind the box");
+    assert_eq!(shown(&mut app), (true, true), "and in the next frame");
+    play(&mut app, "next");
+    assert_eq!(shown(&mut app), (false, true), "the next song's");
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(shown(&mut app), (true, false), "once the box is closed");
+}
+
 /// The columns of `row` in the stand-in for the cover's colour.
 fn cover_on(buf: &ratatui::buffer::Buffer, app: &App, row: u16) -> Option<(u16, u16)> {
     let cover = |x: &u16| buf[(*x, row)].bg == app.palette.placeholder;

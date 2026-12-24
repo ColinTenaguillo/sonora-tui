@@ -104,27 +104,63 @@ pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
         &app.keymap,
     );
 
+    let message = status_box(app, regions.main);
+    if let Some(art) = &mut app.artwork {
+        art.next_frame();
+        art.covered = message.as_ref().map(|(at, _)| *at).unwrap_or_default();
+    }
     // No cover is drawn behind a question: one that arrived late was
     // painted over its box, and none can be darkened with the page.
     let release = app.release_asked_about().map(str::to_owned);
     let asking = release.is_some() || app.cdm.asking();
     let covers = asking.then(|| app.artwork.take()).flatten();
-    let message = status_box(app, regions.main);
-    if let Some(art) = &mut app.artwork {
-        art.covered = message.as_ref().map(|(at, _)| *at).unwrap_or_default();
-    }
-    draw_main(frame, app, showing, regions.main);
-    draw_bar(frame, app, showing, regions.now_playing);
-    if let Some((at, said)) = message {
-        frame.render_widget(ratatui::widgets::Clear, at);
-        frame.render_widget(said, at);
-    }
-    draw_overlays(frame, app, regions.main);
+    draw_layers(
+        frame,
+        app,
+        |frame, app| {
+            draw_main(frame, app, showing, regions.main);
+            draw_bar(frame, app, showing, regions.now_playing);
+            if let Some((at, said)) = message {
+                frame.render_widget(ratatui::widgets::Clear, at);
+                frame.render_widget(said, at);
+            }
+        },
+        |frame, app| draw_overlays(frame, app, regions.main),
+    );
     // Over everything, as it takes the keys of everything under it.
     if let Some(tag) = release {
         releaseview::render(frame, &palette, &tag);
     }
     app.artwork = covers.or(app.artwork.take());
+}
+
+/// Draw `under`, then `over` above it.
+///
+/// `over` is laid out first, on a sheet of its own, so that the covers under
+/// it know which cells it takes: kitty is sent a picture once, in the first
+/// cell of its cover, and iTerm2 and sixel paint it from there over the rest.
+fn draw_layers(
+    frame: &mut ratatui::Frame,
+    app: &mut App,
+    under: impl FnOnce(&mut ratatui::Frame, &mut App),
+    over: impl FnOnce(&mut ratatui::Frame, &mut App),
+) {
+    use ratatui::buffer::{Buffer, Cell};
+    // No widget writes this in a cell: one that still holds it is not taken.
+    let bare = Cell::new("\0");
+    let sheet = Buffer::filled(frame.area(), bare.clone());
+    let page = std::mem::replace(frame.buffer_mut(), sheet);
+    over(frame, app);
+    let sheet = std::mem::replace(frame.buffer_mut(), page);
+    let cells = sheet.area.positions().zip(sheet.content);
+    let above: Vec<_> = cells.filter(|(_, cell)| *cell != bare).collect();
+    if let Some(art) = &mut app.artwork {
+        art.taken = above.iter().map(|(at, _)| *at).collect();
+    }
+    under(frame, app);
+    for (at, cell) in above {
+        frame.buffer_mut()[at] = cell;
+    }
 }
 
 /// The heart test the renderers are handed. Borrowed by field, so the
@@ -777,7 +813,12 @@ fn draw_overlays(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layou
     if app.cdm.shown() {
         drmview::render(frame, frame.area(), &app.palette, &mut app.cdm);
     }
-    draw_boxes(frame, app);
+    // Tags read late come up over the list of playlists, which has covers.
+    if app.prompt.is_some() {
+        draw_layers(frame, app, draw_prompt, draw_boxes);
+    } else {
+        draw_boxes(frame, app);
+    }
 }
 
 /// The sign-in, the lyrics, the comments and the help.
@@ -837,8 +878,8 @@ fn draw_panes(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layout::
     }
 }
 
-/// The prompts, the pickers and the forms.
-fn draw_boxes(frame: &mut ratatui::Frame, app: &mut App) {
+/// The prompts, the list of playlists among them.
+fn draw_prompt(frame: &mut ratatui::Frame, app: &mut App) {
     let palette = app.palette;
     if let Some(prompt) = &app.prompt {
         let takers = app.playlists_taking_tracks();
@@ -846,6 +887,11 @@ fn draw_boxes(frame: &mut ratatui::Frame, app: &mut App) {
         playlistedit::render(frame, frame.area(), &palette, prompt, &takers, art.as_mut());
         app.artwork = art;
     }
+}
+
+/// The pickers and the forms.
+fn draw_boxes(frame: &mut ratatui::Frame, app: &mut App) {
+    let palette = app.palette;
     if let Some(pick) = &app.artist_pick {
         artistpick::render(frame, frame.area(), &palette, pick);
     }
