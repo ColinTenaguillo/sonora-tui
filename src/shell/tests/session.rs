@@ -590,6 +590,25 @@ fn a_folder_added_is_read_by_the_service_in_use_whatever_the_service_row_was_lef
 }
 
 #[test]
+fn enter_on_the_empty_music_folders_box_leaves_the_music_and_the_queue_alone() {
+    for typed in ["", " "] {
+        let mut app = signed_in(sidebar::Section::Settings);
+        app.config.provider.kind = crate::config::ProviderKind::Local;
+        app.config.local.folders = vec!["/music".into()];
+        app.queue = crate::playback::Queue::new(some_tracks(&["One", "Two"]), 0);
+        app.now_playing.track = app.queue.current().cloned();
+        retype(&mut app, settings::Setting::LocalFolders, typed);
+        assert_eq!(app.config.local.folders, ["/music"], "{typed:?}");
+        // A key again, and not a letter typed: the box is closed.
+        press(&mut app, KeyCode::Char('Q'));
+        let screen = drawn(&mut app);
+        assert!(screen.contains("Two"), "{typed:?}: {screen}");
+        let playing = app.now_playing.track.map(|track| track.title);
+        assert_eq!(playing.as_deref(), Some("One"), "{typed:?}");
+    }
+}
+
+#[test]
 fn session_expired_clears_the_session_and_tracks_and_shows_the_login_modal() {
     let mut app = App {
         session: Some(sample_session()),

@@ -9557,6 +9557,12 @@ impl App {
             KeyCode::Enter => {
                 let edit = self.setting_edit.take().expect("checked");
                 self.repaint = Repaint::Wipe;
+                // Left empty, the box adds no folder: the library read again
+                // for it would stop the music and empty the queue.
+                let folder = edit.setting == settings::Setting::LocalFolders;
+                if folder && edit.typed.trim().is_empty() {
+                    return None;
+                }
                 return Some(Action::SettingTyped(edit.setting, edit.typed));
             }
             KeyCode::Esc => {
