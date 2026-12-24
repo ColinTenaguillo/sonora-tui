@@ -1610,7 +1610,8 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
             id,
             title,
             tags,
-        } => write_tags(app, *request, id, title, tags, action_tx),
+            new_year,
+        } => write_tags(app, *request, id, title, tags, *new_year, action_tx),
         Action::TagsWritten { session, track, .. } => {
             retag_queue(app, session, track, action_tx);
         }
@@ -2470,14 +2471,16 @@ fn read_tags(
     }
 }
 
-/// `tags` written into the file of `id` off the loop, then the folders
-/// read again, as the session lists a folder as it was first read.
+/// `tags` written into the file of `id` off the loop, and a `new_year` into
+/// its album's, then the folders read again, as the session lists a folder
+/// as it was first read.
 fn write_tags(
     app: &App,
     request: RequestId,
     id: &crate::domain::TrackId,
     title: &str,
     tags: &music::TrackTags,
+    new_year: bool,
     action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
     let Some(session) = &app.session else {
@@ -2492,7 +2495,7 @@ fn write_tags(
     let (held, rescans) = (app.albums_listing(id), std::sync::Arc::clone(&app.rescans));
     let (id, title, tags) = (id.clone(), title.to_owned(), tags.clone());
     spawn_write(async move {
-        let done = client.set_track_tags(&id, tags, keep_dates).await;
+        let done = client.set_track_tags(&id, tags, new_year, keep_dates).await;
         // Before the folders are read again, which can take a while.
         let _ = tx.send(save_answered(request, &done));
         if let Err(e) = done {
@@ -14381,6 +14384,141 @@ mod tests {
         }
     }
 
+    /// A process has one scan of folders at a time, the last asked for
+    /// stopping the others, so one test at a time reads an album's.
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// The Tracks section over an album of three songs in `dir`, the cursor
+    /// on the first. sonora itself reads and writes them, as it alone says
+    /// which files of an album a new year goes into, and in what order.
+    async fn on_an_album(dir: &std::path::Path) -> (Looped, [std::path::PathBuf; 3]) {
+        use music::MusicProvider as _;
+        let album = dir.join("Kind of Blue");
+        std::fs::create_dir_all(&album).expect("a folder");
+        let songs = ["1", "2", "3"].map(|n| album.join(n).with_extension("wav"));
+        for song in &songs {
+            std::fs::write(song, silence()).expect("a song");
+        }
+        let provider = std::sync::Arc::new(local::LocalProvider::new(
+            dir.to_owned(),
+            storage::Database::at(dir.join("state.sqlite")),
+            storage::Cache::at(dir.join("cache.sqlite")),
+        ));
+        let read = loop {
+            let ticket = music::progress::reserve();
+            let folders = vec![album.clone()];
+            match provider.scan(folders, ticket, Default::default()).await {
+                Ok(read) => break read,
+                Err(why) => assert!(cut_short(&why.to_string()), "{why}"),
+            }
+        };
+        let empty = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(empty, Section::Tracks).await;
+        looped.app.config.local.folders = vec![album.display().to_string()];
+        let session = crate::catalogue::Session::open(provider, read);
+        looped.app.session = Some(session.into());
+        looped.carry_out(Action::LoadFavourites).await;
+        let listed: Vec<&str> = looped.app.tracks.iter().map(|t| &*t.title).collect();
+        assert_eq!(listed, ["1", "2", "3"]);
+        (looped, songs)
+    }
+
+    /// Whether a scan failed `why` another began meanwhile: a test that has
+    /// the folders of a sample read again asks for one too, without `TURN`.
+    fn cut_short(why: &str) -> bool {
+        why.contains("local scan was cancelled")
+    }
+
+    /// A second of silence in a WAV file, which says nothing of itself.
+    fn silence() -> Vec<u8> {
+        let second = 8000_u32.to_le_bytes();
+        let mut wav = [
+            *b"RIFF",
+            8036_u32.to_le_bytes(),
+            *b"WAVE",
+            *b"fmt ",
+            [16, 0, 0, 0],
+            [1, 0, 1, 0],
+            second,
+            second,
+            [1, 0, 8, 0],
+            *b"data",
+            second,
+        ]
+        .concat();
+        wav.resize(wav.len() + 8000, 128);
+        wav
+    }
+
+    /// `T` on the song under the cursor, and `year` typed over its year.
+    async fn year_typed(looped: &mut Looped, year: &str) {
+        looped.press('T').await;
+        keys(looped, &[KeyCode::Down; 8]).await;
+        keys(looped, &[KeyCode::Backspace; 4]).await;
+        typed(looped, year);
+    }
+
+    /// Enter in the form of tags, and why it was refused where it was.
+    async fn entered(looped: &mut Looped) -> Option<String> {
+        let write = looped.app.on_key(KeyCode::Enter.into()).expect("a write");
+        looped.carry_out_refused(write).await;
+        let form = looped.app.tag_form.as_ref();
+        form.map(|form| form.refused.clone().expect("an answer"))
+    }
+
+    /// What the file `song` says of it.
+    async fn said(looped: &Looped, song: &std::path::Path) -> music::TrackTags {
+        let session = looped.app.session.clone().expect("signed in");
+        let id = crate::domain::TrackId(format!("local:{}", song.display()));
+        session.track_tags(&id).await.expect("its tags")
+    }
+
+    /// The year each of `songs` says.
+    async fn years(looped: &Looped, songs: &[std::path::PathBuf]) -> Vec<String> {
+        let mut years = Vec::new();
+        for song in songs {
+            years.push(said(looped, song).await.date);
+        }
+        years
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_year_one_song_of_the_album_refused_is_in_all_of_them_once_it_is_written() {
+        let _turn = TURN.lock().await;
+        let dir = scratch("refused");
+        let (mut looped, songs) = on_an_album(&dir).await;
+        std::fs::write(&songs[1], "cut short").expect("cut short");
+        year_typed(&mut looped, "2010").await;
+        for _ in 0..2 {
+            let refused = entered(&mut looped)
+                .await
+                .expect("refused while it is cut short");
+            assert!(refused.contains("2.wav"), "{refused}");
+        }
+        std::fs::write(&songs[1], silence()).expect("whole again");
+        assert_eq!(entered(&mut looped).await, None);
+        assert_eq!(years(&looped, &songs).await, ["2010"; 3]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_title_leaves_each_song_of_the_album_the_year_it_says() {
+        let _turn = TURN.lock().await;
+        let dir = scratch("titled");
+        let (mut looped, songs) = on_an_album(&dir).await;
+        year_typed(&mut looped, "2010").await;
+        assert_eq!(entered(&mut looped).await, None);
+        std::fs::write(&songs[2], silence()).expect("a song of no year");
+        looped.press('T').await;
+        typed(&mut looped, "So What");
+        assert_eq!(entered(&mut looped).await, None);
+        assert_eq!(years(&looped, &songs).await, ["2010", "2010", ""]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn tags_written_on_an_album_s_page_have_what_it_says_read_again_there_and_behind_it() {
         use crate::library::{AboutAlbum, ArtistPage, PageKind};
@@ -14436,6 +14574,7 @@ mod tests {
             id: tracks[0].id.clone(),
             title: "Song 1".into(),
             tags: Default::default(),
+            new_year: false,
         };
         looped.carry_out(written).await;
         let said = |open: &crate::shell::artistview::Open| {
@@ -14512,6 +14651,7 @@ mod tests {
             id: looped.app.tracks[0].id.clone(),
             title: "Song 1".into(),
             tags: Box::new(tags),
+            new_year: false,
         };
         looped.carry_out(written).await;
         assert_eq!(looped.app.tracks[0].title, "Song 1");
@@ -14892,7 +15032,7 @@ mod tests {
         let writes: [(&str, Write); 3] = [
             ("tags song", |app, tx| {
                 let (request, tags) = Default::default();
-                super::write_tags(app, request, &"song".into(), "Song", &tags, tx)
+                super::write_tags(app, request, &"song".into(), "Song", &tags, false, tx)
             }),
             ("export mine", |app, tx| {
                 super::export(app, "mine", "Mine", "mine.m3u8".as_ref(), tx)

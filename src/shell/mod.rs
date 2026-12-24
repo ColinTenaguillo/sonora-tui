@@ -304,12 +304,14 @@ pub enum Action {
         tags: Box<music::TrackTags>,
     },
     /// `tags` written into the file of the track `id`, after Enter on the
-    /// form.
+    /// form. A `new_year`, not the one it opened on, goes into the album's
+    /// other files too.
     WriteTags {
         request: RequestId,
         id: crate::domain::TrackId,
         title: String,
         tags: Box<music::TrackTags>,
+        new_year: bool,
     },
     /// The file took them and the folder was read again: `session` lists
     /// it as it is now, and `track` is the track as its file now reads.
@@ -9595,11 +9597,13 @@ impl App {
             }
             form::Outcome::Write(tags) => {
                 let (id, title) = (form.about.id.clone(), form.about.title.clone());
+                let new_year = tags.date != form.read.date;
                 Some(Action::WriteTags {
                     request: self.next_request(),
                     id,
                     title,
                     tags,
+                    new_year,
                 })
             }
         }

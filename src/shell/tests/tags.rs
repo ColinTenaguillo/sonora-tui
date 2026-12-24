@@ -54,6 +54,7 @@ fn t_reads_the_tags_of_the_track_under_the_cursor_into_a_form_that_takes_every_k
             id,
             title,
             tags,
+            new_year: false,
         }) if *id == beta() && title == "Beta" && tags.title == "Beta qd" => *request,
         other => panic!("{other:?}"),
     };
