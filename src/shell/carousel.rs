@@ -6,8 +6,6 @@
 //! visible and render only those, rather than drawing everything into an
 //! oversized buffer and cropping.
 
-use std::sync::atomic::{AtomicU16, Ordering};
-
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -19,17 +17,22 @@ use super::theme::Palette;
 /// Rows of cover on a card.
 pub const COVER_HEIGHT: u16 = 8;
 
-/// The width and the height of a terminal cell, in pixels.
-///
-/// What a square cover's columns are worked out from, as it varies by
-/// terminal and font. Sixteen for eight rows assumes a cell exactly twice as
-/// tall as it is wide; on cells of 19x30 the cover only fills twelve of
-/// them and the other four are empty, always on the same side, which is
-/// what made a selected card's shading look lopsided.
-///
-/// Set once at startup to the size the image picker measured, and read
-/// from everywhere that lays covers out.
-static CELL: (AtomicU16, AtomicU16) = (AtomicU16::new(10), AtomicU16::new(20));
+thread_local! {
+    /// The width and the height of a terminal cell, in pixels.
+    ///
+    /// What a square cover's columns are worked out from, as it varies by
+    /// terminal and font. Sixteen for eight rows assumes a cell exactly twice
+    /// as tall as it is wide; on cells of 19x30 the cover only fills twelve of
+    /// them and the other four are empty, always on the same side, which is
+    /// what made a selected card's shading look lopsided.
+    ///
+    /// Set once at startup to the size the image picker measured, and read
+    /// from everywhere that lays covers out. Each thread has its own, so it is
+    /// set on the one that draws, the event loop's: the tests draw on several
+    /// at once, not all on the same cell.
+    static CELL: std::cell::Cell<ratatui_image::FontSize> =
+        const { std::cell::Cell::new(ratatui_image::FontSize::new(10, 20)) };
+}
 
 /// The width a card is drawn at: its cover's.
 pub fn card_width() -> u16 {
@@ -38,8 +41,7 @@ pub fn card_width() -> u16 {
 
 /// Size every cover from a terminal cell of this many pixels.
 pub fn set_cell_size(cell_w: u16, cell_h: u16) {
-    CELL.0.store(cell_w, Ordering::Relaxed);
-    CELL.1.store(cell_h, Ordering::Relaxed);
+    CELL.set(ratatui_image::FontSize::new(cell_w, cell_h));
 }
 
 /// How many columns a square thumbnail of `rows` needs.
@@ -48,11 +50,7 @@ pub fn set_cell_size(cell_w: u16, cell_h: u16) {
 /// track grid: those had their own fixed pairs, which assumed the same 1:2
 /// cell and were wrong in the same way.
 pub fn square_width(rows: u16) -> u16 {
-    let cell = ratatui_image::FontSize {
-        width: CELL.0.load(Ordering::Relaxed),
-        height: CELL.1.load(Ordering::Relaxed),
-    };
-    super::artwork::square_cols(rows, cell)
+    super::artwork::square_cols(rows, CELL.get())
 }
 
 /// Cover, then title, then artist, then the year or the track count.
@@ -1707,12 +1705,10 @@ mod tests {
         assert_eq!(cover_on((30, 19), 1), 1, "and never zero");
     }
 
-    /// The columns of a cover `rows` tall on a cell this wide and this
-    /// tall. Passed in, as the suite runs in parallel: a test that changed
-    /// the cell every other one reads would make the rest flaky.
+    /// The columns of a cover `rows` tall on a cell this wide and this tall.
     fn cover_on((width, height): (u16, u16), rows: u16) -> u16 {
-        let cell = ratatui_image::FontSize { width, height };
-        crate::shell::artwork::square_cols(rows, cell)
+        set_cell_size(width, height);
+        square_width(rows)
     }
 
     #[test]
@@ -1739,6 +1735,17 @@ mod tests {
         assert_eq!(card((0, 20)), 16, "no width at all falls back");
         assert_eq!(card((1, u16::MAX)), 40, "and an extreme ratio is capped");
         assert_eq!(card((200, 1)), 8, "as is the other extreme");
+    }
+
+    #[test]
+    fn the_cell_a_test_sets_is_its_own() {
+        // Each test runs on a thread of its own, several at a time: one that
+        // measures covers on the default cell would fail now and then, as
+        // another sets a cell that is not 1:2.
+        std::thread::spawn(|| set_cell_size(19, 30))
+            .join()
+            .expect("the other thread");
+        assert_eq!(card_width(), 16);
     }
 
     #[test]

@@ -186,6 +186,19 @@ mod tests {
     }
 
     #[test]
+    fn the_cover_is_square_on_a_cell_that_is_not_twice_as_tall_as_wide() {
+        // Two columns a row, square on a cell of 10x20, would be 40 columns
+        // here, and four rows fewer in the narrow pane.
+        crate::shell::carousel::set_cell_size(19, 30);
+        let size = |width| {
+            let cover = cover_area(Rect::new(0, 0, width, 40));
+            (cover.height, cover.width)
+        };
+        assert_eq!(size(100), (20, 32), "600 pixels each way");
+        assert_eq!(size(30), (19, 30), "as tall as the pane is wide");
+    }
+
+    #[test]
     fn nothing_playing_is_said_in_the_middle() {
         let buf = geometry::draw(40, 11, |f, area, palette| {
             render(f, area, palette, None, false, |_, _, _, _| false);
