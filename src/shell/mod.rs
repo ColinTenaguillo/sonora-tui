@@ -3043,11 +3043,17 @@ impl App {
         self.showing() == Showing::Artist
     }
 
+    /// How far along it the track in the bar is: where it is to start, until
+    /// it has, as the position is the one of the track before it till then.
+    pub fn along(&self) -> std::time::Duration {
+        self.starting.unwrap_or(self.now_playing.position)
+    }
+
     /// Where a seek lands: a step along the track, short of its end, or
     /// nowhere when nothing is playing. Asked by the bar, which moves at
     /// once, and for the command to the player, so the two cannot disagree.
     pub fn seek_target(&self, forward: bool) -> Option<std::time::Duration> {
-        let at = self.now_playing.position;
+        let at = self.along();
         self.reachable(match forward {
             true => at + SEEK_STEP,
             false => at.saturating_sub(SEEK_STEP),
@@ -3632,7 +3638,7 @@ impl App {
                 let seen = crate::presence::Seen {
                     track: t,
                     playing,
-                    position: self.starting.unwrap_or(self.now_playing.position),
+                    position: self.along(),
                     cover: cover.as_deref(),
                     portrait: portrait.as_deref(),
                     page: page.as_deref(),
@@ -8001,8 +8007,13 @@ impl App {
     /// The track playing at `to`, as far as the bar and the services
     /// told of it go; the loop tells the engine.
     fn move_to(&mut self, to: std::time::Duration) {
+        // One yet to start opens there, and the bar is still where the
+        // track before it was left.
+        if let Some(from) = &mut self.starting {
+            *from = to;
+            self.settle_listen(self.now_playing.position, music::Cause::Skipped);
+        }
         self.now_playing.seek_to(to);
-        self.starting = self.starting.map(|_| to);
         self.tell_moved();
     }
 
@@ -10519,8 +10530,7 @@ impl App {
     fn song_played(&self) -> Option<std::time::Duration> {
         let song = &self.song.page.as_ref()?.track.id;
         let playing = &self.now_playing.track.as_ref()?.id;
-        let at = self.starting.unwrap_or(self.now_playing.position);
-        (playing == song).then_some(at)
+        (playing == song).then(|| self.along())
     }
 
     /// Enter on the page's waveform: the song from the moment picked.
