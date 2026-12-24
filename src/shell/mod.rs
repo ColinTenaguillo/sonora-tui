@@ -856,6 +856,12 @@ pub enum Action {
     /// player follows; the next position event settles any difference.
     SeekForward,
     SeekBack,
+    /// The engine could not play `id`. The service is asked whether that is
+    /// the session's doing, before the track is given up on.
+    AskWhyFailed {
+        id: crate::domain::TrackId,
+        message: String,
+    },
     /// A track already showing in the bar failed to start. Distinct from
     /// `Error`: the bar has to be undone as well as the message shown, and
     /// a generic error carries no way to tell which track it was about.
@@ -2617,6 +2623,9 @@ pub struct App {
     /// next starts, or once the track no longer has the tags it goes by. A
     /// track left without an answer is asked about again as it comes back.
     pub lyrics_task: Option<(crate::domain::TrackId, tokio::task::AbortHandle)>,
+    /// The service being asked why a track failed, to give up as one is
+    /// loaded: the same one started again would be taken down by the answer.
+    pub why_failed: Option<tokio::task::AbortHandle>,
     /// What listeners wrote about the song playing, on "W".
     pub comments: commentsview::Pane,
     /// Where listens are reported, once the config's services are linked.
@@ -5606,6 +5615,7 @@ impl App {
             | Action::LoadList(_)
             | Action::Refresh(_)
             | Action::SetVolume(_)
+            | Action::AskWhyFailed { .. }
             | Action::Preload(_)
             | Action::Unline
             | Action::RestartEngine
@@ -8231,6 +8241,19 @@ impl App {
         id: crate::domain::TrackId,
         message: String,
     ) -> Option<Action> {
+        self.tally.fails += 1;
+        self.tally.failed = Some(id.clone());
+        // A track that failed before it started is no listen; the one heard
+        // before it was left for it, however far it got. One the engine gave
+        // up on as it played stopped there. Known only now: one loaded again
+        // with its session goes on with its listen.
+        let given_up = self.listen.as_ref().is_some_and(|l| l.id == id);
+        let left = match given_up {
+            true => music::Cause::Listener,
+            false => music::Cause::Skipped,
+        };
+        self.settle_listen(self.now_playing.position, left);
+        self.show_now_playing();
         // The bar is filled the moment a track is chosen, so the
         // keypress has a visible effect before the request
         // returns. When that request fails the guess has to be
@@ -8411,26 +8434,12 @@ impl App {
             }
             // The engine's verdicts on a track it could not play,
             // handled where the shell already handles them.
-            PlaybackEvent::Failed { id, message } => {
-                self.tally.fails += 1;
-                self.tally.failed = Some(id.clone());
-                // A track that failed before it started is no listen; the
-                // one heard before it was left for it, however far it got.
-                // One the engine gave up on as it played stopped there.
-                let given_up = self.listen.as_ref().is_some_and(|l| l.id == id);
-                let left = match given_up {
-                    true => music::Cause::Listener,
-                    false => music::Cause::Skipped,
-                };
-                self.settle_listen(self.now_playing.position, left);
-                self.show_now_playing();
-                Some(Action::PlaybackFailed { id, message })
-            }
+            PlaybackEvent::Failed { id, message } => Some(self.on_unplayable(id, message)),
             // The next track would be turned down as well: the music stops, as
             // at the last of a run of failures.
             PlaybackEvent::Throttled { id, message } => {
                 self.gave_way = Some((id.clone(), FAILURE_LIMIT));
-                self.on_engine_trouble(PlaybackEvent::Failed { id, message })
+                Some(Action::PlaybackFailed { id, message })
             }
             PlaybackEvent::SessionExpired => Some(Action::SessionExpired),
             PlaybackEvent::OutputChanged { heard } => {
@@ -8444,6 +8453,19 @@ impl App {
                 Some(Action::RestartEngine)
             }
             other => unreachable!("{other:?} is routed elsewhere by on_playback"),
+        }
+    }
+
+    /// A track the engine could not play. Several engines, Spotify's for one,
+    /// say no more than that where the service refused the session, and every
+    /// track after it would be passed over as well: so the service is asked,
+    /// but for a station, which is none of its own, or a track left since.
+    fn on_unplayable(&self, id: crate::domain::TrackId, message: String) -> Action {
+        let shown = self.now_playing.track.as_ref().is_some_and(|t| t.id == id);
+        let streamed = shown && !crate::catalogue::Session::is_station(&id);
+        match streamed && self.session.is_some() {
+            true => Action::AskWhyFailed { id, message },
+            false => Action::PlaybackFailed { id, message },
         }
     }
 
@@ -8637,9 +8659,13 @@ impl App {
 
     /// A play, or a fresh engine, settles what the engine had lined up,
     /// joined or dropped, and the track it starts says again once all of
-    /// it is here: a track started over is fetched over.
+    /// it is here: a track started over is fetched over. Why the last load
+    /// failed is not asked any longer.
     fn forget_line_up(&mut self) {
         (self.fetched, self.lined_up) = (None, None);
+        if let Some(asked) = self.why_failed.take() {
+            asked.abort();
+        }
     }
 
     /// What to line up behind the track playing: the next in the queue,

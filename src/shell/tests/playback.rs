@@ -2891,10 +2891,7 @@ fn the_scrobblers_show_the_track_from_where_it_plays_and_nothing_once_it_stops()
     start(&mut app, "Given up");
     let message = "cannot seek".to_owned();
     let id = crate::domain::TrackId::from("Given up");
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Failed {
-        id,
-        message,
-    }));
+    app.update(Action::PlaybackFailed { id, message });
     let given_up = shown(&mut app);
     assert_eq!(
         given_up.as_deref(),
@@ -2984,10 +2981,10 @@ fn a_track_that_played_long_enough_becomes_a_listen_in_the_outbox() {
 
     // A track that failed to play is no listen either.
     started(&mut app, "Third");
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Failed {
+    app.update(Action::PlaybackFailed {
         id: crate::domain::TrackId::from(1),
         message: "no".into(),
-    }));
+    });
     assert!(app.listen.is_none());
 }
 
@@ -3137,10 +3134,10 @@ fn a_listen_earned_before_the_next_track_fails_or_the_service_is_left_is_still_f
 
     // The next one chosen would not load: the one heard is over all the same.
     three_minutes_of(&mut app, "First");
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Failed {
+    app.update(Action::PlaybackFailed {
         id: crate::domain::TrackId::from(1),
         message: "no".into(),
-    }));
+    });
     assert_eq!(filed(&app), ["First"]);
 
     // Kept over the switch, to go out with the next send.
@@ -3209,10 +3206,10 @@ fn a_file_with_no_tags_played_to_the_end_counts_on_its_server_and_nowhere_else()
         delivered: crate::domain::Quality::Lossless,
     }));
     hear(&mut app, 0, 99);
-    app.update(Action::Playback(crate::playback::PlaybackEvent::Failed {
+    app.update(Action::PlaybackFailed {
         id: id.clone(),
         message: "gone".into(),
-    }));
+    });
     assert!(!heard(&app).iter().any(|h| matches!(h, Heard::Played(..))));
 }
 
@@ -3592,8 +3589,7 @@ fn each_track_left_hands_its_service_how_long_it_played_and_why_it_began_and_end
     // Given up on as it played: stopped, not skipped.
     let id = crate::domain::TrackId::from("Six");
     let message = "cannot seek".to_owned();
-    let failed = crate::playback::PlaybackEvent::Failed { id, message };
-    app.update(Action::Playback(failed));
+    app.update(Action::PlaybackFailed { id, message });
 
     // Each is told where it stopped: one left near its end, not run out,
     // did not get to it.

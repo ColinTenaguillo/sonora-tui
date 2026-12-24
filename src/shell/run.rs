@@ -1632,6 +1632,7 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
             retag_queue(app, session, track, action_tx);
         }
         Action::DownloadCdm => download_cdm(app, music::drm::offer(), action_tx),
+        Action::AskWhyFailed { id, message } => ask_why_failed(app, id, message, action_tx),
         Action::Preload(id) => {
             let _ = cmd_tx.send(crate::playback::Cmd::Preload(id.clone()));
         }
@@ -2005,6 +2006,33 @@ fn remove_queued(
         false => stop_playing(app, cmd_tx),
     }
     app.say_taken_out();
+}
+
+/// Asks the service about the track `id`, which the engine could not play:
+/// refused that as well, it is the session that is over. Any other answer, or
+/// none in a moment, as the music waits, leaves the track to have failed by
+/// itself, for the reason in `message`.
+fn ask_why_failed(
+    app: &mut App,
+    id: &crate::domain::TrackId,
+    message: &str,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    if let Some(session) = &app.session {
+        let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
+        let (id, message) = (id.clone(), message.to_owned());
+        let task = tokio::spawn(async move {
+            let asked = tokio::time::timeout(Duration::from_secs(3), client.track(&id)).await;
+            let told = match asked {
+                Ok(Err(crate::catalogue::Error::Unauthorized)) => Action::SessionExpired,
+                _ => Action::PlaybackFailed { id, message },
+            };
+            let _ = tx.send(from_session(&client, told));
+        });
+        if let Some(asked) = app.why_failed.replace(task.abort_handle()) {
+            asked.abort();
+        }
+    }
 }
 
 /// The queue decided which track; this fetches it. Same path as starting
@@ -5381,7 +5409,9 @@ mod tests {
         looped.press(' ').await;
         assert_eq!(told(&looped), ["play 2"]);
 
-        // Asked too much of, the service would turn down the next one too.
+        // Asked too much of, the service would turn down the next one too, and
+        // is not asked why on top: that would sign out here.
+        looped.shelf.expired.store(true, Ordering::Relaxed);
         let throttled = crate::playback::PlaybackEvent::Throttled {
             id: "2".into(),
             message: "try again shortly".into(),
@@ -6200,6 +6230,100 @@ mod tests {
 
         looped.press(' ').await;
         assert_eq!(told(&looped), ["play 1"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_refused_with_its_session_is_loaded_again_rather_than_passed_over() {
+        // Spotify's engine says only that it did not play: three songs went
+        // by like that, and the music stopped.
+        let mut looped = playing(&["1", "2", "3"]).await;
+        let kept = keeping(&mut looped, Kept::default()).await;
+        looped.shelf.expired.store(true, Ordering::Relaxed);
+        looped.press('n').await;
+        gives_up(&mut looped, "2").await;
+        assert_eq!(told(&looped), ["play 2", "attach", "load 2"]);
+        assert!(looped.bar().contains("Song 2"), "{}", looped.bar());
+        assert_eq!(kept.read(), 1);
+        // One that fails with the session taken gives way to the next.
+        gives_up(&mut looped, "2").await;
+        assert_eq!(told(&looped), ["play 3"]);
+        assert_eq!(kept.read(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_started_again_is_not_taken_down_by_what_is_said_of_its_failure() {
+        // Enter on it, or another output chosen, while the service was asked
+        // why it had failed: the answer passed it over for the next.
+        for by_hand in [true, false] {
+            let mut looped = playing(&["1", "2", "3"]).await;
+            looped.press('n').await;
+            let _ = told(&looped);
+            // Told twice, as where two places gone to along it both fail.
+            for _ in 0..2 {
+                let failed = crate::playback::PlaybackEvent::Failed {
+                    id: "2".into(),
+                    message: "no answer".into(),
+                };
+                looped.send(Some(Action::Playback(failed)));
+            }
+            let again = match by_hand {
+                true => {
+                    let down = looped.app.on_key(KeyCode::Char('j').into());
+                    looped.send(down);
+                    looped.app.on_key(KeyCode::Enter.into())
+                }
+                false => Some(Action::ReloadTrack),
+            };
+            looped.send(again);
+            looped.carry_out(Action::Tick).await;
+            assert_eq!(told(&looped).len(), 1, "loaded once");
+            assert!(looped.bar().contains("Song 2"), "{}", looped.bar());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_left_as_it_failed_does_not_end_the_listen_of_the_one_after_it() {
+        // The service was asked why, and by the time it answered the next one
+        // had begun: that one was filed as skipped, and never scrobbled.
+        let mut looped = playing(&["1", "2", "3"]).await;
+        for _ in 0..2 {
+            looped.press('n').await;
+        }
+        let failed = crate::playback::PlaybackEvent::Failed {
+            id: "2".into(),
+            message: "no answer".into(),
+        };
+        looped.send(Some(Action::Playback(failed)));
+        looped.started().await;
+        plays_for(&mut looped, 90).await;
+        assert_eq!(listens(&looped), ["3 began"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_cut_short_with_its_session_goes_on_with_its_listen_on_the_one_opened_again() {
+        // It was filed as two, each of a part of the song.
+        let mut looped = playing(&["1", "2"]).await;
+        keeping(&mut looped, Kept::default()).await;
+        looped.started().await;
+        plays_for(&mut looped, 90).await;
+        looped.shelf.expired.store(true, Ordering::Relaxed);
+        gives_up(&mut looped, "1").await;
+        looped.started().await;
+        assert_eq!(listens(&looped), ["1 began"]);
+        assert!(looped.bar().contains("1:30"), "{}", looped.bar());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_gone_to_while_the_session_is_opened_again_is_loaded_once_it_is() {
+        let mut looped = playing(&["1", "2", "3"]).await;
+        keeping(&mut looped, Kept::meeting(&[Meets::NoAnswer])).await;
+        looped.shelf.expired.store(true, Ordering::Relaxed);
+        looped.carry_out_refused(Action::LoadHome).await;
+        looped.press('n').await;
+        gives_up(&mut looped, "2").await;
+        assert_eq!(told(&looped), ["play 2"]);
+        seconds(&mut looped, 5).await;
+        assert_eq!(told(&looped), ["attach", "load 2"]);
     }
 
     #[tokio::test(start_paused = true)]

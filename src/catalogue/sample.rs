@@ -63,7 +63,8 @@ pub struct Shelf {
     pub stars_refused: bool,
     /// Once set, the service no longer takes the session, as one that has
     /// signed it out: whatever it writes down is refused, and so are its
-    /// pages of rows, its starred albums and a search.
+    /// pages of rows, its starred albums, a search and a track asked for by
+    /// its id.
     pub expired: std::sync::atomic::AtomicBool,
     /// Who signs in to it, where a test has more than one account there.
     pub user: String,
@@ -652,6 +653,7 @@ impl MusicApi for Sample {
         self.note(format!("{id} saved: {saved}"))
     }
     async fn track(&self, id: &str) -> Result<Track> {
+        self.taken()?;
         // Read in the order of the ids they are held under, so a track
         // held twice answers the same way on every run.
         let held = self.shelf.as_ref().and_then(|shelf| {
