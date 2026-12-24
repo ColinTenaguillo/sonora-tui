@@ -958,32 +958,91 @@ fn h_never_closes_the_view_it_is_pressed_in() {
     );
 }
 
-#[test]
-fn see_all_on_a_row_of_links_draws_pills_not_empty_covers() {
-    // The row itself draws pills, but "see all" opened a grid -- and a grid
-    // draws covers, which page links do not have. The pane came back as
-    // rows of empty grey squares with the titles beneath them.
+/// Explore as every service has it: one row of links, named `titles`.
+fn on_links(titles: impl IntoIterator<Item = String>) -> App {
+    let link = |title: String| {
+        let page = format!("pages/genre_{title}");
+        let mut card = sonora_tui::shell::carousel::Card::new(title, "");
+        card.target = Some(sonora_tui::shell::carousel::Target::Page(page));
+        card
+    };
     let mut app = app();
-    let cards: Vec<_> = ["Hip-Hop", "Pop", "Jazz"]
-        .iter()
-        .map(|n| {
-            let mut c = sonora_tui::shell::carousel::Card::new(*n, "");
-            c.target = Some(sonora_tui::shell::carousel::Target::Page(format!(
-                "pages/genre_{n}"
-            )));
-            c
-        })
-        .collect();
     app.explore.rows.push(sonora_tui::shell::home::Row {
         more: None,
         heading: "Genres".into(),
         kind: sonora_tui::browse::RowKind::Links,
-        cards: cards.clone(),
+        cards: titles.into_iter().map(link).collect(),
         state: sonora_tui::shell::carousel::CarouselState::default(),
     });
     while app.sidebar.section() != sonora_tui::shell::sidebar::Section::Explore {
         app.sidebar.next();
     }
+    app
+}
+
+/// Explore with more genres than a small window shows, as a server lists
+/// every one its files name.
+fn on_forty_genres() -> App {
+    on_links((0..40).map(|n| format!("Genre {n:02}")))
+}
+
+/// The name of the link Enter would open.
+fn link_lit(app: &App) -> String {
+    match app.what_enter_opens() {
+        Some(sonora_tui::shell::Collection::Page { title, .. }) => title,
+        other => panic!("no link is lit: {other:?}"),
+    }
+}
+
+#[test]
+fn the_selected_link_is_drawn_when_explores_genres_run_past_the_pane() {
+    let mut app = on_forty_genres();
+    let top = screen_sized(&mut app, 80, 24);
+    assert!(!top.contains("Genre 39"), "they do not all fit:\n{top}");
+
+    for _ in 0..10 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    let lit = link_lit(&app);
+    let down = screen_sized(&mut app, 80, 24);
+    assert!(down.contains(&lit), "{lit} is selected:\n{down}");
+
+    for _ in 0..10 {
+        press(&mut app, KeyCode::Char('k'));
+    }
+    assert_eq!(link_lit(&app), "Genre 00");
+    assert_eq!(screen_sized(&mut app, 80, 24), top, "back at the top");
+}
+
+#[test]
+fn the_view_o_opens_on_links_scrolls_to_the_one_selected_and_has_a_bar_only_past_the_pane() {
+    let mut app = on_forty_genres();
+    screen_sized(&mut app, 80, 24);
+    press(&mut app, KeyCode::Char('o'));
+    screen_sized(&mut app, 80, 24);
+    for _ in 0..10 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    let lit = link_lit(&app);
+    let barred = |shown: &str| shown.lines().any(|line| line.ends_with('\u{2588}'));
+    let shown = screen_sized(&mut app, 80, 24);
+    assert!(shown.contains(&lit), "{lit} is selected:\n{shown}");
+    assert!(barred(&shown), "there are more of them:\n{shown}");
+
+    let whole = screen(&mut app);
+    assert!(
+        whole.contains("Genre 00") && whole.contains("Genre 39"),
+        "a larger window has room for all of them:\n{whole}"
+    );
+    assert!(!barred(&whole), "and nowhere to scroll to:\n{whole}");
+}
+
+#[test]
+fn see_all_on_a_row_of_links_draws_pills_not_empty_covers() {
+    // The row itself draws pills, but "see all" opened a grid -- and a grid
+    // draws covers, which page links do not have. The pane came back as
+    // rows of empty grey squares with the titles beneath them.
+    let mut app = on_links(["Hip-Hop", "Pop", "Jazz"].map(String::from));
 
     press(&mut app, KeyCode::Char('o'));
 

@@ -196,6 +196,21 @@ pub fn render<F>(
         return;
     };
 
+    // Page links have no artwork at all -- Explore's genres and the like --
+    // so they are drawn as the pills their own row uses rather than as a
+    // grid of empty grey squares. They wrap by their titles and scroll by
+    // those lines: what is counted in covers below is not theirs.
+    if super::carousel::are_links(cards) {
+        super::carousel::render_pills_wrapped(
+            frame,
+            body,
+            palette,
+            cards,
+            focused.then_some(state.selected),
+        );
+        return;
+    }
+
     let cols = columns(body.width);
     let visible_rows = rows(body.height, lines);
     if cols == 0 || visible_rows == 0 {
@@ -224,20 +239,6 @@ pub fn render<F>(
         offset,
         visible_rows,
     );
-
-    // Page links have no artwork at all -- Explore's genres and the like --
-    // so they are drawn as the pills their own row uses rather than as a
-    // grid of empty grey squares.
-    if super::carousel::are_links(cards) {
-        super::carousel::render_pills_wrapped(
-            frame,
-            body,
-            palette,
-            cards,
-            focused.then_some(state.selected),
-        );
-        return;
-    }
 
     let first = offset * cols;
     for (i, card) in cards
