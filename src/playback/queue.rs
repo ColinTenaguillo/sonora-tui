@@ -15,6 +15,7 @@ use music::connect::{self, Collection, QueuedTrack};
 
 use crate::catalogue::Context;
 use crate::domain::{Track, TrackId};
+use crate::listening::UPCOMING;
 
 /// What happens at the end of the queue.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -760,23 +761,32 @@ impl Queue {
     }
 
     /// The queue as a Sonora Session plays it: `now`, when it moves to
-    /// another song, which is the `n`th of what is to come or one this
-    /// queue does not have, and then `upcoming`, each with whether it was
-    /// queued by hand. The session shares only the next stretch of a list:
-    /// the rest of the list here past the last of it plays on after it,
-    /// what autoplay added included. A session plays the order it shares,
-    /// so the shuffle is dropped. A stretch with songs this queue lacks is
-    /// of another list, and nothing says where that one is from.
+    /// another song, which is the `n`th of what is to come or one it starts,
+    /// and then `upcoming`, each with whether it was queued by hand. The
+    /// session shares only the next stretch of a list: the rest of the list
+    /// here past the last of it plays on after it, but none of it after a
+    /// song started with no list behind. What autoplay added is not shared,
+    /// so it does not count in `n`, and it stays last until the session
+    /// plays another list. A session plays the order it shares, so the
+    /// shuffle is dropped. A stretch with songs the list here lacks is of
+    /// another list, and nothing says where that one is from.
     pub fn follow(&mut self, now: Option<(Track, Option<usize>)>, upcoming: Vec<(Track, bool)>) {
         let known = self.list.iter().filter(|e| e.source != Source::User);
         let known: std::collections::HashMap<_, _> =
             known.map(|e| (&e.track.id, e.source)).collect();
-        let source = |(track, queued): &(Track, bool)| match queued {
-            true => Some(Source::User),
-            false => known.get(&track.id).copied(),
-        };
-        let sources: Vec<Option<Source>> = upcoming.iter().map(source).collect();
-        if sources.contains(&None) {
+        let from = |track: &Track| known.get(&track.id).copied();
+        // What each song it shares of a list was queued from here, if it was.
+        let listed = upcoming.iter().filter(|(_, queued)| !queued);
+        let mut sources: Vec<_> = listed.map(|(track, _)| from(track)).collect();
+        // The song it starts, where no list follows: as many queued by hand
+        // as are ever shared may hide one. The host's radio comes so, a song
+        // at a time, so one this queue has counts as of the radio here.
+        let ends = sources.is_empty() && upcoming.len() < UPCOMING;
+        let alone = now.iter().find(|(_, ahead)| ahead.is_none() && ends);
+        let alone = alone.map(|(track, _)| from(track).map(|_| Source::Autoplay));
+        sources.extend(alone);
+        let elsewhere = |source: &Option<Source>| *source != Some(Source::Context);
+        if sources.iter().any(elsewhere) {
             self.origin = None;
         }
         let mut list: Vec<Option<Entry>> = self.list.drain(..).map(Some).collect();
@@ -786,17 +796,29 @@ impl Queue {
         };
         let (before, after) = self.order.split_at(played.min(self.order.len()));
         let mut behind: Vec<Entry> = before.iter().filter_map(|i| list[*i].take()).collect();
-        let mut coming: Vec<Entry> = after.iter().filter_map(|i| list[*i].take()).collect();
+        let coming = after.iter().filter_map(|i| list[*i].take());
+        let (mut found, mut coming): (Vec<Entry>, Vec<Entry>) =
+            coming.partition(|entry| entry.source == Source::Autoplay);
+        // Another list drops the radio that was to follow the one here, as
+        // one started here does, even where a song of that radio opens it.
+        let first = sources.iter().find(|s| **s != Some(Source::Autoplay));
+        if first == Some(&None) {
+            found.clear();
+        }
         match now {
             Some((_, Some(n))) if n < coming.len() => {
                 behind.extend(passed_over(&mut coming, n, &upcoming));
             }
-            Some((track, _)) => behind.push(Entry::new(track, Source::User)),
+            Some((track, _)) => {
+                // Here once, where autoplay found it as well.
+                take_named(&mut found, &mut 0, &track.id);
+                // The host's radio comes alone, and nobody queued it by hand.
+                let source = alone.map_or(Source::User, |_| Source::Context);
+                behind.push(Entry::new(track, source));
+            }
             None => {}
         }
-        let shared = upcoming.into_iter().zip(sources);
-        let shared = shared.map(|((track, _), source)| (track, source.unwrap_or(Source::Context)));
-        let coming = as_shared(coming, shared.collect());
+        let coming = as_shared(coming, found, upcoming, alone.is_some());
         self.at = behind.len().saturating_sub(1);
         self.list = behind.into_iter().chain(coming).collect();
         self.order = (0..self.list.len()).collect();
@@ -1158,32 +1180,40 @@ fn passed_over(coming: &mut Vec<Entry>, n: usize, upcoming: &[(Track, bool)]) ->
 }
 
 /// What is to come once a session shares `upcoming`: those tracks, then the
-/// ones of `coming` past the last it shares of the list and of what autoplay
-/// added, or none where `coming` lacks that one, which is of another list.
+/// ones of `coming` past the last it shares of the list, and last what
+/// autoplay `found`. None of the list here is left where `coming` lacks that
+/// last one, which is of another list, nor behind a song started `alone`.
 /// What was queued by hand is the session's to share. A track that was to
-/// come already stays the entry it was, for the queue's cursor to find it
-/// in its new row.
-fn as_shared(coming: Vec<Entry>, upcoming: Vec<(Track, Source)>) -> Vec<Entry> {
+/// come already, one autoplay found included, stays the entry it was, for
+/// the queue's cursor to find it in its new row.
+fn as_shared(
+    coming: Vec<Entry>,
+    mut found: Vec<Entry>,
+    upcoming: Vec<(Track, bool)>,
+    alone: bool,
+) -> Vec<Entry> {
     let (mut by_hand, mut listed): (Vec<Entry>, Vec<Entry>) =
         (coming.into_iter()).partition(|entry| entry.source == Source::User);
     let (mut kept, mut past, mut beyond) = (Vec::new(), 0, 0);
-    for (track, source) in &upcoming {
-        kept.push(match source {
-            Source::User => take_named(&mut by_hand, &mut past, &track.id),
-            _ => take_named(&mut listed, &mut beyond, &track.id),
-        });
+    for (track, queued) in &upcoming {
+        let (source, among, at) = match queued {
+            true => (Source::User, &mut by_hand, &mut past),
+            false => (Source::Context, &mut listed, &mut beyond),
+        };
+        kept.push((source, take_named(among, at, &track.id)));
     }
     let mut tail = listed.split_off(beyond);
     // The others were taken out, or moved in among those queued by hand or
     // out of them.
     let mut others = by_hand;
     others.append(&mut listed);
-    let (mut shared, mut another) = (Vec::new(), false);
-    for ((track, source), kept) in upcoming.into_iter().zip(kept) {
+    let (mut shared, mut another) = (Vec::new(), alone);
+    for ((track, _), (source, kept)) in upcoming.into_iter().zip(kept) {
         let known = kept.or_else(|| take_named(&mut others, &mut 0, &track.id));
         if source != Source::User {
             another = known.is_none();
         }
+        let known = known.or_else(|| take_named(&mut found, &mut 0, &track.id));
         shared.push(match known {
             Some(entry) => Entry { source, ..entry },
             None => Entry::new(track, source),
@@ -1192,6 +1222,7 @@ fn as_shared(coming: Vec<Entry>, upcoming: Vec<(Track, Source)>) -> Vec<Entry> {
     if !another {
         shared.append(&mut tail);
     }
+    shared.append(&mut found);
     shared
 }
 
@@ -1403,7 +1434,13 @@ mod tests {
         };
         let elsewhere = || vec![(named("Y", 71), false)];
         let y = TrackId::from(71);
-        // Behind a song the list here does not have, and behind one it does.
+        // Started alone, whether the list here has it or not, then behind a
+        // song it does not have, and behind one it does.
+        for song in [named("Y", 71), tracks(3).remove(2)] {
+            let mut q = on_the_road();
+            q.follow(Some((song.clone(), None)), Vec::new());
+            assert_eq!(q.context_of(&song.id), None);
+        }
         let mut q = on_the_road();
         q.follow(Some((named("X", 70), None)), elsewhere());
         q.follow(Some((named("Y", 71), Some(0))), Vec::new());
@@ -1413,27 +1450,37 @@ mod tests {
         q.next();
         assert_eq!(q.context_of(&y), None);
         // Moved on inside the playlist, then back, with a song queued by
-        // hand on the way.
+        // hand on the way, which is gone back to first.
         let mut q = on_the_road();
         let [first, second, third] = [0, 1, 2].map(|n| tracks(3).remove(n));
-        let ahead = vec![(named("By hand", 72), true), (third.clone(), false)];
+        let by_hand = named("By hand", 72);
+        let ahead = vec![(by_hand.clone(), true), (third.clone(), false)];
         q.follow(Some((second.clone(), Some(0))), ahead);
         assert_eq!(q.context_of(&second.id), Some(&road));
+        q.follow(Some((third.clone(), Some(1))), Vec::new());
+        q.follow(Some((by_hand.clone(), None)), vec![(third.clone(), false)]);
+        assert_eq!(q.context_of(&by_hand.id), None);
+        q.next();
+        assert_eq!(q.context_of(&third.id), Some(&road));
         q.follow(
             Some((first, None)),
             vec![(second.clone(), false), (third, false)],
         );
         q.next();
         assert_eq!(q.context_of(&second.id), Some(&road));
-        // Near its end, with what autoplay added shared behind it.
+        // Near its end, with a song autoplay added behind it, which a friend
+        // then puts last in the list.
         let mut q = on_the_road();
         let radio = named("Radio", 73);
         q.append_autoplay(vec![radio.clone()]);
-        let last = tracks(3).split_off(1);
-        let ahead = last.into_iter().chain([radio.clone()]);
-        q.follow(None, ahead.map(|track| (track, false)).collect());
+        let last = tracks(3).split_off(1).into_iter();
+        let mut ahead: Vec<_> = last.map(|track| (track, false)).collect();
+        q.follow(None, ahead.clone());
         q.next();
         assert_eq!(q.context_of(&second.id), Some(&road));
+        q.previous();
+        ahead.push((radio.clone(), false));
+        q.follow(None, ahead);
         q.jump_to(3);
         assert_eq!(q.context_of(&radio.id), None);
     }
@@ -2189,10 +2236,7 @@ mod tests {
             ..Track::sample(n, "A", Duration::from_secs(1))
         };
         let mut q = Queue::new(["T0", "T1", "T2", "T3", "T4", "T5"].map(titled).to_vec(), 0);
-        q.append_autoplay(vec![Track {
-            id: TrackId::from("r"),
-            ..Track::sample("R", "A", Duration::from_secs(1))
-        }]);
+        q.append_autoplay(vec![titled("R")]);
         assert_eq!(named(&q), "[T0] T1 T2 T3 T4 T5 R");
         let session = |names: &[(&str, bool)]| -> Vec<(Track, bool)> {
             let track = |n: &str| Track {
@@ -2217,15 +2261,44 @@ mod tests {
         assert_eq!(named(&picked), "T0 [T1] X* T2 T3 T4 T5 R");
         q.follow(Some((now, Some(1))), session(&[(&t2, false), (&t3, false)]));
         assert_eq!(named(&q), "T0 X* [T1] T2 T3 T4 T5 R");
-        // A song the queue does not have plays after what played.
-        let other = session(&[("Y", false)]).remove(0).0;
-        q.follow(Some((other, None)), Vec::new());
-        assert_eq!(named(&q), "T0 X* T1 [Y*] T2 T3 T4 T5 R");
-        // Once shared, what autoplay added is the session's to change as
-        // the list is: R is taken out, and S is there once.
+        // A song the queue does not have plays after what played. With no
+        // list behind it, only what is queued by hand follows it here.
+        let mut alone = picked.clone();
+        alone.follow(Some((titled("Y"), None)), session(&[("X", true)]));
+        assert_eq!(named(&alone), "T0 T1 [Y] X*");
+        assert_eq!(alone.uid_at(3), picked.uid_at(2), "the same X");
+        // A list may, behind as many of those as a session is told of.
+        let mut hidden = picked.clone();
+        hidden.follow(
+            Some((titled("Y"), None)),
+            vec![(titled("H"), true); UPCOMING],
+        );
+        let rows = named(&hidden);
+        assert!(rows.ends_with(" H* T2 T3 T4 T5 R"), "{rows}");
+        // The list plays on where nothing of it is shared behind its song.
+        picked.follow(Some((titled("T3"), Some(2))), Vec::new());
+        assert_eq!(named(&picked), "T0 T1 X* T2 [T3] T4 T5 R");
+        q.follow(Some((titled("Y"), None)), session(&[("T4", false)]));
+        assert_eq!(named(&q), "T0 X* T1 [Y*] T4 T5 R");
+        // What autoplay added stays last, but for S, which a friend put in
+        // the list, and R, which a friend plays before going back to Y.
         q.append_autoplay(["S", "U"].map(titled).to_vec());
         q.follow(None, session(&[("T5", false), ("S", false), ("Z", true)]));
-        assert_eq!(named(&q), "T0 X* T1 [Y*] T5 S Z* U");
+        assert_eq!(named(&q), "T0 X* T1 [Y*] T5 S Z* R U");
+        q.follow(Some((titled("R"), None)), Vec::new());
+        assert_eq!(named(&q), "T0 X* T1 Y* [R] U");
+        // The host goes back from there to the list, telling of no radio.
+        let mut back = q.clone();
+        back.follow(Some((titled("T1"), None)), Vec::new());
+        assert_eq!(named(&back), "T0 X* T1 Y* R [T1] U");
+        q.follow(Some((titled("Y"), None)), session(&[("R", false)]));
+        assert_eq!(named(&q), "T0 X* T1 Y* R [Y*] R U");
+        // Another list drops it, from another song or from the one playing.
+        for (now, played) in [(Some((titled("V"), None)), "Y* [V*]"), (None, "[Y*]")] {
+            let mut q = q.clone();
+            q.follow(now, session(&[("W", false)]));
+            assert_eq!(named(&q), format!("T0 X* T1 Y* R {played} W"));
+        }
         let mut empty = Queue::default();
         empty.set_shuffled(true, &mut |_| 0);
         let first = session(&[("Z", false)]).remove(0).0;
@@ -2236,13 +2309,11 @@ mod tests {
 
     #[test]
     fn a_song_still_to_come_is_the_same_one_wherever_a_session_s_queue_moves_it() {
-        let songs = |titles: &str| -> Vec<(Track, bool)> {
-            let song = |title: &str| {
-                let (name, by_hand) = (title.trim_end_matches('+'), title.ends_with('+'));
-                (named(name, name.as_bytes()[0].into()), by_hand)
-            };
-            titles.split(' ').map(song).collect()
+        let song = |title: &str| {
+            let (name, by_hand) = (title.trim_end_matches(['+', '~']), title.ends_with('+'));
+            (named(name, name.as_bytes()[0].into()), by_hand)
         };
+        let songs = |titles: &str| titles.split(' ').map(song).collect();
         // What is to come after A, what a session then shares of it, and
         // what is to come then: each song with the row it had, unless it is
         // a new one.
@@ -2266,12 +2337,26 @@ mod tests {
             // by hand: only what is past it stays behind.
             ("B C B D", "B C B", "B1 C2 B3 D4"),
             ("X+ B X C", "X+ Y+ B X", "X+1 Y+ B2 X3 C4"),
-            // Another list, with nothing of this one behind it.
+            // Another list, with nothing of this one behind it, nor of the
+            // songs autoplay added where one of them opens it.
             ("B C", "Y Z", "Y Z"),
+            ("B C~ D~", "C Y", "C Y"),
+            // What autoplay added, behind a song queued by hand and one put
+            // last in the list.
+            ("B C~ D~", "B X+", "B1 X+ C~2 D~3"),
+            ("B C~ D~", "B X", "B1 X C~2 D~3"),
+            // One of them queued by hand, or put last in the list, in place
+            // of the song that was, or alone.
+            ("B C~ D~", "D+ B", "D+3 B1 C~2"),
+            ("B C D~ E~", "B E", "B1 E4 D~3"),
+            ("X+ C~ D~", "D", "D3 C~2"),
         ];
         for (before, shared, after) in cases {
             let mut q = Queue::default();
-            q.follow(Some((named("A", 0), None)), songs(before));
+            let (found, queued): (Vec<&str>, Vec<&str>) =
+                before.split(' ').partition(|title| title.ends_with('~'));
+            q.follow(Some((named("A", 0), None)), songs(&queued.join(" ")));
+            q.append_autoplay(found.into_iter().map(|title| song(title).0).collect());
             let had: Vec<_> = (0..q.len()).map(|row| q.uid_at(row)).collect();
             q.follow(None, songs(shared));
             let row = |(row, title): (usize, String)| {

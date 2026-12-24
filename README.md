@@ -780,12 +780,15 @@ Discord not running is not an error: it is tried again a little later.
 `U` starts a Session, or joins one by the six-digit code a friend read
 out. Whatever anyone in it plays, pauses or seeks to then plays the same
 for everyone, in step to a fraction of a second, and its queue is
-everyone's queue. Each member listens on the service they are signed in
-to: a song from another service, or from a friend's own Plex, Jellyfin
-or Subsonic server, is looked for on yours, by its ISRC or its title,
-artists and length, and one yours lacks holds playback here until the
-Session moves on. Local files are not shared: changing Service to them
-leaves the Session, and ends it for everyone when you host it.
+everyone's queue. The songs autoplay finds are shared only as they play:
+each app keeps its own behind that queue, and the host's go on for
+everyone once it has played out. Each member listens on the service they
+are signed in to: a song from another service, or from a friend's own
+Plex, Jellyfin or Subsonic server, is looked for on yours, by its ISRC
+or its title, artists and length, and one yours lacks holds playback
+here until the Session moves on. Local files are not shared: changing
+Service to them leaves the Session, and ends it for everyone when you
+host it.
 
 Sessions go through Sonora's own server. To use one of your own, name it
 in Settings or in the config; `SONORA_SESSION_SERVER` in the environment
