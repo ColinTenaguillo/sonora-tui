@@ -124,6 +124,10 @@ impl std::fmt::Debug for Secret {
     }
 }
 
+/// The keys that leave a sign-in under way, on the screens that have nothing
+/// to type into.
+const LEAVE: &str = "Tab to change service, Esc to cancel.";
+
 /// The link the browser was sent to, kept on screen: opening it is best
 /// effort, and on a headless machine this is the only way through.
 fn link_lines(url: &str) -> Vec<Line<'static>> {
@@ -358,6 +362,7 @@ fn secret_lines(typed: &Secret, no_window: Option<&str>, service: &str) -> Vec<L
             Some(why) => format!("No sign-in window: {why}."),
             None => "Enter with nothing pasted opens the sign-in window.".into(),
         }),
+        Line::from("Tab with nothing pasted changes service."),
     ]
 }
 
@@ -387,7 +392,8 @@ fn accounts_lines(choices: &music::AccountChoices, selected: usize) -> Vec<Line<
         )));
     }
     lines.push(Line::from(""));
-    lines.push(Line::from("↑/↓ to choose, Enter to pick, Esc to cancel."));
+    lines.push(Line::from("↑/↓ to choose, Enter to pick,"));
+    lines.push(Line::from(LEAVE));
     lines
 }
 
@@ -577,6 +583,7 @@ mod tests {
         assert!(text.contains("Which account?"), "{text}");
         assert!(text.contains("> Label"), "{text}");
         assert!(text.contains("  Colin"), "{text}");
+        assert!(text.contains("Tab to change service"), "{text}");
     }
 
     #[test]
