@@ -336,6 +336,28 @@ pub fn pill_layout<'a>(titles: impl Iterator<Item = &'a str>, width: u16) -> Vec
     out
 }
 
+/// Of the pills laid out at `width`, the one a line below `selected`, or a
+/// line above, nearest in the column. None at the block's edge.
+pub fn pill_across<'a>(
+    titles: impl Iterator<Item = &'a str>,
+    selected: usize,
+    down: bool,
+    width: u16,
+) -> Option<usize> {
+    let laid = pill_layout(titles, width);
+    let &(line, x, w) = laid.get(selected)?;
+    let target = match down {
+        true => line + 1,
+        false => line.checked_sub(1)?,
+    };
+    let centre = x + w / 2;
+    laid.iter()
+        .enumerate()
+        .filter(|(_, &(l, _, _))| l == target)
+        .min_by_key(|(_, &(_, px, pw))| (px + pw / 2).abs_diff(centre))
+        .map(|(i, _)| i)
+}
+
 /// The rows a block of pills takes when wrapped at `width`: the lines and
 /// the blanks between them. Nothing takes one line, like one pill.
 pub fn pill_block_height(cards: &[Card], width: u16) -> u16 {

@@ -175,34 +175,15 @@ pub fn compose(mut rows: Vec<HomeRow>, added: [Option<HomeRow>; 2]) -> Vec<HomeR
     rows
 }
 
-/// Up or down a line in a wrapped block of links, to the pill nearest in
-/// the column. False at the block's edge, where the row is left instead.
+/// Up or down a line in a wrapped block of links. False at the block's
+/// edge, where the row is left instead.
 fn step_within_links(row: &mut Row, down: bool, width: u16) -> bool {
-    let laid = carousel::pill_layout(row.cards.iter().map(|c| c.title.as_str()), width);
-    let Some(&(line, x, w)) = laid.get(row.state.selected) else {
-        return false;
-    };
-    let target = match down {
-        true => line + 1,
-        false => match line.checked_sub(1) {
-            Some(above) => above,
-            None => return false,
-        },
-    };
-    let centre = x + w / 2;
-    let nearest = laid
-        .iter()
-        .enumerate()
-        .filter(|(_, &(l, _, _))| l == target)
-        .min_by_key(|(_, &(_, px, pw))| (px + pw / 2).abs_diff(centre))
-        .map(|(i, _)| i);
-    match nearest {
-        Some(i) => {
-            row.state.selected = i;
-            true
-        }
-        None => false,
+    let titles = row.cards.iter().map(|c| c.title.as_str());
+    let across = carousel::pill_across(titles, row.state.selected, down, width);
+    if let Some(at) = across {
+        row.state.selected = at;
     }
+    across.is_some()
 }
 
 /// A carousel row: its heading, a blank line, the card, and a blank line
@@ -289,6 +270,13 @@ pub fn rows_to_land_in(height: u16, width: u16, state: &HomeState) -> usize {
         width,
         state,
     ))
+}
+
+/// The rows above a page's block of links once it is scrolled to the top,
+/// as one taller than the pane is; none with the selection on another row.
+pub fn above_links(state: &HomeState) -> Option<u16> {
+    let links = state.current_row()?.kind == crate::browse::RowKind::Links;
+    links.then(|| header_height_of(state) + carousel::HEADING_ROWS)
 }
 
 pub fn render<F>(
@@ -1137,6 +1125,26 @@ mod tests {
                 "at height {height}: drew {drawn}, the count said {n}\n{text}"
             );
         }
+    }
+
+    #[test]
+    fn links_are_counted_from_where_they_are_drawn() {
+        let mut home = home_with_rows(1);
+        assert_eq!(above_links(&home), None, "a row of covers");
+        home.rows[0].kind = crate::browse::RowKind::Links;
+        for heading in [None, Some("Moods".to_string())] {
+            home.heading = heading;
+            let buf = crate::shell::geometry::draw(80, 24, |f, area, p| {
+                render(f, area, p, &home, true, &carousel::nobody, |_, _, _, _| {
+                    false
+                })
+            });
+            let link = crate::shell::geometry::find(&buf, "Card").expect("drawn");
+            assert_eq!(above_links(&home), Some(link.row), "{:?}", home.heading);
+        }
+        home.rows.extend(home_with_rows(1).rows);
+        home.row = 1;
+        assert_eq!(above_links(&home), None, "on the row of covers under them");
     }
 
     #[test]

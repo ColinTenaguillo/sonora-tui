@@ -1074,6 +1074,87 @@ fn see_all_on_a_row_of_links_draws_pills_not_empty_covers() {
 }
 
 #[test]
+fn j_and_k_in_the_view_o_opens_on_links_go_to_the_line_below_and_above() {
+    // They went as many links along as covers would fit in a row.
+    let mut app = on_links(["Hip-Hop", "Pop", "Jazz"].map(String::from));
+    screen(&mut app);
+    press(&mut app, KeyCode::Char('o'));
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(link_lit(&app), "Hip-Hop", "one line, and none below it");
+
+    let mut app = on_forty_genres();
+    screen_sized(&mut app, 80, 24);
+    press(&mut app, KeyCode::Char('o'));
+    let shown = screen_sized(&mut app, 80, 24);
+    // Its line and its column on the screen.
+    let place = |title: &str| {
+        let column = |line: &str| line.find(title).map(|at| line[..at].chars().count());
+        let found = |(row, line)| column(line).map(|at| (row, at));
+        let place = shown.lines().enumerate().find_map(found);
+        place.unwrap_or_else(|| panic!("{title}:\n{shown}"))
+    };
+    press(&mut app, KeyCode::Char('j'));
+    let (row, column) = place("Genre 00");
+    // The blank line between two lines of links.
+    assert_eq!(place(&link_lit(&app)), (row + 2, column));
+    press(&mut app, KeyCode::Char('k'));
+    assert_eq!(link_lit(&app), "Genre 00");
+
+    // Among those the filter keeps, one here.
+    for c in "/39".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(link_lit(&app), "Genre 39");
+}
+
+#[test]
+fn ctrl_d_and_ctrl_u_go_by_half_the_lines_of_links_drawn() {
+    // They went by one: Explore is a page of one row, and the view `o`
+    // opens was counted in rows of covers.
+    let ctrl = |app: &mut App, c| {
+        let asked = app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+        app.update(asked.expect("half a screen"));
+    };
+    let mut app = on_forty_genres();
+    for view in ["on Explore", "in the view `o` opens"] {
+        let shown = screen_sized(&mut app, 80, 24);
+        let lines: Vec<&str> = shown.lines().filter(|l| l.contains("Genre ")).collect();
+        ctrl(&mut app, 'd');
+        let lit = link_lit(&app);
+        assert!(
+            lines[lines.len() / 2].contains(&lit),
+            "{lit} {view}:\n{shown}"
+        );
+        ctrl(&mut app, 'u');
+        assert_eq!(link_lit(&app), "Genre 00", "{view}");
+        press(&mut app, KeyCode::Char('o'));
+    }
+
+    // With rows of covers under them, half the lines still, and no further
+    // than the first of those rows.
+    let mut app = on_forty_genres();
+    let covers = (0..4).map(|n| sonora_tui::shell::home::Row {
+        more: None,
+        heading: format!("Covers {n}"),
+        kind: sonora_tui::browse::RowKind::Carousel,
+        cards: vec![sonora_tui::shell::carousel::Card::new("Mix", "")],
+        state: Default::default(),
+    });
+    app.explore.rows.extend(covers);
+    screen_sized(&mut app, 80, 24);
+    ctrl(&mut app, 'd');
+    assert_eq!(link_lit(&app), "Genre 12");
+    for _ in 12..39 {
+        press(&mut app, KeyCode::Char('l'));
+    }
+    assert_eq!(link_lit(&app), "Genre 39");
+    ctrl(&mut app, 'd');
+    assert_eq!(app.explore.row, 1);
+}
+
+#[test]
 fn a_blocked_track_refuses_to_play_and_says_why() {
     // TIDAL's own wording: a blocked track is not hidden, it is shown and
     // refuses to start. Hiding it would leave holes in an album with no way
