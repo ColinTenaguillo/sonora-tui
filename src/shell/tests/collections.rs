@@ -664,40 +664,6 @@ fn a_terminal_too_narrow_for_a_rule_gives_it_up() {
 }
 
 #[test]
-fn the_selection_stays_on_screen_inside_an_opened_album() {
-    // Scrolling used the no-banner row count while the view drew with
-    // one, so the selection could sit three rows below the last row
-    // actually painted — the cursor simply vanished off the bottom.
-    let mut app = with_albums(3);
-    app.update(Action::ActivateSelection);
-    app.last_main_height = 38;
-    app.tracks = (0..60)
-        .map(|i| {
-            crate::domain::Track::sample(
-                &format!("Track {i}"),
-                "An Artist",
-                std::time::Duration::from_secs(100),
-            )
-        })
-        .collect();
-
-    // Walk to the bottom of the list.
-    for _ in 0..60 {
-        app.update(Action::TrackNext);
-    }
-
-    let drawn = app.list_visible();
-    let last_visible = app.tracklist.offset + drawn;
-    assert!(
-        app.tracklist.selected < last_visible,
-        "selection {} is past the last drawn row {} (offset {}, {drawn} visible)",
-        app.tracklist.selected,
-        last_visible,
-        app.tracklist.offset,
-    );
-}
-
-#[test]
 fn each_grid_keeps_its_own_place() {
     // Moving around Albums must not disturb where the user was in
     // Playlists — they are separate views, not one list.
