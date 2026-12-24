@@ -3060,18 +3060,27 @@ fn edit_station(
                 StationEdit::Change { id, draft } => client.edit_radio_station(id, draft).await,
                 StationEdit::Remove { id, .. } => client.remove_radio_station(id).await,
             };
-            let kept = match made {
-                Ok(()) => client.radio_stations().await,
-                Err(e) => Err(e),
-            };
-            let _ = t.send(match kept {
-                Ok(stations) => Action::StationEdited {
-                    from: client,
-                    said: edit.said(true),
-                    stations,
-                },
-                Err(e) => refusal(&client, e),
-            });
+            if let Err(e) = made {
+                let _ = t.send(refusal(&client, e));
+                return;
+            }
+            let said = edit.said(true);
+            match client.radio_stations().await {
+                Ok(stations) => {
+                    let from = client;
+                    let _ = t.send(Action::StationEdited {
+                        from,
+                        said,
+                        stations,
+                    });
+                }
+                Err(e) => {
+                    let made = format!("{said}, but the stations could not be read again: {e}");
+                    // First, as a refused sign-in signs out next.
+                    let _ = t.send(from_session(&client, Action::Error(made)));
+                    load_failed(&client, sidebar::Section::Radio, &e, &t);
+                }
+            }
         });
     }
 }
@@ -9307,6 +9316,60 @@ mod tests {
             assert!(drawn.contains(card), "{card}:\n{drawn}");
         }
         assert!(!looped.app.should_quit);
+    }
+
+    /// Radio over `shelf`, after `N` added the station `name`.
+    async fn with_a_station_added(shelf: crate::catalogue::Shelf, name: &str) -> Looped {
+        let mut looped = Looped::signed_in(shelf, Section::Radio).await;
+        looped.carry_out(Action::LoadStations).await;
+        assert!(looped.app.on_key(KeyCode::Char('N').into()).is_none());
+        typed(&mut looped, name);
+        assert!(looped.app.on_key(KeyCode::Tab.into()).is_none());
+        typed(&mut looped, "http://news.test/live");
+        let add = looped.app.on_key(KeyCode::Enter.into()).expect("an edit");
+        looped.carry_out_refused(add).await;
+        let sent = format!("add station {name} at http://news.test/live");
+        assert_eq!(looped.edits(), [sent]);
+        looped
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_station_the_server_took_is_said_added_even_when_the_stations_cannot_be_read_again() {
+        let none_yet = crate::catalogue::Shelf {
+            stations: Some(Vec::new().into()),
+            ..stations(true)
+        };
+        // Radio goes on listing what it had, or says why it lists nothing.
+        for (shelf, page) in [
+            (stations(true), "Jazz FM"),
+            (none_yet, "Could not load Radio:"),
+        ] {
+            let mut looped = with_a_station_added(shelf, "down").await;
+            let said = "down added, but the stations could not be read again: \
+                        cannot load the radio stations";
+            assert_eq!(looped.app.status.as_deref(), Some(said));
+            let drawn = screen(&mut looped);
+            for shown in ["down added, but", page] {
+                assert!(drawn.contains(shown), "{shown}:\n{drawn}");
+            }
+            let again = looped.app.on_key(KeyCode::Char('u').into());
+            assert!(matches!(again, Some(Action::LoadStations)), "{again:?}");
+        }
+        // Where the session has expired, over the sign-in it then asks for.
+        let mut looped = with_a_station_added(stations(true), "refused").await;
+        let drawn = screen(&mut looped);
+        for shown in ["refused added, but", "your session expired"] {
+            assert!(drawn.contains(shown), "{shown}:\n{drawn}");
+        }
+        // And on no other account, where that one was left meanwhile.
+        let draft = music::StationDraft {
+            name: "down".into(),
+            ..Default::default()
+        };
+        let adding = Action::EditStation(crate::shell::StationEdit::Add(draft));
+        let mut looped = Looped::signed_in(stations(true), Section::Radio).await;
+        looped.answered_late(stations(true), adding).await;
+        assert_eq!(looped.app.status, None);
     }
 
     #[tokio::test(start_paused = true)]

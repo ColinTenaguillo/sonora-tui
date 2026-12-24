@@ -164,7 +164,8 @@ pub struct Shelf {
     /// The internet radio stations the server keeps, in its order: a shelf
     /// with some, even none, makes the service one that keeps them, as a
     /// Subsonic server does. Each listing is written down in `listed` as
-    /// "the stations".
+    /// "the stations"; it fails with one named "down" among them, and with
+    /// one named "refused" as a sign-in the service no longer takes.
     pub stations: Option<Mutex<Vec<RadioStation>>>,
     /// The rules each playlist is filled from, by its id: a shelf with
     /// some, even none, makes the service one that fills playlists from
@@ -1171,7 +1172,15 @@ impl PlaylistFolders for Sample {
 #[async_trait]
 impl RadioStations for Sample {
     async fn radio_stations(&self) -> Result<Vec<RadioStation>> {
-        self.held("the stations", |shelf| shelf.stations.as_ref())
+        let stations = self.held("the stations", |shelf| shelf.stations.as_ref())?;
+        let named = |name: &str| stations.iter().any(|station| station.name == name);
+        if named("down") {
+            bail!("cannot load the radio stations");
+        }
+        if named("refused") {
+            return Err(music::SignInFailure(music::SignInProblem::Credentials).into());
+        }
+        Ok(stations)
     }
 
     async fn add_radio_station(&self, draft: &StationDraft) -> Result<()> {
