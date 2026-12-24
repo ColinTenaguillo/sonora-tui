@@ -767,6 +767,35 @@ fn a_member_signed_in_to_another_service_stays_where_each_plays_their_own() {
     assert!(listening.room().is_none());
 }
 
+#[test]
+fn the_session_s_songs_are_looked_for_again_on_the_service_signed_in_to_next() {
+    let now = here("a", 30, &[]);
+    let (mut listening, _sent) = joined(false, Some(state("x", "spotify", true, 10_000)), &now);
+    let (wanted, _) = finds(&mut listening);
+    listening.found(all_found(wanted), "deezer", &now);
+    listening.orders();
+    // x would not load on Deezer.
+    let mut now = here("x-dz", 10, &["b-dz"]);
+    listening.carried_out(&now);
+    (now.fails, now.failed) = (1, Some(TrackId::Provider("x-dz".into())));
+    listening.playback(&now);
+    listening.orders();
+
+    let tidal = Here {
+        provider: "tidal",
+        ..Here::default()
+    };
+    listening.signed_in(&tidal);
+    let (wanted, rest) = finds(&mut listening);
+    let songs: Vec<&str> = wanted.iter().map(|w| w.song().name.as_str()).collect();
+    assert_eq!(songs, ["Song x", "Song b"]);
+    assert!(rest.is_empty(), "nothing plays by Deezer's ids: {rest:?}");
+    // TIDAL has x too, and under the id that would not load on Deezer.
+    listening.found(all_found(wanted), "tidal", &tidal);
+    let play = "play Song x-dz at 10s true then Song b-dz";
+    assert_eq!(orders(&mut listening), [play]);
+}
+
 /// Following a friend who plays x of their own `server`, then 1234 and b:
 /// the one here has x as 11 and 1234 as 987, and lacks b.
 fn beside_another(server: &'static str) -> (Listening, UnboundedReceiver<Request>) {
