@@ -5228,6 +5228,9 @@ impl App {
             .or_else(|| self.sift_queue())
             .or_else(|| self.reline());
         self.recall_sort();
+        // A view that came while the filter was typed may draw no box for
+        // it, as a genre's or a song's page: the keys are commands again.
+        self.filtering = self.filtering && self.reach_filter_box();
         next
     }
 
@@ -6901,6 +6904,8 @@ impl App {
             Some(open) if open.request == request => {
                 self.awaiting = false;
                 self.artist.page = Some(page);
+                // What was typed over the wait is for the page's own box.
+                self.artist.tracks.filter = std::mem::take(&mut self.tracklist.filter);
             }
             _ => tracing::info!("dropping the page for {:?}", page.name),
         }
@@ -10382,8 +10387,8 @@ impl App {
     fn reach_filter_box(&mut self) -> bool {
         match self.showing() {
             Showing::Artist => self.reach_page_tracks(),
-            // A view still loading draws its box once it comes, with what
-            // was typed meanwhile.
+            // A view still loading may draw one once it comes, with what was
+            // typed meanwhile.
             Showing::Tracks | Showing::Cards | Showing::Loading => true,
             Showing::Section(sidebar::Section::Settings) => false,
             Showing::Section(_) => !self.on_home(),

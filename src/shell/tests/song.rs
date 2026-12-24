@@ -1710,6 +1710,21 @@ fn a_song_s_page_that_lands_after_it_was_left_is_dropped() {
 }
 
 #[test]
+fn slash_over_the_wait_for_a_song_leaves_the_keys_to_its_page_which_draws_no_filter_box() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.tracks = some_tracks(&["Beta"]);
+    let beta = app.tracks[0].clone();
+    press(&mut app, KeyCode::Char('w'));
+    press(&mut app, KeyCode::Char('/'));
+    let request = open_request(&app);
+    let page = Box::new(page_of(beta));
+    app.update(Action::SongLoaded { request, page });
+    down(&mut app, 1);
+    let lit = highlighted(&mut app);
+    assert!(lit.contains("Cut 1"), "{lit}");
+}
+
+#[test]
 fn the_small_print_lists_what_the_service_gave_and_wraps_it_whole_fact_by_fact() {
     let _plain = icons::Fixed::at(false);
     let mut app = on_its_page();
