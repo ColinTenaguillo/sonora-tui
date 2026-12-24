@@ -134,7 +134,7 @@ fn open_collection(
         tracing::warn!("cannot open a collection: there is no session");
         let _ = action_tx.send(Action::OpenFailed {
             request,
-            message: "the session has expired — restart to sign in again".into(),
+            message: "sign in again to open this".into(),
         });
         return;
     };
@@ -5617,6 +5617,39 @@ mod tests {
         let session = crate::catalogue::Session::sample_with(std::sync::Arc::clone(&next));
         looped.carry_out(Action::SessionOpened(session)).await;
         next
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_a_key_opens_from_the_queue_signed_out_says_to_sign_in_again() {
+        let song = |id: &str| music::Track {
+            id: Some(id.into()),
+            name: format!("Song {id}"),
+            artists: "Someone".into(),
+            album_id: Some(music::ItemId::provider("7")),
+            playable: true,
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(vec![song("1"), song("2")]),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        keys(&mut looped, &[KeyCode::Enter, KeyCode::Char('Q')]).await;
+        looped.shelf.expired.store(true, Ordering::Relaxed);
+        looped.carry_out(Action::SessionExpired).await;
+        // Its album, its artist and its own page.
+        for code in ['c', 'a', 'w'] {
+            looped.app.status = None;
+            let asked = looped.app.on_key(KeyCode::Char(code).into());
+            looped.carry_out_refused(asked.expect("an ask")).await;
+            // In accord with the sign-in box, drawn with it.
+            let drawn = screen(&mut looped);
+            let said = "sign in again to open this";
+            for shown in ["press Enter to sign in again", said] {
+                assert!(drawn.contains(shown), "{code}, {shown}: {drawn}");
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]
