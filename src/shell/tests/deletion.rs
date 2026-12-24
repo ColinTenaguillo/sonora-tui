@@ -310,6 +310,27 @@ fn lit(app: &App) -> Option<String> {
 }
 
 #[test]
+fn a_file_deleted_from_a_row_of_songs_leaves_the_cursor_on_its_card_and_on_its_row() {
+    let mut app = home_with_a_track_row();
+    press(&mut app, KeyCode::Char('l'));
+    press(&mut app, KeyCode::Char('l'));
+    deleted(&mut app, "0");
+    assert_eq!(lit(&app).as_deref(), Some("Track 2"));
+    // Its own: the one after it.
+    deleted(&mut app, "2");
+    assert_eq!(lit(&app).as_deref(), Some("Track 3"));
+    // The row over the cursor's, gone with the one song it held.
+    let mut app = home_with_a_track_row();
+    app.home.rows[0].cards.truncate(1);
+    app.home.rows.extend(home_with_a_carousel_row().home.rows);
+    app.home.rows.extend(home_with_a_long_row().home.rows);
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(lit(&app).as_deref(), Some("Album 0"));
+    deleted(&mut app, "0");
+    assert_eq!(lit(&app).as_deref(), Some("Album 0"));
+}
+
+#[test]
 fn a_file_deleted_leaves_a_row_opened_whole_and_its_cursor_on_its_card() {
     let mut app = home_with_a_track_row();
     app.home.rows[0].cards[0] = track_card("Other", "", "0");
