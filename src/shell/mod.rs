@@ -2498,6 +2498,10 @@ pub struct App {
     pub setting_edit: Option<settings::Edit>,
     /// The lyrics, on "L".
     pub lyrics: lyricsview::Pane,
+    /// The last search for them and the track it is for, to give up as the
+    /// next starts, or once the track no longer has the tags it goes by. A
+    /// track left without an answer is asked about again as it comes back.
+    pub lyrics_task: Option<(crate::domain::TrackId, tokio::task::AbortHandle)>,
     /// What listeners wrote about the song playing, on "W".
     pub comments: commentsview::Pane,
     /// Where listens are reported, once the config's services are linked.

@@ -1594,7 +1594,9 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
             title,
             tags,
         } => write_tags(app, *request, id, title, tags, action_tx),
-        Action::TagsWritten { session, track, .. } => retag_queue(app, session, track),
+        Action::TagsWritten { session, track, .. } => {
+            retag_queue(app, session, track, action_tx);
+        }
         Action::DownloadCdm => download_cdm(app, music::drm::offer(), action_tx),
         Action::Preload(id) => {
             let _ = cmd_tx.send(crate::playback::Cmd::Preload(id.clone()));
@@ -2492,14 +2494,48 @@ fn write_tags(
 }
 
 /// The track as its file now reads in the queue and the history, which is
-/// saved again.
-fn retag_queue(app: &mut App, session: &crate::catalogue::Session, fresh: &crate::domain::Track) {
+/// saved again, and its lyrics looked up by its new tags.
+fn retag_queue(
+    app: &mut App,
+    session: &crate::catalogue::Session,
+    fresh: &crate::domain::Track,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
     if !app.on_the_service_of(session) {
         return;
     }
     app.queue.retag(fresh);
     if let Some(path) = &app.history_file {
         crate::playback::save_history(path, app.queue.history());
+    }
+    look_up_again(app, session, fresh, action_tx);
+}
+
+/// Lets go of the lyrics found by the tags `fresh` had, and looks them up
+/// again where the pane is open on it. Those of the track playing stay
+/// where its new tags ask the same, as after a change of the year: Sonora
+/// keeps them so.
+fn look_up_again(
+    app: &mut App,
+    session: &crate::catalogue::Session,
+    fresh: &crate::domain::Track,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    let query = lyricsview::query(fresh, session.slug(), session.kind());
+    let asked = app.lyrics_ask(&fresh.id);
+    if asked.is_some_and(|(asked, _)| asked.asks_same(&query)) {
+        return;
+    }
+    app.lyrics.found.remove(&fresh.id);
+    // One still out by the old tags could answer after the new one.
+    let out = app.lyrics_task.take_if(|(id, _)| *id == fresh.id);
+    if let Some((_, search)) = out {
+        search.abort();
+    }
+    if app.lyrics.open {
+        // Taken up once `update` has given the track playing its new tags,
+        // and for that one alone.
+        let _ = action_tx.send(Action::LoadLyrics(fresh.id.clone()));
     }
 }
 
@@ -3142,20 +3178,24 @@ fn read_ahead(
 }
 
 fn load_lyrics(
-    app: &App,
+    app: &mut App,
     id: &crate::domain::TrackId,
     action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
     if let Some((query, own)) = app.lyrics_ask(id) {
-        let (id, tx) = (id.clone(), action_tx.clone());
-        tokio::spawn(async move {
+        let (of, tx) = (id.clone(), action_tx.clone());
+        let search = tokio::spawn(async move {
             let show = |found| {
-                let id = id.clone();
+                let id = of.clone();
                 let _ = tx.send(Action::LyricsLoaded { id, found });
             };
             let found = lyricsview::search(query, own, show).await;
-            let _ = tx.send(Action::LyricsLoaded { id, found });
+            let _ = tx.send(Action::LyricsLoaded { id: of, found });
         });
+        let search = (id.clone(), search.abort_handle());
+        if let Some((_, before)) = app.lyrics_task.replace(search) {
+            before.abort();
+        }
     }
 }
 
@@ -13482,6 +13522,96 @@ mod tests {
         assert_eq!(queued, ["Song 1"]);
         let played: Vec<&str> = looped.app.queue.history().map(|t| &*t.title).collect();
         assert_eq!(played, ["Song 1"]);
+    }
+
+    type Search = tokio::task::JoinHandle<()>;
+
+    /// Two files, the first playing, and a lyrics search out for the one
+    /// numbered `of`, which never ends by itself.
+    async fn looking_up(of: usize) -> (Looped, Vec<crate::domain::Track>, Search) {
+        let song = |n: u8| music::Track {
+            id: Some(format!("local:/music/{n}.flac").into()),
+            name: format!("Song {n}"),
+            playable: true,
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            files: true,
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(vec![song(1), song(2)]),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        looped.press_code(KeyCode::Enter).await;
+        let files = looped.app.tracks.clone();
+        let search = tokio::spawn(std::future::pending::<()>());
+        looped.app.lyrics_task = Some((files[of].id.clone(), search.abort_handle()));
+        (looped, files, search)
+    }
+
+    async fn given_up(search: Search) -> bool {
+        let ended = tokio::time::timeout(Duration::from_secs(1), search).await;
+        matches!(ended, Ok(Err(e)) if e.is_cancelled())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_next_lyrics_search_gives_up_the_one_before() {
+        let (mut looped, files, before) = looking_up(1).await;
+        looped.send(Some(Action::LoadLyrics(files[0].id.clone())));
+        // Given up in turn before it runs: it would ask the lyrics sites.
+        let (of, search) = looped.app.lyrics_task.take().expect("a search");
+        search.abort();
+        assert_eq!(of, files[0].id);
+        assert!(given_up(before).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tags_written_have_the_lyrics_of_the_track_playing_looked_up_by_the_new_ones() {
+        let (mut looped, files, search) = looking_up(0).await;
+        let nothing = || Action::LyricsLoaded {
+            id: files[0].id.clone(),
+            found: crate::shell::lyricsview::Found::Nothing,
+        };
+        // By hand from here: a search carried out asks the lyrics sites.
+        looped.app.update(Action::ToggleLyrics);
+        looped.app.update(nothing());
+        let live = |track: &crate::domain::Track| crate::domain::Track {
+            title: format!("{} (live)", track.title),
+            ..track.clone()
+        };
+        // The title the loop looks the lyrics up by next, if it does.
+        let looked_up = |looped: &mut Looped, written: crate::domain::Track| {
+            looped.send(Some(Action::TagsWritten {
+                session: looped.app.session.clone().expect("signed in"),
+                track: Box::new(written),
+                albums: Vec::new(),
+            }));
+            match looped.rx.try_recv() {
+                Ok(Action::LoadLyrics(id)) => looped.app.lyrics_ask(&id).map(|(q, _)| q.title),
+                _ => None,
+            }
+        };
+        // Another file's tags, and a change of the year, leave them be.
+        for written in [live(&files[1]), files[0].clone()] {
+            assert_eq!(looked_up(&mut looped, written), None);
+            let drawn = screen(&mut looped);
+            let said = "No lyrics found for this track.";
+            assert!(drawn.contains(said), "{drawn}");
+        }
+        let by = looked_up(&mut looped, live(&files[0]));
+        assert_eq!(by.as_deref(), Some("Song 1 (live)"));
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Looking for the words…"), "{drawn}");
+
+        // With the pane shut, they are as it opens again.
+        looped.app.update(nothing());
+        looped.app.update(Action::ToggleLyrics);
+        assert_eq!(looked_up(&mut looped, files[0].clone()), None);
+        let opened = looped.app.update(Action::ToggleLyrics);
+        assert!(matches!(opened, Some(Action::LoadLyrics(_))), "{opened:?}");
+
+        // The search by the old title cannot answer last.
+        assert!(given_up(search).await);
     }
 
     #[tokio::test(start_paused = true)]
