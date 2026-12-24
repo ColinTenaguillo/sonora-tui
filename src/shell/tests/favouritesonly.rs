@@ -2,6 +2,7 @@
 //! "Favorites only": a playlist, an album, and Tracks on a library that
 //! lists every song rather than the favourites alone.
 
+use super::playback::highlighted;
 use super::*;
 use crate::library::PageKind;
 
@@ -48,6 +49,34 @@ fn a_page(kind: PageKind) -> App {
     heart(&mut app, 2, true);
     heart(&mut app, 3, true);
     app
+}
+
+/// Tracks on a service whose library lists every song, not read yet.
+fn on_a_whole_library() -> App {
+    let shelf = crate::catalogue::Shelf {
+        all_tracks: Some(Vec::new()),
+        ..Default::default()
+    };
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.session = Some(crate::catalogue::Session::sample_with(shelf.into()));
+    app
+}
+
+/// The library read, or read again: `tracks`, `hearts` its favourites.
+fn listing(app: &mut App, tracks: Vec<crate::domain::Track>, hearts: &[u64]) {
+    let hearts = hearts.iter().copied().map(crate::domain::TrackId::from);
+    app.update(Action::TracksLoaded {
+        tracks,
+        favourites: Some(hearts.collect()),
+        asked: crate::catalogue::Session::last_asked() + 1,
+    });
+}
+
+/// The session expired, and the next one ready.
+fn next_session(app: &mut App) {
+    app.update(Action::SessionExpired);
+    let ready = app.update(Action::SessionOpened(sample_session()));
+    app.update(ready.expect("the session is ready"));
 }
 
 /// Which of the three tracks the screen lists.
@@ -118,6 +147,90 @@ fn a_track_unfavourited_while_the_favourites_alone_show_leaves_the_list_at_once(
 }
 
 #[test]
+fn a_heart_given_or_taken_off_above_the_cursor_leaves_it_on_its_track() {
+    // The rows under that one move: the cursor kept its number, and Enter
+    // played, or `x` took out, the track beside the one that was lit.
+    let change = |app: &mut App, way: &str, on: bool| match way {
+        "on the list" => heart(app, 1, on),
+        "on another device" => listing(app, tracks(), if on { &[1, 2, 3] } else { &[2, 3] }),
+        _ => {
+            press(app, KeyCode::Char('w'));
+            heart(app, 1, on);
+            press(app, KeyCode::Esc);
+        }
+    };
+    let starred = |app: &mut App| {
+        press(app, KeyCode::Char('*'));
+        press(app, KeyCode::Char('j'));
+    };
+    let every_song = || {
+        let mut app = on_a_whole_library();
+        listing(&mut app, tracks(), &[2, 3]);
+        app
+    };
+    for open in [a_playlist, || a_page(PageKind::Album), every_song] {
+        for way in ["on the list", "on another device", "on a page over it"] {
+            // Alpha comes in above Gamma.
+            let mut app = open();
+            starred(&mut app);
+            change(&mut app, way, true);
+            let (row, list) = (highlighted(&mut app), app.showing());
+            assert!(row.starts_with("3 Gamma"), "{list:?}, {way}: {row}");
+            // And goes from above Beta.
+            let mut app = open();
+            change(&mut app, way, true);
+            starred(&mut app);
+            change(&mut app, way, false);
+            let row = highlighted(&mut app);
+            assert!(row.starts_with("1 Beta"), "{list:?}, {way}: {row}");
+        }
+    }
+}
+
+#[test]
+fn hearts_changed_leave_the_cursor_on_the_very_row_or_on_the_next_one_left() {
+    let holding = |tracks: Vec<crate::domain::Track>| {
+        let mut app = a_playlist();
+        let request = open_request(&app);
+        app.update(Action::CollectionLoaded { request, tracks });
+        app
+    };
+    // Beta twice, and Alpha between the two.
+    let mut app = holding([1, 0, 1].map(|i| tracks().remove(i)).into());
+    press(&mut app, KeyCode::Char('*'));
+    press(&mut app, KeyCode::Char('j'));
+    heart(&mut app, 1, true);
+    let second = highlighted(&mut app);
+
+    // The third of five goes, with the first: on another device, and on a
+    // page opened from Tracks.
+    let third = |app: &mut App| {
+        press(app, KeyCode::Char('*'));
+        press(app, KeyCode::Char('j'));
+        press(app, KeyCode::Char('j'));
+    };
+    let mut app = holding(numbered(5));
+    listing(&mut app, tracks(), &[1, 2, 3, 4, 5]);
+    third(&mut app);
+    listing(&mut app, tracks(), &[2, 4, 5]);
+    let elsewhere = highlighted(&mut app);
+    let mut app = on_a_whole_library();
+    listing(&mut app, numbered(5), &[1, 2, 3, 4, 5]);
+    third(&mut app);
+    press(&mut app, KeyCode::Char('w'));
+    heart(&mut app, 1, false);
+    heart(&mut app, 3, false);
+    press(&mut app, KeyCode::Esc);
+    let rows = [second, elsewhere, highlighted(&mut app)];
+    let right = ["3 Beta", "2 Track 04", "2 Track 04"];
+    let kept = rows
+        .iter()
+        .zip(right)
+        .all(|(row, right)| row.starts_with(right));
+    assert!(kept, "{rows:?}");
+}
+
+#[test]
 fn star_keeps_an_album_s_tracks_to_its_favourites_but_not_an_artist_s_songs_or_a_station_s() {
     let mut app = a_page(PageKind::Album);
     press(&mut app, KeyCode::Char('j'));
@@ -154,29 +267,17 @@ fn star_keeps_an_album_s_tracks_to_its_favourites_but_not_an_artist_s_songs_or_a
 
 #[test]
 fn star_keeps_tracks_to_the_favourites_only_where_the_library_lists_every_song() {
-    let loaded = |app: &mut App| {
-        app.update(Action::TracksLoaded {
-            tracks: tracks(),
-            favourites: Some(vec![crate::domain::TrackId::from(2)]),
-            asked: crate::catalogue::Session::last_asked() + 1,
-        });
-    };
     // Where Tracks are the favourites, the filter would drop nothing.
     let mut app = signed_in(sidebar::Section::Tracks);
-    loaded(&mut app);
+    listing(&mut app, tracks(), &[2]);
     press(&mut app, KeyCode::Char('*'));
     let screen = drawn(&mut app);
     assert_eq!(listed(&screen), ["Alpha", "Beta", "Gamma"], "{screen}");
     assert!(!screen.contains(MARK), "{screen}");
 
     // A library that lists its songs, whichever they are, is a whole one.
-    let shelf = crate::catalogue::Shelf {
-        all_tracks: Some(Vec::new()),
-        ..Default::default()
-    };
-    let mut app = signed_in(sidebar::Section::Tracks);
-    app.session = Some(crate::catalogue::Session::sample_with(shelf.into()));
-    loaded(&mut app);
+    let mut app = on_a_whole_library();
+    listing(&mut app, tracks(), &[2]);
     press(&mut app, KeyCode::Char('*'));
     let screen = drawn(&mut app);
     assert_eq!(listed(&screen), ["Beta"], "{screen}");
@@ -239,21 +340,12 @@ fn a_listing_that_names_fewer_favourites_leaves_the_cursor_on_a_row_that_shows()
         request: open_request(&app),
         tracks: tracks(),
     });
-    let asked = crate::catalogue::Session::last_asked();
-    let read = |app: &mut App, favourites: &[u64], after: u64| {
-        let ids = favourites.iter().copied();
-        app.update(Action::TracksLoaded {
-            tracks: Vec::new(),
-            favourites: Some(ids.map(crate::domain::TrackId::from).collect()),
-            asked: asked + after,
-        });
-    };
-    read(&mut app, &[2, 3], 1);
+    listing(&mut app, tracks(), &[2, 3]);
     press(&mut app, KeyCode::Char('*'));
     press(&mut app, KeyCode::Char('j'));
     assert_eq!(lit(&app).as_deref(), Some("Gamma"));
 
-    read(&mut app, &[2], 2);
+    listing(&mut app, tracks(), &[2]);
     assert_eq!(listed(&drawn(&mut app)), ["Beta"]);
     assert_eq!(lit(&app).as_deref(), Some("Beta"));
 }
@@ -403,12 +495,7 @@ fn left_and_come_back_to(kept_to_favourites: bool) -> [(usize, usize); 2] {
             asked: asked + after,
         });
     };
-    let shelf = crate::catalogue::Shelf {
-        all_tracks: Some(Vec::new()),
-        ..Default::default()
-    };
-    let mut app = signed_in(sidebar::Section::Tracks);
-    app.session = Some(crate::catalogue::Session::sample_with(shelf.into()));
+    let mut app = on_a_whole_library();
     read(&mut app, 1);
     if kept_to_favourites {
         press(&mut app, KeyCode::Char('*'));
@@ -446,9 +533,7 @@ fn a_playlist_read_again_on_the_next_session_keeps_its_row_though_tracks_are_rea
     let mut app = a_playlist();
     press(&mut app, KeyCode::Char('j'));
     press(&mut app, KeyCode::Char('j'));
-    app.update(Action::SessionExpired);
-    let ready = app.update(Action::SessionOpened(sample_session()));
-    app.update(ready.expect("the session is ready"));
+    next_session(&mut app);
     app.update(Action::TracksLoaded {
         tracks: Vec::new(),
         favourites: None,
@@ -459,6 +544,34 @@ fn a_playlist_read_again_on_the_next_session_keeps_its_row_though_tracks_are_rea
         tracks: tracks(),
     });
     assert_eq!(lit(&app).as_deref(), Some("Gamma"));
+}
+
+#[test]
+fn a_list_kept_to_its_favourites_keeps_its_row_until_the_next_session_has_read_them() {
+    // They go with the session that expired, and every row with them.
+    let mut app = a_page(PageKind::Album);
+    heart(&mut app, 1, true);
+    press(&mut app, KeyCode::Char('*'));
+    press(&mut app, KeyCode::Char('j'));
+    next_session(&mut app);
+    assert!(drawn(&mut app).contains("No favourites here"));
+    // One given meanwhile to a song of another album.
+    heart(&mut app, 9, true);
+    listing(&mut app, tracks(), &[1, 2, 3, 9]);
+    let row = highlighted(&mut app);
+    assert!(row.starts_with("2 Beta"), "{row}");
+
+    // Tracks, under a page opened from Beta, whose heart is gone by then.
+    let mut app = on_a_whole_library();
+    listing(&mut app, tracks(), &[1, 2, 3]);
+    press(&mut app, KeyCode::Char('*'));
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('w'));
+    next_session(&mut app);
+    listing(&mut app, tracks(), &[1, 3]);
+    press(&mut app, KeyCode::Esc);
+    let row = highlighted(&mut app);
+    assert!(row.starts_with("2 Gamma"), "{row}");
 }
 
 #[test]
