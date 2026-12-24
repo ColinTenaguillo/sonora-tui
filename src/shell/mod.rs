@@ -12198,15 +12198,13 @@ fn cards_without(
 }
 
 /// `page` without the cards of `id`, nor a row they alone filled: the
-/// service sends none empty.
+/// service sends none empty. The cursor stays on its row.
 fn without_card(id: &crate::domain::TrackId, page: &mut home::HomeState) {
+    let above = page.rows.iter().take(page.row);
+    let emptied = above.filter(|row| row.cards.iter().all(|card| stands_for(card, id)));
+    page.row -= emptied.count();
     page.rows.retain_mut(|row| {
-        let gone = |card: &carousel::Card| {
-            matches!(&card.target, Some(carousel::Target::Track(t)) if t.id == *id)
-        };
-        row.cards.retain(|card| !gone(card));
-        let last = row.cards.len().saturating_sub(1);
-        row.state.selected = row.state.selected.min(last);
+        cards_without(id, &mut row.cards, "", &mut row.state.selected);
         row.state.offset = row.state.offset.min(row.state.selected);
         !row.cards.is_empty()
     });
