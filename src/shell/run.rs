@@ -6149,6 +6149,36 @@ mod tests {
         assert_eq!(skipped_to(&mut looped, 2).await, ["Song a", "Song b"]);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn the_last_song_of_the_run_before_queued_again_comes_after_the_track_started() {
+        let mut looped = beside_soloist(false).await;
+        let last = crate::domain::Track {
+            id: "d".into(),
+            ..crate::domain::Track::sample("Song d", "", Duration::ZERO)
+        };
+        looped.app.queue.restore_history([last]);
+        let (history, enter) = (KeyCode::Char('H'), KeyCode::Enter);
+        keys(&mut looped, &[history, enter, KeyCode::Esc, enter]).await;
+        assert!(looped.bar().contains("Song a"));
+        assert_eq!(skipped_to(&mut looped, 2).await, ["Song d", "Song b"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_queued_song_already_heard_is_not_played_again_once_x_took_the_last_one_out() {
+        let mut looped = playing(&["1", "2", "3", "4"]).await;
+        let (down, up, enter) = (KeyCode::Char('j'), KeyCode::Char('k'), KeyCode::Enter);
+        // Song 3 then Song 2 queued behind Song 4, the last of its list.
+        let last = KeyCode::Char('E');
+        keys(&mut looped, &[down, down, down, enter, up, last, up, last]).await;
+        assert_eq!(skipped_to(&mut looped, 2).await, ["Song 3", "Song 2"]);
+        // Taken out as it plays with nothing behind it, the music stops.
+        keys(&mut looped, &[KeyCode::Char('Q'), KeyCode::Char('x')]).await;
+        assert!(!looped.bar().contains("Song"));
+        keys(&mut looped, &[KeyCode::Esc, up, enter]).await;
+        assert!(looped.bar().contains("Song 1"));
+        assert_eq!(skipped_to(&mut looped, 2).await, ["Song 2", "Song 3"]);
+    }
+
     #[test]
     fn the_queue_never_rests_on_a_song_the_service_will_not_stream() {
         use crate::domain::{Track, TrackId};
