@@ -1048,19 +1048,11 @@ fn every_way_of_opening_a_view_leaves_the_same_state_behind() {
     // its selection alone. Whatever opens a view, the state behind it
     // has to be the same, or the keys act on the view underneath.
     let opens = [
-        ("enter on a card", Action::ActivateSelection),
-        ("see all on a row", Action::SeeAll),
+        ("Enter on a card", with_albums(3), KeyCode::Enter),
+        ("o on a row", home_with_a_carousel_row(), KeyCode::Char('o')),
     ];
 
-    for (what, action) in opens {
-        let mut app = with_albums(3);
-        app.home.rows.push(home::Row {
-            more: None,
-            heading: "A row".into(),
-            kind: crate::browse::RowKind::Carousel,
-            cards: vec![carousel::Card::new("A card", "artist")],
-            state: carousel::CarouselState::default(),
-        });
+    for (what, mut app, code) in opens {
         // State the view being left had, which must not survive it.
         app.artist.scroll = 4;
         app.artist.bio_open = true;
@@ -1069,27 +1061,30 @@ fn every_way_of_opening_a_view_leaves_the_same_state_behind() {
         app.tracks = some_tracks(&["Left behind"]);
 
         let before = app.back.len();
-        app.update(action.clone());
-        if app.open.is_none() {
-            continue; // this one had nothing to open here
-        }
+        press(&mut app, code);
+        assert!(app.open.is_some(), "{what}: nothing opened");
 
         assert_eq!(
             app.back.len(),
             before + 1,
-            "{what}: nothing went on the history, so back has nothing to pop"
+            "{what}: one level on the history, for the one step back"
         );
-        assert!(app.artist.page.is_none(), "{what}: an artist page survived");
+        // Whichever cleared it, the level on its way out or `open_view`,
+        // nothing of the view left is still there.
         assert_eq!(app.artist.scroll, 0, "{what}: the artist scroll survived");
         assert!(!app.artist.bio_open, "{what}: an open bio survived");
+        assert_eq!(
+            app.tracklist.offset, 0,
+            "{what}: the list's scroll survived"
+        );
+        assert_eq!(
+            app.tracklist.filter, "",
+            "{what}: the list's filter survived"
+        );
         assert!(
             app.tracks.is_empty(),
             "{what}: the section's tracks survived"
         );
-        // The track list is not asserted here: the level takes it on its
-        // way out, so it is already empty whatever `open_view` does with
-        // it. The artist fields and the tracks are the ones it is really
-        // answerable for -- nothing else clears those.
 
         // And it can be left again, which is what the history is for.
         assert!(app.go_back(), "{what}: back found nothing to return to");
