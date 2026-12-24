@@ -63,7 +63,7 @@ pub struct Shelf {
     pub stars_refused: bool,
     /// Once set, the service no longer takes the session, as one that has
     /// signed it out: whatever it writes down is refused, and so are its
-    /// pages of rows and its starred albums.
+    /// pages of rows, its starred albums and a search.
     pub expired: std::sync::atomic::AtomicBool,
     /// Who signs in to it, where a test has more than one account there.
     pub user: String,
@@ -833,6 +833,7 @@ impl MusicApi for Sample {
     /// Every track, whatever was asked, where the library is all of them;
     /// asked for "refused", the service no longer takes the session.
     async fn search(&self, query: &str) -> Result<Vec<Track>> {
+        self.taken()?;
         if query == "refused" {
             return Err(music::SignInFailure(music::SignInProblem::Credentials).into());
         }

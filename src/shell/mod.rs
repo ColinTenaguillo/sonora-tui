@@ -349,6 +349,16 @@ pub enum Action {
     /// The service no longer takes the session in hand. A request says so
     /// inside `FromSession`, as the session it was sent on may be over.
     SessionExpired,
+    /// The same, told by what a key asked for and nothing asks for again
+    /// once a session is open: a like, an edit, a link to copy.
+    AskRefused,
+    /// Open the session in hand again from the sign-in its provider keeps,
+    /// once `pause` has gone by.
+    ReopenSession {
+        pause: std::time::Duration,
+    },
+    /// The session opened again, or why the sign-in kept gives none.
+    SessionReopened(crate::catalogue::Result<std::sync::Arc<crate::catalogue::Session>>),
     /// `answer`, which counts only while `from` is the session in hand: a
     /// request ends when its service answers, and by then the listener may
     /// be signed in elsewhere. What it changed counts too once its folders
@@ -978,6 +988,14 @@ const SEEK_STEP: std::time::Duration = std::time::Duration::from_secs(10);
 /// How many tracks in a row may fail to load before the music stops, as in
 /// Sonora: with the connection down, all of the queue would.
 const FAILURE_LIMIT: u8 = 3;
+
+/// What the sign-in screen says once the service takes the session no more.
+const EXPIRED: &str = "your session expired — press Enter to sign in again";
+
+/// How many sessions in a row may be refused as soon as they are opened, the
+/// next one after a longer pause each time: two copies of the app reading at
+/// the same moment would otherwise go on ending each other's.
+const TRIES: u32 = 3;
 
 /// How long a change to the folders the service took is played over its
 /// readings before they are believed: Apple Music lists one within about
@@ -2400,6 +2418,14 @@ pub struct App {
     /// Kept once it has expired: what plays, is queued or is open goes by the
     /// ids that server gave.
     pub signed_in_at: Option<String>,
+    /// When that session was opened.
+    pub opened_at: Option<tokio::time::Instant>,
+    /// How many sessions in a row the service refused as soon as they were
+    /// opened from the sign-in kept. Another sign-in starts the count over.
+    pub in_vain: u32,
+    /// Something a key asked for was refused with the session in hand, which
+    /// is said once another is open.
+    pub ask_refused: bool,
     pub sidebar: sidebar::SidebarState,
     pub tracklist: tracklist::TrackListState,
     /// What the pane lists: an opened view's tracks, or the Tracks
@@ -4078,7 +4104,21 @@ impl App {
         }
     }
 
-    /// A session is in, from a sign-in or resumed from the last run.
+    /// What one account was told or keeps is not the next one's.
+    fn forget_account(&mut self) {
+        self.readings.clear();
+        // Each account's picks are its country's.
+        self.picks = Default::default();
+        self.releases = Default::default();
+        self.release_grid = Default::default();
+        self.keep_lit(|app| app.stations.clear());
+        // Nor is what `x` took out of the last one's playlists, which the
+        // service had yet to hear of, this one's to take out.
+        self.removing.clear();
+    }
+
+    /// A session is in, from a sign-in, resumed from the last run or opened
+    /// again.
     fn session_opened(&mut self, session: std::sync::Arc<crate::catalogue::Session>) {
         self.settle_server(session.location());
         self.ahead.stop();
@@ -4092,37 +4132,28 @@ impl App {
             .filter_map(|(s, on)| on.then_some(s))
             .collect();
         self.sidebar.set_offered(&offered);
-        // What one account was told is asked of the next again, and an ask
-        // the last one left waiting is never answered.
-        self.readings.clear();
+        // An ask the last session left waiting is never answered.
+        self.readings.retain(|_, reading| *reading == Reading::Read);
+        self.releases_waiting = false;
         self.ai_marks = Default::default();
         // So is a radio autoplay was refused as the last session expired.
         self.queue.forget_dead_ends();
-        // Each account's picks are its country's.
-        self.picks = Default::default();
-        self.releases = Default::default();
-        self.release_grid = Default::default();
-        self.releases_waiting = false;
-        // The stations, the pins, the folders, and the playlists being
-        // read for a folder's shuffle, are the account's being left.
+        // The pins, the folders, and the playlists being read for a
+        // folder's shuffle, are the account's being left.
         self.keep_lit(|app| {
-            app.stations.clear();
             app.pins = Pins::default();
             app.outline.clear();
             app.unlisted.clear();
         });
         self.gathering = None;
         self.folders_writing = false;
-        self.settle_account(&session);
         if let Some(listen) = &mut self.listen {
             listen.go_on_in(&session);
         }
+        self.opened_at = Some(tokio::time::Instant::now());
         self.session = Some(session);
         self.forget_moved_covers();
         self.read_open_again();
-        // What `x` took out of the last account's playlists and the
-        // service had yet to hear of is not this one's to take out.
-        self.removing.clear();
         self.favourites.forget();
         self.login_input = None;
         self.login_task = None;
@@ -5361,6 +5392,9 @@ impl App {
             | Action::PasteCookies(_)) => self.on_sign_in_action(a),
             a @ (Action::SessionOpened(..)
             | Action::SessionExpired
+            | Action::AskRefused
+            | Action::ReopenSession { .. }
+            | Action::SessionReopened(..)
             | Action::SessionReady
             | Action::SwitchProvider
             | Action::NextService
@@ -5649,6 +5683,7 @@ impl App {
             | Action::Answer(_)
             | Action::OpenSignInWindow
             | Action::Connect(_)) => {
+                self.in_vain = 0;
                 self.login = login::LoginState::Busy(Self::waiting_on(&a).into());
                 None
             }
@@ -5698,10 +5733,15 @@ impl App {
             // except a folder of files, which has nothing to ask.
             Action::NextService => self.next_service(),
             Action::SessionOpened(session) => {
+                self.settle_account(&session);
+                self.forget_account();
                 self.session_opened(session);
                 Some(Action::SessionReady)
             }
-            Action::SessionExpired => self.on_session_expired(),
+            a @ (Action::SessionExpired
+            | Action::AskRefused
+            | Action::ReopenSession { .. }
+            | Action::SessionReopened(..)) => self.on_session_over(a),
             Action::LoginPrompt { sign_in, prompt } => self.on_login_prompt(sign_in, prompt),
             // A service whose streams are encrypted needs the module, and
             // the machine is searched once an account is in -- never for
@@ -6559,13 +6599,105 @@ impl App {
         Some(Action::Connect(login::Secret::default()))
     }
 
+    /// A session the service no longer takes: opened again from the sign-in
+    /// kept, or ended where that gives none.
+    fn on_session_over(&mut self, action: Action) -> Option<Action> {
+        use crate::catalogue::Error;
+        match action {
+            Action::SessionExpired => self.on_session_expired(),
+            Action::AskRefused => {
+                self.ask_refused = true;
+                self.on_session_expired()
+            }
+            Action::ReopenSession { .. } => {
+                self.say(format!("signing in to {} again…", self.service_name()));
+                None
+            }
+            Action::SessionReopened(Ok(session)) => self.on_session_reopened(session),
+            Action::SessionReopened(Err(Error::Unauthorized)) => self.sign_out(),
+            // The sign-in may be as good as ever: Enter tries it again.
+            Action::SessionReopened(Err(Error::Other(why))) => self.end_session(&why),
+            other => unreachable!("{other:?} is routed elsewhere by update"),
+        }
+    }
+
+    /// The service no longer takes the session in hand, though it may take
+    /// the sign-in kept: another copy of the app, or Sonora, renews the one
+    /// they share, and what this one holds is refused from then on. So the
+    /// session is opened again from it. Forgotten at once, that sign-in would
+    /// be lost to the other copy as well.
     fn on_session_expired(&mut self) -> Option<Action> {
-        // The listen is left to end where the track does: a refused fetch
-        // leaves it playing, and the listen keeps the session it plays on.
-        // The engine is left running too, and can be refused a track it was
-        // loading once no session is left to end: the sign-in forgotten
-        // would then be the next one's.
-        self.session.take()?;
+        /// Refused this soon, a session was opened in vain.
+        const AT_ONCE: std::time::Duration = std::time::Duration::from_secs(30);
+        const PAUSE: std::time::Duration = std::time::Duration::from_secs(5);
+
+        // The engine is left running once signed out, and can be refused a
+        // track it was loading with no session left to end: the sign-in
+        // forgotten would then be the next one's.
+        if self.session.is_none() || self.reopening() {
+            return None;
+        }
+        let at_once = self.opened_at.is_some_and(|at| at.elapsed() < AT_ONCE);
+        self.in_vain = if at_once { self.in_vain + 1 } else { 0 };
+        // What a guest is refused takes an account.
+        let guest = self.provider.as_ref().is_some_and(|p| p.stored_guest());
+        match self.in_vain {
+            _ if guest || !self.keeps_sign_in() => self.sign_out(),
+            tries if tries < TRIES => {
+                tracing::warn!("session rejected — opening it again from the sign-in kept");
+                Some(Action::ReopenSession {
+                    pause: PAUSE * tries,
+                })
+            }
+            _ => self.end_session(EXPIRED),
+        }
+    }
+
+    /// Whether Enter on the sign-in screen opens a session from the sign-in
+    /// kept. Refused as soon as it did, that one leads nowhere, and Enter asks
+    /// for another.
+    fn resumes(&self) -> bool {
+        self.in_vain <= TRIES
+    }
+
+    /// Whether the session in hand is being opened again.
+    fn reopening(&self) -> bool {
+        self.session.is_some() && self.login_task.is_some()
+    }
+
+    /// The session opened again takes the place of the one refused: what
+    /// plays, what is queued, what is on screen and what is being typed
+    /// there stay.
+    fn on_session_reopened(
+        &mut self,
+        session: std::sync::Arc<crate::catalogue::Session>,
+    ) -> Option<Action> {
+        // Another account can have signed in meanwhile.
+        let left = self.session.as_ref();
+        if !left.is_some_and(|left| left.same_account(&session)) {
+            self.forget_account();
+        }
+        // What `x` took out and the service has yet to take goes to it on
+        // this session: with no word to wait for, at the next tick.
+        let mut removing = std::mem::take(&mut self.removing);
+        removing.retain(|_, out| out.stage != Stage::Answered);
+        for out in removing.values_mut() {
+            out.stage = Stage::Held(String::new());
+        }
+        self.forget_unanswered();
+        self.removing = removing;
+        self.session_opened(session);
+        let lost = match std::mem::take(&mut self.ask_refused) {
+            true => ": what you asked was refused, ask again",
+            false => "",
+        };
+        self.say(format!("signed in to {} again{lost}", self.service_name()));
+        Some(Action::SessionReady)
+    }
+
+    /// The service signed out of, and its sign-in forgotten: Enter asks for
+    /// another.
+    fn sign_out(&mut self) -> Option<Action> {
         // Log the sign-out, not just a failure. Silence here made a
         // spurious one impossible to trace: the token was gone with
         // nothing in the log to say who removed it.
@@ -6573,23 +6705,29 @@ impl App {
         if let Some(provider) = &self.provider {
             provider.sign_out();
         }
-        self.login =
-            login::LoginState::Failed("your session expired — press Enter to sign in again".into());
+        self.end_session(EXPIRED)
+    }
+
+    /// The sign-in screen, which says `why`, in place of the session.
+    fn end_session(&mut self, why: &str) -> Option<Action> {
+        // The listen is left to end where the track does: a refused fetch
+        // leaves it playing, and the listen keeps the session it plays on.
+        self.session = None;
+        // Asked by Enter, the provider in hand would give back the session it
+        // holds, which was refused.
+        if let Some(anew) = self.provider.as_ref().and_then(|p| p.anew()) {
+            self.provider = Some(anew);
+        }
+        self.login = login::LoginState::Failed(music::redact(why).into_owned());
+        self.end_wait("signing in to");
+        self.ask_refused = false;
         self.tracks.clear();
         // Emptied, not dropped: the view they are put aside for stays open.
         self.section_tracks.iter_mut().for_each(Vec::clear);
         self.favourites.forget();
-        // A removal or a move on its way went out on the session that ended,
-        // and its answer may never come: `x`, `<` and `>` would wait on that
-        // playlist for good. The views of it left show what the service may
-        // not have taken: they read it again once come back to.
-        let changed = std::mem::take(&mut self.removing).into_keys();
-        let changed = changed.chain(std::mem::take(&mut self.reorders).into_keys());
-        for uuid in changed {
-            self.left_views_of(&uuid).for_each(drop);
-        }
-        // Nor may that of a search still out, on screen or left: it would say
-        // "Searching…" for good.
+        self.forget_unanswered();
+        // Nor is a search still out, on screen or left, sure of its answer: it
+        // would say "Searching…" for good.
         let left = self.back.iter_mut().chain(&mut self.forward);
         let left = left.filter_map(|level| level.search.as_mut());
         left.chain(&mut self.search).for_each(|s| s.pending = false);
@@ -6599,7 +6737,25 @@ impl App {
         if let Some(search) = self.search.as_mut() {
             search.typing = false;
         }
+        // So it does over the rules' editor whose save was refused with it.
+        let over = crate::catalogue::Error::Unauthorized.to_string();
+        let refused = |form: &mut smartedit::SmartForm| form.refused.as_ref() == Some(&over);
+        if self.smart_form.take_if(refused).is_some() {
+            self.repaint = Repaint::Wipe;
+        }
         None
+    }
+
+    /// A removal or a move on its way went out on the session that ended, and
+    /// its answer may never come: `x`, `<` and `>` would wait on that playlist
+    /// for good. The views of it left show what the service may not have
+    /// taken: they read it again once come back to.
+    fn forget_unanswered(&mut self) {
+        let changed = std::mem::take(&mut self.removing).into_keys();
+        let changed = changed.chain(std::mem::take(&mut self.reorders).into_keys());
+        for uuid in changed {
+            self.left_views_of(&uuid).for_each(drop);
+        }
     }
 
     /// A prompt of the sign-in under way. One cancelled, or left for
@@ -6614,6 +6770,7 @@ impl App {
         if self.signing_in != Some(sign_in) {
             return None;
         }
+        self.in_vain = 0;
         self.prompted(prompt)
     }
 
@@ -7777,8 +7934,12 @@ impl App {
         Some(removing.find(|(_, held)| fits(held))?.0.clone())
     }
 
-    /// The removal whose word has left the status line, for the service.
+    /// The removal whose word has left the status line, for the service:
+    /// not while its session is opened again, which it would be refused on.
     fn let_go(&mut self) -> Option<Action> {
+        if self.reopening() {
+            return None;
+        }
         let uuid = self.held_with_word(false)?;
         let out = self.removing.get_mut(&uuid)?;
         out.stage = Stage::Sent;
@@ -7786,9 +7947,12 @@ impl App {
         Some(Action::RemoveFromPlaylist { uuid, rows })
     }
 
-    /// Every removal the service has yet to hear of, as the app closes.
+    /// Every removal the service has yet to hear of, as the app closes, and
+    /// those it refused with a session being opened again.
     pub fn held_back(&mut self) -> Vec<(String, Vec<crate::domain::TrackId>)> {
-        let held = self.removing.drain().filter(|(_, removal)| removal.held());
+        let again = self.reopening();
+        let left = |out: &Removal| out.held() || again && out.stage == Stage::Sent;
+        let held = self.removing.drain().filter(|(_, removal)| left(removal));
         held.map(|(uuid, removal)| (uuid, removal.rows)).collect()
     }
 
@@ -9058,6 +9222,15 @@ impl App {
         };
         let named = self.config.server(server);
         named.is_account(&held.server, &held.username)
+    }
+
+    /// Whether the provider keeps a sign-in to open a session from: on a
+    /// server, that of the account the config names.
+    pub fn keeps_sign_in(&self) -> bool {
+        match self.config.provider.kind.server() {
+            Some(_) => self.resumes_kept_sign_in(),
+            None => self.provider.as_ref().is_some_and(|p| p.stored()),
+        }
     }
 
     /// The account whose sign-in the provider keeps.

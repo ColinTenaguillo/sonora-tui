@@ -83,7 +83,7 @@ async fn finish_edit(
             let expired = matches!(e, crate::catalogue::Error::Unauthorized);
             let _ = tx.send(Action::Error(e.to_string()));
             if expired {
-                let _ = tx.send(from_session(client, Action::SessionExpired));
+                let _ = tx.send(from_session(client, Action::AskRefused));
             } else {
                 read_playlists_again(client, tx).await;
             }
@@ -363,7 +363,7 @@ fn gather_folder(
             tracks,
         });
         if expired {
-            let _ = tx.send(from_session(client, Action::SessionExpired));
+            let _ = tx.send(from_session(client, Action::AskRefused));
         }
     });
 }
@@ -395,7 +395,7 @@ fn queued(
     let tracks = tracks.map_err(|e| e.to_string());
     let answer = Action::CollectionQueued { request, tracks };
     if expired {
-        vec![answer, from_session(client, Action::SessionExpired)]
+        vec![answer, from_session(client, Action::AskRefused)]
     } else {
         vec![answer]
     }
@@ -566,13 +566,11 @@ fn resume_kept(
 ) {
     let name = provider.label();
     app.provider = Some(std::sync::Arc::clone(&provider));
-    let stored = provider.stored();
-    let resumes = match app.config.provider.kind.server() {
-        Some(_) => app.resumes_kept_sign_in(),
-        None => stored,
-    };
-    if !resumes {
-        let whose = if stored { "another account's" } else { "no" };
+    if !app.keeps_sign_in() {
+        let whose = match provider.stored() {
+            true => "another account's",
+            false => "no",
+        };
         tracing::info!("{whose} stored {name} session; showing the login screen");
         app.login = app.login_prompt();
         return;
@@ -1518,6 +1516,7 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
             }
         }
         Action::ShowInFolder(file) => show_in_folder(file.clone()),
+        Action::ReopenSession { pause } => reopen_session(app, *pause, action_tx),
         Action::SessionReady => session_ready(app, out),
         // A card that opens something: a playlist, an album, an
         // artist, a mix, a genre page. Anything else falls through
@@ -1781,6 +1780,60 @@ fn answer(app: &App, text: &str) {
     }
 }
 
+/// How long the service is given to answer as a session is opened again, the
+/// longest wait before it is asked once more, and how long a failure that says
+/// nothing of the sign-in kept is waited out.
+const REOPEN_LIMIT: Duration = Duration::from_secs(60);
+
+/// The session in hand opened again after `pause`, in its own task, which
+/// goes with the service if that is left meanwhile.
+fn reopen_session(
+    app: &mut App,
+    pause: Duration,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    if let Some(session) = &app.session {
+        let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
+        let task = tokio::spawn(async move {
+            tokio::time::sleep(pause).await;
+            let opened = reopened(&client, &tx).await.map(std::sync::Arc::new);
+            let _ = tx.send(from_session(&client, Action::SessionReopened(opened)));
+        });
+        app.login_task = Some(task.abort_handle());
+    }
+}
+
+/// `client` opened again. The sign-in kept is refused twice before that is
+/// believed: this copy of the app can have asked with what another was
+/// replacing at that very moment. Any other failure says nothing of it, and
+/// is waited out for a minute, or for as long as the service is out of reach
+/// or too busy.
+async fn reopened(
+    client: &std::sync::Arc<crate::catalogue::Session>,
+    tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) -> crate::catalogue::Result<crate::catalogue::Session> {
+    use crate::catalogue::Error;
+    use music::trouble::{busy, offline};
+    let until = tokio::time::Instant::now() + REOPEN_LIMIT;
+    let (mut refused, mut wait) = (false, Duration::from_secs(2));
+    loop {
+        let opened = tokio::time::timeout(REOPEN_LIMIT, client.reopened()).await;
+        let opened = opened.unwrap_or_else(|_| Err(Error::Other("it timed out".into())));
+        let patient = tokio::time::Instant::now() < until;
+        match opened {
+            Err(Error::Other(why)) if patient || offline(&why) || busy(&why) => {
+                tracing::warn!("the session could not be opened again yet: {why}");
+                let why = format!("not signed in to {} again yet: {why}", client.name());
+                let _ = tx.send(from_session(client, Action::Error(why)));
+            }
+            Err(Error::Unauthorized) if !refused => refused = true,
+            opened => return opened,
+        }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(REOPEN_LIMIT);
+    }
+}
+
 /// The engine on the session's own factory, with the track an expired one
 /// left in the bar loaded again, then the fetches every signed-in screen
 /// needs. Both after a fresh login and when a stored session is resumed:
@@ -1793,6 +1846,14 @@ fn session_ready(app: &mut App, out: &Outlets) {
         if session.shares_queue() {
             update_soloist(out.action_tx.clone());
         }
+    }
+    // The searches that went out on a session opened again since, on screen or
+    // left, have no answer yet. One is waited for no more once other words are
+    // typed over its own.
+    let left = app.back.iter().chain(&app.forward);
+    let searches = left.map(|level| &level.search).chain([&app.search]);
+    for search in searches.flatten().filter(|search| search.pending) {
+        run_search(app, super::words(&search.query), &out.action_tx);
     }
     list_libraries(app, &out.action_tx);
     list_channels(app, &out.action_tx);
@@ -2164,10 +2225,7 @@ fn edit_playlist(
 
 /// What the form up on the save `request` is told once it is `done`.
 fn save_answered<T>(request: RequestId, done: &crate::catalogue::Result<T>) -> Action {
-    let refused = match done {
-        Err(crate::catalogue::Error::Other(why)) => Some(why.clone()),
-        Ok(_) | Err(crate::catalogue::Error::Unauthorized) => None,
-    };
+    let refused = done.as_ref().err().map(ToString::to_string);
     Action::SaveAnswered { request, refused }
 }
 
@@ -2628,14 +2686,14 @@ fn answered(
     }
 }
 
-/// What the loop is told of a request that failed: a session the service no
-/// longer takes signs out, and anything else is said.
+/// What the loop is told of a request a key made and that failed: a session
+/// the service no longer takes signs out, and anything else is said.
 fn refusal(
     client: &std::sync::Arc<crate::catalogue::Session>,
     error: crate::catalogue::Error,
 ) -> Action {
     match error {
-        crate::catalogue::Error::Unauthorized => from_session(client, Action::SessionExpired),
+        crate::catalogue::Error::Unauthorized => from_session(client, Action::AskRefused),
         error => Action::Error(error.to_string()),
     }
 }
@@ -2649,7 +2707,7 @@ fn shared(
     link: crate::catalogue::Result<String>,
 ) -> Action {
     match link {
-        Err(crate::catalogue::Error::Unauthorized) => from_session(client, Action::SessionExpired),
+        Err(crate::catalogue::Error::Unauthorized) => from_session(client, Action::AskRefused),
         link => Action::Shared {
             request,
             link: link.map(|link| (title, link)).map_err(|e| e.to_string()),
@@ -2718,7 +2776,7 @@ fn reorder_playlist(
         let (uuid, seen, wanted) = (uuid.to_owned(), seen.to_vec(), wanted.to_vec());
         tokio::spawn(async move {
             let answer = match client.reorder_playlist(&uuid, &seen, &wanted).await {
-                Err(crate::catalogue::Error::Unauthorized) => Action::SessionExpired,
+                Err(crate::catalogue::Error::Unauthorized) => Action::AskRefused,
                 moved => Action::PlaylistReordered {
                     uuid,
                     wanted,
@@ -3651,11 +3709,21 @@ pub fn close_runtime(runtime: tokio::runtime::Runtime, limit: Duration) {
 /// to the service: they left the screen, and no tick comes to send them.
 fn write_held_back(app: &mut App) -> impl std::future::Future<Output = ()> {
     let held = app.held_back();
-    let session = app.session.clone();
+    let (session, at) = (app.session.clone(), app.signed_in_at.clone());
     async move {
-        let Some(session) = session else { return };
+        let Some(mut session) = session else { return };
         for (uuid, rows) in held {
-            if let Err(e) = session.remove_tracks_from_playlist(&uuid, &rows).await {
+            let mut done = session.remove_tracks_from_playlist(&uuid, &rows).await;
+            // Nor does anything come to open the session again.
+            if matches!(done, Err(crate::catalogue::Error::Unauthorized)) {
+                let again = session.reopened().await.ok();
+                let again = again.filter(|again| again.location() == at);
+                if let Some(again) = again.filter(|again| again.same_account(&session)) {
+                    session = again.into();
+                    done = session.remove_tracks_from_playlist(&uuid, &rows).await;
+                }
+            }
+            if let Err(e) = done {
                 tracing::warn!("could not take the tracks out of {uuid}: {e}");
             }
         }
@@ -3827,7 +3895,7 @@ fn edit_folders(
         if let Err(e) = &done {
             let _ = tx.send(Action::Error(e.to_string()));
             if matches!(e, crate::catalogue::Error::Unauthorized) {
-                let _ = tx.send(from_session(&client, Action::SessionExpired));
+                let _ = tx.send(from_session(&client, Action::AskRefused));
                 return;
             }
         }
@@ -4046,9 +4114,8 @@ fn pin_answered(
 ) -> Action {
     use crate::catalogue::Error::Unauthorized;
     match (answer, read) {
-        (Err(Unauthorized), _) | (_, Err(Unauthorized)) => {
-            from_session(client, Action::SessionExpired)
-        }
+        (Err(Unauthorized), _) => from_session(client, Action::AskRefused),
+        (_, Err(Unauthorized)) => from_session(client, Action::SessionExpired),
         (answer, read) => Action::Pinned {
             from: std::sync::Arc::clone(client),
             pinning,
@@ -4102,17 +4169,21 @@ fn start_sign_in(
     if let Some(provider) = app.provider.clone() {
         let (typed, input) = tokio::sync::mpsc::unbounded_channel();
         app.login_input = Some(typed);
+        let resumes = app.resumes() && provider.stored();
         let asking = app.start_signing_in();
-        let task = tokio::spawn(sign_in(provider, method, input, asking, action_tx.clone()));
+        let signed = sign_in(provider, method, resumes, input, asking, action_tx.clone());
+        let task = tokio::spawn(signed);
         app.login_task = Some(task.abort_handle());
     }
 }
 
-/// The sign-in itself, in its own task so the UI stays responsive. The
-/// provider's questions arrive on `input`, answered through `Answer`.
+/// The sign-in itself, in its own task so the UI stays responsive: from the
+/// one kept first, where it `resumes`. The provider's questions arrive on
+/// `input`, answered through `Answer`.
 async fn sign_in(
     provider: std::sync::Arc<dyn crate::catalogue::Provider>,
     method: music::SignIn,
+    resumes: bool,
     input: music::InputSource,
     asking: RequestId,
     tx: tokio::sync::mpsc::UnboundedSender<Action>,
@@ -4122,7 +4193,7 @@ async fn sign_in(
     // instead would let any password in.
     let typed = matches!(method, music::SignIn::Credentials { .. });
     let mut unreached = None;
-    if provider.stored() && !typed {
+    if resumes && !typed {
         match provider.restore().await {
             Ok(Some(session)) => {
                 tracing::info!("resumed the stored {name} session");
@@ -4261,7 +4332,7 @@ mod tests {
         let request = crate::shell::RequestId::default();
         let shared = |link| shared(&client, request, "Album".into(), link);
         let expired = said_by(&client, shared(Err(Error::Unauthorized)));
-        assert!(matches!(expired, Action::SessionExpired), "{expired:?}");
+        assert!(matches!(expired, Action::AskRefused), "{expired:?}");
         let had = shared(Ok("https://music.test/a".into()));
         let wanted = Ok(("Album".to_string(), "https://music.test/a".to_string()));
         assert!(
@@ -4729,7 +4800,7 @@ mod tests {
         // then signed out.
         let mut told = queued(Err(crate::catalogue::Error::Unauthorized));
         let expired = said_by(&client, told.remove(1));
-        assert!(matches!(expired, Action::SessionExpired), "{expired:?}");
+        assert!(matches!(expired, Action::AskRefused), "{expired:?}");
         assert!(matches!(
             told.as_slice(),
             [Action::CollectionQueued { request, tracks: Err(_) }] if *request == asked
@@ -5054,7 +5125,7 @@ mod tests {
             "{written:?}"
         );
         let expired = said_by(&client, exported(Err(Error::Unauthorized)));
-        assert!(matches!(expired, Action::SessionExpired), "{expired:?}");
+        assert!(matches!(expired, Action::AskRefused), "{expired:?}");
         let refused = exported(Err(Error::Other("cannot write".into())));
         assert!(matches!(&refused, Action::Error(why) if why == "cannot write"));
     }
@@ -7007,7 +7078,7 @@ mod tests {
         super::finish_edit(&client, &tx, Err(expired)).await;
         assert!(matches!(rx.try_recv(), Ok(Action::Error(_))));
         let expired = said_by(&client, rx.try_recv().expect("signed out"));
-        assert!(matches!(expired, Action::SessionExpired), "{expired:?}");
+        assert!(matches!(expired, Action::AskRefused), "{expired:?}");
     }
 
     #[tokio::test(start_paused = true)]
@@ -8984,6 +9055,10 @@ mod tests {
         let refused = super::pin_answered(&client, pinning(), updated(), Err(Error::Unauthorized));
         let refused = said_by(&client, refused);
         assert!(matches!(refused, Action::SessionExpired), "{refused:?}");
+        // The pin itself refused, it is to be asked for again.
+        let refused = super::pin_answered(&client, pinning(), Err(Error::Unauthorized), Ok(None));
+        let refused = said_by(&client, refused);
+        assert!(matches!(refused, Action::AskRefused), "{refused:?}");
         let down = Err(Error::Other("the service is down".into()));
         let failed = super::pin_answered(&client, pinning(), updated(), down);
         let kept = matches!(
@@ -11198,6 +11273,35 @@ mod tests {
         let drawn = screen(&mut looped);
         assert!(!drawn.contains("Smart playlist"), "{drawn}");
         assert!(drawn.contains("your session expired"), "{drawn}");
+
+        // One up on what it says of a rule, with nothing sent, stays.
+        let mut looped = Looped::signed_in(smart(true), Section::Playlists).await;
+        key(&mut looped, KeyCode::Char('G')).await;
+        keys(&mut looped, &[KeyCode::Enter, KeyCode::Char('s')]).await;
+        looped.shelf.expired.store(true, Ordering::Relaxed);
+        looped.carry_out_refused(Action::LoadFavourites).await;
+        assert!(looped.app.session.is_none());
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Smart playlist"), "{drawn}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rules_refused_with_a_session_opened_again_stay_in_the_editor_to_be_saved_on_it() {
+        // The editor went as if they were saved, and all that was typed.
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(smart(true), Section::Playlists).await;
+        keeping(&mut looped, Kept::default()).await;
+        let save = new_rules(&mut looped, "Fresh").await;
+        looped.shelf.expired.store(true, Ordering::Relaxed);
+        looped.carry_out_refused(save.expect("a save")).await;
+        let drawn = screen(&mut looped);
+        for shown in ["Name      Fresh", HEY, "not authorized"] {
+            assert!(drawn.contains(shown), "{shown}:\n{drawn}");
+        }
+        key(&mut looped, KeyCode::Char('s')).await;
+        let hey = r#"{"all":[{"is":{"title":"Hey"}}]}"#;
+        assert_eq!(looped.edits(), [format!("create smart Fresh: {hey}")]);
+        assert!(!screen(&mut looped).contains("Smart playlist"));
     }
 
     fn scratch(name: &str) -> std::path::PathBuf {
@@ -11754,7 +11858,7 @@ mod tests {
         let sent = folder_write_sent(&looped, made("expired")).await;
         assert_eq!(sent.len(), 3, "{sent:?}");
         assert!(
-            sent[1].contains("not authorized") && sent[2] == "expired",
+            sent[1].contains("not authorized") && sent[2] == "AskRefused",
             "{sent:?}"
         );
         let written = [
@@ -15313,10 +15417,35 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_track_x_took_out_of_a_playlist_is_written_as_the_app_closes() {
+        let removed = &["remove 1 from mine"][..];
+        for (refused, meets, at, written) in [
+            (false, &[][..], None, removed),
+            // Nothing else is left to open the session again. Not on another
+            // account, which may be the one signed in by now, nor on another
+            // server, whose playlist of the same id is another one.
+            (true, &[], None, removed),
+            (true, &[Meets::Another], None, &[]),
+            (true, &[], Some("Living room"), &[]),
+        ] {
+            let mut looped = mine_holding(&["1", "2", "3"]).await;
+            keeping(&mut looped, Kept::meeting(meets)).await;
+            looped.app.signed_in_at = at.map(String::from);
+            key(&mut looped, KeyCode::Char('x')).await;
+            looped.shelf.expired.store(refused, Ordering::Relaxed);
+            super::shut_down(&mut looped.app, || ()).await;
+            assert_eq!(looped.edits(), written, "refused: {refused}");
+        }
+
+        // One sent and refused, as the session is being opened again.
         let mut looped = mine_holding(&["1", "2", "3"]).await;
+        keeping(&mut looped, Kept::meeting(&[Meets::NoAnswer])).await;
         key(&mut looped, KeyCode::Char('x')).await;
+        looped.shelf.expired.store(true, Ordering::Relaxed);
+        looped.app.status = None;
+        looped.carry_out_refused(Action::Tick).await;
+        assert!(looped.edits().is_empty());
         super::shut_down(&mut looped.app, || ()).await;
-        assert_eq!(looped.edits(), ["remove 1 from mine"]);
+        assert_eq!(looped.edits(), removed);
     }
 
     #[tokio::test(start_paused = true)]
@@ -15759,12 +15888,13 @@ mod tests {
             assert!(service.stored(), "the next service's is not forgotten");
         }
 
-        // Its own refusal does both.
+        // Its own refusal ends it, once those of the sessions opened again in
+        // its place have come as well.
         looped.app.session = Some(crate::catalogue::Session::sample_with(refusing().into()));
         looped.carry_out(Action::LoadFavourites).await;
+        seconds(&mut looped, 20).await;
         let screen = drawn(&mut looped.app);
         assert!(screen.contains("your session expired"), "{screen}");
-        assert!(!service.stored());
     }
 
     #[test]
@@ -15785,6 +15915,569 @@ mod tests {
         let screen = drawn(&mut app);
         assert!(screen.contains("Contacting YouTube Music…"), "{screen}");
         assert!(service.stored(), "the sign-in it resumes is not forgotten");
+    }
+
+    /// What opening a session again from a [`Kept`] sign-in runs into.
+    #[derive(Clone, Copy)]
+    enum Meets {
+        /// The service, which no longer takes what is kept.
+        Refusal,
+        /// No network.
+        NoAnswer,
+        /// A server that takes the request and says nothing.
+        Silence,
+        /// The service, too much asked of it to say.
+        Busy,
+        /// The service, which says neither that it takes what is kept nor
+        /// that it does not.
+        Trouble,
+        /// Nothing, but the session it gives is refused like the last.
+        NoUse,
+        /// Nothing, but another account has signed in since.
+        Another,
+    }
+
+    /// A sign-in to Spotify kept on the disk, or a guest's to YouTube Music,
+    /// which another copy of the app has renewed: past what it `meets`, a
+    /// session opened from it is taken.
+    #[derive(Default)]
+    struct Kept {
+        meets: std::sync::Mutex<std::collections::VecDeque<Meets>>,
+        /// How many times it was read.
+        read: std::sync::atomic::AtomicUsize,
+        forgotten: std::sync::atomic::AtomicBool,
+        guest: bool,
+    }
+
+    impl Kept {
+        fn meeting(what: &[Meets]) -> Self {
+            let meets = std::sync::Mutex::new(what.iter().copied().collect());
+            let kept = Self::default();
+            Self { meets, ..kept }
+        }
+
+        fn read(&self) -> usize {
+            self.read.load(Ordering::Relaxed)
+        }
+
+        fn forgotten(&self) -> bool {
+            self.forgotten.load(Ordering::Relaxed)
+        }
+    }
+
+    /// A provider on a [`Kept`] sign-in to `shelf`. The one a session was
+    /// opened with holds on to it, as sonora's for Spotify does, and only
+    /// one built `anew` reads the disk.
+    struct OnKept {
+        kept: std::sync::Arc<Kept>,
+        shelf: std::sync::Arc<crate::catalogue::Shelf>,
+        anew: bool,
+    }
+
+    impl crate::catalogue::Provider for OnKept {
+        fn anew(&self) -> Option<std::sync::Arc<dyn crate::catalogue::Provider>> {
+            let (kept, shelf) = (self.kept.clone(), self.shelf.clone());
+            let anew = true;
+            Some(std::sync::Arc::new(Self { kept, shelf, anew }))
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl music::MusicProvider for OnKept {
+        fn name(&self) -> &'static str {
+            match self.kept.guest {
+                true => "YouTube Music",
+                false => "Spotify",
+            }
+        }
+        fn slug(&self) -> &'static str {
+            match self.kept.guest {
+                true => "youtube",
+                false => "spotify",
+            }
+        }
+        fn sign_in_options(&self) -> Vec<music::SignIn> {
+            vec![music::SignIn::Default]
+        }
+        fn stored(&self) -> bool {
+            !self.kept.forgotten()
+        }
+        fn stored_guest(&self) -> bool {
+            self.kept.guest
+        }
+        fn location(&self) -> Option<String> {
+            self.shelf.at.clone()
+        }
+        async fn restore(&self) -> anyhow::Result<Option<music::ProviderSession>> {
+            let sample = crate::catalogue::Session::sample_kept(self.shelf.clone());
+            if !self.anew {
+                return sample.restore().await;
+            }
+            self.kept.read.fetch_add(1, Ordering::Relaxed);
+            let meets = self.kept.meets.lock().expect("meets").pop_front();
+            match meets {
+                Some(Meets::Refusal) => {
+                    let refused = anyhow::anyhow!("Spotify rejected the credential");
+                    let problem = music::SignInProblem::Credentials;
+                    Err(refused.context(music::SignInFailure(problem)))
+                }
+                Some(Meets::NoAnswer) => anyhow::bail!("connection refused"),
+                Some(Meets::Silence) => std::future::pending().await,
+                Some(Meets::Busy) => anyhow::bail!("429 Too Many Requests"),
+                Some(Meets::Trouble) => {
+                    anyhow::bail!("403 Forbidden for https://x.test/me?token=abc123")
+                }
+                Some(Meets::NoUse) => sample.restore().await,
+                taken => {
+                    self.shelf.expired.store(false, Ordering::Relaxed);
+                    let mut session = sample.restore().await?.expect("a session");
+                    if taken.is_some() {
+                        session.profile.id = "another".into();
+                    }
+                    Ok(Some(session))
+                }
+            }
+        }
+        async fn sign_in(
+            &self,
+            _: music::SignIn,
+            prompt: music::PromptSink,
+            _: music::InputSource,
+        ) -> anyhow::Result<music::ProviderSession> {
+            prompt(music::SignInPrompt::Code {
+                code: "AB12".into(),
+                url: "https://spotify.test/pair".into(),
+            });
+            anyhow::bail!("asked for another")
+        }
+        fn sign_out(&self) {
+            self.kept.forgotten.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// `looped` signed in through a provider on the sign-in `kept`.
+    async fn keeping(looped: &mut Looped, kept: Kept) -> std::sync::Arc<Kept> {
+        let (kept, shelf) = (std::sync::Arc::new(kept), looped.shelf.clone());
+        let provider: std::sync::Arc<dyn crate::catalogue::Provider> =
+            std::sync::Arc::new(OnKept {
+                kept: kept.clone(),
+                shelf,
+                anew: false,
+            });
+        let opened = provider.restore().await.expect("read").expect("a session");
+        let session = crate::catalogue::Session::open(provider.clone(), opened);
+        looped.app.session = Some(session.into());
+        looped.app.provider = Some(provider);
+        kept
+    }
+
+    /// The playlist Mine left and opened again, which the service refuses
+    /// as it no longer takes the session.
+    async fn refused_mine(looped: &mut Looped) {
+        looped.shelf.expired.store(true, Ordering::Relaxed);
+        key(looped, KeyCode::Esc).await;
+        let enter = Action::Key(KeyCode::Enter.into());
+        looped.carry_out_refused(enter).await;
+    }
+
+    /// `secs` go by, and what comes back meanwhile is taken as it comes.
+    async fn seconds(looped: &mut Looped, secs: u64) {
+        for _ in 0..secs {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            looped.carry_out_refused(Action::Tick).await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_refused_is_opened_again_from_the_sign_in_kept_with_the_song_and_the_queue() {
+        // Another copy of the app had renewed the sign-in the two share: to
+        // sign out deleted it, and ended that copy's session as well.
+        use crate::playback::{Cmd, PlaybackEvent};
+        let mut looped = mine_holding(&["1", "2"]).await;
+        let kept = keeping(&mut looped, Kept::default()).await;
+        key(&mut looped, KeyCode::Enter).await;
+        looped.started().await;
+        let half_a_minute = Duration::from_secs(30);
+        let reached = PlaybackEvent::Position(half_a_minute);
+        looped.carry_out(Action::Playback(reached)).await;
+        let _ = told(&looped);
+
+        refused_mine(&mut looped).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Song 2"), "the page asked for: {drawn}");
+        assert!(drawn.contains("signed in to Spotify again"), "{drawn}");
+        assert!(!drawn.contains("ask again"), "{drawn}");
+        let mut sent = looped.commands.try_iter();
+        assert!(sent.any(|cmd| matches!(cmd, Cmd::Attach { .. })));
+        let loaded = sent.find_map(|cmd| match cmd {
+            Cmd::Reload(id, at) => Some((id.to_string(), at)),
+            _ => None,
+        });
+        assert_eq!(loaded, Some(("1".to_owned(), half_a_minute)));
+        assert_eq!(looped.app.queue.len(), 2);
+        assert_eq!((kept.read(), kept.forgotten()), (1, false));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_is_signed_out_once_the_sign_in_kept_is_refused_too() {
+        let mut looped = mine_holding(&["1"]).await;
+        let refused = Kept::meeting(&[Meets::Refusal, Meets::Refusal]);
+        let kept = keeping(&mut looped, refused).await;
+        refused_mine(&mut looped).await;
+        seconds(&mut looped, 5).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("your session expired"), "{drawn}");
+        assert!(!drawn.contains("signing in to"), "{drawn}");
+        assert_eq!((kept.read(), kept.forgotten()), (2, true));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sign_in_another_copy_renews_at_the_same_moment_is_read_once_more() {
+        // Of two that renew it at once, the second is refused what the first
+        // has just replaced on the disk.
+        let mut looped = mine_holding(&["1"]).await;
+        let kept = keeping(&mut looped, Kept::meeting(&[Meets::Refusal])).await;
+        refused_mine(&mut looped).await;
+        seconds(&mut looped, 5).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Song 1"), "{drawn}");
+        assert_eq!((kept.read(), kept.forgotten()), (2, false));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_refused_waits_for_a_service_out_of_reach_rather_than_sign_out() {
+        use Meets::{Busy, NoAnswer, Silence, Trouble};
+        let mut looped = mine_holding(&["1"]).await;
+        let met = [NoAnswer, Trouble, Trouble, Trouble, Trouble, Silence, Busy];
+        let kept = keeping(&mut looped, Kept::meeting(&met)).await;
+        refused_mine(&mut looped).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Loading"), "{drawn}");
+        let why = "not signed in to Spotify again yet: connection refused";
+        assert!(drawn.contains(why), "{drawn}");
+        seconds(&mut looped, 250).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Song 1"), "{drawn}");
+        assert_eq!((kept.read(), kept.forgotten()), (8, false));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_not_opened_again_yet_says_nothing_once_its_service_is_left() {
+        // It took the place of the next one's sign-in, as if that had failed.
+        let mut looped = mine_holding(&["1"]).await;
+        keeping(&mut looped, Kept::meeting(&[Meets::NoAnswer])).await;
+        looped.send(Some(Action::SessionExpired));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        looped.app.leave_service();
+        looped.carry_out_refused(Action::Tick).await;
+        let drawn = screen(&mut looped);
+        assert!(!drawn.contains("not signed in to Spotify"), "{drawn}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_that_will_not_open_again_brings_the_sign_in_which_says_why_and_tries_it_again(
+    ) {
+        // Neither the network nor what is kept is at fault: waited out, the
+        // page would have stayed on "Loading" for good.
+        let mut looped = mine_holding(&["1"]).await;
+        let kept = keeping(&mut looped, Kept::meeting(&[Meets::Trouble; 6])).await;
+        refused_mine(&mut looped).await;
+        seconds(&mut looped, 70).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Sign-in failed"), "{drawn}");
+        assert!(drawn.contains("403 Forbidden"), "{drawn}");
+        assert!(!drawn.contains("abc123"), "{drawn}");
+        assert_eq!((kept.read(), kept.forgotten()), (6, false));
+
+        looped.press_code(KeyCode::Enter).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Song 1"), "{drawn}");
+        assert_eq!(kept.read(), 7);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_is_opened_again_whenever_it_is_refused_but_not_for_ever_when_that_is_at_once(
+    ) {
+        let mut looped = mine_holding(&["1"]).await;
+        let kept = keeping(&mut looped, Kept::default()).await;
+        // Two copies of the app renew the sign-in in turn, every hour.
+        for _ in 0..5 {
+            refused_mine(&mut looped).await;
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+        }
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Song 1"), "{drawn}");
+        assert_eq!((kept.read(), kept.forgotten()), (5, false));
+
+        let in_vain = Kept::meeting(&[Meets::NoUse; 50]);
+        let kept = keeping(&mut looped, in_vain).await;
+        refused_mine(&mut looped).await;
+        seconds(&mut looped, 120).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("your session expired"), "{drawn}");
+        // The service took the sign-in each time, and another copy of the
+        // app may be on it.
+        assert_eq!((kept.read(), kept.forgotten()), (3, false));
+
+        // Enter opens it once more, for as little: the next one asks for
+        // another sign-in, and that one is left where it is.
+        for asked in ["your session expired", "asked for another"] {
+            let enter = Action::Key(KeyCode::Enter.into());
+            looped.carry_out_refused(enter).await;
+            let drawn = screen(&mut looped);
+            assert!(drawn.contains(asked), "{drawn}");
+            assert_eq!((kept.read(), kept.forgotten()), (4, false));
+        }
+
+        // Signed in to again by hand, the count starts over.
+        looped.sign_in_again().await;
+        refused_mine(&mut looped).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("signing in to Spotify again"), "{drawn}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sign_in_made_anew_after_sessions_opened_in_vain_is_opened_again_as_any_other() {
+        // Refused at once as well, by another copy of the app that reads it
+        // in turn, it brought the sign-in screen back as soon as it was made.
+        for typed in [false, true] {
+            let mut looped = mine_holding(&["1"]).await;
+            let met = [Meets::NoUse, Meets::NoUse, Meets::NoUse, Meets::Refusal];
+            keeping(&mut looped, Kept::meeting(&met)).await;
+            refused_mine(&mut looped).await;
+            seconds(&mut looped, 60).await;
+            assert!(looped.app.session.is_none());
+            // A server's password, or what Enter brings elsewhere.
+            if typed {
+                let password = crate::shell::login::Secret::default();
+                looped.app.update(Action::Connect(password));
+            } else {
+                let enter = Action::Key(KeyCode::Enter.into());
+                looped.carry_out_refused(enter).await;
+            }
+            looped.sign_in_again().await;
+            refused_mine(&mut looped).await;
+            let drawn = screen(&mut looped);
+            let again = drawn.contains("signing in to Spotify again");
+            assert!(again, "a password: {typed}\n{drawn}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_that_needs_an_account_brings_a_guest_to_the_sign_in_at_once() {
+        // There is no account to open again: the song would be refused as
+        // often as it was loaded.
+        let mut looped = playing(&["1", "2"]).await;
+        let guest = Kept {
+            guest: true,
+            ..Default::default()
+        };
+        let kept = keeping(&mut looped, guest).await;
+        let refused = crate::playback::PlaybackEvent::SessionExpired;
+        looped.carry_out(Action::Playback(refused)).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("your session expired"), "{drawn}");
+        assert_eq!(kept.read(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_search_refused_with_its_session_is_made_again_on_the_one_opened_in_its_place() {
+        // On screen, or left for another section and come back to with `[`.
+        for left in [false, true] {
+            let mut looped = Looped::signed_in(holding("Blue in Green"), Section::Music).await;
+            keeping(&mut looped, Kept::default()).await;
+            looped.press('s').await;
+            typed(&mut looped, "blue");
+            looped.shelf.expired.store(true, Ordering::Relaxed);
+            let search = looped.app.on_key(KeyCode::Enter.into());
+            looped.send(search);
+            if left {
+                let albums = looped.app.on_key(KeyCode::Char('4').into());
+                looped.send(albums);
+            }
+            looped.carry_out_refused(Action::Tick).await;
+            if left {
+                key(&mut looped, KeyCode::Char('[')).await;
+            }
+            let drawn = screen(&mut looped);
+            assert!(drawn.contains("Blue in Green"), "{drawn}");
+            assert!(!drawn.contains("Searching"), "{drawn}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_opened_again_leaves_the_keyboard_to_the_box_being_typed_in() {
+        // The sign-in screen takes it, which never came up: the q of a name
+        // would have quit.
+        let mut looped = Looped::signed_in(holding("Blue in Green"), Section::Music).await;
+        keeping(&mut looped, Kept::default()).await;
+        looped.press('s').await;
+        typed(&mut looped, "jac");
+        looped.shelf.expired.store(true, Ordering::Relaxed);
+        looped.carry_out(Action::LoadHome).await;
+        typed(&mut looped, "ques");
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("jacques"), "{drawn}");
+        assert!(!drawn.contains("your session expired"), "{drawn}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_track_x_took_out_reaches_the_service_on_the_session_opened_again() {
+        // Its word gone from the status line, it was due while the service
+        // took no session: the track came back to the playlist.
+        let mut looped = mine_holding(&["1", "2"]).await;
+        keeping(&mut looped, Kept::meeting(&[Meets::NoAnswer])).await;
+        key(&mut looped, KeyCode::Char('x')).await;
+        looped.shelf.expired.store(true, Ordering::Relaxed);
+        looped.carry_out_refused(Action::LoadHome).await;
+        let drawn = screen(&mut looped);
+        assert!(!drawn.contains("Song 1"), "{drawn}");
+        seconds(&mut looped, 5).await;
+        assert_eq!(looped.edits(), ["remove 1 from mine"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_track_x_took_out_refused_with_the_session_goes_to_the_service_once_more() {
+        // It came back to the playlist. Not on the session of another
+        // account, which may be the one signed in by now.
+        let again = &["remove 1 from mine"][..];
+        for (meets, sent) in [(&[][..], again), (&[Meets::Another], &[])] {
+            let mut looped = mine_holding(&["1", "2"]).await;
+            keeping(&mut looped, Kept::meeting(meets)).await;
+            looped.shelf.expired.store(true, Ordering::Relaxed);
+            key(&mut looped, KeyCode::Char('x')).await;
+            // Its word gone from the status line, it goes.
+            looped.app.status = None;
+            seconds(&mut looped, 3).await;
+            let drawn = screen(&mut looped);
+            assert!(drawn.contains("signed in to Spotify again"), "{drawn}");
+            assert_eq!(looped.edits(), sent);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_move_refused_with_its_session_is_waited_for_no_more_on_the_one_opened_again() {
+        let mut looped = mine_holding(&["1", "2"]).await;
+        keeping(&mut looped, Kept::default()).await;
+        looped.shelf.expired.store(true, Ordering::Relaxed);
+        for _ in 0..2 {
+            key(&mut looped, KeyCode::Char('>')).await;
+        }
+        assert_eq!(looped.edits(), ["reorder mine from 1 2 to 2 1"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_a_key_asked_of_a_session_refused_is_said_to_be_asked_again() {
+        // Nothing asks for it again, as the page, the song and the search
+        // are: "signed in to Spotify again" read as if it had been done.
+        use KeyCode::{Char, Enter, Esc};
+        let said = "signed in to Spotify again: what you asked was refused, ask again";
+        let asks: [&[KeyCode]; 5] = [
+            &[Char('A')],
+            &[Char('>')],
+            &[Char('P'), Enter, Char('x'), Enter],
+            &[Esc, Char('e')],
+            &[Char('h'), Enter, Char('z')],
+        ];
+        for pressed in asks {
+            let (last, first) = pressed.split_last().expect("a key");
+            let mut looped = match last {
+                Char('z') => Looped::signed_in(moods(), Section::Playlists).await,
+                _ => mine_holding(&["1", "2"]).await,
+            };
+            keeping(&mut looped, Kept::default()).await;
+            keys(&mut looped, first).await;
+            looped.shelf.expired.store(true, Ordering::Relaxed);
+            looped.carry_out_refused(Action::Key((*last).into())).await;
+            let drawn = screen(&mut looped);
+            assert!(drawn.contains(said), "{pressed:?}: {drawn}");
+        }
+
+        // Nor for what was asked while the session was being opened again.
+        let mut looped = mine_holding(&["1", "2"]).await;
+        keeping(&mut looped, Kept::meeting(&[Meets::NoAnswer])).await;
+        looped.shelf.expired.store(true, Ordering::Relaxed);
+        for asked in [Action::LoadHome, Action::Key(Char('A').into())] {
+            looped.carry_out_refused(asked).await;
+        }
+        seconds(&mut looped, 3).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains(said), "{drawn}");
+
+        // Once the sign-in is refused as well, that is what is said, and it
+        // is no word of the next session opened again.
+        let mut looped = mine_holding(&["1", "2"]).await;
+        keeping(&mut looped, Kept::meeting(&[Meets::Refusal; 2])).await;
+        looped.shelf.expired.store(true, Ordering::Relaxed);
+        looped
+            .carry_out_refused(Action::Key(Char('A').into()))
+            .await;
+        seconds(&mut looped, 3).await;
+        assert!(looped.app.session.is_none());
+        looped.sign_in_again().await;
+        keeping(&mut looped, Kept::default()).await;
+        refused_mine(&mut looped).await;
+        seconds(&mut looped, 6).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("signed in to Spotify again"), "{drawn}");
+        assert!(!drawn.contains(said), "{drawn}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_lists_of_an_account_stay_on_a_session_opened_again_and_go_with_another_account() {
+        // Read again with each session, New releases took one request for
+        // each artist followed, and the place in it was lost.
+        let page = |looped: &Looped| {
+            let listed = looped.shelf.listed.lock().expect("listed").clone();
+            let lists = ["releases", "the stations", "the editors' picks"];
+            let read = listed
+                .iter()
+                .filter(|l| lists.iter().any(|list| l.starts_with(list)));
+            let lit = looped.app.selected_card().map(|card| card.title);
+            (read.count(), lit.unwrap_or_default())
+        };
+        for (meets, stay) in [(&[][..], true), (&[Meets::Another], false)] {
+            for (section, second) in [
+                (Section::Releases, "Spring"),
+                (Section::Radio, "Talk"),
+                (Section::Picks, "Newer"),
+            ] {
+                let shelf = crate::catalogue::Shelf {
+                    stations: stations(true).stations,
+                    picks: Some(music::GenreDetail {
+                        sections: vec![shelf_of("New music", &["Fresh", "Newer"], None)],
+                        ..Default::default()
+                    }),
+                    ..releases(true)
+                };
+                let mut looped = Looped::signed_in(shelf, section).await;
+                keeping(&mut looped, Kept::meeting(meets)).await;
+                looped.carry_out(Action::SessionReady).await;
+                key(&mut looped, KeyCode::Char('l')).await;
+                let before = page(&looped);
+                assert_eq!(before, (1, second.to_owned()));
+                looped.shelf.expired.store(true, Ordering::Relaxed);
+                looped.carry_out_refused(Action::LoadHome).await;
+                assert_eq!(page(&looped) == before, stay, "{before:?}");
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_opened_again_on_another_server_leaves_the_queue_of_the_last_one() {
+        // Signed in to since by another copy of the app, as a Plex account
+        // can have several: the same ids are other songs there.
+        let mut looped = on_the_road("A friend's").await;
+        keeping(&mut looped, Kept::default()).await;
+        looped.app.signed_in_at = Some("Living room".into());
+        let _ = told(&looped);
+        looped.shelf.expired.store(true, Ordering::Relaxed);
+        looped.carry_out_refused(Action::LoadHome).await;
+        seconds(&mut looped, 6).await;
+        assert_eq!(told(&looped), ["attach"]);
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Nothing playing"), "{drawn}");
+        assert!(looped.app.queue.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
