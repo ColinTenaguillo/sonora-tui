@@ -1790,13 +1790,14 @@ fn a_protected_service_opened_over_new_releases_reads_them_once_the_module_is_lo
 
 #[test]
 fn a_protected_service_asks_for_the_module_and_the_keys_answer_it() {
-    // Apple Music's streams need Widevine; TIDAL's do not, so TIDAL
-    // never has the machine searched.
+    // Apple Music's streams are encrypted and need Widevine; a Jellyfin
+    // server's are not, so the machine is never searched for it.
     let mut app = signed_in(sidebar::Section::Tracks);
-    assert!(
-        app.update(Action::SessionReady).is_none(),
-        "no provider, nothing to look for"
-    );
+    let at = "https://jf.example.org";
+    app.provider = Some(std::sync::Arc::new(HeldSignIn { at }));
+    let searched = app.update(Action::SessionReady);
+    assert!(searched.is_none(), "{searched:?}");
+    assert_eq!(app.cdm, drmview::Cdm::Unneeded);
 
     app.provider = Some(std::sync::Arc::new(apple::AppleProvider::new()));
     assert!(matches!(
