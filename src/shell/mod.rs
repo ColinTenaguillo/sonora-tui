@@ -2292,6 +2292,9 @@ pub struct App {
     /// The sign-in whose prompts are answered and whose failure is shown:
     /// none once it is cancelled, and a new one when another starts.
     pub signing_in: Option<RequestId>,
+    /// The server and the user of the last sign-in that failed: the password
+    /// kept is not offered for them again.
+    pub refused_account: Option<crate::config::ServerConfig>,
     /// The equaliser the engine reads: a preset's curve, or flat and off.
     /// Shared with the engine, so a change reaches the output at once.
     pub equalizer: Equaliser,
@@ -6404,6 +6407,9 @@ impl App {
                 }
                 self.config.local.folders.push(typed);
             }
+            login::Field::Username(server) if typed.is_empty() => {
+                return self.quick_connect(server);
+            }
             // Kept under the server it was asked for.
             login::Field::Server(server) => self.config.server_mut(server).server = typed,
             login::Field::Username(server) => self.config.server_mut(server).username = typed,
@@ -6412,6 +6418,19 @@ impl App {
         // On to what the service wants next: the user after the
         // server, the password after that; a folder is read now.
         Some(Action::BeginLogin)
+    }
+
+    /// Signs in to `server` with no user: the password-less Credentials that
+    /// follow are what asks sonora for Quick Connect. One the config names is
+    /// taken out of it, as from its row of Settings, or it is the one signed
+    /// in as.
+    fn quick_connect(&mut self, server: crate::config::Server) -> Option<Action> {
+        if !self.config.server(server).username.is_empty() {
+            let user = settings::Setting::ServerUser(server);
+            settings::set_text(&mut self.config, user, "");
+            self.save_config();
+        }
+        Some(Action::Connect(login::Secret::default()))
     }
 
     fn on_session_expired(&mut self) -> Option<Action> {
@@ -6476,6 +6495,8 @@ impl App {
     /// dropped as its prompts are.
     fn on_sign_in_failed(&mut self, sign_in: RequestId, message: &str) -> Option<Action> {
         if self.signing_in == Some(sign_in) {
+            let server = self.config.provider.kind.server();
+            self.refused_account = server.map(|server| self.config.server(server).clone());
             self.login = login::LoginState::Failed(music::redact(message).into_owned());
         }
         None
@@ -8856,11 +8877,11 @@ impl App {
             };
         }
         // Sonora fills an empty password with the one it keeps, which is
-        // how a server moved in Settings is signed in to again. Offered to
-        // the same user only, and not once a sign-in failed: where the
-        // server has not moved, or after a try at the new address, the
+        // how a server that has moved is signed in to again. Offered to
+        // the same user only, and not once a sign-in failed there: where
+        // the server has not moved, or after a try at the new address, the
         // kept one is what was refused.
-        let keeps = !matches!(self.login, login::LoginState::Failed(_))
+        let keeps = self.refused_account.as_ref() != Some(kept)
             && self.held_account().is_some_and(|held| {
                 held.username.eq_ignore_ascii_case(kept.username.trim())
                     && !kept.is_at(&held.server)
@@ -10036,10 +10057,14 @@ impl App {
     }
 
     /// The login screen's own prompts take every key: what is typed
-    /// into them is a password or a cookie, `q` included. Enter, Tab and
-    /// Esc are the screen's own everywhere, as it names them, whatever the
-    /// keymap moved: one that took Enter would leave no way to sign in.
+    /// into them is a password or a cookie, `q` included. Enter, Tab,
+    /// Shift-Tab and Esc are the screen's own everywhere, as it names them,
+    /// whatever the keymap moved: one that took Enter would leave no way to
+    /// sign in.
     fn on_login_key(&mut self, pressed: KeyCode, code: KeyCode) -> Option<Option<Action>> {
+        if self.back_tab_key(pressed) {
+            return Some(None);
+        }
         let taken = match &mut self.login {
             login::LoginState::Password { typed, .. } => Self::password_key(typed, pressed),
             login::LoginState::Text { field, typed } => Self::text_key(*field, typed, pressed),
@@ -10061,6 +10086,35 @@ impl App {
             }
         };
         Some(taken)
+    }
+
+    /// Shift-Tab goes back to the box asked before the one up, on what the
+    /// config holds for it: from the password to the user, from the user to
+    /// the server. Each is kept as it is typed, so a wrong letter, or a
+    /// server that has moved, is not asked about again. Nor is the user once
+    /// the server is corrected, so one changed and left without Enter is
+    /// kept here. Says whether there was a box to go back to.
+    fn back_tab_key(&mut self, pressed: KeyCode) -> bool {
+        use login::{Field, LoginState};
+        let server = self.config.provider.kind.server();
+        let (KeyCode::BackTab, Some(server)) = (pressed, server) else {
+            return false;
+        };
+        let (field, typed) = match &self.login {
+            LoginState::Password { username, .. } => (Field::Username(server), username.clone()),
+            LoginState::Text {
+                field: Field::Username(_),
+                typed,
+            } => {
+                let user = settings::Setting::ServerUser(server);
+                settings::set_text(&mut self.config, user, typed);
+                let address = self.config.server(server).server.clone();
+                (Field::Server(server), address)
+            }
+            _ => return false,
+        };
+        self.login = LoginState::Text { field, typed };
+        true
     }
 
     fn waiting_key(code: KeyCode) -> Option<Action> {
@@ -10095,13 +10149,8 @@ impl App {
             KeyCode::Backspace => {
                 typed.pop();
             }
-            KeyCode::Enter if !typed.trim().is_empty() => {
+            KeyCode::Enter if !typed.trim().is_empty() || field.quick_connect() => {
                 return Some(Action::Typed(field, typed.trim().to_owned()));
-            }
-            // No user to save: the password-less Credentials that follow
-            // are what asks sonora for Quick Connect.
-            KeyCode::Enter if field.quick_connect() => {
-                return Some(Action::Connect(login::Secret::default()));
             }
             KeyCode::Tab => return Some(Action::NextService),
             KeyCode::Esc => return Some(Action::CancelLogin),
