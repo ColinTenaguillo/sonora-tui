@@ -298,13 +298,17 @@ fn lines(state: &LoginState, service: &str, guest: bool) -> Vec<Line<'static>> {
 /// for `failure`.
 fn start_lines(failure: Option<&str>, service: &str, guest: bool) -> Vec<Line<'static>> {
     match failure {
-        Some(reason) => vec![
-            Line::from("Sign-in failed"),
-            Line::from(""),
-            Line::from(reason.to_owned()),
-            Line::from(""),
-            Line::from("Enter to retry, Tab to change service, q to quit."),
-        ],
+        Some(reason) => {
+            let mut lines = vec![
+                Line::from("Sign-in failed"),
+                Line::from(""),
+                Line::from(reason.to_owned()),
+                Line::from(""),
+                Line::from("Enter to retry, Tab to change service, q to quit."),
+            ];
+            lines.extend(guest.then(|| Line::from("g to continue as a guest.")));
+            lines
+        }
         None => vec![
             Line::from(format!("Sign in to {service}")),
             Line::from(""),
