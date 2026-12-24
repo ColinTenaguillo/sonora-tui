@@ -45,11 +45,14 @@ impl Keymap {
         let mut rebound_away = std::collections::HashSet::new();
         let mut problems = Vec::new();
         // In one order at every start: what is said first, and which of two
-        // actions on one key has it, would change with the map's own.
-        let binds: std::collections::BTreeMap<&str, &str> = binds
+        // actions on one key has it, would change with the map's own. An
+        // action named on the key it has already comes first, having no
+        // other to stay on when that one goes.
+        let mut binds: Vec<(&str, &str)> = binds
             .iter()
             .map(|(a, k)| (a.as_str(), k.as_str()))
             .collect();
+        binds.sort_by_key(|(action, key)| (parse_key(key) != default_key(action), *action));
 
         for (action, key) in &binds {
             let Some(default) = default_key(action) else {
@@ -60,12 +63,14 @@ impl Keymap {
                 problems.push(format!("cannot read key {key:?} for {action:?}"));
                 continue;
             };
-            if let Some(taken) = to_default.insert(pressed, default) {
+            if let Some(taken) = to_default.get(&pressed) {
                 problems.push(format!(
                     "{key:?} is bound twice, to {action:?} and to {:?}",
-                    action_of(taken).unwrap_or("something else")
+                    action_of(*taken).unwrap_or("something else")
                 ));
+                continue;
             }
+            to_default.insert(pressed, default);
             // The default this action left behind, unless it stayed put.
             if pressed != default {
                 rebound_away.insert(default);
@@ -76,13 +81,14 @@ impl Keymap {
         rebound_away.retain(|k| !to_default.contains_key(k));
         // Which leaves that other action without one, unless it was moved
         // too: said, as a key bound twice is. Only of an entry taken: one
-        // skipped above took no key, and was said already.
+        // skipped above took no key and moved no action, and was said
+        // already.
         problems.extend(binds.iter().filter_map(|(action, key)| {
             let pressed = parse_key(key)?;
             let default = default_key(action)?;
             (to_default.get(&pressed) == Some(&default)).then_some(())?;
             let other = action_of(pressed).filter(|other| other != action)?;
-            let left = !binds.contains_key(other);
+            let left = !to_default.values().any(|default| *default == pressed);
             left.then(|| format!("{key:?} was {other}'s key: {other} has none now"))
         }));
         (
@@ -412,10 +418,37 @@ mod tests {
 
     #[test]
     fn one_key_bound_to_two_actions_is_reported() {
-        // Whichever won, the other would silently stop working.
-        let (_, problems) = map(&[("quit", "$"), ("search", "$")]);
+        // The first keeps it and the second stays where it was: with the
+        // key taken from it, the first was left none, not even its own.
+        let (keymap, problems) = map(&[("quit", "$"), ("search", "$")]);
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains("bound twice"), "{problems:?}");
+        assert_eq!(keymap.resolve(KeyCode::Char('$')), KeyCode::Char('q'));
+        assert_eq!(keymap.resolve(KeyCode::Char('s')), KeyCode::Char('s'));
+        assert_eq!(keymap.resolve(KeyCode::Char('q')), KeyCode::Null);
+        // One named on its own key keeps it, first or not: it has no other
+        // to stay on.
+        let (keymap, problems) = map(&[("pin", "q"), ("quit", "q")]);
+        let said = "\"q\" is bound twice, to \"pin\" and to \"quit\"";
+        assert_eq!(problems, [said]);
+        assert_eq!(keymap.resolve(KeyCode::Char('q')), KeyCode::Char('q'));
+        assert_eq!(keymap.resolve(KeyCode::Char('!')), KeyCode::Char('!'));
+    }
+
+    #[test]
+    fn an_action_whose_entry_was_skipped_is_said_to_have_none_once_its_key_is_taken() {
+        // Named in the config or not, it stayed on its default, which went
+        // to another action.
+        let (_, problems) = map(&[("quit", "ctrl-x"), ("search", "q")]);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].contains("cannot read key"), "{problems:?}");
+        let said = "\"q\" was quit's key: quit has none now";
+        assert_eq!(problems[1], said);
+        let (_, problems) = map(&[("quit", "$"), ("rename", "s"), ("search", "$")]);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].contains("bound twice"), "{problems:?}");
+        let said = "\"s\" was search's key: search has none now";
+        assert_eq!(problems[1], said);
     }
 
     #[test]
