@@ -1295,6 +1295,8 @@ mod tests {
         }
         let favourites = std::collections::HashSet::new();
         let state = TrackListState::default();
+        // A cell on which two columns a row would not be square.
+        crate::shell::carousel::set_cell_size(19, 30);
         let buf = crate::shell::geometry::draw(60, 12, |f, area, palette| {
             let refs: Vec<&Track> = all.iter().collect();
             render(
@@ -1328,8 +1330,7 @@ mod tests {
         // The gutter used to be taken out of the artwork's own columns, so
         // the image was fitted to a narrower box and stopped short of
         // filling its rows.
-        let square = crate::shell::carousel::square_width(THUMB_ROWS);
-        assert_eq!(cover.width, square, "all the width that makes it square");
+        assert_eq!(cover.width, 5, "all the width that makes it square");
 
         let title = crate::shell::geometry::find(&buf, "Track 0").expect("its title");
         let past = cover.x + cover.width + THUMB_GAP;

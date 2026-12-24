@@ -906,10 +906,8 @@ mod tests {
         // It doubled the height, which is square only on a cell exactly
         // twice as tall as it is wide — the same assumption the cards were
         // built on and had to be taken back out of.
-        // At the default card width the proportion happens to be two, so
-        // comparing against it proves nothing: the cover is drawn and
-        // measured against the card's own cover instead.
         use crate::shell::{carousel, geometry};
+        carousel::set_cell_size(19, 30);
         let mut t = track();
         // Without one the cover is never asked for, so nothing is measured.
         t.cover = Some("https://example.invalid/c.jpg".into());
@@ -928,13 +926,8 @@ mod tests {
                 true
             })
         });
-        let cover = drawn.first().copied().expect("the cover was drawn");
-        assert_eq!(
-            cover.width,
-            carousel::square_width(cover.height),
-            "the cover is square by the same rule a card's is, rather than \
-             by a doubling that only holds on a 1:2 cell"
-        );
+        let cover = drawn.first().expect("the cover was drawn");
+        assert_eq!((cover.height, cover.width), (3, 5), "90 pixels each way");
     }
 
     #[test]
