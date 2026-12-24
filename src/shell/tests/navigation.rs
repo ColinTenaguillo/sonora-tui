@@ -836,6 +836,35 @@ fn the_number_of_the_section_under_a_list_or_a_search_comes_back_to_it() {
 }
 
 #[test]
+fn h_and_l_in_a_view_over_the_home_page_leave_its_row_as_it_was() {
+    // They stepped along the row under the queue, unseen: Esc came back to
+    // another card lit, and Enter opened that one.
+    let lit = |app: &App| app.selected_card().map(|card| card.title);
+    for over in [KeyCode::Char('Q'), KeyCode::Char('H'), KeyCode::Enter] {
+        let mut app = home_with_a_carousel_row();
+        press(&mut app, over);
+        assert_ne!(app.showing(), Showing::Section(sidebar::Section::Music));
+        press(&mut app, KeyCode::Char('l'));
+        press(&mut app, KeyCode::Char('l'));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(lit(&app).as_deref(), Some("Album 0"), "after {over:?}");
+        press(&mut app, KeyCode::Enter);
+        let screen = drawn(&mut app);
+        assert!(
+            screen.contains("Album 0") && !screen.contains("Album 2"),
+            "after {over:?}:\n{screen}"
+        );
+    }
+    // The Tracks section is a list as well, with the page under it.
+    let mut app = home_with_a_carousel_row();
+    app.update(Action::GoToSection(sidebar::Section::Tracks));
+    press(&mut app, KeyCode::Char('l'));
+    press(&mut app, KeyCode::Char('l'));
+    app.update(Action::GoToSection(sidebar::Section::Music));
+    assert_eq!(lit(&app).as_deref(), Some("Album 0"), "after Tracks");
+}
+
+#[test]
 fn escape_steps_back_like_the_bracket_and_never_quits() {
     // Escape and `[` are the same step. Escape is the key people reach
     // for to leave where they are, and leaving should mean one thing
