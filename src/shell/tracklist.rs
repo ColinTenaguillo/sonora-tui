@@ -53,8 +53,7 @@ const BARE_HEADER_ROWS: u16 = super::carousel::HEADING_ROWS;
 const RING_WIDTH: u16 = 1;
 
 /// An opened album or playlist puts a cover and its details above all that.
-/// The cover is 8 rows, which is square at a terminal cell's aspect for the
-/// 16 columns it spans, plus a blank line under it.
+/// The cover is 8 rows, plus a blank line under it.
 const BANNER_ROWS: u16 = 9;
 
 /// The fewest steps between the track its header goes compact on and the one
@@ -892,7 +891,6 @@ fn render_banner<F>(
 ) where
     F: FnMut(&mut Frame, Rect, &str, super::artwork::Shape) -> bool,
 {
-    const COVER_WIDTH: u16 = 16;
     const COVER_HEIGHT: u16 = 8;
 
     // A row opened with "see all" has no artwork of its own -- a row is not
@@ -903,7 +901,7 @@ fn render_banner<F>(
     // The text sits beside the cover, two columns from it.
     let (cover_w, cover_h, gap) = if banner.cover.is_some() || banner.round {
         (
-            COVER_WIDTH.min(area.width),
+            super::carousel::square_width(COVER_HEIGHT).min(area.width),
             COVER_HEIGHT.min(area.height),
             2,
         )

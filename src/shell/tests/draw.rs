@@ -56,6 +56,65 @@ fn the_scrollbar_reaches_the_bottom_of_the_pane() {
 }
 
 #[test]
+fn a_cover_no_edge_of_the_pane_cuts_is_drawn_whole_whatever_the_cell() {
+    // A box part of a column short of a square, or wider than one, was taken
+    // for a cover cut by the pane's edge. The player's lost its right side in
+    // a window under 84 columns, an opened playlist's its right side or its
+    // bottom, and those in the list `P` opens their bottom.
+    use ratatui::style::Color;
+    // Red, but for a blue strip down its right side and along its bottom.
+    let strips = |x: u32, y: u32| match x.max(y) < 608 {
+        true => image::Rgb([255, 0, 0]),
+        false => image::Rgb([0, 0, 255]),
+    };
+    let picture = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(640, 640, strips));
+    let covers: [(&str, super::session::Open); 3] = [
+        ("the player's", |app| {
+            app.tracks[0].cover = Some("u".into());
+            app.now_playing.track = Some(app.tracks.remove(0));
+        }),
+        ("an opened playlist's", |app| {
+            with_open_playlist(app, "mine");
+            app.open.as_mut().expect("the playlist").cover = Some("u".into());
+        }),
+        ("the list P opens", |app| {
+            app.playlists = vec![owned_playlist("mine", "Mine", true)];
+            app.playlists[0].cover = Some("u".into());
+            press(app, KeyCode::Char('P'));
+        }),
+    ];
+    let mut lost = Vec::new();
+    for (width, height) in [(9, 19), (10, 22), (8, 20), (19, 30)] {
+        carousel::set_cell_size(width, height);
+        // The one way to say how large a cell is without a terminal to ask.
+        #[allow(deprecated)]
+        let mut picker = ratatui_image::picker::Picker::from_fontsize((width, height).into());
+        picker.set_protocol_type(ratatui_image::picker::ProtocolType::Halfblocks);
+        for (cover, open) in covers {
+            let mut app = signed_in(sidebar::Section::Tracks);
+            app.tracks = some_tracks(&["One"]);
+            let art = artwork::Artwork::holding(picker.clone(), "u", picture.clone());
+            app.artwork = Some(art);
+            open(&mut app);
+            let buf = geometry::draw(80, 24, |f, _, _| draw(f, &mut app));
+
+            let red = |at: &_| matches!(buf[*at].fg, Color::Rgb(200.., 0, 0));
+            let first = buf.area.positions().find(red).expect(cover);
+            let blue = |c: &Color| matches!(c, Color::Rgb(_, 0, 16..));
+            let strip = |at| [buf[at].fg, buf[at].bg].iter().any(blue);
+            let right = (first.x..80).any(|x| strip((x, first.y)));
+            let bottom = (first.y..24).any(|y| strip((first.x, y)));
+            if !(right && bottom) {
+                lost.push(format!(
+                    "{cover}, {width}x{height}: right {right}, bottom {bottom}"
+                ));
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+#[test]
 fn the_event_loop_clears_before_the_frame_that_needs_it() {
     // The flag is only worth setting if the loop acts on it. The loop
     // itself needs a terminal and a signed-in session to run, so this
