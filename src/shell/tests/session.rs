@@ -2902,6 +2902,25 @@ fn the_session_box_s_cursor_stays_on_copy_code_when_a_member_leaves() {
 }
 
 #[test]
+fn the_session_box_says_reconnecting_from_the_drop_until_the_session_is_joined_again() {
+    use crate::listening::Heard;
+    let mut app = in_session();
+    press(&mut app, KeyCode::Char('U'));
+    let link = app.session_link;
+    for (heard, reconnecting) in [
+        (joined(false, "sample", None), false),
+        (Heard::Lost, true),
+        (joined(false, "sample", None), false),
+    ] {
+        app.update(Action::SessionHeard { link, heard });
+        let text = drawn(&mut app);
+        assert!(text.contains("Session 123-456"), "{text}");
+        let said = text.contains("Session 123-456 · Reconnecting…");
+        assert_eq!(said, reconnecting, "{text}");
+    }
+}
+
+#[test]
 fn the_session_box_names_the_key_that_removes_someone_only_where_one_does() {
     for (remove, hint) in [
         ("0", "Enter on a row, 0 to remove someone, Esc to close."),
