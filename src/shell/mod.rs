@@ -9877,22 +9877,33 @@ impl App {
     /// the question about Widevine, and a sign-in under way.
     fn keys_are_spoken_for(&self) -> bool {
         let boxes = [
+            self.typing(),
             self.smart_form.is_some(),
             self.tag_form.is_some(),
-            self.station_form.is_some(),
             self.prompt.is_some(),
             self.artist_pick.is_some(),
             self.library_pick.is_some(),
             self.channel_pick.is_some(),
-            self.setting_edit.is_some(),
             self.session_box.is_some(),
-            self.showing_help && self.help_search.typing,
-            self.search.as_ref().is_some_and(|s| s.typing),
-            self.filtering,
             self.cdm.asking(),
             self.session.is_none() && self.login.under_way(),
         ];
         boxes.contains(&true)
+    }
+
+    /// Whether text is being typed, into a search, a filter or a box over
+    /// the page, rather than a list picked from or a question answered.
+    fn typing(&self) -> bool {
+        let fields = [
+            self.station_form.is_some(),
+            (self.prompt.as_ref()).is_some_and(|prompt| prompt.typing()),
+            self.setting_edit.is_some(),
+            (self.session_box.as_ref()).is_some_and(|open| open.code.is_some()),
+            self.showing_help && self.help_search.typing,
+            self.search.as_ref().is_some_and(|s| s.typing),
+            self.filtering,
+        ];
+        fields.contains(&true)
     }
 
     /// The question about a newer release takes every key, as the
@@ -11850,8 +11861,22 @@ impl App {
         }
         let vocabulary = current.smart_vocabulary()?;
         self.end_wait("reading the rules");
-        self.smart_form = Some(smartedit::SmartForm::of(playlist, vocabulary));
+        if !self.stays_shut("{g} again opens the rules of", &playlist.name) {
+            self.smart_form = Some(smartedit::SmartForm::of(playlist, vocabulary));
+        }
         None
+    }
+
+    /// Whether the form just read stays shut, as text is being typed
+    /// elsewhere: the rest of it would go into the form, and its Enter would
+    /// write that to the file or the server. `again`, before the `title` it
+    /// is of, then says which key opens it.
+    fn stays_shut(&mut self, again: &str, title: &str) -> bool {
+        let typing = self.typing();
+        if typing {
+            self.say(format!("{} {title}", self.keymap.fill(again)));
+        }
+        typing
     }
 
     /// The rules' editor waits from here for the answer to `edit`, its save:
@@ -11927,8 +11952,11 @@ impl App {
         title: String,
         tags: music::TrackTags,
     ) -> Option<Action> {
-        if request == self.form_asked {
-            self.end_wait("reading the tags");
+        if request != self.form_asked {
+            return None;
+        }
+        self.end_wait("reading the tags");
+        if !self.stays_shut("{T} again opens the tags of", &title) {
             let file = crate::catalogue::Session::file_of(&id).to_owned();
             let keep = self.state.keep_tag_dates;
             self.tag_form = Some(form::TagForm::tags(id, title, file, tags, keep));

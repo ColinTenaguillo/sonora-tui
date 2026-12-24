@@ -348,3 +348,66 @@ fn tags_that_arrive_over_a_question_come_up_over_it_and_take_the_keys() {
     // The question is back, as it was.
     assert!(drawn(&mut app).contains("Delete \"Beta\" from the disk?"));
 }
+
+#[test]
+fn tags_that_arrive_while_text_is_typed_elsewhere_open_no_form_and_name_the_key_that_does() {
+    // The rest of the text went into the title, and its Enter wrote that to
+    // the file.
+    use KeyCode::{Char, Enter};
+    let mut lost = Vec::new();
+    let mut check = |name: &str, open: &dyn Fn(&mut App)| {
+        let typed = |arrive: fn(&mut App)| {
+            let mut app = on_files(1);
+            press(&mut app, Char('T'));
+            open(&mut app);
+            press(&mut app, Char('1'));
+            arrive(&mut app);
+            let said = app.status.take();
+            press(&mut app, Char('2'));
+            (drawn(&mut app), said)
+        };
+        let (kept, _) = typed(|_| ());
+        assert!(kept.contains("12"), "{name}:\n{kept}");
+        let (screen, said) = typed(read);
+        if screen != kept || said.as_deref() != Some("T again opens the tags of Beta") {
+            lost.push(format!("{name}, saying {said:?}:\n{screen}"));
+        }
+    };
+    let fields: [(&str, &[KeyCode]); 6] = [
+        ("the filter", &[Char('/')]),
+        ("the search", &[Char('s')]),
+        ("the search of the keys", &[Char('?'), Char('/')]),
+        ("the search for a playlist", &[Char('P'), Char('/')]),
+        ("the name of a playlist", &[Char('P'), Enter]),
+        ("the code of a Session", &[Char('U'), Char('j'), Enter]),
+    ];
+    for (name, keys) in fields {
+        check(name, &|app| keys.iter().for_each(|code| press(app, *code)));
+    }
+    for (name, open) in super::session::boxes() {
+        if ["a station", "a setting"].contains(&name) {
+            check(name, &open);
+        }
+    }
+    assert!(lost.is_empty(), "{}", lost.join("\n"));
+}
+
+#[test]
+fn tags_that_arrive_over_a_list_to_pick_from_come_up_over_it() {
+    let lists = [
+        "a playlist to add to",
+        "an artist to open",
+        "the libraries",
+        "the channels",
+        "a session",
+    ];
+    let boxes: std::collections::HashMap<_, _> = super::session::boxes().into_iter().collect();
+    for name in lists {
+        let mut app = on_files(1);
+        press(&mut app, KeyCode::Char('T'));
+        boxes[name](&mut app);
+        read(&mut app);
+        let screen = drawn(&mut app);
+        assert!(screen.contains("╭ Tags "), "{name}:\n{screen}");
+    }
+}

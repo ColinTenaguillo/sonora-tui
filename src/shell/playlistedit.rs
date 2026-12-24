@@ -144,6 +144,21 @@ impl Prompt {
             typing: false,
         }
     }
+
+    /// Whether the keys are text to it, of a name, a path or a search,
+    /// rather than those of a list or of a question.
+    pub fn typing(&self) -> bool {
+        match self {
+            Prompt::AddTo { naming, typing, .. } => *typing || naming.is_some(),
+            Prompt::Folder(Ask::Move(pick)) => pick.typing || pick.naming.is_some(),
+            Prompt::Export { replacing, .. } => !replacing,
+            Prompt::Delete { .. }
+            | Prompt::Folder(Ask::Delete { .. })
+            | Prompt::DeleteFile { .. }
+            | Prompt::RemoveStation { .. } => false,
+            _ => true,
+        }
+    }
 }
 
 /// What the user decided, for the loop to send to the service.
@@ -1232,6 +1247,54 @@ mod tests {
             matches!(&p, Prompt::AddTo { filter, selected: 0, .. } if filter.is_empty()),
             "{p:?}"
         );
+    }
+
+    #[test]
+    fn a_name_a_path_and_a_search_are_typed_and_a_list_or_a_question_is_not() {
+        use crate::shell::folderpick::Pick;
+        let playlist = crate::library::outline::Entry::Playlist("a".into());
+        let filing = Pick::new(playlist, "Mine".into(), Vec::new(), None);
+        // The row that makes a new one is the first here, the second there.
+        let lists = [
+            (adding(), vec![KeyCode::Enter]),
+            (
+                Prompt::Folder(Ask::Move(filing)),
+                vec![KeyCode::Down, KeyCode::Enter],
+            ),
+        ];
+        for (mut p, new_one) in lists {
+            assert!(!p.typing(), "a list: {p:?}");
+            on_key(&mut p, KeyCode::Char('/'), &[]);
+            assert!(p.typing(), "its search: {p:?}");
+            on_key(&mut p, KeyCode::Esc, &[]);
+            assert!(!p.typing(), "the list again: {p:?}");
+            for code in new_one {
+                on_key(&mut p, code, &[]);
+            }
+            assert!(p.typing(), "a name: {p:?}");
+        }
+        let export = |replacing| Prompt::Export {
+            uuid: "a".into(),
+            title: "Mine".into(),
+            path: "mine.m3u8".into(),
+            replacing,
+        };
+        assert!(export(false).typing(), "a path");
+        let (id, name) = ("a".to_owned(), "Mine".to_owned());
+        for question in [
+            export(true),
+            Prompt::Delete {
+                uuid: id.clone(),
+                title: name.clone(),
+            },
+            Prompt::Folder(Ask::Delete {
+                id: id.clone(),
+                name: name.clone(),
+            }),
+            Prompt::RemoveStation { id, name },
+        ] {
+            assert!(!question.typing(), "{question:?}");
+        }
     }
 
     #[test]
