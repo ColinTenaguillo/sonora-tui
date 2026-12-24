@@ -3088,6 +3088,12 @@ impl App {
         self.starting.unwrap_or(self.now_playing.position)
     }
 
+    /// Whether the track in the bar is an internet radio station.
+    fn plays_station(&self) -> bool {
+        let playing = self.now_playing.track.as_ref();
+        playing.is_some_and(|t| crate::catalogue::Session::is_station(&t.id))
+    }
+
     /// Where a seek lands: a step along the track, short of its end, or
     /// nowhere when nothing is playing. Asked by the bar, which moves at
     /// once, and for the command to the player, so the two cannot disagree.
@@ -8142,7 +8148,7 @@ impl App {
             // track: the next is not to be lined up.
             PlaybackEvent::Downloaded(id) => self.on_downloaded(id),
             PlaybackEvent::Titled { id, title } => self.on_titled(id, title),
-            PlaybackEvent::Finished(_) => self.on_finished(),
+            PlaybackEvent::Finished(_) => self.tune_in_again().or_else(|| self.on_finished()),
             PlaybackEvent::Spectrum(bands) => {
                 self.spectrum = Some(bands);
                 None
@@ -8336,10 +8342,15 @@ impl App {
         // The station as it was queued, bare of the songs it named since.
         let station = self.queue.current().filter(|t| t.id == id)?;
         let playing = self.now_playing.track.as_mut().filter(|t| t.id == id)?;
-        *playing = match &title {
+        let shown = match &title {
             Some(title) => crate::catalogue::Session::on_air(station, title),
             None => station.clone(),
         };
+        // Tuned in to, a station names nothing at first: no news.
+        if *playing == shown {
+            return None;
+        }
+        *playing = shown;
         // Discord and the desktop hear of each song as of a new track.
         self.presence_shown = None;
         self.announced = None;
@@ -8530,6 +8541,20 @@ impl App {
                 None
             }
         }
+    }
+
+    /// The station that stopped sending, asked for again. One never ends on
+    /// its own, so one heard for a while lost its connection: that is no end
+    /// for the queue, the sleep timer or a Session to follow. One that ends
+    /// at once would only end again, and gives way as any track does.
+    fn tune_in_again(&mut self) -> Option<Action> {
+        const A_WHILE: Duration = Duration::from_secs(10);
+        if !self.plays_station() || self.along() < A_WHILE {
+            return None;
+        }
+        tracing::info!("the station stopped sending, tuning in again");
+        self.now_playing.place(Duration::ZERO);
+        Some(Action::PlayQueued)
     }
 
     fn on_finished(&mut self) -> Option<Action> {
