@@ -1924,3 +1924,23 @@ fn a_place_in_a_section_no_longer_drawn_goes_to_the_first_one_drawn() {
     let lit = app.selected_card().map(|c| c.title);
     assert_eq!(lit.as_deref(), Some("Album 0"));
 }
+
+#[test]
+fn s_over_the_lyrics_or_the_comments_shuts_them_as_the_box_opens() {
+    // What was typed went into a box out of sight under them, and the keys
+    // that shut them were letters of it.
+    for pane in ['L', 'W'] {
+        let mut app = signed_in(sidebar::Section::Tracks);
+        press(&mut app, KeyCode::Char(pane));
+        let under = drawn(&mut app);
+        press(&mut app, KeyCode::Char('s'));
+        for c in "Lola".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        let text = drawn(&mut app);
+        assert!(!under.contains("Lola") && text.contains("Lola"), "{text}");
+        assert!(!text.contains("Nothing is playing"), "{text}");
+        press(&mut app, KeyCode::Esc);
+        assert!(!drawn(&mut app).contains("Nothing is playing"), "{pane}");
+    }
+}
