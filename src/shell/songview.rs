@@ -61,6 +61,11 @@ pub enum Item {
     Like(usize),
 }
 
+/// Whether both are of one list: two songs of the album, two playlists.
+fn alike(one: &Item, other: &Item) -> bool {
+    std::mem::discriminant(one) == std::mem::discriminant(other)
+}
+
 /// How many lines of a description show until all of it is asked for,
 /// as on Sonora's page.
 const SAID: usize = 6;
@@ -362,11 +367,29 @@ impl Open {
     }
 
     /// `change` made to the page, the cursor still on what it was on: more
-    /// of the page lands once it shows, above the cursor as below it.
+    /// of the page lands once it shows, above the cursor as below it, and a
+    /// song or a playlist may leave the list the cursor is in, or join it.
     pub fn let_in(&mut self, change: impl FnOnce(&mut Self)) {
         let on = self.on();
+        let name = self.named(on).map(str::to_owned);
         change(self);
-        self.rest_on(on);
+        let again = |item: &Item| alike(item, &on) && self.named(*item) == name.as_deref();
+        // Its own row first: a station may list a song twice, and each
+        // frame drawn would take the cursor back to the first of them.
+        let found = match again(&on) {
+            true => on,
+            false => self.items().into_iter().find(again).unwrap_or(on),
+        };
+        self.rest_on(found);
+    }
+
+    /// What tells a song or a playlist from the others of its list, on
+    /// whatever row it is. None for the rest, which keep their rows.
+    fn named(&self, item: Item) -> Option<&str> {
+        match item {
+            Item::Playlist(at) => Some(&self.yours.playlists.get(at)?.0),
+            _ => Some(self.listed(item)?.id.as_str()),
+        }
     }
 
     /// Every list of songs the page holds, its own song among them.
@@ -398,22 +421,29 @@ impl Open {
         self.follow = true;
     }
 
-    /// The cursor on `item`, wherever what changed above it has put that.
+    /// The cursor on `item`, wherever what changed above it has put that, or
+    /// on the last of its list where that is shorter now.
     fn rest_on(&mut self, item: Item) {
-        let at = self.items().iter().position(|other| *other == item);
-        self.cursor = at.unwrap_or_default();
+        let items = self.items();
+        let at = items.iter().position(|other| *other == item);
+        let last = || items.iter().rposition(|other| alike(other, &item));
+        self.cursor = at.or_else(last).unwrap_or_default();
+    }
+
+    /// The song of the album, or among those like it, that `item` is.
+    fn listed(&self, item: Item) -> Option<&Track> {
+        match (item, &self.page.as_ref()?.place) {
+            (Item::OnAlbum(at), Some(place)) => place.tracks.get(at),
+            (Item::Like(at), _) => self.like.get(at),
+            _ => None,
+        }
     }
 
     /// The song the keys act on: the one of its album the cursor is on,
     /// else the page's own.
     pub fn track(&self) -> Option<Track> {
-        let page = self.page.as_ref()?;
-        let listed = match (self.on(), &page.place) {
-            (Item::OnAlbum(at), Some(place)) => place.tracks.get(at),
-            (Item::Like(at), _) => self.like.get(at),
-            _ => None,
-        };
-        Some(listed.unwrap_or(&page.track).clone())
+        let own = &self.page.as_ref()?.track;
+        Some(self.listed(self.on()).unwrap_or(own).clone())
     }
 
     /// What enter plays: the album from the song of it the cursor is on,
