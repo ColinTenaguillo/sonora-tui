@@ -1,4 +1,4 @@
-//! Cover art, fetched once and cached.
+//! Cover art, fetched as it is drawn and cached.
 //!
 //! Detection happens once at startup: kitty, iTerm2 and sixel give real
 //! images, and everything else falls back to half blocks — each cell carrying
@@ -84,6 +84,8 @@ struct Ready {
     /// the fold and one card at the right-hand edge, so this is at most one
     /// extra encoding per cover.
     cut: Option<(Size, Protocol)>,
+    /// The last frame it was on screen in, be it under a message.
+    drawn: usize,
 }
 
 /// How many sizes of one cover keep their encoding: the card, the track
@@ -91,13 +93,31 @@ struct Ready {
 /// dropped, and a resized terminal does not keep stale ones forever.
 const WHOLE_SIZES: usize = 4;
 
+/// What the covers held may take in memory: a hundred and fifty or so of 640
+/// pixels, a few pages of a grid, but under forty of the largest. Past that,
+/// as each comes, the ones drawn longest ago are let go of: held until the
+/// app quit, those of a library scrolled through came to gigabytes.
+const HELD_BYTES: usize = 256 << 20;
+
 impl Ready {
     fn new(image: image::DynamicImage) -> Self {
         Self {
             whole: Vec::new(),
             image,
             cut: None,
+            drawn: 0,
         }
+    }
+
+    /// About what this cover takes in memory: its picture, and its encodings,
+    /// which for one of 320 pixels take as much again. Each is counted as
+    /// kitty is sent it, four bytes a pixel in base64; the other protocols
+    /// take less.
+    fn bytes(&self, cell: ratatui_image::FontSize) -> usize {
+        let encodings = self.whole.iter().chain(&self.cut);
+        let cells: u32 = encodings.map(|(_, encoded)| encoded.size().area()).sum();
+        let pixels = cells as usize * usize::from(cell.width) * usize::from(cell.height);
+        self.image.as_bytes().len() + pixels * 4 * 4 / 3
     }
 
     /// The encoding that draws this cover whole into `area`, made the first
@@ -212,9 +232,12 @@ pub struct Artwork {
     tx: UnboundedSender<Loaded>,
     /// The cover Zen shows, by its address, and the larger pictures of it,
     /// best first: none until they were looked up. Those of one cover only,
-    /// as each is several megabytes once decoded and no other picture leaves
-    /// the cache.
+    /// as each is several megabytes once decoded and no other view draws
+    /// them.
     larger: Option<(String, Vec<String>)>,
+    /// The last frame a cover was on screen in, by ratatui's count: those
+    /// that were in it still are.
+    frame: usize,
     /// Where a message is drawn over the page in this frame.
     pub covered: Rect,
 }
@@ -287,6 +310,7 @@ impl Artwork {
             http: crate::config::http(),
             tx,
             larger: None,
+            frame: 0,
             covered: Rect::ZERO,
         }
     }
@@ -383,7 +407,8 @@ impl Artwork {
         if area.width == 0 || area.height == 0 {
             return false;
         }
-        self.request_shaped(url, shape, frame.count());
+        self.frame = frame.count();
+        self.request_shaped(url, shape);
         if self.gives_way(area) {
             return false;
         }
@@ -630,25 +655,25 @@ impl Artwork {
     /// Start a fetch of this URL in this shape, unless it is here, on its
     /// way, or failed a moment ago. With [`AT_ONCE`] on their way, the next
     /// frame that draws it asks again.
-    fn request_shaped(&mut self, url: &str, shape: Shape, frame: usize) {
+    fn request_shaped(&mut self, url: &str, shape: Shape) {
         let key = (url.to_string(), shape);
         let wait = match self.cache.get_mut(&key) {
             None => RETRY_AFTER,
             Some(Entry::Failed { at, wait }) if at.elapsed() >= *wait => {
                 (*wait * 2).min(RETRY_AFTER * 10)
             }
-            Some(Entry::Loading { drawn, .. }) => {
-                *drawn = frame;
+            Some(Entry::Loading { drawn, .. } | Entry::Ready(Ready { drawn, .. })) => {
+                *drawn = self.frame;
                 return;
             }
-            Some(Entry::Ready(_) | Entry::Failed { .. }) => return,
+            Some(Entry::Failed { .. }) => return,
         };
         let loading = |entry: &&Entry| matches!(entry, Entry::Loading { .. });
         if self.cache.values().filter(loading).count() >= AT_ONCE {
             // Those the last frame did not draw make room: the covers of a
             // server that never answers would hold up every page after theirs.
             self.cache.retain(|_, entry| match entry {
-                Entry::Loading { drawn, .. } => *drawn + 1 >= frame,
+                Entry::Loading { drawn, .. } => *drawn + 1 >= self.frame,
                 _ => true,
             });
             return;
@@ -670,7 +695,7 @@ impl Artwork {
         });
         let entry = Entry::Loading {
             _task: task,
-            drawn: frame,
+            drawn: self.frame,
             wait,
         };
         self.cache.insert(key, entry);
@@ -695,17 +720,49 @@ impl Artwork {
     /// go of while it was on its way.
     pub fn insert(&mut self, loaded: Loaded) {
         let key = (loaded.url, loaded.shape);
-        let Some(&Entry::Loading { wait, .. }) = self.cache.get(&key) else {
+        let Some(&Entry::Loading { drawn, wait, .. }) = self.cache.get(&key) else {
             return;
         };
         let entry = match loaded.decoded {
-            Some(image) => Entry::Ready(Ready::new(image)),
+            Some(image) => Entry::Ready(Ready {
+                drawn,
+                ..Ready::new(image)
+            }),
             None => Entry::Failed {
                 at: Instant::now(),
                 wait,
             },
         };
         self.cache.insert(key, entry);
+        self.let_go();
+    }
+
+    /// What the covers held take in memory.
+    fn held(&self) -> usize {
+        let cell = self.picker.font_size();
+        let ready = self.cache.values().filter_map(|entry| match entry {
+            Entry::Ready(ready) => Some(ready.bytes(cell)),
+            _ => None,
+        });
+        ready.sum()
+    }
+
+    /// Let go of the covers drawn longest ago until the others fit in
+    /// [`HELD_BYTES`]. One scrolled back to is asked for again, so those on
+    /// screen are kept however much they take: the next frame would ask for
+    /// them, and each would push another out as it came.
+    fn let_go(&mut self) {
+        while self.held() > HELD_BYTES {
+            let off_screen = self.cache.iter().filter_map(|(key, entry)| match entry {
+                Entry::Ready(ready) if ready.drawn != self.frame => Some((ready.drawn, key)),
+                _ => None,
+            });
+            let Some((_, oldest)) = off_screen.min_by_key(|(drawn, _)| *drawn) else {
+                return;
+            };
+            let oldest = oldest.clone();
+            self.cache.remove(&oldest);
+        }
     }
 }
 
@@ -1083,19 +1140,7 @@ mod tests {
         // Half blocks are the only protocol whose output lands in the
         // buffer where a test can read it back.
         let render = |rows: u16| {
-            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-            let mut art = Artwork {
-                cache: HashMap::new(),
-                picker: Picker::halfblocks(),
-                http: crate::config::http(),
-                tx,
-                larger: None,
-                covered: Rect::ZERO,
-            };
-            art.cache.insert(
-                ("u".to_string(), Shape::Square),
-                Entry::Ready(Ready::new(image.clone())),
-            );
+            let mut art = Artwork::holding(Picker::halfblocks(), "u", image.clone());
             let mut term = Terminal::new(TestBackend::new(16, 8)).unwrap();
             term.draw(|f| {
                 assert!(art.render_shaped(f, Rect::new(0, 0, 16, rows), "u", Shape::Square));
@@ -1436,14 +1481,7 @@ mod tests {
             // half-block decode keeps, the circle being cut afterwards.
             let image = image::DynamicImage::ImageRgba8(red.clone());
             let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-            let mut art = Artwork {
-                cache: HashMap::new(),
-                picker: picker.clone(),
-                http: crate::config::http(),
-                tx,
-                larger: None,
-                covered: Rect::ZERO,
-            };
+            let mut art = Artwork::with_picker(picker.clone(), tx);
             art.cache
                 .insert(("u".into(), shape), Entry::Ready(Ready::new(image)));
             let mut term = Terminal::new(TestBackend::new(16, 8)).unwrap();
@@ -1554,8 +1592,9 @@ mod tests {
 
     #[test]
     fn the_larger_pictures_of_a_cover_are_let_go_of_at_the_next_one_even_those_still_coming() {
-        // No other picture leaves the cache: a song an album's large cover each
-        // would fill the memory by several megabytes at every track.
+        // The largest pictures of all, which only Zen draws: kept, they would
+        // take the place of the covers of the page behind it, a song after
+        // another.
         let mut art = Artwork::holding(kitty(), "small", image::DynamicImage::new_rgb8(8, 8));
         assert!(art.start_larger("small"));
         assert!(!art.start_larger("small"), "looked up once");
@@ -1585,6 +1624,84 @@ mod tests {
         assert_eq!(art.larger, Some(("next".into(), Vec::new())));
     }
 
+    /// The cover at `url`, asked for by now, comes: seven megabytes, as one
+    /// of a file can be.
+    fn comes(art: &mut Artwork, url: &str) {
+        art.insert(Loaded {
+            url: url.to_owned(),
+            shape: Shape::Square,
+            decoded: Some(image::DynamicImage::new_rgb8(1500, 1500)),
+        });
+    }
+
+    #[tokio::test]
+    async fn the_covers_drawn_longest_ago_are_let_go_of_and_asked_for_again() {
+        use ratatui::{backend::TestBackend, Terminal};
+        let mut term = Terminal::new(TestBackend::new(2, 1)).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut art = Artwork::with_picker(kitty(), tx);
+        let covers: Vec<_> = (0..60).map(|i| format!("file:///none/{i}")).collect();
+        let late = ["file:///none/late".to_owned()];
+        page(&mut term, &mut art, &late);
+        for (i, cover) in covers.iter().enumerate() {
+            page(&mut term, &mut art, &covers[i..=i]);
+            comes(&mut art, cover);
+            // Drawn all along, as the cover in the bar is.
+            page(&mut term, &mut art, &covers[..1]);
+        }
+        // Its row was scrolled past before the others were on screen.
+        comes(&mut art, &late[0]);
+
+        let kept: Vec<usize> = (0..60).filter(|i| held(&art, &covers[*i])).collect();
+        let room = HELD_BYTES / (1500 * 1500 * 3);
+        assert_eq!(kept.len(), room);
+        assert_eq!(kept[0], 0, "the first to come, and still drawn");
+        assert_eq!(kept[1..], Vec::from_iter(61 - room..60));
+        assert!(!held(&art, &late[0]));
+
+        page(&mut term, &mut art, &covers[1..=1]);
+        assert!(held(&art, &covers[1]), "asked for again");
+    }
+
+    #[tokio::test]
+    async fn covers_on_screen_are_kept_whatever_they_take_even_under_a_message() {
+        use ratatui::{backend::TestBackend, Terminal};
+        let mut term = Terminal::new(TestBackend::new(2, 60)).unwrap();
+        let mut picker = Picker::halfblocks();
+        picker.set_protocol_type(ratatui_image::picker::ProtocolType::Iterm2);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut art = Artwork::with_picker(picker, tx);
+        // Over all of them: none is drawn until it goes.
+        art.covered = Rect::new(0, 0, 2, 60);
+        let covers: Vec<_> = (0..60).map(|i| format!("file:///none/{i}")).collect();
+        for cover in &covers {
+            page(&mut term, &mut art, &covers);
+            comes(&mut art, cover);
+        }
+        assert!(art.held() > HELD_BYTES);
+        assert!(covers.iter().all(|cover| held(&art, cover)));
+    }
+
+    #[test]
+    fn what_a_cover_takes_counts_what_is_sent_of_it() {
+        // Kitty is sent as much of a 320 pixel cover for one card as the
+        // picture takes.
+        let mut art = Artwork::holding(kitty(), "u", image::DynamicImage::new_rgb8(320, 320));
+        let picture = 320 * 320 * 3;
+        assert_eq!(art.held(), picture);
+
+        let (whole, cut) = (Rect::new(0, 0, 16, 8), Rect::new(16, 0, 16, 5));
+        let buf = crate::shell::geometry::draw(32, 8, |f, _, _| {
+            for area in [whole, cut] {
+                assert!(art.render_shaped(f, area, "u", Shape::Square));
+            }
+        });
+        let sent = |area: Rect| buf[area.as_position()].symbol().len();
+        let sent = sent(whole) + sent(cut);
+        let counted = art.held() - picture;
+        assert!(counted.abs_diff(sent) < sent / 100, "{counted} for {sent}");
+    }
+
     #[test]
     fn half_blocks_are_never_given_a_larger_picture() {
         let picker = Picker::halfblocks();
@@ -1612,18 +1729,11 @@ mod tests {
         // is wanted both ways. A cache keyed by URL alone would let whichever
         // view asked first decide how it looked everywhere.
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut art = Artwork {
-            cache: HashMap::new(),
-            picker: Picker::halfblocks(),
-            http: crate::config::http(),
-            tx,
-            larger: None,
-            covered: Rect::ZERO,
-        };
+        let mut art = Artwork::with_picker(Picker::halfblocks(), tx);
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
-            art.request_shaped("https://example.invalid/a.jpg", Shape::Square, 0);
-            art.request_shaped("https://example.invalid/a.jpg", Shape::Round, 0);
+            art.request_shaped("https://example.invalid/a.jpg", Shape::Square);
+            art.request_shaped("https://example.invalid/a.jpg", Shape::Round);
         });
         assert_eq!(art.cache.len(), 2, "one URL, two shapes, two entries");
     }
@@ -1633,19 +1743,12 @@ mod tests {
         // Before the fallback existed, a missing protocol marked every URL
         // Failed without fetching. Now the request goes out.
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut art = Artwork {
-            cache: HashMap::new(),
-            picker: Picker::halfblocks(),
-            http: crate::config::http(),
-            tx,
-            larger: None,
-            covered: Rect::ZERO,
-        };
+        let mut art = Artwork::with_picker(Picker::halfblocks(), tx);
         // No runtime here, so the spawn would panic; drive `request` inside
         // one and only check what it recorded.
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
-            art.request_shaped("https://example.invalid/a.jpg", Shape::Square, 0);
+            art.request_shaped("https://example.invalid/a.jpg", Shape::Square);
         });
         assert!(
             matches!(
@@ -1664,7 +1767,6 @@ mod cut_alignment {
     use ratatui::backend::TestBackend;
     use ratatui::layout::Rect;
     use ratatui::Terminal;
-    use std::collections::HashMap;
 
     /// The columns a cover paints in the top row, `R` for its red left half
     /// and `B` for its blue right half, drawn `rows` deep into `w` columns.
@@ -1678,19 +1780,7 @@ mod cut_alignment {
             };
         }
         let image = image::DynamicImage::ImageRgb8(img);
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut art = Artwork {
-            cache: HashMap::new(),
-            picker: Picker::halfblocks(),
-            http: crate::config::http(),
-            tx,
-            larger: None,
-            covered: Rect::ZERO,
-        };
-        art.cache.insert(
-            ("u".to_string(), Shape::Square),
-            Entry::Ready(Ready::new(image)),
-        );
+        let mut art = Artwork::holding(Picker::halfblocks(), "u", image);
         let mut term = Terminal::new(TestBackend::new(w, 3)).unwrap();
         term.draw(|f| {
             art.render_shaped(f, Rect::new(0, 0, w, rows), "u", Shape::Square);
