@@ -116,6 +116,35 @@ pub fn wrapped(units: Vec<Vec<Span<'static>>>, gap: usize, width: u16) -> Vec<Li
     lines
 }
 
+/// How much of its own chrome a view draws above its content.
+///
+/// One enum for the grid and the list: search reuses both under its own
+/// heading, box and tabs, and a second heading with a second filter box
+/// under the search box would be the same furniture twice.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Chrome {
+    /// The view's own heading and filter box, and whatever else heads it:
+    /// a list's column headers, a grid's tab strip.
+    #[default]
+    Full,
+    /// Only what the caller cannot draw for it — a list's column headers,
+    /// nothing at all for a grid.
+    Bare,
+}
+
+/// A box of the given size centred inside `area`, clamped so it always
+/// fits: where every modal is drawn.
+pub fn centred(area: Rect, width: u16, height: u16) -> Rect {
+    let w = width.min(area.width);
+    let h = height.min(area.height);
+    Rect {
+        x: area.x + (area.width.saturating_sub(w)) / 2,
+        y: area.y + (area.height.saturating_sub(h)) / 2,
+        width: w,
+        height: h,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use ratatui::layout::Rect;
@@ -181,34 +210,5 @@ mod tests {
         let r = split(Rect::new(0, 0, 10, 20));
         assert!(r.sidebar.width <= 10);
         assert_eq!(r.main.width, 10 - r.sidebar.width);
-    }
-}
-
-/// How much of its own chrome a view draws above its content.
-///
-/// One enum for the grid and the list: search reuses both under its own
-/// heading, box and tabs, and a second heading with a second filter box
-/// under the search box would be the same furniture twice.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub enum Chrome {
-    /// The view's own heading and filter box, and whatever else heads it:
-    /// a list's column headers, a grid's tab strip.
-    #[default]
-    Full,
-    /// Only what the caller cannot draw for it — a list's column headers,
-    /// nothing at all for a grid.
-    Bare,
-}
-
-/// A box of the given size centred inside `area`, clamped so it always
-/// fits: where every modal is drawn.
-pub fn centred(area: Rect, width: u16, height: u16) -> Rect {
-    let w = width.min(area.width);
-    let h = height.min(area.height);
-    Rect {
-        x: area.x + (area.width.saturating_sub(w)) / 2,
-        y: area.y + (area.height.saturating_sub(h)) / 2,
-        width: w,
-        height: h,
     }
 }
