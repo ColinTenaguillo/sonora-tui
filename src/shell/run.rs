@@ -443,7 +443,11 @@ fn load_track(
         return;
     }
     let service = app.session.as_ref().map(|s| s.slug().to_owned());
-    track.service = service.filter(|_| !crate::catalogue::Session::is_station(&track.id));
+    let station = crate::catalogue::Session::is_station(&track.id);
+    track.service = service.filter(|_| !station);
+    // A station is heard where it is on air now, however long a Session has
+    // had it on.
+    let from = if station { Duration::ZERO } else { from };
     // Remembered as it starts rather than as it ends: a track skipped half
     // way through is still one the user heard and may want to name later.
     if app.queue.remember(&track) && app.history_list.selected > 0 {
@@ -1263,8 +1267,11 @@ fn carry_out(app: &mut App, order: crate::listening::Order, out: &Outlets) {
         Order::Pause => pause_for_session(app, &out.cmd_tx),
         Order::Resume => resume_for_session(app, &out.cmd_tx),
         Order::Seek(at) => {
-            app.move_to(at);
-            seek_to(app, at, &out.cmd_tx);
+            // A live stream has nowhere to seek to.
+            if !app.plays_station() {
+                app.move_to(at);
+                seek_to(app, at, &out.cmd_tx);
+            }
         }
         Order::Find(wanted) => find_for_session(app, wanted, &out.action_tx),
         Order::Say(said) => app.say(said),
@@ -9082,6 +9089,9 @@ mod tests {
         assert_eq!(heard(&mut looped), (vec![], None), "once");
         let jazz = "station:http://jazz.test/live";
         assert_eq!(played(&looped), [jazz]);
+        // Each time it is tuned in to, it first says that it names nothing.
+        looped.carry_out(titled(jazz, None)).await;
+        assert_eq!(heard(&mut looped), (vec![], None), "nothing new");
         let shown = |looped: &mut Looped| {
             let bar = looped.bar();
             let words = ["Jazz FM", "So What", "Miles Davis", "Blue in Green"];
@@ -9265,6 +9275,58 @@ mod tests {
             !listed.iter().any(|l| l.starts_with("radio of")),
             "{listed:?}"
         );
+    }
+
+    const JAZZ: &str = "station:http://jazz.test/live";
+    const TALK: &str = "station:http://talk.test:8000/live";
+
+    /// Jazz FM tuned in to with Enter on Radio, and Talk queued behind it.
+    async fn tuned_in() -> Looped {
+        let mut looped = Looped::signed_in(stations(true), Section::Radio).await;
+        looped.carry_out(Action::LoadStations).await;
+        looped.press_code(KeyCode::Enter).await;
+        looped.press('l').await;
+        looped.press('e').await;
+        assert_eq!(told(&looped), [format!("play {JAZZ}")]);
+        looped
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_station_heard_for_ten_seconds_is_tuned_in_to_again_once_its_connection_drops() {
+        use crate::playback::PlaybackEvent;
+        let _plain = crate::shell::icons::Fixed::at(false);
+        // One that ends at once would only end again: the next one plays.
+        for (heard, then, named) in [(10, JAZZ, "Jazz FM"), (9, TALK, "Talk")] {
+            let mut looped = tuned_in().await;
+            looped.started().await;
+            looped
+                .carry_out(titled(JAZZ, Some("Miles Davis - So What")))
+                .await;
+            for said in [
+                PlaybackEvent::Position(Duration::from_secs(heard)),
+                PlaybackEvent::Finished(Some(JAZZ.into())),
+            ] {
+                looped.carry_out(Action::Playback(said)).await;
+            }
+            assert_eq!(told(&looped), [format!("play {then}")], "after {heard} s");
+            // An end moves a Session on for everyone in it.
+            let ends = looped.app.session_here().ends;
+            assert_eq!(ends, u64::from(then != JAZZ), "after {heard} s");
+            let bar = looped.bar();
+            assert!(bar.contains(named) && !bar.contains("So What"), "{bar}");
+            assert!(!bar.contains(&format!("0:{heard:02}")), "{bar}");
+            assert!(bar.contains(crate::shell::icons::play()), "playing: {bar}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_station_s_dropped_connection_is_not_the_end_the_sleep_timer_waits_for() {
+        let mut looped = tuned_in().await;
+        three_minutes_in(&mut looped).await;
+        slept(&mut looped).await;
+        assert_eq!(told(&looped), [format!("play {JAZZ}")]);
+        let timer = looped.app.sleep;
+        assert_eq!(timer, Some(crate::shell::Sleep::EndOfTrack), "still set");
     }
 
     #[tokio::test(start_paused = true)]
@@ -12681,6 +12743,49 @@ mod tests {
             matches!(played.as_slice(), [one] if one.starts_with("play here")),
             "{played:?}"
         );
+    }
+
+    /// What a Session asks for the station `id`, an hour into it there.
+    fn shared_station(id: &str, name: &str, playing: bool) -> crate::listening::Order {
+        crate::listening::Order::Play {
+            track: Box::new(music::Track {
+                id: Some(id.into()),
+                name: name.into(),
+                playable: true,
+                ..Default::default()
+            }),
+            at: Duration::from_secs(3600),
+            playing,
+            ahead: None,
+            upcoming: Vec::new(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_s_station_counts_from_when_it_is_tuned_in_to_here() {
+        use crate::{listening::Order, playback::PlaybackEvent};
+        let mut looped = Looped::signed_in(stations(true), Section::Radio).await;
+        super::carry_out(
+            &mut looped.app,
+            shared_station(JAZZ, "Jazz FM", true),
+            &looped.out,
+        );
+        assert_eq!(told(&looped), [format!("play {JAZZ}")]);
+        looped.started().await;
+        let hour = Duration::from_secs(3600);
+        super::carry_out(&mut looped.app, Order::Seek(hour), &looped.out);
+        assert!(told(&looped).is_empty(), "it has nowhere to seek to");
+        let bar = looped.bar();
+        assert!(bar.contains("Jazz FM") && !bar.contains("60:00"), "{bar}");
+        // Heard for two seconds, it would only end again: the hour the
+        // Session counts is no connection that held.
+        for said in [
+            PlaybackEvent::Position(Duration::from_secs(2)),
+            PlaybackEvent::Finished(Some(JAZZ.into())),
+        ] {
+            looped.carry_out(Action::Playback(said)).await;
+        }
+        assert!(told(&looped).is_empty(), "not tuned in to over and over");
     }
 
     #[tokio::test(start_paused = true)]
