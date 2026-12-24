@@ -577,6 +577,24 @@ fn a_secret_is_drawn_as_dots_in_the_box_it_is_typed_in() {
 }
 
 #[test]
+fn a_folder_added_is_read_by_the_service_in_use_whatever_the_service_row_was_left_on() {
+    use crate::config::ProviderKind::{Local, Tidal};
+    for (in_use, step, left_on) in [(Tidal, 'h', "Local files"), (Local, 'l', "TIDAL")] {
+        let mut app = signed_in(sidebar::Section::Settings);
+        app.config.provider.kind = in_use;
+        press(&mut app, KeyCode::Char(step));
+        let row = setting_drawn(&mut app, "Service");
+        assert!(row.contains(left_on), "{row}");
+        retype(&mut app, settings::Setting::LocalFolders, "~/Music");
+        assert_eq!(app.config.local.folders, ["~/Music"]);
+        let screen = drawn(&mut app);
+        let read_again = screen.contains("Reading your music folders…");
+        assert_eq!(read_again, in_use == Local, "{in_use:?}: {screen}");
+        assert_eq!(app.session.is_none(), in_use == Local, "{in_use:?}");
+    }
+}
+
+#[test]
 fn session_expired_clears_the_session_and_tracks_and_shows_the_login_modal() {
     let mut app = App {
         session: Some(sample_session()),
@@ -652,6 +670,18 @@ fn enter_signs_in_again_when_the_session_expires_while_a_search_or_a_filter_is_t
             "{opens}, then /: {enter:?}"
         );
     }
+}
+
+#[test]
+fn a_session_that_expires_is_signed_in_to_again_whatever_the_service_row_was_left_on() {
+    let mut app = on_jellyfin();
+    press(&mut app, KeyCode::Char('h'));
+    let row = setting_drawn(&mut app, "Service");
+    assert!(row.contains("Subsonic server"), "{row}");
+    app.update(Action::SessionExpired);
+    press(&mut app, KeyCode::Enter);
+    let screen = drawn(&mut app);
+    assert!(screen.contains("Contacting Jellyfin…"), "{screen}");
 }
 
 #[test]
