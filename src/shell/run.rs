@@ -10329,30 +10329,17 @@ mod tests {
         assert_eq!(looped.edits().len(), 1);
         assert!(!screen(&mut looped).contains("Smart playlist"));
 
-        // Rules that arrive over another box come up on top of it, and
-        // take the keys until they are left.
-        looped.app.station_form = Some(crate::shell::form::Form::new(
-            None,
-            "A new station".into(),
-            &crate::shell::form::STATION,
-            music::StationDraft::default(),
-        ));
-        let read = looped
-            .app
-            .on_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
-        assert!(read.is_none(), "the station's form has the keys");
-        looped
-            .carry_out(Action::ReadRules {
-                request: crate::shell::RequestId::default(),
-                uuid: "workout".into(),
-                title: "Workout".into(),
-            })
-            .await;
+        // Rules that arrive over a question come up on top of it, and take
+        // the keys until they are left.
+        let read = looped.app.on_key(KeyCode::Char('g').into());
+        looped.send(read);
+        key(&mut looped, KeyCode::Char('D')).await;
+        looped.carry_out(Action::Tick).await;
         key(&mut looped, KeyCode::Esc).await;
         let drawn = screen(&mut looped);
         assert!(!drawn.contains("Smart playlist"), "{drawn}");
-        assert!(drawn.contains("╭ Station "), "{drawn}");
-        looped.app.station_form = None;
+        assert!(drawn.contains("Delete \"Workout\"?"), "{drawn}");
+        looped.app.prompt = None;
 
         // An answer for a session since left is another account's.
         let left = looped.app.session.clone().expect("signed in");
@@ -10404,6 +10391,29 @@ mod tests {
         assert!(!drawn.contains("rock"), "{drawn}");
         let said = looped.app.status.as_deref();
         assert_eq!(said, Some("a smart playlist needs a name"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rules_that_arrive_while_a_search_is_typed_leave_it_whole_and_the_playlist_as_it_is() {
+        // The rest of the name turned "all" into "any", and its s saved that.
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let mut looped = Looped::signed_in(smart(true), Section::Playlists).await;
+        for c in ['g', 's'] {
+            let asked = looped.app.on_key(KeyCode::Char(c).into());
+            looped.send(asked);
+        }
+        typed(&mut looped, "jack ");
+        let rules = looped.rx.recv().await;
+        looped.send(rules);
+        for c in "johnson".chars() {
+            key(&mut looped, KeyCode::Char(c)).await;
+        }
+        let written = looped.edits();
+        assert!(written.is_empty(), "{written:?}");
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("jack johnson"), "{drawn}");
+        let said = looped.app.status.as_deref();
+        assert_eq!(said, Some("g again opens the rules of Workout"));
     }
 
     #[tokio::test(start_paused = true)]
