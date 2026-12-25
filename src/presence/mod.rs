@@ -82,8 +82,8 @@ pub struct Source {
     pub listening_to: &'static str,
 }
 
-/// What a status told to Discord still waits for: a cover to search for
-/// by name, and the artist's picture to ask the service for.
+/// What a status told to Discord still waits for: a cover to look up,
+/// and the artist's picture to ask the service for.
 #[derive(Debug, Default)]
 pub struct Wanted {
     pub cover: Option<Search>,

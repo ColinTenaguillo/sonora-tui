@@ -762,7 +762,7 @@ show_album = true      # name the album under the artists
 badge = "off"          # the small picture: off, service, artist or app
 service_button = true  # a button that opens the song on its service
 app_button = true      # a button that opens sonora-tui's page
-local_artwork = true   # look a file's artist and album up for its cover
+local_artwork = true   # look a file's tags up for its cover
 ```
 
 `name`, Settings › Status name, is what your friends see after
@@ -777,7 +777,10 @@ Otherwise the album is looked up by name on Deezer, then iTunes, then
 MusicBrainz, as Sonora does, and the status shows the cover found, or none
 when no catalogue names that artist and album. A file's artist and album
 are looked up too, unless `local_artwork` is off (Settings › Covers of
-local files).
+local files); one whose tags name its MusicBrainz release, as Picard
+writes them, shows that very release's cover from the Cover Art Archive,
+or its release group's, and is searched by name only when the archive has
+neither.
 
 `badge`, Settings › Badge, is the small picture on the cover: the
 service's icon, the first credited artist's picture, or sonora-tui's.

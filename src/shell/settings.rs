@@ -350,7 +350,7 @@ impl Setting {
             Setting::DiscordBadge => "The service's icon, the artist's picture or sonora-tui's. {h} or {l} to pick one.",
             Setting::ServiceButton => "A button that opens the song on its service, for your friends: you never see your own.",
             Setting::AppButton => "A button under the status that opens sonora-tui's page.",
-            Setting::LocalArtwork => "Look a file's artist and album up on Deezer, iTunes and MusicBrainz, for its cover.",
+            Setting::LocalArtwork => "Look a file up for its cover: the release its MusicBrainz tags name, else its artist and album on Deezer, iTunes and MusicBrainz.",
             Setting::ServerAddress(_) => "Used at the next sign-in. {Enter} to type it.",
             Setting::ServerUser(_) => "The password is asked on the sign-in screen. {Enter} to type it.",
             Setting::Library => "{Enter} lists them: tick several where the server reads them together, or pick one.",

@@ -1,7 +1,8 @@
 //! The pictures a status shows that have to be looked up: the cover,
-//! when the service's own may not go to Discord, found by name in the
-//! public catalogues Sonora's status asks, Deezer, then iTunes, then
-//! MusicBrainz; and the artist's picture, which the service gives.
+//! when the service's own may not go to Discord, found as Sonora's status
+//! finds it, by the MusicBrainz release a file's tags name, then by name
+//! on Deezer, iTunes and MusicBrainz; and the artist's picture, which the
+//! service gives.
 
 use std::collections::HashMap;
 use std::fmt::Debug;
@@ -14,8 +15,10 @@ use artwork::{ArtworkQuery, ArtworkSearch};
 const MAX_IMAGE_UNITS: usize = 300;
 /// How long a search may take before it counts as failed: a catalogue
 /// that never answers would otherwise hold the album's cover back for as
-/// long as it plays.
-const SEARCH_TIMEOUT: Duration = Duration::from_secs(20);
+/// long as it plays. Long enough for the Cover Art Archive to give up on
+/// both ids of a file's tags, ten seconds each, and the catalogues still
+/// to be asked by name.
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(45);
 /// How many pictures found are kept, of each kind. Any of them is only a
 /// lookup saved, so which one goes when the cache is full does not
 /// matter.
@@ -70,7 +73,7 @@ pub struct Looked<K> {
     failed: Option<K>,
 }
 
-/// The covers found by name.
+/// The covers looked up.
 pub type Covers = Looked<ArtworkQuery>;
 /// The artists' pictures, by the service's slug and the artist's id there.
 pub type Portraits = Looked<(&'static str, String)>;
