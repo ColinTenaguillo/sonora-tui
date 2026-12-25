@@ -238,6 +238,42 @@ fn a_page_whose_last_track_is_deleted_lights_its_first_card() {
 }
 
 #[test]
+fn a_deleted_file_s_card_does_not_come_back_when_the_home_page_is_composed_again() {
+    let mut app = on_files(0);
+    let row = |heading: &str, tracks: Vec<crate::domain::Track>| crate::browse::HomeRow {
+        heading: heading.into(),
+        kind: crate::browse::RowKind::Carousel,
+        cards: (tracks.into_iter())
+            .map(|track| carousel::Card {
+                title: track.title.clone(),
+                target: Some(carousel::Target::Track(Box::new(track))),
+                ..Default::default()
+            })
+            .collect(),
+        more: None,
+        own_played: false,
+    };
+    let rows = vec![
+        row("Quick picks", vec![file("a", "Alpha"), file("b", "Beta")]),
+        row("Only it", vec![file("b", "Beta")]),
+    ];
+    app.update(Action::HomeLoaded(Box::new(crate::browse::Home { rows })));
+    app.update(Action::FileDeleted {
+        id: crate::domain::TrackId("local:/music/b.flac".into()),
+        title: "Beta".into(),
+    });
+    // As when the next song starts.
+    app.compose_home();
+    let left: Vec<(&str, Vec<&str>)> = (app.home.rows.iter())
+        .map(|row| {
+            let cards = row.cards.iter().map(|card| card.title.as_str());
+            (row.heading.as_str(), cards.collect())
+        })
+        .collect();
+    assert_eq!(left, [("Quick picks", vec!["Alpha"])]);
+}
+
+#[test]
 fn a_deleted_file_leaves_the_cards_of_the_home_page_and_of_a_page_gone_back_from() {
     let mut app = on_files(0);
     let row = |tracks: Vec<crate::domain::Track>| home::Row {

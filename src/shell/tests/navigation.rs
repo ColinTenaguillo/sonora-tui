@@ -351,6 +351,7 @@ fn enter_on_an_explore_link_opens_its_page() {
         kind: crate::browse::RowKind::Carousel,
         cards: vec![carousel::Card::new("A Playlist", "TIDAL")],
         more: None,
+        own_played: false,
     });
     app.update(Action::PageLoaded {
         request: open_request(&app),
@@ -561,6 +562,78 @@ fn new_releases_the_home_page_could_not_read_say_why_on_their_entry_only() {
 }
 
 #[test]
+fn the_home_page_opens_with_what_was_played_on_this_service_each_album_once() {
+    use crate::domain::Track;
+    let mut app = signed_in(sidebar::Section::Music);
+    let here = app.session.as_ref().map(|s| s.slug().to_owned());
+    let single = Track {
+        album_id: None,
+        ..song(3)
+    };
+    let elsewhere = Track {
+        album: "Elsewhere".into(),
+        album_id: Some("al-9".into()),
+        ..song(4)
+    };
+    let plays = [
+        (here.clone(), song(1)),
+        (here.clone(), song(2)),
+        (here, single),
+        (Some("another".to_owned()), elsewhere),
+    ];
+    for (service, track) in plays {
+        app.queue.remember(&Track { service, ..track });
+    }
+    app.update(Action::HomeLoaded(Box::new(picks_of_one())));
+    let headings: Vec<&str> = (app.home.rows.iter())
+        .map(|row| row.heading.as_str())
+        .collect();
+    assert_eq!(headings, ["Recently played", "Featured"]);
+    // The newest first, the two songs of one album as that album.
+    let cards: Vec<&str> = (app.home.rows[0].cards.iter())
+        .map(|card| card.title.as_str())
+        .collect();
+    assert_eq!(cards, ["Song 3", "Album"]);
+    let text = drawn(&mut app);
+    let (played, featured) = (text.find("Recently played"), text.find("Featured"));
+    assert!(played.is_some() && played < featured, "{text}");
+    assert!(text.contains("Song 3") && text.contains("Album"), "{text}");
+    assert!(!text.contains("Elsewhere"), "{text}");
+    // Its album card opens the album.
+    press(&mut app, KeyCode::Char('l'));
+    let enter = key(&mut app, KeyCode::Enter).expect("bound");
+    app.update(enter);
+    let opened = format!("{:?}", app.open.as_ref().map(|open| &open.target));
+    assert!(opened.contains("Album(\"al-1\")"), "{opened}");
+}
+
+#[test]
+fn a_feed_that_arrives_over_the_rows_of_the_collection_opens_with_what_was_played() {
+    let mut app = signed_in(sidebar::Section::Music);
+    let service = app.session.as_ref().map(|s| s.slug().to_owned());
+    app.queue
+        .remember(&crate::domain::Track { service, ..song(1) });
+    // An empty page is drawn from the collection, which is no page a row
+    // could be held in place on.
+    app.update(Action::HomeLoaded(Box::default()));
+    app.albums = vec![crate::library::Album {
+        id: "al-2".into(),
+        title: "Kept".into(),
+        artist: "Band".into(),
+        artists: Vec::new(),
+        year: None,
+        cover: None,
+        track_count: 1,
+    }];
+    app.refresh_collection_home();
+    assert!(drawn(&mut app).contains("Favourite albums"));
+    app.update(Action::HomeLoaded(Box::new(picks_of_one())));
+    let text = drawn(&mut app);
+    let (played, featured) = (text.find("Recently played"), text.find("Featured"));
+    assert!(played.is_some() && played < featured, "{text}");
+}
+
+#[test]
 fn u_on_the_home_page_reads_its_new_releases_again_once_another_day_has_come() {
     use super::collections::{answer_releases, heard};
     let mut app = signed_in(sidebar::Section::Music);
@@ -763,6 +836,7 @@ fn picks_of_one() -> crate::browse::Home {
             kind: crate::browse::RowKind::Carousel,
             cards: vec![lead],
             more: None,
+            own_played: false,
         }],
     }
 }
@@ -1068,6 +1142,7 @@ fn the_home_rows_are_shown_when_they_land() {
             kind: crate::browse::RowKind::Carousel,
             cards: vec![carousel::Card::new("A track", "An artist")],
             more: None,
+            own_played: false,
         }],
     };
     app.update(Action::HomeLoaded(Box::new(fresh)));
@@ -1288,6 +1363,7 @@ fn the_movement_keys_drive_explores_own_rows() {
         heading: "Decades".into(),
         cards: vec![carousel::Card::new("80s", "")],
         more: None,
+        own_played: false,
     });
     app.update(Action::ExploreLoaded(Box::new(home)));
     app.last_main_height = 40;
@@ -1482,6 +1558,7 @@ fn rows_of(headings: &[&str]) -> Box<crate::browse::Home> {
             kind: crate::browse::RowKind::Carousel,
             cards: vec![card],
             more: None,
+            own_played: false,
         }
     };
     Box::new(crate::browse::Home {
@@ -1614,6 +1691,7 @@ fn mixes(n: usize) -> Box<crate::browse::Home> {
             kind: crate::browse::RowKind::Carousel,
             cards: (0..n).map(card).collect(),
             more: None,
+            own_played: false,
         }],
     })
 }
@@ -1799,6 +1877,7 @@ fn an_empty_home_is_built_from_the_collection_as_it_loads() {
             kind: Default::default(),
             cards: vec![carousel::Card::new("x", "y")],
             more: None,
+            own_played: false,
         }],
     })));
     app.update(Action::AlbumsLoaded(Vec::new()));

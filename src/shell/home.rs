@@ -172,27 +172,135 @@ impl HomeState {
     }
 }
 
-/// Where a row the app adds goes when the page has no new releases to
-/// follow: after the service's first row.
-const ADDED_PLACE: usize = 1;
+/// The heading of the row a service's picks are in, which stays first.
+const QUICK_PICKS: &str = "Quick picks";
 
-/// The home page's rows: the service's, with the rows the app adds among
-/// them, the new releases and then the editors' picks, each unless the
-/// service has a row of its own that opens the same page. The new
-/// releases go after the service's first row, the picks after the new
-/// releases, or there.
-pub fn compose(mut rows: Vec<HomeRow>, added: [Option<HomeRow>; 2]) -> Vec<HomeRow> {
-    for row in added.into_iter().flatten() {
-        if rows.iter().any(|held| held.more == row.more) {
-            continue;
+/// The rows every home page opens with, in this order, as Sonora's does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lead {
+    Played,
+    Releases,
+    Picks,
+}
+
+impl Lead {
+    /// Which of them a row is, the app's or the service's own under one of
+    /// the names services give it: sonora reads every feed in English.
+    fn of(heading: &str, more: Option<&More>) -> Option<Self> {
+        match more {
+            Some(More::Releases) => return Some(Self::Releases),
+            Some(More::Picks) => return Some(Self::Picks),
+            _ => {}
         }
-        let releases = rows
-            .iter()
-            .position(|held| held.more == Some(More::Releases));
-        let at = releases.map_or(ADDED_PLACE, |at| at + 1);
-        rows.insert(at.min(rows.len()), row);
+        match heading.trim().to_lowercase().as_str() {
+            "recently played" | "continue streaming" | "continue listening" => Some(Self::Played),
+            "new releases" | "new releases for you" | "newest releases" => Some(Self::Releases),
+            _ => None,
+        }
+    }
+}
+
+/// The home page's rows: the service's, opened by what was played lately,
+/// the new releases and the editors' picks, after the quick picks where
+/// there are any. A row the service has of one of these gives way to the
+/// app's, so none is there twice, unless it opens a page and so says more,
+/// and leads the page itself where the app has none.
+///
+/// `drawn` is the page while it is looked at: a row of these already on it
+/// stays where it is, and one that only arrives now goes to the end, so
+/// nothing moves under the listener's eyes, as on Sonora's page.
+pub fn compose(
+    mut rows: Vec<HomeRow>,
+    added: [Option<HomeRow>; 3],
+    drawn: Option<&[Row]>,
+) -> Vec<HomeRow> {
+    let kinds = [Lead::Played, Lead::Releases, Lead::Picks];
+    let leads = kinds.into_iter().zip(added).filter_map(|(kind, added)| {
+        let is = |row: &HomeRow| Lead::of(&row.heading, row.more.as_ref()) == Some(kind);
+        let own = rows.extract_if(.., |row| is(row)).reduce(|first, _| first);
+        // The service's row drawn under a heading of its own is not swapped
+        // for the app's under the listener's eyes.
+        let held = drawn.into_iter().flatten().find(|row| is_drawn(kind, row));
+        let stays = |own: &HomeRow| {
+            let other = added.as_ref().is_some_and(|row| row.heading != own.heading);
+            other && held.is_some_and(|held| held.heading == own.heading)
+        };
+        let row = match own {
+            Some(own) if own.more.is_some() || own.own_played || stays(&own) => Some(own),
+            own => added.or(own),
+        };
+        Some((kind, row?))
+    });
+    let leads: Vec<(Lead, HomeRow)> = leads.collect();
+    let Some(drawn) = drawn else {
+        let at = usize::from(rows.first().is_some_and(|row| row.heading == QUICK_PICKS));
+        rows.splice(at..at, leads.into_iter().map(|(_, row)| row));
+        return rows;
+    };
+    let place = |kind| {
+        let at = drawn.iter().position(|row| is_drawn(kind, row));
+        at.unwrap_or(usize::MAX)
+    };
+    let mut leads: Vec<(usize, HomeRow)> = (leads.into_iter())
+        .map(|(kind, row)| (place(kind), row))
+        .collect();
+    // From the top down, so each lands where it was.
+    leads.sort_by_key(|(place, _)| *place);
+    for (place, row) in leads {
+        rows.insert(place.min(rows.len()), row);
     }
     rows
+}
+
+/// Whether `row` of a page as drawn is the leading row of this `kind`.
+fn is_drawn(kind: Lead, row: &Row) -> bool {
+    Lead::of(&row.heading, row.more.as_ref()) == Some(kind)
+}
+
+/// Whether the app's row opening `more` would be drawn among `rows`: none
+/// of the service's own of that kind opens a page, and so stands for it.
+pub fn lacks(rows: &[HomeRow], more: &More) -> bool {
+    let kind = Lead::of("", Some(more));
+    let own = |row: &HomeRow| Lead::of(&row.heading, row.more.as_ref()) == kind;
+    !rows.iter().any(|row| row.more.is_some() && own(row))
+}
+
+/// The cards of what `plays` came from, the newest play first: each album
+/// once, and the song itself where it names no album, as Sonora's shelf of
+/// what was played lately holds them.
+pub fn played<'a>(plays: impl Iterator<Item = &'a crate::domain::Track>) -> Vec<Card> {
+    // An album and a song may go by the same id.
+    let mut seen = std::collections::HashSet::new();
+    plays
+        .filter_map(|track| {
+            let album = (track.album_id.as_ref()).filter(|_| !track.album.trim().is_empty());
+            let Some(id) = album else {
+                return seen.insert((false, &track.id.0)).then(|| Card {
+                    title: track.title.clone(),
+                    subtitle: track.artist.clone(),
+                    cover_url: track.cover.clone(),
+                    target: Some(crate::domain::Target::Track(Box::new(track.clone()))),
+                    ..Card::default()
+                });
+            };
+            // Credited to others than the song, as a compilation is, the
+            // album is not the song's artists' to open.
+            let credited = !track.album_artist.is_empty() && track.album_artist != track.artist;
+            let (subtitle, artists) = match credited {
+                true => (track.album_artist.clone(), Vec::new()),
+                false => (track.artist.clone(), track.artists.clone()),
+            };
+            seen.insert((true, id)).then(|| Card {
+                title: track.album.clone(),
+                subtitle,
+                detail: track.year.map(|year| year.to_string()).unwrap_or_default(),
+                cover_url: track.cover.clone(),
+                target: Some(crate::domain::Target::Album(id.clone())),
+                artists,
+                ..Card::default()
+            })
+        })
+        .collect()
 }
 
 /// Up or down a line in a wrapped block of links. False at the block's
@@ -459,6 +567,7 @@ mod tests {
             kind: RowKind::Carousel,
             cards: vec![super::Card::new(heading, "")],
             more,
+            own_played: false,
         }
     }
 
@@ -467,33 +576,241 @@ mod tests {
     }
 
     #[test]
-    fn the_rows_the_app_adds_go_after_the_first_the_picks_after_the_new_releases() {
-        let feed = || vec![row("Mixes", None), row("Radio", None)];
+    fn the_page_opens_with_what_was_played_the_new_releases_and_the_picks_after_the_quick_picks() {
+        let feed = || vec![row("Quick picks", None), row("Mixes", None)];
+        let played = || Some(row("Recently played", None));
         let releases = || Some(row("New releases", Some(More::Releases)));
         let picks = || Some(row("Editors' picks", Some(More::Picks)));
-        let both = super::compose(feed(), [releases(), picks()]);
+        let all = super::compose(feed(), [played(), releases(), picks()], None);
+        let leads = ["Recently played", "New releases", "Editors' picks"];
         assert_eq!(
-            headings(&both),
-            ["Mixes", "New releases", "Editors' picks", "Radio"]
+            headings(&all),
+            [&["Quick picks"], &leads[..], &["Mixes"]].concat()
         );
-        let alone = super::compose(feed(), [None, picks()]);
-        assert_eq!(headings(&alone), ["Mixes", "Editors' picks", "Radio"]);
-        // A row of the service's own for a page stands for it, and the
-        // picks follow the service's new releases.
+        // Nothing picked: they open the page.
+        let unpicked = super::compose(
+            vec![row("Mixes", None)],
+            [played(), releases(), picks()],
+            None,
+        );
+        assert_eq!(headings(&unpicked), [&leads[..], &["Mixes"]].concat());
+        let alone = super::compose(feed(), [None, None, picks()], None);
+        assert_eq!(headings(&alone), ["Quick picks", "Editors' picks", "Mixes"]);
+        let none = super::compose(Vec::new(), [None, releases(), picks()], None);
+        assert_eq!(headings(&none), ["New releases", "Editors' picks"]);
+    }
+
+    #[test]
+    fn a_row_of_the_service_s_own_gives_way_to_the_app_s_unless_it_opens_a_page() {
+        let played = || Some(row("Recently played", None));
+        let releases = || Some(row("New releases", Some(More::Releases)));
+        let picks = || Some(row("Editors' picks", Some(More::Picks)));
+        // The service's names for the same rows, in any case, each drawn once.
         let own = vec![
             row("Mixes", None),
-            row("Radio", None),
-            row("Out now", Some(More::Releases)),
+            row("Continue Listening", None),
+            row(" new releases for you ", None),
+            row("Recently Played", None),
         ];
-        let followed = super::compose(own, [releases(), picks()]);
+        let page = super::compose(own.clone(), [played(), releases(), picks()], None);
         assert_eq!(
-            headings(&followed),
-            ["Mixes", "Radio", "Out now", "Editors' picks"]
+            headings(&page),
+            ["Recently played", "New releases", "Editors' picks", "Mixes"]
         );
-        let short = super::compose(vec![row("Mixes", None)], [None, picks()]);
-        assert_eq!(headings(&short), ["Mixes", "Editors' picks"]);
-        let none = super::compose(Vec::new(), [releases(), picks()]);
-        assert_eq!(headings(&none), ["New releases", "Editors' picks"]);
+        // Where the app has none, the service's first of the kind leads.
+        let theirs = super::compose(own, [None, None, None], None);
+        assert_eq!(
+            headings(&theirs),
+            ["Continue Listening", " new releases for you ", "Mixes"]
+        );
+        // A row that opens a page says more than the app's.
+        let linked = vec![
+            row("Mixes", None),
+            row("Out now", Some(More::Releases)),
+            row("Recently played", Some(More::Shelf("played".into()))),
+            row("Staff picks", Some(More::Picks)),
+        ];
+        let kept = super::compose(linked, [played(), releases(), picks()], None);
+        let cards = |at: usize| kept[at].cards[0].title.as_str();
+        assert_eq!(
+            headings(&kept),
+            ["Recently played", "Out now", "Staff picks", "Mixes"]
+        );
+        assert_eq!(kept[0].more, Some(More::Shelf("played".into())));
+        assert_eq!((cards(1), cards(2)), ("Out now", "Staff picks"));
+    }
+
+    #[test]
+    fn on_a_page_in_view_a_leading_row_stays_where_it_is_and_a_new_one_goes_to_the_end() {
+        let feed = || {
+            vec![
+                row("Quick picks", None),
+                row("Mixes", None),
+                row("Radio", None),
+            ]
+        };
+        let played = || Some(row("Recently played", None));
+        let releases = || Some(row("New releases", Some(More::Releases)));
+        let picks = || Some(row("Editors' picks", Some(More::Picks)));
+        let seen = |headings: &[&str]| -> Vec<super::Row> {
+            let rows = headings.iter().map(|heading| match *heading {
+                "New releases" => row(heading, Some(More::Releases)),
+                "Editors' picks" => row(heading, Some(More::Picks)),
+                heading => row(heading, None),
+            });
+            rows.map(|row| super::Row {
+                heading: row.heading,
+                kind: row.kind,
+                cards: row.cards,
+                state: Default::default(),
+                more: row.more,
+            })
+            .collect()
+        };
+        // Only what was played is drawn: the two that arrive go below.
+        let drawn = seen(&["Quick picks", "Recently played", "Mixes", "Radio"]);
+        let page = super::compose(feed(), [played(), releases(), picks()], Some(&drawn));
+        assert_eq!(
+            headings(&page),
+            [
+                "Quick picks",
+                "Recently played",
+                "Mixes",
+                "Radio",
+                "New releases",
+                "Editors' picks"
+            ]
+        );
+        // Drawn there, they stay there, and what was played arrives last.
+        let drawn = seen(&[
+            "Quick picks",
+            "Mixes",
+            "Editors' picks",
+            "Radio",
+            "New releases",
+        ]);
+        let page = super::compose(feed(), [played(), releases(), picks()], Some(&drawn));
+        assert_eq!(
+            headings(&page),
+            [
+                "Quick picks",
+                "Mixes",
+                "Editors' picks",
+                "Radio",
+                "New releases",
+                "Recently played"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_service_s_account_of_what_was_played_everywhere_stands_for_the_app_s() {
+        let own = HomeRow {
+            own_played: true,
+            ..row("Recently played", None)
+        };
+        let mut added = row("Recently played", None);
+        added.cards[0].title = "here".into();
+        let page = super::compose(
+            vec![row("Mixes", None), own],
+            [Some(added), None, None],
+            None,
+        );
+        assert_eq!(headings(&page), ["Recently played", "Mixes"]);
+        assert_eq!(page[0].cards[0].title, "Recently played");
+    }
+
+    #[test]
+    fn a_row_of_the_service_s_drawn_under_its_own_heading_stays_until_the_page_is_left() {
+        let feed = || vec![row("Continue listening", None), row("Mixes", None)];
+        let played = || Some(row("Recently played", None));
+        let seen = |heading: &str| {
+            let rows = vec![row(heading, None), row("Mixes", None)];
+            super::super::home_rows(rows)
+        };
+        let drawn = seen("Continue listening");
+        let held = super::compose(feed(), [played(), None, None], Some(&drawn));
+        assert_eq!(headings(&held), ["Continue listening", "Mixes"]);
+        let left = super::compose(feed(), [played(), None, None], None);
+        assert_eq!(headings(&left), ["Recently played", "Mixes"]);
+        // The app's own, drawn there, is not given up for the service's.
+        let drawn = seen("Recently played");
+        let kept = super::compose(feed(), [played(), None, None], Some(&drawn));
+        assert_eq!(headings(&kept), ["Recently played", "Mixes"]);
+    }
+
+    #[test]
+    fn the_app_s_row_is_lacking_unless_the_service_s_of_its_kind_opens_a_page() {
+        let lacks = |rows: Vec<HomeRow>| super::lacks(&rows, &More::Releases);
+        assert!(lacks(vec![row("Mixes", None)]));
+        assert!(lacks(vec![row("New releases", None)]));
+        assert!(lacks(vec![row("Staff picks", Some(More::Picks))]));
+        assert!(!lacks(vec![row("Out now", Some(More::Releases))]));
+        let shelf = || Some(More::Shelf("new".into()));
+        assert!(!lacks(vec![row("New Releases For You", shelf())]));
+        assert!(lacks(vec![row("Mixes", shelf())]));
+    }
+
+    #[test]
+    fn what_was_played_is_each_album_once_and_the_song_where_it_names_none() {
+        use crate::domain::{Target, Track, TrackId};
+        let song = |id: &str, album: Option<(&str, &str)>| Track {
+            id: TrackId(id.into()),
+            album: album.map(|(_, name)| name.into()).unwrap_or_default(),
+            album_id: album.map(|(id, _)| id.into()),
+            year: Some(1999),
+            ..Track::sample(
+                &format!("song {id}"),
+                "Band",
+                std::time::Duration::from_secs(60),
+            )
+        };
+        let plays = [
+            song("1", Some(("a", "First"))),
+            song("2", Some(("a", "First"))),
+            song("3", None),
+            song("4", Some(("b", " "))),
+            song("3", None),
+            song("5", Some(("c", "Third"))),
+            // A song that goes by the id of an album, and a compilation.
+            song("a", None),
+            Track {
+                album_artist: "Various".into(),
+                artists: vec![crate::domain::Credit {
+                    id: "band".into(),
+                    name: "Band".into(),
+                }],
+                ..song("6", Some(("d", "Hits")))
+            },
+        ];
+        let cards = super::played(plays.iter());
+        let shown: Vec<_> = (cards.iter())
+            .map(|card| {
+                (
+                    card.title.as_str(),
+                    card.detail.as_str(),
+                    card.target.clone(),
+                )
+            })
+            .collect();
+        let album = |id: &str| Some(Target::Album(id.into()));
+        let track = |at: usize| Some(Target::Track(Box::new(plays[at].clone())));
+        assert_eq!(
+            shown,
+            [
+                ("First", "1999", album("a")),
+                ("song 3", "", track(2)),
+                ("song 4", "", track(3)),
+                ("Third", "1999", album("c")),
+                ("song a", "", track(6)),
+                ("Hits", "1999", album("d")),
+            ]
+        );
+        assert_eq!(cards[0].subtitle, "Band");
+        assert_eq!(
+            (cards[5].subtitle.as_str(), cards[5].artists.len()),
+            ("Various", 0)
+        );
     }
 
     #[test]

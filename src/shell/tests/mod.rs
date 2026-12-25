@@ -509,6 +509,7 @@ fn explore_rows() -> crate::browse::Home {
             heading: "Genres".into(),
             cards: vec![carousel::Card::new("Rock", "")],
             more: None,
+            own_played: false,
         }],
     }
 }
