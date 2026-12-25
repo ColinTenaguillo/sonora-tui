@@ -254,6 +254,14 @@ pub struct Shelf {
     /// {track}": the thread "unreachable" fails, and "cut" fails after its
     /// pages.
     pub replies: HashMap<String, Vec<Vec<music::Comment>>>,
+    /// The records each artist's own page lists, by the artist's id, as
+    /// TIDAL's, which holds the first albums and leaves the EPs and the
+    /// singles out.
+    pub overviews: HashMap<String, Vec<Album>>,
+    /// What each artist's page is filled in with once it is up, by the
+    /// artist's id; what fills in the page of the artist "down" fails to
+    /// come.
+    pub discographies: HashMap<String, ArtistCatalogue>,
 }
 
 /// What `held` holds now.
@@ -601,14 +609,22 @@ impl MusicApi for Sample {
     async fn profile(&self) -> Result<UserProfile> {
         nothing!()
     }
-    /// The tracks under `id`, as its top ones, and its portrait.
+    /// The tracks under `id`, as its top ones, its portrait, and the
+    /// records its overview lists.
     async fn artist(&self, id: &str) -> Result<Artist> {
         self.write_down(|shelf| &shelf.read, format!("artist {id}"))?;
         Ok(Artist {
             cover_large: self.kept(|shelf| shelf.portraits.get(id)).ok(),
             top_tracks: self.tracks_under(id)?,
+            albums: (self.kept(|shelf| shelf.overviews.get(id))).unwrap_or_default(),
             ..Default::default()
         })
+    }
+    async fn artist_catalogue(&self, id: &str, _known: &[Track]) -> Result<ArtistCatalogue> {
+        if id == "down" {
+            bail!("what fills in the page of {id} is down");
+        }
+        Ok((self.kept(|shelf| shelf.discographies.get(id))).unwrap_or_default())
     }
     async fn artist_tracks(&self, id: &str) -> Result<Vec<Track>> {
         self.listed("the artist's tracks");
