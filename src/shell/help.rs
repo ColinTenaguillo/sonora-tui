@@ -255,7 +255,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "z",
-        what: "shuffle the queue; in a folder, play every playlist in it shuffled",
+        what: "shuffle the queue, then mix recommended songs into a playlist or the saved songs, then off; in a folder, play every playlist in it shuffled",
     },
     Binding {
         keys: "r",

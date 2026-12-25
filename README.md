@@ -66,7 +66,8 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
 - Playback up to **24-bit hi-res** where the service delivers it, gapless,
   normalised from the service's own loudness measure, an equaliser with
   presets, a sleep timer
-- A queue with shuffle, repeat and autoplay, and favouriting from anywhere
+- A queue with shuffle, smart shuffle (recommended songs mixed into a
+  playlist or your saved songs), repeat and autoplay, and favouriting from anywhere
 - Zen, to work or study by: the song playing alone on screen, with nothing
   to browse. Pausing, favouriting, adding it to a playlist and the sleep
   timer work from there
@@ -466,7 +467,7 @@ Press `?` in the app for the full list.
 | `e` / `E` | Queue the selected track, the tracks picked with `v`, or a whole album or playlist, next or after the rest, ahead of what autoplay found |
 | `Q` | What is playing next — `j`/`k` to move, `x` to remove, enter to play, `i` to switch autoplay off or on |
 | `H` | What has been played; Enter queues the song next, and `n` goes to it. One played on another service than the one in use stays listed, and `Y` still finds a link to it; the other keys that act on a track say where it was played instead, as its id there may be another song's here |
-| `z` | Shuffle the queue; in a folder, play the tracks of every playlist in it, however deep, shuffled |
+| `z` | Shuffle the queue; again, over a playlist or your saved songs, smart shuffle: a song the service recommends (marked ✦) after every three of the list's; again, off. In a folder, play the tracks of every playlist in it, however deep, shuffled |
 | `r` | Repeat: off, all, one |
 | `S` | Sleep timer: 15, 30, 45, 60 minutes, end of track, off |
 | `L` | The lyrics, synced where they are — `j`/`k` to scroll, `Esc` to close. Over them, as over the comments, the keys for a track (`A`, `P`, `e`, `w`…) act on the song they are of, and those for the list behind do nothing |

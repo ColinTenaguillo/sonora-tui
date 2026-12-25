@@ -3883,8 +3883,7 @@ fn the_open_queue_keeps_its_cursor_on_its_song_as_shuffle_moves_the_rows() {
     // Out of it as another app of the service asks.
     let asked =
         crate::playback::PlaybackEvent::Commanded(Command::Shuffle(music::connect::Shuffle::Off));
-    let asked = app.update(Action::Playback(asked)).expect("a toggle");
-    app.update(asked);
+    app.update(Action::Playback(asked));
     assert_eq!(highlighted(&mut app), "3 Three");
 }
 
@@ -5060,4 +5059,176 @@ fn every_write_to_a_playlist_and_every_read_of_its_tracks_names_it() {
     };
     assert_eq!(named(shuffle), ["mine", "other"]);
     assert!(named(Action::Tick).is_empty());
+}
+
+/// A playlist of `n` songs, or an album, playing from its first.
+fn list_playing(n: usize, from: music::connect::Collection) -> App {
+    let titles: Vec<String> = (0..n).map(|i| format!("Song {i}")).collect();
+    let mut songs = some_tracks(&titles.iter().map(String::as_str).collect::<Vec<_>>());
+    for (i, song) in songs.iter_mut().enumerate() {
+        song.id = crate::domain::TrackId::from(i as u64 + 1);
+    }
+    let mut app = signed_in(sidebar::Section::Tracks);
+    let from = crate::catalogue::Context::Collection(from);
+    let origin = crate::playback::Origin { from, whole: true };
+    app.queue.start_context(songs, 0, Some(origin));
+    app.now_playing.track = app.queue.current().cloned();
+    app.now_playing.playing = true;
+    app
+}
+
+fn press_z(app: &mut App) -> Option<Action> {
+    let z = key(app, KeyCode::Char('z')).expect("z is shuffle");
+    app.update(z)
+}
+
+/// A song the service recommends, as the loop says it came.
+fn recommended(round: u64, title: &str) -> Action {
+    let mut found = some_tracks(&[title]);
+    found[0].id = crate::domain::TrackId::from(100);
+    let found = Some((found, Some(logic::smart::Source::Radio(None))));
+    Action::Recommended { round, found }
+}
+
+#[test]
+fn z_goes_on_to_smart_shuffle_over_a_playlist_and_stars_the_songs_it_mixes_in() {
+    use music::connect::Collection;
+    let star = icons::recommended();
+    let mut app = list_playing(8, Collection::Playlist("p".into()));
+    assert!(press_z(&mut app).is_none(), "shuffle asks for nothing");
+    assert!(!drawn(&mut app).contains(star));
+
+    let Some(Action::Recommend(draw)) = press_z(&mut app) else {
+        panic!("smart shuffle asks the service for songs");
+    };
+    assert_eq!(draw.mixed, logic::smart::Mixed::Playlist("p".into()));
+    assert!(app.queue.shuffled(), "shuffle is still on");
+    let screen = drawn(&mut app);
+    let button = format!("{star}{}", icons::shuffle());
+    assert!(screen.contains(&button), "the button says so:\n{screen}");
+
+    // The queue's cursor, on the sixth song, stays on it.
+    app.queue_list.selected = 5;
+    let more = app.update(recommended(draw.round, "Found"));
+    assert_eq!(app.queue_list.selected, 6);
+    let from = match more {
+        Some(Action::Recommend(more)) => more.from,
+        other => panic!("one song does not reach far enough ahead: {other:?}"),
+    };
+    assert_eq!(
+        from,
+        logic::smart::Source::Radio(None),
+        "from where it left"
+    );
+    // In the queue, after three of the playlist's songs, under its star.
+    key(&mut app, KeyCode::Char('Q'));
+    let screen = drawn(&mut app);
+    assert!(screen.contains(&format!("{star} Found")), "{screen}");
+    assert_eq!(app.queue.entries()[4].0.title, "Found");
+    // And on the bar as it plays.
+    app.queue.jump_to(4);
+    app.now_playing.track = app.queue.current().cloned();
+    press(&mut app, KeyCode::Esc);
+    assert_ne!(app.showing(), Showing::Queue, "the queue is put away");
+    let screen = drawn(&mut app);
+    assert!(screen.contains(&format!("{star} Found")), "{screen}");
+
+    // Not over a song the queue is not on.
+    app.now_playing.track = some_tracks(&["Another"]).pop();
+    assert!(!drawn(&mut app).contains(&format!("{star} ")));
+
+    // Once more, and shuffle is off: no star is left but the song's.
+    app.queue.jump_to(0);
+    app.now_playing.track = app.queue.current().cloned();
+    assert!(press_z(&mut app).is_none());
+    assert!(!app.queue.shuffled());
+    assert_eq!(app.queue.len(), 8, "the song found left with it");
+    assert!(!drawn(&mut app).contains(star));
+}
+
+#[test]
+fn z_over_an_album_has_no_smart_shuffle_to_go_to() {
+    use music::connect::Collection;
+    let mut app = list_playing(8, Collection::Album("a".into()));
+    assert!(press_z(&mut app).is_none());
+    assert!(app.queue.shuffled());
+    assert!(press_z(&mut app).is_none());
+    assert!(!app.queue.shuffled(), "off at the second press");
+
+    // Left on from a playlist, it is drawn as the plain shuffle it is.
+    app.queue.set_shuffled(true, &mut |bound| bound - 1);
+    app.queue.set_smart(true);
+    assert!(!drawn(&mut app).contains(icons::recommended()));
+    assert!(press_z(&mut app).is_none());
+    assert!(!app.queue.shuffled(), "and z turns it off");
+
+    // So is it over a playlist with no service to recommend anything.
+    let mut app = list_playing(8, Collection::Playlist("p".into()));
+    app.session = None;
+    assert!(app.update(Action::ToggleShuffle).is_none());
+    assert!(app.update(Action::ToggleShuffle).is_none());
+    assert!(!app.queue.shuffled(), "off at the second word of it");
+    app.queue.set_shuffled(true, &mut |bound| bound - 1);
+    app.queue.set_smart(true);
+    assert!(!drawn(&mut app).contains(icons::recommended()));
+}
+
+#[test]
+fn smart_shuffle_asks_again_as_the_songs_play_and_not_of_a_service_that_failed() {
+    use crate::playback::PlaybackEvent::Position;
+    use music::connect::Collection;
+    let at = |secs| Action::Playback(Position(std::time::Duration::from_secs(secs)));
+    let mut app = list_playing(8, Collection::Playlist("p".into()));
+    app.queue.set_shuffled(true, &mut |bound| bound - 1);
+    app.queue.set_smart(true);
+    // A list started with smart shuffle on: nothing was pressed.
+    let Some(Action::Recommend(draw)) = app.update(at(1)) else {
+        panic!("the song playing asks");
+    };
+    assert!(app.update(at(2)).is_none(), "once");
+    let failed = Action::Recommended {
+        round: draw.round,
+        found: None,
+    };
+    assert!(app.update(failed).is_none());
+    assert!(app.update(at(3)).is_none(), "not while the same song plays");
+    app.queue.next();
+    assert!(matches!(app.update(at(1)), Some(Action::Recommend(_))));
+}
+
+#[test]
+fn the_songs_saved_are_a_list_smart_shuffle_mixes_into() {
+    use music::connect::Collection;
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.tracks = some_tracks(&["One", "Two", "Three", "Four", "Five"]);
+    let (list, _) = app.selected_list();
+    let origin = app.selected_origin(&list).expect("the saved songs");
+    assert_eq!(
+        origin.from,
+        crate::catalogue::Context::Collection(Collection::Saved)
+    );
+    assert!(origin.whole);
+    app.queue.start_context(list, 0, Some(origin));
+    press_z(&mut app);
+    assert!(matches!(press_z(&mut app), Some(Action::Recommend(_))));
+}
+
+#[test]
+fn another_app_s_word_of_smart_shuffle_turns_it_on_here() {
+    use music::connect::{Collection, Command, Shuffle};
+    let asked = |how| {
+        Action::Playback(crate::playback::PlaybackEvent::Commanded(Command::Shuffle(
+            how,
+        )))
+    };
+    let mut app = list_playing(8, Collection::Playlist("p".into()));
+    assert!(matches!(
+        app.update(asked(Shuffle::Smart)),
+        Some(Action::Recommend(_))
+    ));
+    assert!(app.shuffles_smartly());
+    app.update(asked(Shuffle::On));
+    assert!(app.queue.shuffled() && !app.shuffles_smartly());
+    app.update(asked(Shuffle::Off));
+    assert!(!app.queue.shuffled());
 }

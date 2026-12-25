@@ -88,6 +88,10 @@ impl NowPlaying {
 #[derive(Debug, Default, Clone)]
 pub struct Modes {
     pub shuffled: bool,
+    /// Whether shuffle mixes recommended songs in, and whether the track
+    /// playing is one of them.
+    pub smart: bool,
+    pub recommended: bool,
     pub repeat: crate::playback::Repeat,
     /// The sleep timer, when one is set.
     pub sleep: Option<SleepMark>,
@@ -366,7 +370,8 @@ fn render_bar<F>(
     };
 
     if let Some(mut draw_cover) = draw_cover {
-        render_track(frame, left, palette, track, &mut draw_cover);
+        let recommended = modes.recommended;
+        render_track(frame, left, palette, track, recommended, &mut draw_cover);
         render_badges(frame, right, palette, state, &modes.spectrum);
     }
     render_transport(frame, centre, inner, palette, state, modes, track);
@@ -378,6 +383,7 @@ fn render_track<F>(
     area: Rect,
     palette: &Palette,
     track: &Track,
+    recommended: bool,
     draw_cover: &mut F,
 ) where
     F: FnMut(&mut Frame, Rect, &str, super::artwork::Shape) -> bool,
@@ -419,9 +425,14 @@ fn render_track<F>(
     // A gutter, so a long artist name does not run into the transport.
     let text_w = (area.x + area.width - text_x).saturating_sub(2);
 
+    // A song smart shuffle mixed in says so before its title, as Sonora's.
+    let title = match recommended {
+        true => format!("{} {}", super::icons::recommended(), track.title),
+        false => track.title.clone(),
+    };
     // Title, artists, album — three lines, as the web client stacks them.
     let lines: [(&str, ratatui::style::Style); 3] = [
-        (track.title.as_str(), palette.title()),
+        (title.as_str(), palette.title()),
         (track.artist.as_str(), palette.subtitle()),
         (track.album.as_str(), palette.subtitle()),
     ];
@@ -502,8 +513,16 @@ fn render_transport(
     use crate::playback::Repeat;
     use ratatui::text::Span;
     let transport = ratatui::text::Line::from(vec![
-        // Balances the space after repeat, so the play button stays centred.
-        Span::raw(" "),
+        // Balances the space after repeat, so the play button stays centred:
+        // smart shuffle's star goes there, and moves nothing.
+        Span::styled(
+            if modes.smart {
+                super::icons::recommended()
+            } else {
+                " "
+            },
+            on,
+        ),
         Span::styled(
             super::icons::shuffle(),
             if modes.shuffled { on } else { off },
@@ -1097,7 +1116,7 @@ mod tests {
                             shuffled: false,
                             repeat,
                             sleep: None,
-                            spectrum: Vec::new(),
+                            ..Modes::default()
                         },
                     )
                 },
@@ -1335,7 +1354,7 @@ mod tests {
                             shuffled,
                             repeat,
                             sleep: None,
-                            spectrum: Vec::new(),
+                            ..Modes::default()
                         },
                     )
                 },
