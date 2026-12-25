@@ -42,8 +42,9 @@ pub enum Found {
 #[derive(Debug, Default)]
 pub struct Pane {
     pub open: bool,
-    /// By track, for the session: a track played twice is not searched
-    /// twice, and skipping back lands on lyrics already in hand.
+    /// By `key`, which is the track's id but for a station's songs, for
+    /// the session: a track played twice is not searched twice, and
+    /// skipping back lands on lyrics already in hand.
     pub found: HashMap<TrackId, Found>,
     /// Rows of the sheet above the pane, as last drawn. Synced lyrics
     /// follow the music until the user scrolls; a new track starts
@@ -62,8 +63,8 @@ impl Pane {
         self.following = true;
     }
 
-    /// Whether this track still needs a search: nothing held, or a search
-    /// held that never answered.
+    /// Whether the words kept under `id`, a `key`, still need a search:
+    /// nothing held, or a search held that never answered.
     pub fn wants(&self, id: &TrackId) -> bool {
         !matches!(
             self.found.get(id),
@@ -77,6 +78,15 @@ impl Pane {
             self.scroll += 1;
         } else {
             self.scroll = self.scroll.saturating_sub(1);
+        }
+    }
+
+    /// What is held for `track`, under its `key`. A station that names no
+    /// song has no words to wait for.
+    pub fn held(&self, track: &Track) -> Option<&Found> {
+        match unnamed(track) {
+            true => Some(&Found::Nothing),
+            false => self.found.get(&key(track)),
         }
     }
 
@@ -104,10 +114,44 @@ impl Pane {
     }
 }
 
+/// Whether `track` is a station that names no song to look up. A station
+/// lists no song of its own, so an artist over it means one is on air, and
+/// Sonora looks up no other.
+pub fn unnamed(track: &Track) -> bool {
+    crate::catalogue::Session::is_station(&track.id) && track.artist.is_empty()
+}
+
+/// What the words of `track` are asked and kept under: its id, and for the
+/// song a station says it plays, the song's artist and name with it. A
+/// station's songs change under its one id, and the words are the song's:
+/// an answer about the last one is not the next one's, and one played
+/// again has its words in hand.
+pub fn key(track: &Track) -> TrackId {
+    match crate::catalogue::Session::is_station(&track.id) {
+        true => TrackId(format!(
+            "{}\u{1f}{}\u{1f}{}",
+            track.id.0, track.artist, track.title
+        )),
+        false => track.id.clone(),
+    }
+}
+
 /// The query sonora's providers take, from what the shell knows of a
 /// track. `provider` is the account's slug and `kind` the service's, which
 /// lets a provider that is the service itself look the track up by id.
+///
+/// The song a station says it plays is asked by its name and its artist
+/// alone, as Sonora asks it: the album holds the station's name, and
+/// neither the id nor a length is the song's. A query that names no track
+/// of a service is taken by `search` for such a song.
 pub fn query(track: &Track, provider: &'static str, kind: &'static str) -> music::LyricsQuery {
+    if crate::catalogue::Session::is_station(&track.id) {
+        return music::LyricsQuery {
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            ..Default::default()
+        };
+    }
     music::LyricsQuery {
         title: track.title.clone(),
         artist: track.artist.clone(),
@@ -202,6 +246,12 @@ const SOURCE_WAIT: Duration = Duration::from_secs(15);
 /// stays while the other sources answer; the best is given as soon as no
 /// source still to answer could beat it, or once all have. A plain sheet
 /// waits for every answer, each for `SOURCE_WAIT` at most.
+///
+/// A query that names no track of a service is the one `query` makes for
+/// the song a station plays, and nothing tells how far into it the stream
+/// is. As in Sonora, every answer is then waited for, and the best sheet,
+/// a synced one over a plain one and then by the order of the sources, is
+/// given with its timing taken off: a page to scroll.
 async fn search_in(
     query: music::LyricsQuery,
     asked: Vec<Arc<dyn music::LyricsProvider>>,
@@ -217,6 +267,7 @@ async fn search_in(
             (p.name(), answer)
         })
         .collect();
+    let on_air = query.track.is_none();
     let (mut hits, mut unanswered, mut shown) = (Vec::new(), false, false);
     let mut displayed: Option<music::LyricsHit> = None;
     while let Some((name, answer)) = futures::StreamExt::next(&mut answers).await {
@@ -230,6 +281,9 @@ async fn search_in(
                 tracing::info!("lyrics: {name} answered with {error:#}");
             }
         }
+        if on_air {
+            continue;
+        }
         let Some(on) = display(&query, &hits, &order, &mut displayed) else {
             continue;
         };
@@ -240,6 +294,11 @@ async fn search_in(
             shown = true;
             show(sheet(on));
         }
+    }
+    if on_air {
+        let mut as_written = lyrics::romanize::Romanizer::new(lyrics::romanize::Scripts::NONE);
+        let plain = logic::lyrics::unsynced(&query, hits.clone(), &order, &mut as_written);
+        displayed = plain.into_iter().next();
     }
     settled(&query, &hits, displayed, unanswered)
 }
@@ -453,13 +512,15 @@ pub fn render(
     track: Option<&Track>,
     at: Duration,
 ) {
-    let found = track.and_then(|t| pane.found.get(&t.id));
+    let found = track.and_then(|t| pane.held(t));
     let modal = centred(area, width(found), area.height.saturating_sub(2));
     if modal.width < 4 || modal.height < 3 {
         return;
     }
     frame.render_widget(Clear, modal);
     let title = match track {
+        // A station that names no song, or a file with no tag for it.
+        Some(t) if t.artist.is_empty() => format!(" {} ", t.title),
         Some(t) => format!(" {} — {} ", t.title, t.artist),
         None => " Lyrics ".to_string(),
     };
@@ -488,7 +549,7 @@ pub fn render_bare(
     track: &Track,
     at: Duration,
 ) {
-    let words = body(keymap, pane.found.get(&track.id), true, at, palette);
+    let words = body(keymap, pane.held(track), true, at, palette);
     let rows = wrapped(words.0.clone()).line_count(area.width);
     let spare = (area.height as usize).saturating_sub(rows) as u16;
     let area = Rect {
@@ -940,6 +1001,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_song_a_station_plays_waits_for_every_source_and_shows_the_best_sheet_plain() {
+        let on_air = Track {
+            id: TrackId::from("station:http://jazz.test/live"),
+            ..Track::sample("Song", "Someone", Duration::ZERO)
+        };
+        let asked = query(&on_air, "own", "own");
+        // LrcLib's synced sheet comes at once, and would show there and
+        // then for any other song; Unison, which Sonora prefers, is slower.
+        let other = timed(["One", "Two", "Three"], false);
+        let lrclib = Arc::new(Answers(lyrics::catalog::hit("LrcLib", &asked, other)));
+        let unison = lyrics::catalog::hit(lyrics::UNISON, &asked, sheet());
+        let unison = later(lyrics::UNISON, vec![unison], async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        });
+        let mut shown = 0;
+        let found = search_in(asked, vec![unison, lrclib], |_| shown += 1).await;
+        assert_eq!(shown, 0, "nothing shows before every source answered");
+        let Found::Sheet { lyrics, credit } = found else {
+            panic!("{found:?}")
+        };
+        assert!(!lyrics.synced(), "{lyrics:?}");
+        assert!(lyrics.text().contains("First"), "{lyrics:?}");
+        assert!(credit[0].starts_with("Lyrics from Unison"), "{credit:?}");
+    }
+
+    #[tokio::test]
     async fn a_sheet_shows_once_the_sources_that_could_beat_it_answered_without_waiting_for_the_rest(
     ) {
         let track = Track::sample("Song", "Someone", Duration::from_secs(30));
@@ -1233,6 +1320,47 @@ mod tests {
         pane.restart();
         assert!(pane.following);
         assert_eq!(pane.scroll, 0);
+    }
+
+    #[test]
+    fn the_words_of_a_station_are_kept_by_the_song_it_names_in_the_pane_and_in_zen() {
+        let on_air = |artist: &str, title: &str| Track {
+            id: TrackId::from("station:http://jazz.test/live"),
+            ..Track::sample(title, artist, Duration::ZERO)
+        };
+        let so_what = on_air("Miles Davis", "So What");
+        // Another song of the artist, and one of that name by another,
+        // are other songs.
+        assert_eq!(key(&so_what), key(&on_air("Miles Davis", "So What")));
+        assert_ne!(key(&so_what), key(&on_air("Miles Davis", "Blue in Green")));
+        assert_ne!(key(&so_what), key(&on_air("Ronny Jordan", "So What")));
+        // Any other track's are kept by its id, whatever its tags.
+        let file = Track::sample("Song", "Someone", Duration::from_secs(30));
+        assert_eq!(key(&file), file.id);
+
+        let mut pane = Pane::default();
+        let found = Found::Sheet {
+            lyrics: lyrics::plain("So what"),
+            credit: Vec::new(),
+        };
+        pane.found.insert(key(&so_what), found);
+        let zen = |pane: &mut Pane, track: &Track| {
+            let buf = crate::shell::geometry::draw(60, 12, |f, area, p| {
+                let (keys, at) = (Keymap::default(), Duration::ZERO);
+                render_bare(f, area, Alignment::Center, p, &keys, pane, track, at)
+            });
+            crate::shell::geometry::text(&buf)
+        };
+        assert!(zen(&mut pane, &so_what).contains("So what"));
+        assert!(drawn(&mut pane, Some(&so_what), Duration::ZERO).contains("So what"));
+        // The station alone names no song, and has no words to wait for.
+        let bare = on_air("", "Jazz FM");
+        let pane_drawn = drawn(&mut pane, Some(&bare), Duration::ZERO);
+        assert!(pane_drawn.contains(" Jazz FM "), "{pane_drawn}");
+        assert!(!pane_drawn.contains('—'), "{pane_drawn}");
+        for drawn in [zen(&mut pane, &bare), pane_drawn] {
+            assert!(drawn.contains("No lyrics found"), "{drawn}");
+        }
     }
 
     #[test]

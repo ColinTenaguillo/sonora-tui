@@ -639,7 +639,9 @@ way: timed word by word over timed by line over plain, then the source Sonora
 prefers, then a close match over a loose one. The first synced sheet found
 shows at once, and the best takes its place as soon as no source still
 answering could beat it, or once all have; one that takes more than fifteen
-seconds is left out. Under them, where
+seconds is left out. The song a radio station says it plays, when it names
+its artist too, gets its words as a page to scroll, once every source has
+answered: nothing tells how far into the song the stream is. Under them, where
 they came from, linked where the source asks for it, who wrote them, and
 who submitted them to Unison.
 
