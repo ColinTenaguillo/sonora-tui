@@ -1386,6 +1386,20 @@ mod tests {
     }
 
     #[test]
+    fn a_librefm_account_is_kept_as_the_config_names_nothing_it_could_differ_from() {
+        let account = Account {
+            session: "s".into(),
+            ..Account::default()
+        };
+        let kept = Kept {
+            account,
+            enabled: true,
+        };
+        let stored = HashMap::from([("librefm".to_owned(), kept)]);
+        assert!(still_linked(&stored, "librefm", &Secret::None).is_some());
+    }
+
+    #[test]
     fn the_config_gives_each_service_what_it_links_with() {
         let config = ScrobbleConfig {
             lastfm: Some(ApiKeys {
