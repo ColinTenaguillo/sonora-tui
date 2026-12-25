@@ -251,7 +251,12 @@ read says why and is asked for again on the way back to it.
 
 The home page opens as Sonora's does. Quick picks comes first: the ten
 things the account played last, as the service lists them, then the
-service's picks that are not among them. Under it, Recently played is what
+service's picks that are not among them. Where the service picks nothing
+(TIDAL, Spotify, Apple Music and Deezer never do, another may have none
+for an account), the picks are mixed from the library a moment after the
+page: songs and albums saved, and songs like
+them from the service's radio, without those made by AI when Settings
+skips them. Under it, Recently played is what
 was played here on this service, the newest first, each album once and the
 song itself where it names no album. Then, wherever New releases is
 listed, a row of its newest twenty, and on Spotify and Apple Music a row

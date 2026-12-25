@@ -237,9 +237,14 @@ pub fn compose(
         rows.splice(at..at, leads.into_iter().map(|(_, row)| row));
         return rows;
     };
+    // Quick picks that arrive at the head of a page in view put every
+    // row drawn one further down.
+    let headed = |heading: Option<&str>| heading == Some(QUICK_PICKS);
+    let arrived = headed(rows.first().map(|row| &*row.heading))
+        && !headed(drawn.first().map(|row| &*row.heading));
     let place = |kind| {
         let at = drawn.iter().position(|row| is_drawn(kind, row));
-        at.unwrap_or(usize::MAX)
+        at.map_or(usize::MAX, |at| at + usize::from(arrived))
     };
     let mut leads: Vec<(usize, HomeRow)> = (leads.into_iter())
         .map(|(kind, row)| (place(kind), row))
@@ -679,6 +684,19 @@ mod tests {
                 "Radio",
                 "New releases",
                 "Editors' picks"
+            ]
+        );
+        // Quick picks that arrive over it put each one row further down.
+        let drawn = seen(&["Recently played", "Mixes", "Radio", "New releases"]);
+        let page = super::compose(feed(), [played(), releases(), None], Some(&drawn));
+        assert_eq!(
+            headings(&page),
+            [
+                "Quick picks",
+                "Recently played",
+                "Mixes",
+                "Radio",
+                "New releases"
             ]
         );
         // Drawn there, they stay there, and what was played arrives last.
