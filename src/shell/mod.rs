@@ -9087,9 +9087,8 @@ impl App {
                 None
             }
             // Linked already, Enter switches the account off and
-            // on, keeping its session: there is no other way to
-            // stop Last.fm short of clearing the key. Otherwise
-            // it links.
+            // on, keeping its session, where `x` forgets it.
+            // Otherwise it links.
             (_, settings::Kind::Link) => self.toggle_scrobbler(which),
             (_, settings::Kind::Toggle) => self.change_setting(true),
             (_, settings::Kind::Cycle) => None,
@@ -9101,6 +9100,18 @@ impl App {
             .scrobbler()
             .and_then(|id| self.scrobblers.iter_mut().find(|l| l.service.id() == id))
         else {
+            // Last.fm's is the only row to link from here, and it needs
+            // no key: Enter names it, and the browser approves it as it
+            // does Libre.fm.
+            if self.config.scrobble.lastfm.is_none() {
+                self.config.scrobble.lastfm = Some(Default::default());
+                // Not approved for a run alone: unsaved, the next start
+                // would not name Last.fm and would drop the account.
+                if !self.save_config() {
+                    self.config.scrobble.lastfm = None;
+                    return None;
+                }
+            }
             return Some(Action::SettingChanged(which));
         };
         linked.enabled = !linked.enabled;
@@ -11954,9 +11965,16 @@ impl App {
         None
     }
 
-    /// `x` takes the last folder off the list in Settings, and the
-    /// highlighted track out of a playlist that takes tracks.
+    /// `x` takes the last folder off the list in Settings, forgets Last.fm
+    /// on its account row, which nothing else un-names when it was linked
+    /// with no key, and takes the highlighted track out of a playlist that
+    /// takes tracks.
     fn remove_key(&mut self) -> Option<Action> {
+        if self.on_settings() && self.settings.current() == settings::Setting::LastfmLink {
+            self.config.scrobble.lastfm.take()?;
+            self.save_config();
+            return Some(Action::SettingChanged(settings::Setting::LastfmLink));
+        }
         if self.on_settings() && self.settings.current() == settings::Setting::LocalFolders {
             settings::remove_last_folder(&mut self.config)?;
             self.save_config();

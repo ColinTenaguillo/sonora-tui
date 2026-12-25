@@ -602,8 +602,9 @@ pub fn check_folder(typed: &str) -> Result<(), String> {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ScrobbleConfig {
-    /// Last.fm: an API key and secret from last.fm/api/account/create. The
-    /// browser approves the account at the first start.
+    /// Last.fm: the browser approves the account at the first start. With
+    /// no key it is linked as Sonora links it, which needs none; a key and
+    /// secret of your own from last.fm/api/account/create are used instead.
     pub lastfm: Option<ApiKeys>,
     /// Libre.fm: nothing to create. The browser approves the account at
     /// the first start.
@@ -638,7 +639,9 @@ pub struct ScrobbleConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ApiKeys {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub key: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub secret: String,
 }
 
@@ -1544,6 +1547,11 @@ pub(crate) mod tests {
             saved_over("scrobble = { librefm = true }\n", tealfm).replace(" ,", ","),
             "scrobble = { librefm = true, tealfm = { handle = \"a\", password = \"b\" } }\n"
         );
+        // Last.fm named with no key of one's own, read back as named.
+        let named = |config: &mut Config| config.scrobble.lastfm = Some(ApiKeys::default());
+        let written = saved_over("", named);
+        assert!(written.contains("lastfm"), "{written}");
+        assert!(!written.contains("key"), "{written}");
         let nested = "[scrobble.tealfm]\nhandle = \"a\"\npassword = \"b\"\n";
         assert_eq!(
             saved_over("[scrobble]\nlibrefm = true\n", tealfm),

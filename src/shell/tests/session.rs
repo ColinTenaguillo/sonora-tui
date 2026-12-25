@@ -2500,6 +2500,71 @@ fn settings_says_why_a_scrobbler_refuses_the_listens_while_it_does() {
 }
 
 #[test]
+fn enter_on_the_last_fm_account_links_it_with_no_api_key() {
+    let (mut app, path) = on_the_volume_of("");
+    go_to_setting(&mut app, settings::Setting::LastfmLink);
+    assert!(crate::scrobble::unlinked(&app.config.scrobble, &[]).is_empty());
+
+    // The action is not carried out: the loop would open the browser.
+    let asked = key(&mut app, KeyCode::Enter).and_then(|enter| app.update(enter));
+    assert!(
+        matches!(
+            asked,
+            Some(Action::SettingChanged(settings::Setting::LastfmLink))
+        ),
+        "{asked:?}"
+    );
+    assert_eq!(
+        crate::scrobble::unlinked(&app.config.scrobble, &[]),
+        ["lastfm"]
+    );
+
+    // Kept for the next start, with no key in it.
+    let written = std::fs::read_to_string(&path).expect("a config");
+    let read: crate::config::Config = toml::from_str(&written).expect("a config");
+    assert_eq!(read.scrobble.lastfm, Some(Default::default()), "{written}");
+    assert!(
+        !written.contains("key") && !written.contains("secret"),
+        "{written}"
+    );
+
+    // A key typed alone is kept as it is, and links nothing.
+    app.config.scrobble.lastfm = Some(crate::config::ApiKeys {
+        key: "k".into(),
+        secret: String::new(),
+    });
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        app.config.scrobble.lastfm.as_ref().map(|k| k.key.as_str()),
+        Some("k")
+    );
+    assert!(crate::scrobble::unlinked(&app.config.scrobble, &[]).is_empty());
+
+    // `x` forgets it, in the file too, and has the account dropped.
+    let asked = key(&mut app, KeyCode::Char('x'));
+    assert!(
+        matches!(
+            asked,
+            Some(Action::SettingChanged(settings::Setting::LastfmLink))
+        ),
+        "{asked:?}"
+    );
+    assert_eq!(app.config.scrobble.lastfm, None);
+    let written = std::fs::read_to_string(&path).expect("a config");
+    assert!(!written.contains("lastfm"), "{written}");
+    let again = key(&mut app, KeyCode::Char('x'));
+    assert!(again.is_none(), "{again:?}");
+
+    // A config that cannot be written sends no one to the browser: the
+    // account approved would be dropped at the next start.
+    std::fs::write(&path, "[scrobble\n").expect("a config broken by hand");
+    let asked = key(&mut app, KeyCode::Enter).and_then(|enter| app.update(enter));
+    assert!(asked.is_none(), "{asked:?}");
+    assert_eq!(app.config.scrobble.lastfm, None);
+    let _ = path.parent().map(std::fs::remove_dir_all);
+}
+
+#[test]
 fn a_scrobbler_switched_back_on_is_sent_at_once_what_it_was_owed() {
     let taker = std::sync::Arc::new(Taker::default());
     taker

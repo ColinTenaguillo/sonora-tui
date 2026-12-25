@@ -92,14 +92,17 @@ pub fn secret_for(config: &ScrobbleConfig, id: &str) -> Option<Secret> {
     // the second: not tried, so not refused in the status line.
     let both = |one: &str, other: &str| !one.trim().is_empty() && !other.trim().is_empty();
     match id {
-        "lastfm" => config
-            .lastfm
-            .as_ref()
-            .filter(|keys| both(&keys.key, &keys.secret))
-            .map(|keys| Secret::Keys {
+        // With no key of the listener's own, Sonora's: Last.fm refuses a
+        // key whose account has no Pro since December 2026.
+        "lastfm" => match config.lastfm.as_ref()? {
+            keys if keys.key.trim().is_empty() && keys.secret.trim().is_empty() => {
+                Some(Secret::None)
+            }
+            keys => both(&keys.key, &keys.secret).then(|| Secret::Keys {
                 key: keys.key.clone(),
                 secret: keys.secret.clone(),
             }),
+        },
         "librefm" => config.librefm.then_some(Secret::None),
         "listenbrainz" => config
             .listenbrainz
@@ -240,19 +243,29 @@ fn still_linked<'a>(
     secret: &Secret,
 ) -> Option<&'a Kept> {
     let kept = stored.get(id).filter(|k| k.account.linked())?;
-    linked_with(&kept.account, secret).then_some(kept)
+    linked_with(id, &kept.account, secret).then_some(kept)
+}
+
+/// Whether `account` carries the key the service `id` links with when the
+/// listener brings none. sonora names that key nowhere but in the page it
+/// has the browser open.
+fn linked_with_no_key(id: &str, account: &Account) -> bool {
+    let services = scrobbling::services();
+    let service = services.iter().find(|s| s.id() == id);
+    let page = service.and_then(|s| s.approval(&Secret::None));
+    page.is_some_and(|page| page.contains(&format!("api_key={}&", account.key)))
 }
 
 /// Whether the account of `l` is one the config still names: a Settings row
 /// may have changed since it was linked.
 pub fn stands(config: &ScrobbleConfig, l: &Linked) -> bool {
     let secret = secret_for(config, l.service.id());
-    secret.is_some_and(|secret| linked_with(&l.account, &secret))
+    secret.is_some_and(|secret| linked_with(l.service.id(), &l.account, &secret))
 }
 
 /// Whether `account` was linked with `secret`. Every kind is named: one left
 /// to a catch-all would have its account kept whatever the config says.
-fn linked_with(account: &Account, secret: &Secret) -> bool {
+fn linked_with(id: &str, account: &Account, secret: &Secret) -> bool {
     // The address is kept as sonora rewrote it: with a scheme, and without
     // the `/1` ListenBrainz's API is under.
     let at = |server: &str| {
@@ -260,7 +273,10 @@ fn linked_with(account: &Account, secret: &Secret) -> bool {
         same_address(server.strip_suffix("/1").unwrap_or(server), &account.server)
     };
     match secret {
-        Secret::None => true,
+        // Libre.fm has one key for everyone. A Last.fm account linked with
+        // the listener's own, since taken out of the config, is signed
+        // with it for ever unless it is linked again.
+        Secret::None => id != "lastfm" || linked_with_no_key(id, account),
         Secret::Keys { key, secret } => {
             (account.key.as_str(), account.secret.as_str()) == (key.trim(), secret.trim())
         }
@@ -1170,6 +1186,16 @@ mod tests {
             let kept = still_linked(&stored, "lastfm", &secret);
             assert_eq!(kept.is_some(), stands, "{secret:?}");
         }
+        // Nor once the config names no key at all: that links with
+        // sonora's, which an account linked so carries.
+        assert!(still_linked(&stored, "lastfm", &Secret::None).is_none());
+        let page = scrobbling::services()[0].approval(&Secret::None);
+        let page = page.expect("a page to approve on");
+        let (_, key) = page.split_once("api_key=").expect("its key");
+        let (key, _) = key.split_once('&').expect("then where to come back");
+        let mut stored = stored;
+        stored.get_mut("lastfm").expect("kept").account.key = key.to_owned();
+        assert!(still_linked(&stored, "lastfm", &Secret::None).is_some());
     }
 
     #[test]
@@ -1438,6 +1464,22 @@ mod tests {
             matches!(secret_for(&config, "maloja"), Some(Secret::Server { url, .. }) if url == "https://m")
         );
         assert!(secret_for(&ScrobbleConfig::default(), "lastfm").is_none());
+        // Named with no key, it is linked in the browser as Libre.fm is;
+        // with half a pair, not at all.
+        let keys = |key: &str, secret: &str| ScrobbleConfig {
+            lastfm: Some(crate::config::ApiKeys {
+                key: key.into(),
+                secret: secret.into(),
+            }),
+            ..Default::default()
+        };
+        assert!(matches!(
+            secret_for(&keys("", " "), "lastfm"),
+            Some(Secret::None)
+        ));
+        assert!(approved_in_browser("lastfm"));
+        assert!(secret_for(&keys("k", ""), "lastfm").is_none());
+        assert!(secret_for(&keys("", "s"), "lastfm").is_none());
     }
 
     #[test]
