@@ -278,6 +278,34 @@ fn a_similar_artist_opens_their_own_page() {
 }
 
 #[test]
+fn a_playlist_the_artist_put_together_opens_from_their_page() {
+    let mut app = with_artist_open();
+    let mut list = crate::library::Playlist::sample("Tour warm-up", 12);
+    list.uuid = "pl-9".into();
+    app.update(Action::ArtistLoaded {
+        request: open_request(&app),
+        page: Box::new(crate::library::ArtistPage {
+            playlists: vec![list],
+            ..an_artist_page()
+        }),
+    });
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 60)).unwrap();
+    terminal.draw(|f| draw(f, &mut app)).unwrap();
+    let text = geometry::text(terminal.backend().buffer());
+    assert!(text.contains("Tour warm-up"), "{text}");
+    // Down from the tracks: the albums, then the playlists.
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    press(&mut app, KeyCode::Enter);
+    let opened = app.open.as_ref().and_then(|open| open.target.clone());
+    assert!(
+        matches!(&opened, Some(Collection::Playlist(id)) if id == "pl-9"),
+        "{opened:?}"
+    );
+}
+
+#[test]
 fn a_page_without_tracks_opens_on_its_first_card() {
     // A page starts on its tracks, and a service may have none to give of
     // an artist: no card was lit, and Enter did nothing until j or k.

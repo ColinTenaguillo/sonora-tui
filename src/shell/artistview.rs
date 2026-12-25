@@ -27,7 +27,7 @@ pub struct Open {
     pub page: Option<ArtistPage>,
     /// Which section has the selection, and where in it.
     pub section: usize,
-    /// The first section that is drawn. Five sections and a portrait are
+    /// The first section that is drawn. The sections and a portrait are
     /// taller than a terminal, so it scrolls.
     pub scroll: usize,
     /// Whether the blurb is open. TIDAL's run to a page of prose, so the
@@ -38,7 +38,7 @@ pub struct Open {
     pub tracks: tracklist::TrackListState,
     /// One carousel state per card section, indexed by `Section::index` —
     /// a field each meant a new one to remember every time a section was
-    /// added, and two of the five went without.
+    /// added, and two of them went without.
     pub rows: [carousel::CarouselState; Section::ALL.len()],
 }
 
@@ -99,21 +99,27 @@ pub enum Section {
     Albums,
     /// EPs and singles, which the web client draws under the albums.
     Singles,
+    /// The playlists the artist put together, which Sonora draws under
+    /// the records.
+    Playlists,
     Similar,
     /// Records the artist appears on rather than made.
     AppearsOn,
 }
 
 impl Section {
-    /// Every section, in the order the web client draws them.
+    /// Every section: the web client's in the order it draws them, and
+    /// under the records the playlists the artist put together, which the
+    /// web has no row for and Sonora draws there.
     ///
     /// Fans Also Like sits between the compilations and them on the web,
     /// with Videos and Credits in between — neither of which this shows —
     /// so the two that remain keep their relative order.
-    pub const ALL: [Section; 5] = [
+    pub const ALL: [Section; 6] = [
         Section::Tracks,
         Section::Albums,
         Section::Singles,
+        Section::Playlists,
         Section::Similar,
         Section::AppearsOn,
     ];
@@ -132,6 +138,7 @@ impl Section {
             Section::Tracks => page.top_tracks.is_empty(),
             Section::Albums => page.albums.is_empty(),
             Section::Singles => page.singles.is_empty(),
+            Section::Playlists => page.playlists.is_empty(),
             Section::Similar => page.similar.is_empty(),
             Section::AppearsOn => page.appears_on.is_empty(),
         }
@@ -145,6 +152,7 @@ impl Section {
             (PageKind::Artist, Section::Tracks) => "Top Tracks",
             (PageKind::Artist, Section::Albums) => "Albums",
             (PageKind::Artist, Section::Singles) => "EP & Singles",
+            (_, Section::Playlists) => "Playlists",
             (PageKind::Artist, Section::Similar) => "Fans Also Like",
             (PageKind::Artist, Section::AppearsOn) => "Appears On",
             (PageKind::Album, Section::Tracks) => "Tracks",
@@ -540,6 +548,9 @@ pub fn cards(page: &ArtistPage, section: Section) -> Vec<Card> {
     match section {
         Section::Albums => page.albums.iter().map(carousel::album_card).collect(),
         Section::Singles => page.singles.iter().map(carousel::album_card).collect(),
+        Section::Playlists => (page.playlists.iter())
+            .map(carousel::playlist_card)
+            .collect(),
         Section::AppearsOn => page.appears_on.iter().map(carousel::album_card).collect(),
         Section::Similar => page.similar.iter().map(carousel::artist_card).collect(),
         Section::Tracks => Vec::new(),
@@ -576,7 +587,7 @@ pub struct View<'a> {
     /// could never scroll at all, and the cards past the pane's edge were
     /// unreachable.
     pub rows: &'a [carousel::CarouselState; Section::ALL.len()],
-    /// The first section drawn. Five sections and a portrait come to more
+    /// The first section drawn. The sections and a portrait come to more
     /// than a terminal holds, so the page scrolls rather than budgeting
     /// them all into one screen — which left the tracks showing one row of
     /// five under a full set of covers.
@@ -1037,18 +1048,20 @@ mod tests {
                     picture: None,
                 })
                 .collect(),
+            playlists: (0..3)
+                .map(|i| crate::library::Playlist::sample(&format!("Playlist {i}"), 3))
+                .collect(),
         }
     }
 
     #[test]
     fn every_section_the_web_shows_is_drawn() {
-        // The page had three sections where the web has five: the EPs and
-        // the compilations were fetched and never shown.
+        // The EPs and the compilations were once fetched and never shown.
         let p = full_page();
         let tracks = tracklist::TrackListState::default();
         let g: [carousel::CarouselState; Section::ALL.len()] = Default::default();
         let favourites = std::collections::HashSet::new();
-        let buf = geometry::draw(120, 80, move |f, area, palette| {
+        let buf = geometry::draw(120, 100, move |f, area, palette| {
             render(
                 f,
                 area,
@@ -1080,6 +1093,11 @@ mod tests {
                 section.heading(PageKind::Artist)
             );
         }
+        // The playlists the artist put together come after their records,
+        // as on Sonora's page.
+        let row = |card: &str| geometry::find(&buf, card).expect(card).row;
+        assert!(row("Single 0") < row("Playlist 0"), "{text}");
+        assert!(row("Playlist 0") < row("Compilation 0"), "{text}");
     }
 
     #[test]
@@ -1091,6 +1109,8 @@ mod tests {
         assert_eq!(Section::Singles.heading(PageKind::Artist), "EP & Singles");
         assert_eq!(Section::Similar.heading(PageKind::Artist), "Fans Also Like");
         assert_eq!(Section::AppearsOn.heading(PageKind::Artist), "Appears On");
+        // Sonora's own heading: the web has no such row.
+        assert_eq!(Section::Playlists.heading(PageKind::Artist), "Playlists");
     }
 
     #[test]
@@ -1286,7 +1306,7 @@ mod tests {
         let tracks = tracklist::TrackListState::default();
         let g: [carousel::CarouselState; Section::ALL.len()] = Default::default();
         let favourites = std::collections::HashSet::new();
-        let buf = geometry::draw(120, 80, move |f, area, palette| {
+        let buf = geometry::draw(120, 100, move |f, area, palette| {
             render(
                 f,
                 area,
