@@ -2259,6 +2259,11 @@ mod tests {
         let kept = session(&[("X", true), (&t2, false), (&t3, false)]);
         picked.follow(Some((now.clone(), Some(1))), kept);
         assert_eq!(named(&picked), "T0 [T1] X* T2 T3 T4 T5 R");
+        // Another one queued by hand does not keep it.
+        let mut other = q.clone();
+        let kept = session(&[("Z", true), (&t2, false)]);
+        other.follow(Some((now.clone(), Some(1))), kept);
+        assert_eq!(named(&other), "T0 X* [T1] Z* T2 T3 T4 T5 R");
         q.follow(Some((now, Some(1))), session(&[(&t2, false), (&t3, false)]));
         assert_eq!(named(&q), "T0 X* [T1] T2 T3 T4 T5 R");
         // A song the queue does not have plays after what played. With no
