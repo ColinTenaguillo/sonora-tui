@@ -313,6 +313,19 @@ fn a_second_notice_gets_the_whole_time_to_itself() {
 }
 
 #[test]
+fn every_line_of_a_wrapped_message_starts_a_column_in() {
+    // The pane has a blank column of its own beside the rule.
+    let mut app = signed_in(sidebar::Section::Music);
+    // The last line is indented, as those of a server's answer may be.
+    app.say(format!("{}\n   unreadable", "unreadable ".repeat(20)));
+    let screen = drawn(&mut app);
+    let lines = || screen.lines().filter(|line| line.contains("unreadable"));
+    assert!(lines().count() > 2, "{screen}");
+    let start = "\u{2502}  unreadable";
+    assert!(lines().all(|line| line.contains(start)), "{screen}");
+}
+
+#[test]
 fn a_message_longer_than_the_pane_stops_above_the_bar() {
     // An error may quote the whole page a server answered with.
     let mut app = signed_in(sidebar::Section::Music);

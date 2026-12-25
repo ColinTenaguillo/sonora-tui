@@ -199,6 +199,17 @@ mod tests {
     }
 
     #[test]
+    fn the_terms_keep_the_indents_that_number_their_clauses() {
+        let text = drawn(&Cdm::Offered {
+            version: "4.10.2891.0".into(),
+            license: "1. Terms\n   (a) first".into(),
+            scroll: 0,
+        });
+        assert!(text.contains("\u{2502}1. Terms"), "{text}");
+        assert!(text.contains("\u{2502}   (a) first"), "{text}");
+    }
+
+    #[test]
     fn the_question_keeps_its_keys_in_view_on_a_narrow_terminal() {
         let mut cdm = Cdm::Wanted;
         let buf = crate::shell::geometry::draw(58, 20, |f, area, p| render(f, area, p, &mut cdm));

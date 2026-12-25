@@ -1522,10 +1522,10 @@ mod tests {
 
     #[test]
     fn a_blurb_cut_by_its_line_breaks_or_wide_letters_says_there_is_more() {
-        // Neither has as many letters as the six lines beside the portrait
-        // have columns: a break ends a line short, and these letters take
-        // two columns each.
-        for bio in [short_lines(10), Some("あ".repeat(400))] {
+        // None has as many letters as the six lines beside the portrait have
+        // columns: a break ends a line short, and a Japanese letter takes
+        // two columns. The last is one line longer than what is shown.
+        for bio in [short_lines(10), Some("あ".repeat(400)), short_lines(7)] {
             let mut p = full_page();
             p.bio = bio;
             let text = geometry::text(&draw_page(&p, 44));
@@ -1567,6 +1567,25 @@ mod tests {
         assert!(!text.contains("b for more"), "{text}");
         // On a short pane the songs come first.
         assert_eq!(header_layout(&p, false, 80, 12).bio, None);
+    }
+
+    #[test]
+    fn a_blurb_of_one_line_is_drawn_under_the_name_of_an_artist_with_no_picture() {
+        let mut p = full_page();
+        p.picture = None;
+        p.bio = Some("Two words.".into());
+        let text = geometry::text(&draw_page(&p, 44));
+        assert!(text.contains("Two words."), "{text}");
+    }
+
+    #[test]
+    fn an_open_blurb_scrolls_by_the_lines_past_the_pane_and_a_page_without_one_by_none() {
+        let mut p = full_page();
+        p.bio = short_lines(30);
+        // The name, a blank and the keys take three rows of the thirty.
+        assert_eq!(bio_overflow(&p, 120, 30), 3);
+        p.bio = None;
+        assert_eq!(bio_overflow(&p, 120, 30), 0);
     }
 
     #[test]
