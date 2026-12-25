@@ -181,10 +181,31 @@ pub struct Track {
     /// service, has none, nor has a history saved before it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
+    /// The release a file's tags name on MusicBrainz: the cover shown on
+    /// Discord is asked for by it before any search by name, which may
+    /// find another edition's. A service's track has none, nor has one a
+    /// Sonora Session handed over, nor a history saved before it was kept.
+    #[serde(default, skip_serializing_if = "MusicBrainz::is_empty")]
+    pub musicbrainz: MusicBrainz,
 }
 
 fn unsaid_is_private() -> bool {
     true
+}
+
+/// The MusicBrainz release and release group a file's tags name, each
+/// empty where they name none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct MusicBrainz {
+    pub release: String,
+    pub group: String,
+}
+
+impl MusicBrainz {
+    pub fn is_empty(&self) -> bool {
+        self.release.is_empty() && self.group.is_empty()
+    }
 }
 
 /// An artist a track is credited to, and the id of their page.
@@ -234,6 +255,7 @@ impl Track {
             album_artist: String::new(),
             plays: None,
             service: None,
+            musicbrainz: MusicBrainz::default(),
         }
     }
 

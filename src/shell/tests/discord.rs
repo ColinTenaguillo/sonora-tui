@@ -109,6 +109,34 @@ fn a_files_cover_is_looked_up_by_its_tags_unless_the_config_keeps_them_home() {
 }
 
 #[test]
+fn a_file_whose_tags_name_its_musicbrainz_release_has_that_releases_cover_asked_for() {
+    let file = "local:/music/Kind of Blue/01 So What.flac";
+    let asked = |release: &str| {
+        let (mut app, _presence) = playing(public(), file, "file:///music/Kind of Blue/cover.jpg");
+        let track = app.now_playing.track.as_mut().expect("playing");
+        track.musicbrainz.release = release.into();
+        app.tell_presence().cover.expect("looked up").query
+    };
+    // What the search asks of a file tagged so: the release by its id
+    // before any by name.
+    let mut tagged = music::Track {
+        name: "So What".into(),
+        artists: "Miles Davis".into(),
+        album: "Kind of Blue".into(),
+        ..Default::default()
+    };
+    tagged
+        .meta
+        .edit(|meta| meta.musicbrainz.release = "r-1".into());
+    assert_eq!(
+        Some(asked("r-1")),
+        ::artwork::ArtworkQuery::for_track(&tagged)
+    );
+    assert_ne!(asked("r-1"), asked(""), "by name alone without");
+    assert_ne!(asked("r-1"), asked("r-2"), "each edition has its own");
+}
+
+#[test]
 fn a_search_that_failed_or_found_nothing_is_not_made_again_for_that_cover() {
     for answer in [Err("Deezer cannot be reached"), Ok(None)] {
         let (mut app, presence) = playing(sample_session(), "t-1", SIGNED);

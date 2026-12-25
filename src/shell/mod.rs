@@ -1726,8 +1726,9 @@ fn own_art_public(
 /// The cover the Discord status shows for `track`, and the search to make
 /// for it. The service's own goes only where anyone may fetch it, which
 /// `public` says, and Discord fetches https alone, within its length
-/// limit. Otherwise the cover is one found by name, but for a file whose
-/// tags the config keeps home.
+/// limit. Otherwise the cover is one looked up, by the release a file's
+/// tags name and then by name, but for a file whose tags the config keeps
+/// home.
 fn status_cover(
     covers: &mut crate::presence::Covers,
     track: &crate::domain::Track,

@@ -116,6 +116,36 @@ mod tests {
     }
 
     #[test]
+    fn a_song_of_the_history_keeps_the_release_its_tags_name_and_one_with_none_saves_none() {
+        let path = scratch("release");
+        let song = |release: &str, group: &str| {
+            let mut song = Track::sample("Now", "Band", Duration::from_secs(200));
+            song.musicbrainz.release = release.into();
+            song.musicbrainz.group = group.into();
+            song
+        };
+        // Either id alone is a release named.
+        let named = [song("r-1", "g-1"), song("r-1", ""), song("", "g-1")];
+        save_history(&path, named.iter());
+        assert_eq!(load_history(&path), named);
+        save_history(&path, std::iter::once(&song("", "")));
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("musicbrainz"), "{saved}");
+        // A row that names one id alone does not cost the history.
+        let row = serde_json::json!([{
+            "id": "7", "title": "Now", "artist": "Band", "album": "",
+            "duration": {"secs": 200, "nanos": 0}, "cover": null, "tags": [],
+            "added": null, "explicit": false, "ai": false, "album_id": null,
+            "musicbrainz": {"release": "r-1"},
+        }]);
+        std::fs::write(&path, row.to_string()).unwrap();
+        assert_eq!(
+            load_history(&path)[0].musicbrainz,
+            song("r-1", "").musicbrainz
+        );
+    }
+
+    #[test]
     fn a_history_saved_by_an_earlier_version_still_loads() {
         // A track as v0.24 wrote it, with the one artist id it kept. A
         // field this version reads and that file lacks must not cost the

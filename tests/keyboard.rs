@@ -109,6 +109,7 @@ fn an_artist() -> sonora_tui::library::ArtistPage {
                 channels: Vec::new(),
                 plays: None,
                 service: None,
+                musicbrainz: Default::default(),
             })
             .collect(),
         ..Default::default()
@@ -207,6 +208,7 @@ fn a_and_c_open_the_artist_and_the_album_of_the_selected_track() {
         channels: Vec::new(),
         plays: None,
         service: None,
+        musicbrainz: Default::default(),
     }];
     // On the Tracks section, where `app.tracks` is what the keys act on:
     // the app opens on Music, whose selection is a card on the home page.
@@ -279,6 +281,7 @@ fn shift_q_shows_the_queue_and_any_key_closes_it() {
         channels: Vec::new(),
         plays: None,
         service: None,
+        musicbrainz: Default::default(),
     }];
     // Queued the way the loop does it when a track is played.
     app.queue = sonora_tui::playback::Queue::new(app.tracks.clone(), 0);
@@ -331,6 +334,7 @@ fn queued(app: &mut sonora_tui::shell::App, titles: &[&str]) {
             channels: Vec::new(),
             plays: None,
             service: None,
+            musicbrainz: Default::default(),
         })
         .collect();
     app.tracks = tracks.clone();
@@ -810,6 +814,7 @@ fn see_all_on_top_tracks_opens_the_list() {
                 channels: Vec::new(),
                 plays: None,
                 service: None,
+                musicbrainz: Default::default(),
             })
             .collect(),
     });
@@ -852,6 +857,7 @@ fn the_tracks_section_keeps_its_favourites_when_the_nav_is_used() {
         channels: Vec::new(),
         plays: None,
         service: None,
+        musicbrainz: Default::default(),
     };
     app.update(sonora_tui::shell::Action::TracksLoaded {
         tracks: (0..5).map(track).collect(),
@@ -920,6 +926,7 @@ fn an_opened_collection_still_carries_its_tracks_onto_the_history() {
         channels: Vec::new(),
         plays: None,
         service: None,
+        musicbrainz: Default::default(),
     }];
     // The Tracks section's own, none read yet, are put aside meanwhile.
     app.section_tracks = Some(Vec::new());
@@ -1187,6 +1194,7 @@ fn a_blocked_track_refuses_to_play_and_says_why() {
         channels: Vec::new(),
         plays: None,
         service: None,
+        musicbrainz: Default::default(),
     };
 
     // Allowed by default, as TIDAL has it.
@@ -1247,6 +1255,7 @@ fn radio_track(id: u64, title: &str) -> sonora_tui::domain::Track {
         channels: Vec::new(),
         plays: None,
         service: None,
+        musicbrainz: Default::default(),
     }
 }
 
@@ -1686,6 +1695,7 @@ fn a_radio_opened_by_a_key_carries_artwork() {
         channels: Vec::new(),
         plays: None,
         service: None,
+        musicbrainz: Default::default(),
     });
 
     press(&mut app, KeyCode::Char('R'));

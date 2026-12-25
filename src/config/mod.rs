@@ -301,8 +301,9 @@ pub struct DiscordConfig {
     /// Whether the album is named on the line under the artists. On by
     /// default, as in Sonora.
     pub show_album: bool,
-    /// Whether a file's artist and album may go to public catalogues, to
-    /// find the status a cover. On by default, as in Sonora.
+    /// Whether what a file's tags say of it, its artist, its album and the
+    /// MusicBrainz release they name, may go to public catalogues, to find
+    /// the status a cover. On by default, as in Sonora.
     pub local_artwork: bool,
 }
 

@@ -923,6 +923,10 @@ pub(super) fn track(t: music::Track) -> Track {
         album_artist: t.album_artist.to_string(),
         plays: t.meta.playcount,
         service: None,
+        musicbrainz: crate::domain::MusicBrainz {
+            release: t.meta.musicbrainz.release.clone(),
+            group: t.meta.musicbrainz.group.clone(),
+        },
     }
 }
 
@@ -997,15 +1001,24 @@ pub fn shared_track(track: &Track) -> music::Track {
     shared.cover = cover.map(Into::into);
     shared.explicit = track.explicit;
     shared.playable = !track.unavailable;
-    shared.meta.edit(|meta| meta.isrc = track.isrc.clone());
+    shared.meta.edit(|meta| {
+        meta.isrc = track.isrc.clone();
+        meta.musicbrainz = music::MusicBrainzRelease {
+            release: track.musicbrainz.release.clone(),
+            group: track.musicbrainz.group.clone(),
+        };
+    });
     shared
 }
 
 /// A track a Sonora Session handed over, as the app keeps it: with a cover
-/// anyone may fetch, as any other was taken off it on its way here.
+/// anyone may fetch, as any other was taken off it on its way here, and
+/// with no release named, which only the tags of a file of the listener's
+/// own do: another's word for it would choose the cover the status shows.
 pub fn session_track(track: music::Track) -> Track {
     Track {
         private_art: false,
+        musicbrainz: Default::default(),
         ..self::track(track)
     }
 }
@@ -6307,6 +6320,25 @@ mod tests {
             assert_eq!(titles(&page.singles), [""; 0], "{id}");
             assert_eq!(ids(&page.top_tracks), ["first"], "{id}");
         }
+    }
+
+    #[test]
+    fn the_release_a_files_tags_name_is_kept_and_goes_with_the_track_shared() {
+        let named = music::MusicBrainzRelease {
+            release: "r-1".into(),
+            group: "g-1".into(),
+        };
+        let mut read = a_track("local:/music/so-what.flac");
+        read.meta.edit(|meta| meta.musicbrainz = named.clone());
+        assert!(session_track(read.clone()).musicbrainz.is_empty());
+        let kept = track(read);
+        assert_eq!(kept.musicbrainz.release, "r-1");
+        assert_eq!(kept.musicbrainz.group, "g-1");
+        assert_eq!(shared_track(&kept).meta.musicbrainz, named);
+        // One whose tags name none is shared with none.
+        let untagged = track(a_track("local:/music/milestones.flac"));
+        assert!(untagged.musicbrainz.is_empty());
+        assert!(shared_track(&untagged).meta.musicbrainz.is_empty());
     }
 
     #[test]
