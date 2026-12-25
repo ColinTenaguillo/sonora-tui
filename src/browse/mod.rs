@@ -28,6 +28,9 @@ pub struct HomeRow {
     pub cards: Vec<Card>,
     /// The page the row is the first of, where the service links one.
     pub more: Option<More>,
+    /// The service's own account of what was played lately, on every
+    /// device: it says more than the app's history, and stands for it.
+    pub own_played: bool,
 }
 
 /// A page a row is the first of, which the row opens.

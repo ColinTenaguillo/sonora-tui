@@ -168,6 +168,13 @@ async fn written_tags_put_the_track_as_read_again_in_every_list_and_card_held_an
             })
             .collect(),
     }];
+    app.home_feed = vec![crate::browse::HomeRow {
+        heading: "Quick picks".into(),
+        kind: crate::browse::RowKind::Carousel,
+        cards: app.home.rows[0].cards.clone(),
+        more: None,
+        own_played: false,
+    }];
     app.now_playing.track = Some(file("b", "Beta"));
     let session = read_again(&app).await;
     let next = app.update(Action::TagsWritten {
@@ -217,6 +224,10 @@ async fn written_tags_put_the_track_as_read_again_in_every_list_and_card_held_an
         )
     );
     assert_eq!(app.home.rows[0].cards[0].title, "Alpha");
+    // Composed again from its feed, as when the next song starts, the home
+    // page still names it as its file now reads.
+    app.compose_home();
+    assert_eq!(app.home.rows[0].cards[1].title, "Beta (live)");
     app.update(Action::GoBack);
     let page = app.artist.page.as_ref().expect("the artist page");
     assert_eq!(named(&page.top_tracks), renamed);

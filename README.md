@@ -249,10 +249,19 @@ a Featured row whose cards say how the editors file each pick ("New
 album"), then their shelves. `u` reads it again, and one that could not be
 read says why and is asked for again on the way back to it.
 
-Wherever New releases is listed, the home page has a row of its newest
-twenty as well, after the service's first row, and on Spotify and Apple
-Music a row of Editors' picks after that one, the featured picks or else
-the first shelf; `o` on either goes to its entry.
+The home page opens as Sonora's does. Quick picks comes first: the ten
+things the account played last, as the service lists them, then the
+service's picks that are not among them. Under it, Recently played is what
+was played here on this service, the newest first, each album once and the
+song itself where it names no album. Then, wherever New releases is
+listed, a row of its newest twenty, and on Spotify and Apple Music a row
+of Editors' picks, the featured picks or else the first shelf; `o` on
+either goes to its entry. A row of the service's own for one of these
+gives way to the app's, unless it opens a page of its own or is Apple
+Music's Recently played, which knows what was played on every device. A
+row that arrives while the page is on screen goes below the others, and
+takes its place at the top once the page is left, so nothing moves under
+the cursor.
 
 On Spotify, Apple Music and TIDAL, Playlists lists the folders the
 account files its playlists into before the playlists outside them, each

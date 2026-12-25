@@ -4878,6 +4878,11 @@ impl App {
 
     /// What the main pane holds right now, taken out of it.
     fn take_level(&mut self) -> Level {
+        // The rows that arrived at the end of the home page while it was
+        // looked at go to its top as it is left.
+        if self.home_in_view() {
+            self.compose_home_seen(false);
+        }
         // A list that was up goes onto the level, so back brings it back.
         // Its rows drew covers into cells the image protocols mark `Skip`,
         // which the next frame writes nothing over: a full paint.
@@ -5955,9 +5960,10 @@ impl App {
 
     fn on_home_loaded(&mut self, home: crate::browse::Home) -> Option<Action> {
         self.reading_over(sidebar::Section::Music, Reading::Read);
+        let seen = self.home_in_view();
         self.home_from_collection = home.rows.is_empty();
         self.home_feed = home.rows;
-        self.compose_home();
+        self.compose_home_seen(seen);
         self.refresh_collection_home();
         self.fill_home()
     }
@@ -5968,6 +5974,19 @@ impl App {
     /// service's: replaced by nothing first, its selection went back to the
     /// top.
     fn compose_home(&mut self) {
+        self.compose_home_seen(self.home_in_view());
+    }
+
+    /// Whether the home page is what the pane shows, with rows on it.
+    fn home_in_view(&self) -> bool {
+        let shown = self.showing() == Showing::Section(sidebar::Section::Music);
+        // Rows drawn from the collection are not the page a feed composes.
+        shown && !self.home.rows.is_empty() && !self.home_from_collection
+    }
+
+    /// The home page composed, `seen` while it is looked at: the rows the
+    /// app adds then keep their place, or go to the end as they arrive.
+    fn compose_home_seen(&mut self, seen: bool) {
         if self.home_feed.is_empty() {
             return;
         }
@@ -5975,15 +5994,25 @@ impl App {
             .map(carousel::release_card)
             .collect();
         let picks = self.picks.rows.first().map(|row| row.cards.clone());
+        // Only what was played on this service: another's ids name nothing
+        // here, or another record. Two servers of one kind share a slug,
+        // and the history does not tell them apart.
+        let here = self.session.as_ref().map(|s| s.slug());
+        let plays = self.queue.history();
+        let played = home::played(plays.filter(|song| song.service.as_deref() == here));
+        let (releases_page, picks_page) =
+            (crate::browse::More::Releases, crate::browse::More::Picks);
         let added = [
-            added_row("New releases", releases, crate::browse::More::Releases),
+            added_row("Recently played", played, None),
+            added_row("New releases", releases, Some(releases_page)),
             added_row(
                 "Editors' picks",
                 picks.unwrap_or_default(),
-                crate::browse::More::Picks,
+                Some(picks_page),
             ),
         ];
-        let rows = home::compose(self.home_feed.clone(), added);
+        let drawn = seen.then_some(self.home.rows.as_slice());
+        let rows = home::compose(self.home_feed.clone(), added, drawn);
         self.home.replace_rows(home_rows(rows));
     }
 
@@ -6012,8 +6041,7 @@ impl App {
     /// Whether the service's home rows are in, and none of them opens the
     /// page `more` does: the app adds a row for it then.
     fn home_lacks(&self, more: crate::browse::More) -> bool {
-        let feed = &self.home_feed;
-        !feed.is_empty() && !feed.iter().any(|row| row.more.as_ref() == Some(&more))
+        !self.home_feed.is_empty() && home::lacks(&self.home_feed, &more)
     }
 
     /// What `section` shows could not be read: said there, and kept for its
@@ -12494,6 +12522,10 @@ impl App {
             let rows = page.rows.iter_mut();
             rows.for_each(|row| recard(fresh, &mut row.cards));
         });
+        // The home page is composed again from its feed as songs start.
+        for row in &mut self.home_feed {
+            recard(fresh, &mut row.cards);
+        }
         for (cards, grid) in self.opened_rows() {
             // Under its new name the filter may no longer keep the card.
             let before = cards.clone();
@@ -12552,6 +12584,11 @@ impl App {
             },
             &mut |page| without_card(id, page),
         );
+        // The home page is composed again from its feed as songs start.
+        self.home_feed.retain_mut(|row| {
+            row.cards.retain(|card| !stands_for(card, id));
+            !row.cards.is_empty()
+        });
         for (_, song) in self.songs() {
             song.without(id);
         }
@@ -12731,17 +12768,19 @@ fn seek_by(forward: bool) -> Action {
 /// How many cards a row the app adds to the home page holds at most.
 const ADDED_LIMIT: usize = 20;
 
-/// A row the app adds to the home page, opening `more`, when it has cards.
+/// A row the app adds to the home page, opening `more` where it is the
+/// first of a page, when it has cards.
 fn added_row(
     heading: &str,
     cards: Vec<carousel::Card>,
-    more: crate::browse::More,
+    more: Option<crate::browse::More>,
 ) -> Option<crate::browse::HomeRow> {
     (!cards.is_empty()).then(|| crate::browse::HomeRow {
         heading: heading.into(),
         kind: crate::browse::RowKind::Carousel,
         cards: cards.into_iter().take(ADDED_LIMIT).collect(),
-        more: Some(more),
+        more,
+        own_played: false,
     })
 }
 

@@ -544,6 +544,7 @@ fn a_genre_page_can_be_left_for_another() {
             "TIDAL",
         )],
         more: None,
+        own_played: false,
     });
     app.update(sonora_tui::shell::Action::PageLoaded {
         request: app.open.as_ref().expect("waiting on the page").request,
@@ -575,6 +576,7 @@ fn open_hip_hop(app: &mut App) {
             "TIDAL",
         )],
         more: None,
+        own_played: false,
     });
     app.update(sonora_tui::shell::Action::PageLoaded {
         request: app.open.as_ref().expect("waiting on the page").request,
@@ -728,6 +730,7 @@ fn opening_a_genre_says_it_is_loading_rather_than_drawing_an_empty_list() {
             "TIDAL",
         )],
         more: None,
+        own_played: false,
     });
     app.update(sonora_tui::shell::Action::PageLoaded {
         request: app.open.as_ref().expect("waiting on the page").request,

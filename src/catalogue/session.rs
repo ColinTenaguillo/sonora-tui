@@ -1444,6 +1444,7 @@ fn rows(sections: Vec<GenreSection>) -> Home {
                     _ => RowKind::Carousel,
                 };
                 HomeRow {
+                    own_played: section.title == logic::home::PLAYED_TITLE,
                     heading: heading(section.title),
                     kind,
                     cards,
@@ -5841,6 +5842,16 @@ mod tests {
                 ("Mixes", None),
             ]
         );
+        // Sonora's key is the service's account of what was played on
+        // every device; a shelf a service only calls so is not known to be.
+        let played = rows(vec![
+            shelf("home-recently-played", vec![record("Any")]),
+            shelf("Recently played", vec![record("Any")]),
+        ]);
+        let own: Vec<(&str, bool)> = (played.rows.iter())
+            .map(|row| (row.heading.as_str(), row.own_played))
+            .collect();
+        assert_eq!(own, [("Recently played", true), ("Recently played", false)]);
     }
 
     #[test]

@@ -465,6 +465,8 @@ fn load_track(
         let played = app.queue.history().count();
         super::cursor::step(&mut app.history_list.selected, true, 1, played);
     }
+    // The home page's row of what was played lately follows the history.
+    app.compose_home();
     app.tally.starts += 1;
     if let Some(path) = &app.history_file {
         crate::playback::save_history(path, app.queue.history());
@@ -6357,6 +6359,33 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_song_that_starts_joins_the_home_page_s_row_of_what_was_played() {
+        let mut looped = playing(&["1", "2"]).await;
+        looped.app.home_feed = vec![crate::browse::HomeRow {
+            heading: "Mixes".into(),
+            kind: crate::browse::RowKind::Carousel,
+            cards: vec![crate::shell::carousel::Card::new("Mix", "")],
+            more: None,
+            own_played: false,
+        }];
+        let played = |looped: &Looped| -> Vec<(String, usize)> {
+            let rows = looped.app.home.rows.iter();
+            rows.map(|row| (row.heading.clone(), row.cards.len()))
+                .collect()
+        };
+        looped.press('n').await;
+        looped.started().await;
+        assert_eq!(
+            played(&looped),
+            [("Recently played".to_owned(), 2), ("Mixes".to_owned(), 1)]
+        );
+        looped.press('1').await;
+        let text = screen(&mut looped);
+        let (row, mixes) = (text.find("Recently played"), text.find("Mixes"));
+        assert!(row.is_some() && row < mixes, "{text}");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_song_cut_short_with_its_session_goes_on_with_its_listen_on_the_one_opened_again() {
         // It was filed as two, each of a part of the song.
         let mut looped = playing(&["1", "2"]).await;
@@ -9958,7 +9987,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn home_adds_the_new_releases_and_the_editors_picks_after_its_first_row_and_o_opens_their_entries(
+    async fn home_adds_the_editors_picks_and_the_new_releases_below_while_seen_then_at_its_head_and_o_opens_their_entries(
     ) {
         let mut shelf = releases(true);
         let lead = music::Featured {
@@ -9976,22 +10005,27 @@ mod tests {
         // Signing in reads the home page, and what its added rows wait on.
         let mut looped = Looped::signed_in(shelf, Section::Music).await;
         (looped.app.sidebar).set_offered(&[Section::Picks, Section::Releases]);
-        let rows = &looped.app.home.rows;
-        let headings: Vec<&str> = rows.iter().map(|row| row.heading.as_str()).collect();
+        let headings = |looped: &Looped| -> Vec<String> {
+            let rows = looped.app.home.rows.iter();
+            rows.map(|row| row.heading.clone()).collect()
+        };
+        // Arrived with the page in view, each went below what was drawn.
         assert_eq!(
-            headings,
-            ["Mixes", "New releases", "Editors' picks", "Radio"]
+            headings(&looped),
+            ["Mixes", "Radio", "Editors' picks", "New releases"]
         );
         let cards = |at: usize| -> Vec<String> {
             let row = &looped.app.home.rows[at];
             row.cards.iter().map(|card| card.title.clone()).collect()
         };
-        assert_eq!(cards(1), ["Fresh single", "Spring"]);
+        assert_eq!(cards(3), ["Fresh single", "Spring"]);
         assert_eq!(cards(2), ["Lead"]);
         // Read for the row, the new releases are told of on their entry.
         assert_eq!(looped.app.status, None);
         // Each opens its entry.
-        looped.press('j').await;
+        for _ in 0..3 {
+            looped.press('j').await;
+        }
         let text = screen(&mut looped);
         assert!(
             text.contains("New releases") && text.contains("Fresh single"),
@@ -10001,7 +10035,12 @@ mod tests {
         assert_eq!(looped.app.sidebar.section(), Section::Releases);
         let said = looped.app.status.clone().unwrap_or_default();
         assert!(said.starts_with("2 releases since"), "{said}");
+        // Left, the page opens with them, the row lit still lit.
         looped.press('1').await;
+        assert_eq!(
+            headings(&looped),
+            ["New releases", "Editors' picks", "Mixes", "Radio"]
+        );
         looped.press('j').await;
         looped.press('o').await;
         assert_eq!(looped.app.sidebar.section(), Section::Picks);
