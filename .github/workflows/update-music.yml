@@ -1,9 +1,11 @@
 name: Update music
 
 # `music`, `storage` and the crates beside them are git dependencies pinned
-# to a commit of sonorahq/sonora, which Dependabot does not move, and
-# `[patch.crates-io]` is a copy of that commit's own table.
-# Weekly: move the pins to sonora's main, copy its table and let the
+# to a commit of sonorahq/sonora-core, and `webview` to one of
+# sonorahq/sonora, which Dependabot does not move, and `[patch.crates-io]`
+# is a copy of sonora's own table at that commit.
+# Weekly: move `webview` to sonora's main and the others to the commit
+# sonora builds with there, copy its table and let the
 # lockfile follow (scripts/pin-sonora.sh), build and test, and open a PR
 # with the result.
 # Nothing is opened when the pin is already current or when the build
@@ -101,10 +103,10 @@ jobs:
           title: ${{ needs.check.outputs.subject }}
           commit-message: ${{ needs.check.outputs.subject }}
           body: |
-            Re-pins every git dependency on sonorahq/sonora from `${{ needs.check.outputs.old }}` to `${{ needs.check.outputs.new }}`.
+            Re-pins every git dependency on sonorahq/sonora-core from `${{ needs.check.outputs.old }}` to `${{ needs.check.outputs.new }}`, and `webview` to sonorahq/sonora's main.
             Built and tested on ubuntu in the workflow run that opened this PR.
 
             Before merging, add to the commit subject and to this title what the range brings: the workflow cannot tell.
 
-            https://github.com/sonorahq/sonora/compare/${{ needs.check.outputs.old }}...${{ needs.check.outputs.new }}
+            https://github.com/sonorahq/sonora-core/compare/${{ needs.check.outputs.old }}...${{ needs.check.outputs.new }}
           delete-branch: true

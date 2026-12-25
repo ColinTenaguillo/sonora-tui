@@ -349,7 +349,7 @@ fn write_private(file: &Path, text: &str) -> anyhow::Result<()> {
 
 /// The track playing, as it is heard of: by its id on the service it came
 /// from, and as a listen, which the rule a listen is earned by weighs.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Listen {
     pub id: TrackId,
     pub play: Play,
@@ -362,6 +362,9 @@ pub struct Listen {
     /// bar was when last heard.
     pub played: Duration,
     pub last: Duration,
+    /// The parts of it heard so far: TIDAL counts a play from where it
+    /// began, paused and jumped.
+    pub parts: logic::heard::Heard,
     /// How the listen before it ended, and whether the queue was shuffled.
     pub began: music::Cause,
     pub shuffle: bool,
@@ -392,6 +395,7 @@ impl Listen {
             told: Duration::ZERO,
             played: Duration::ZERO,
             last: Duration::ZERO,
+            parts: logic::heard::Heard::default(),
             began: music::Cause::Listener,
             shuffle: false,
             from: None,
@@ -407,6 +411,12 @@ impl Listen {
         if before.is_some_and(|before| before.same_account(session)) {
             self.session = Some(Arc::clone(session));
         }
+    }
+
+    /// The bar is at `at`, and moves or not: where a part heard goes on,
+    /// ends or begins.
+    pub fn follow(&mut self, playing: bool, at: Duration) {
+        self.parts.follow(playing, at, SystemTime::now());
     }
 
     /// How long it has played once the bar is at `at`. The engine says

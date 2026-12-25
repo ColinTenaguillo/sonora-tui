@@ -3626,6 +3626,17 @@ fn each_track_left_hands_its_service_how_long_it_played_and_why_it_began_and_end
             ("Six".to_owned(), secs(2), Listener, Listener, true),
         ]
     );
+    // And the parts of it that were heard: TIDAL counts a play from them.
+    let parts = app
+        .scrobble_outbox
+        .heard
+        .iter()
+        .find_map(|(_, heard)| match heard {
+            Heard::Streamed(s) => Some(s.parts.iter().map(|part| (part.from, part.to)).collect()),
+            _ => None,
+        });
+    let parts: Vec<_> = parts.unwrap_or_default();
+    assert_eq!(parts, [(secs(0), secs(30)), (secs(40), secs(52))]);
 }
 
 #[test]
@@ -3870,7 +3881,8 @@ fn the_open_queue_keeps_its_cursor_on_its_song_as_shuffle_moves_the_rows() {
     press(&mut app, KeyCode::Char('z'));
     assert_eq!(highlighted(&mut app), "1 Three");
     // Out of it as another app of the service asks.
-    let asked = crate::playback::PlaybackEvent::Commanded(Command::Shuffle(false));
+    let asked =
+        crate::playback::PlaybackEvent::Commanded(Command::Shuffle(music::connect::Shuffle::Off));
     let asked = app.update(Action::Playback(asked)).expect("a toggle");
     app.update(asked);
     assert_eq!(highlighted(&mut app), "3 Three");

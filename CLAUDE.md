@@ -20,8 +20,8 @@ before committing; the tree is rustfmt's and CI checks it.
 - Leave crates.io versions to Dependabot's weekly PR rather than a plain
   `cargo update`, and keep `apple-cf` on the minor version `mediaplayer`
   asks for (see CONTRIBUTING).
-- `music`, `storage`, `webview` and one crate per service are git pins to
-  sonorahq/sonora, moved weekly by `update-music.yml` with the crates.io
+- `music`, `storage` and one crate per service are git pins to
+  sonorahq/sonora-core, and `webview` to sonorahq/sonora, moved weekly by `update-music.yml` with the crates.io
   crates the new pin needs, and those alone. What they lack is proposed upstream first;
   when Sonora declines it, as it did for playlist lengths, it is done here.
 - No `unwrap` outside tests and `main`, and no component reaching into

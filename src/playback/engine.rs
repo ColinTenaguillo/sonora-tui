@@ -644,8 +644,9 @@ impl Starts {
 }
 
 /// The engine's word on a stream, as the badge reads one, where the
-/// service named its encoding. Without a name the rate alone would be
-/// drawn as lossy or as lossless, and either may be wrong: no badge. The
+/// service named its encoding or the decoder found it. Without a name the
+/// rate alone would be drawn as lossy or as lossless, and either may be
+/// wrong: no badge. The
 /// tier above lossless follows from the depth and the rate.
 fn signal_meta(track: &music::TrackSignal) -> Option<Meta> {
     use crate::domain::Quality;
@@ -715,7 +716,7 @@ fn translate(event: music::PlaybackEvent, starts: &mut Starts) -> Option<Playbac
         }
         Engine::Unavailable {
             id: Some(id),
-            timed_out: true,
+            cause: music::Unplayable::TimedOut,
         } => Some(failed(
             &id,
             "the service did not answer in time; check the connection".into(),
@@ -1002,6 +1003,7 @@ mod tests {
             id: id.into(),
             track: music::TrackSignal {
                 encoding,
+                converted: None,
                 rate,
                 channels: 2,
                 normalisation: music::Normalisation::Off,
@@ -1121,7 +1123,7 @@ mod tests {
         let event = translate(
             music::PlaybackEvent::Unavailable {
                 id: Some("655911".into()),
-                timed_out: false,
+                cause: music::Unplayable::Failed,
             },
             &mut Starts::default(),
         );
@@ -1158,7 +1160,7 @@ mod tests {
         assert!(translate(playing("1"), &mut starts).is_some());
         let failed = music::PlaybackEvent::Unavailable {
             id: Some("2".into()),
-            timed_out: false,
+            cause: music::Unplayable::Failed,
         };
         assert!(translate(failed, &mut starts).is_some());
         assert!(
@@ -1281,7 +1283,7 @@ mod tests {
         let event = translate(
             music::PlaybackEvent::Unavailable {
                 id: Some("655911".into()),
-                timed_out: true,
+                cause: music::Unplayable::TimedOut,
             },
             &mut Starts::default(),
         );
