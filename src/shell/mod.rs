@@ -5961,9 +5961,20 @@ impl App {
     fn on_home_loaded(&mut self, home: crate::browse::Home) -> Option<Action> {
         self.reading_over(sidebar::Section::Music, Reading::Read);
         let seen = self.home_in_view();
+        let first = |app: &Self| app.home.rows.first().map(|row| row.heading.clone());
+        // Where the page opened and nothing was moved.
+        let unmoved = self.home.row == 0
+            && (self.home.rows.first()).is_none_or(|row| row.state.selected == 0);
+        let was = first(self);
         self.home_from_collection = home.rows.is_empty();
         self.home_feed = home.rows;
         self.compose_home_seen(seen);
+        // Quick picks mixed from the library arrive above the row lit,
+        // which the page stays on, out of their sight: a cursor that was
+        // never moved goes to them, as if the page had opened whole.
+        if unmoved && was != first(self) {
+            (self.home.row, self.home.scroll) = (0, 0);
+        }
         self.refresh_collection_home();
         self.fill_home()
     }

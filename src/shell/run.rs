@@ -1597,7 +1597,8 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         Action::LoadHome => load_list(app, sidebar::Section::Music, action_tx),
         Action::LoadFavourites => {
             if let Some(session) = &app.session {
-                load_collection(std::sync::Arc::clone(session), action_tx.clone());
+                let skip_ai = !app.config.playback.ai;
+                load_collection(std::sync::Arc::clone(session), skip_ai, action_tx.clone());
             }
         }
         Action::LoadList(section) => load_list(app, *section, action_tx),
@@ -1866,7 +1867,12 @@ async fn reopened(
 fn session_ready(app: &mut App, out: &Outlets) {
     restart_engine(app, &out.cmd_tx);
     if let Some(session) = &app.session {
-        load_collection(std::sync::Arc::clone(session), out.action_tx.clone());
+        let skip_ai = !app.config.playback.ai;
+        load_collection(
+            std::sync::Arc::clone(session),
+            skip_ai,
+            out.action_tx.clone(),
+        );
         if session.shares_queue() {
             update_soloist(out.action_tx.clone());
         }
@@ -3113,7 +3119,7 @@ fn load_list(
     action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
     if let Some(session) = &app.session {
-        load_section(session, section, action_tx);
+        load_section(session, section, !app.config.playback.ai, action_tx);
     }
 }
 
@@ -3124,7 +3130,7 @@ fn refresh(
     action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
     if let Some(session) = &app.session {
-        load_section(session, section, action_tx);
+        load_section(session, section, !app.config.playback.ai, action_tx);
         load_marks(session, action_tx);
     }
 }
@@ -3791,10 +3797,11 @@ fn write_held_back(app: &mut App) -> impl std::future::Future<Output = ()> {
 /// home page is by far the largest response.
 fn load_collection(
     catalogue: std::sync::Arc<crate::catalogue::Session>,
+    skip_ai: bool,
     tx: tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
     for section in READ_AT_SIGN_IN {
-        load_section(&catalogue, section, &tx);
+        load_section(&catalogue, section, skip_ai, &tx);
     }
     load_marks(&catalogue, &tx);
 }
@@ -3811,10 +3818,12 @@ fn load_marks(
     tokio::spawn(load_pins(Arc::clone(client), tx.clone()));
 }
 
-/// Fetch what `section` shows, and that alone.
+/// Fetch what `section` shows, and that alone. `skip_ai` keeps the songs
+/// made by AI out of what the home page mixes from the library.
 fn load_section(
     client: &std::sync::Arc<crate::catalogue::Session>,
     section: sidebar::Section,
+    skip_ai: bool,
     tx: &tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
     let (client, t) = (std::sync::Arc::clone(client), tx.clone());
@@ -3824,7 +3833,7 @@ fn load_section(
             sidebar::Section::Playlists => read_playlists(&client, &t).await,
             sidebar::Section::Albums => load_albums(client, t).await,
             sidebar::Section::Profiles => load_artists(client, t).await,
-            sidebar::Section::Music => load_home_rows(client, t).await,
+            sidebar::Section::Music => load_home_rows(client, skip_ai, t).await,
             // Read by requests of their own.
             _ => {}
         }
@@ -4194,16 +4203,19 @@ async fn load_favourite_ids(
     let _ = t.send(from_session(&client, Action::FavouriteIdsLoaded(ids)));
 }
 
+/// The home page, sent as it is read: once as the service gives it, and
+/// again with Quick picks mixed from the library where it picks nothing.
 async fn load_home_rows(
     client: std::sync::Arc<crate::catalogue::Session>,
+    skip_ai: bool,
     t: tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
-    match client.home().await {
-        Ok(home) => {
-            tracing::info!("loaded home: {} rows", home.rows.len());
-            let _ = t.send(from_session(&client, Action::HomeLoaded(Box::new(home))));
-        }
-        Err(e) => load_failed(&client, sidebar::Section::Music, &e, &t),
+    let page = |home: crate::browse::Home| {
+        tracing::info!("loaded home: {} rows", home.rows.len());
+        let _ = t.send(from_session(&client, Action::HomeLoaded(Box::new(home))));
+    };
+    if let Err(e) = client.home(skip_ai, page).await {
+        load_failed(&client, sidebar::Section::Music, &e, &t);
     }
 }
 
@@ -10062,6 +10074,30 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_service_that_picks_nothing_has_quick_picks_from_the_library_on_its_home_page() {
+        let liked = music::Track {
+            id: Some("liked".into()),
+            name: "Liked song".into(),
+            playable: true,
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            feed: vec![shelf_of("Mixes", &["Mix"], None)],
+            saved_tracks: Some(vec![liked]),
+            saved_albums: Some(Vec::new().into()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Music).await;
+        // The mix arrived above the row lit: the cursor, not moved since
+        // the page opened, went up to it.
+        let text = screen(&mut looped);
+        let (picks, mixes) = (text.find("Quick picks"), text.find("Mixes"));
+        assert!(picks.is_some() && picks < mixes, "{text}");
+        assert!(text.contains("Liked song"), "{text}");
+        assert_eq!(looped.app.home.row, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn o_on_a_service_row_of_new_releases_it_does_not_list_opens_the_row_held() {
         let shelf = crate::catalogue::Shelf {
             feed: vec![shelf_of(
@@ -12526,7 +12562,7 @@ mod tests {
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let session = crate::catalogue::Session::sample_with(shelf.into());
-        super::load_collection(session.clone(), tx);
+        super::load_collection(session.clone(), false, tx);
         // The tasks hold the only senders: the channel closes once all
         // of them are done.
         let mut read = Vec::new();
