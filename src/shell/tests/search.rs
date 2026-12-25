@@ -829,6 +829,33 @@ fn a_search_that_found_only_playlists_says_nothing_found_on_top_results() {
 }
 
 #[test]
+fn a_search_still_out_is_said_on_the_row_above_the_tabs() {
+    let mut app = searched();
+    app.update(Action::BeginSearch);
+    for c in " live".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    press(&mut app, KeyCode::Enter);
+    let screen = drawn_at(&mut app, 50);
+    let row = |what: &str| screen.lines().position(|line| line.contains(what));
+    let tabs = row(" Top results ").expect("the tabs");
+    assert_eq!(row("Searching"), Some(tabs - 1), "{screen}");
+}
+
+#[test]
+fn no_card_found_is_marked_as_pinned() {
+    let mut app = searched();
+    press(&mut app, KeyCode::Tab);
+    // Past the tracks, the three tabs of cards.
+    for card in ["Album 0", "Artist 0", "Playlist 0"] {
+        press(&mut app, KeyCode::Tab);
+        let screen = drawn_at(&mut app, 50);
+        assert!(screen.contains(card), "{screen}");
+        assert!(!screen.contains('↥'), "{screen}");
+    }
+}
+
+#[test]
 fn a_tab_with_nothing_of_its_kind_says_searching_once_while_older_results_are_up() {
     // The row above the tabs says a search is out while older results are
     // up, and a tab with none of its kind among them said so again in its

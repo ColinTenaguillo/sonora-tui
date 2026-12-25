@@ -836,6 +836,14 @@ mod tests {
     }
 
     #[test]
+    fn a_page_scrolled_down_stays_where_it_is_when_drawn_again() {
+        let mut home = home_with_rows(10);
+        (home.row, home.scroll) = (5, 5);
+        home.settle(40, 80);
+        assert_eq!(home.scroll, 5);
+    }
+
+    #[test]
     fn a_row_the_service_has_more_of_offers_see_all_even_when_its_cards_fit() {
         let mut home = home_with_rows(3);
         home.rows[0].more = Some(More::Shelf("s1".into()));

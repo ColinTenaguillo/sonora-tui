@@ -15424,6 +15424,7 @@ mod tests {
         // Another file's tags, and a change of the year, leave them be.
         for written in [live(&files[1]), files[0].clone()] {
             assert_eq!(looked_up(&mut looped, written), None);
+            assert!(looped.app.lyrics_task.is_some(), "its search goes on");
             let drawn = screen(&mut looped);
             let said = "No lyrics found for this track.";
             assert!(drawn.contains(said), "{drawn}");

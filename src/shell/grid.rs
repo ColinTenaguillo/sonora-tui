@@ -457,6 +457,40 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_a_station_or_a_new_release_is_never_marked_as_pinned() {
+        let folder = Folder {
+            id: "f".into(),
+            name: "Moods".into(),
+            entries: Vec::new(),
+        };
+        let station = music::RadioStation {
+            name: "FIP".into(),
+            ..Default::default()
+        };
+        let release = Release {
+            album: Album {
+                id: "9".into(),
+                title: "Discovery".into(),
+                artist: "Daft Punk".into(),
+                artists: Vec::new(),
+                year: None,
+                cover: None,
+                track_count: 14,
+            },
+            day: jiff::civil::date(2026, 12, 4),
+            kind: "Album",
+        };
+        let cards = [
+            Item::Folder(&folder, Vec::new()).card(),
+            Item::Station(&station).card(),
+            Item::Release(&release).card(),
+        ];
+        assert!(cards.iter().all(|card| !card.pinned));
+        let row = Item::Folder(&folder, Vec::new()).row();
+        assert_eq!(row.title, carousel::folder_row(&cards[0]).title);
+    }
+
+    #[test]
     fn a_selected_cards_shade_is_even_on_both_sides() {
         // A column either side of the card, taken from the three-column
         // gutter between them. Uneven, the card looks nudged out of its own
