@@ -554,7 +554,7 @@ Settings, the last nav entry, edits `config.toml` in place, row by row: the serv
 sound, the content filters, the look, the proxy, the scrobbling accounts and whether the
 service's plays go to them, the Discord application, the Subsonic and Jellyfin servers
 and the music folders. `h`/`l` step a value, Enter opens a box on a text row and
-saves on Enter, `x` drops the last music folder. A secret is drawn as dots
+saves on Enter, `x` drops the last music folder, or forgets Last.fm on its account row. A secret is drawn as dots
 and never shown back. What something reads live follows at once: the
 colours, the scrobblers (linked again, through the browser where needed),
 the Discord presence, the library of local files. A service or an output
@@ -680,7 +680,7 @@ off counts by what was heard of it.
 [scrobble]
 listenbrainz = "the user token from listenbrainz.org/settings"
 listenbrainz_server = "https://lb.example.org"   # your own, or multi-scrobbler; leave out for listenbrainz.org
-lastfm = { key = "an API key", secret = "its secret" }   # from last.fm/api/account/create
+lastfm = {}   # no API key needed; or { key = "an API key", secret = "its secret" } of your own, from last.fm/api/account/create
 librefm = true
 maloja = { url = "https://maloja.example.org", key = "an API key" }
 tealfm = { handle = "you.bsky.social", password = "an app password" }   # from bsky.app/settings/app-passwords
@@ -690,7 +690,10 @@ skip_providers = ["tidal"]   # as [provider] kind names them: services whose pla
 ```
 
 Last.fm and Libre.fm approve the account in the browser, once, at the first
-start after, and Last.fm again once its key or secret changes. The linked
+start after, and Last.fm again once its key or secret changes, or is taken
+out. Last.fm needs no API key: `lastfm = {}`, or Enter on its account row in
+Settings, links it as Sonora does. A key and secret of your own are used
+instead; one without the other links nothing. The linked
 accounts are kept in `scrobble.json` beside the config, mode `0600`. A listen
 a service has not taken yet waits in
 `scrobble-backlog.json` beside it, oldest first and up to two hundred a

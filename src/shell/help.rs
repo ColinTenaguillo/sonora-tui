@@ -142,7 +142,7 @@ const BINDINGS: &[Binding] = &[
     Binding {
         keys: "x",
         what:
-            "remove the track, or tracks picked, from the queue or an editable playlist; in Settings, the last folder",
+            "remove the track, or tracks picked, from the queue or an editable playlist; in Settings, the last folder, or Last.fm on its account row",
     },
     Binding {
         keys: "< >",

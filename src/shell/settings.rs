@@ -329,9 +329,9 @@ impl Setting {
             Setting::Notifications => "A desktop notification, with the cover, when a track starts.",
             Setting::NerdFont => "Needs a nerd font. Empty boxes mean you have none: turn it off.",
             Setting::Theme => "{h} or {l} to pick one; the colours change at once.",
-            Setting::LastfmKey => "From last.fm/api/account/create. {Enter} to type it.",
+            Setting::LastfmKey => "Not needed. One of your own, from last.fm/api/account/create, is used with its secret. {Enter} to type it.",
             Setting::LastfmSecret => "Its secret. {Enter} to type it; shown as dots.",
-            Setting::LastfmLink => "{Enter} to approve the account in the browser, once the key and secret are set. Linked, {Enter} switches it off and on.",
+            Setting::LastfmLink => "{Enter} to approve the account in the browser, with no API key or with yours above. Linked, {Enter} switches it off and on; {x} forgets Last.fm, its key too.",
             Setting::Librefm => "On, the account is approved in the browser at the next link.",
             Setting::ListenbrainzToken => "The user token from listenbrainz.org/settings, or your own server's. {Enter} to type it.",
             Setting::ListenbrainzServer => "Your own server or multi-scrobbler; empty is listenbrainz.org. {Enter} to type it.",
@@ -444,21 +444,24 @@ fn overwrite(held: &mut String, text: &str) -> bool {
     emptied
 }
 
-/// A pair that is empty on both sides -- Last.fm's key and secret,
-/// Maloja's server and key, teal.fm's handle and app password -- is no
-/// service at all, and is written as none; so is an empty ListenBrainz
-/// token or server.
+/// A pair that is empty on both sides -- Maloja's server and key,
+/// teal.fm's handle and app password -- is no service at all, and is
+/// written as none; so is an empty ListenBrainz token or server. Last.fm's
+/// key and secret, emptied, are none as well, but named with neither it is
+/// linked without, and a box confirmed empty leaves it so.
 fn set_scrobble_text(scrobble: &mut crate::config::ScrobbleConfig, setting: Setting, text: &str) {
     let typed = (!text.is_empty()).then(|| text.to_owned());
     match setting {
         Setting::LastfmKey | Setting::LastfmSecret => {
             let first = setting == Setting::LastfmKey;
+            let keyless = scrobble.lastfm == Some(Default::default());
             scrobble.lastfm = set_pair(
                 scrobble.lastfm.take(),
                 |k| (&mut k.key, &mut k.secret),
                 first,
                 text,
-            );
+            )
+            .or_else(|| keyless.then(Default::default));
         }
         Setting::MalojaUrl | Setting::MalojaKey => {
             let first = setting == Setting::MalojaUrl;
@@ -998,8 +1001,11 @@ fn value_of(
             server => server,
         },
         Setting::LastfmLink => match crate::scrobble::secret_for(&config.scrobble, "lastfm") {
-            None => "set the key and secret first".to_string(),
-            Some(_) => linked_as("lastfm").unwrap_or_else(|| "not linked".to_string()),
+            // Half a pair of the listener's own links nothing.
+            None if config.scrobble.lastfm.is_some() => {
+                "set both the key and the secret, or neither".to_string()
+            }
+            _ => linked_as("lastfm").unwrap_or_else(|| "not linked".to_string()),
         },
         Setting::Librefm => match (config.scrobble.librefm, linked_as("librefm")) {
             (false, _) => "Off".to_string(),
@@ -1398,7 +1404,7 @@ mod tests {
         );
         assert_eq!(
             value_of(&config, Setting::LastfmLink, &[]),
-            "set the key and secret first",
+            "set both the key and the secret, or neither",
             "the key alone links nothing"
         );
         set_text(&mut config, Setting::LastfmSecret, "s3");
@@ -1425,6 +1431,15 @@ mod tests {
         set_text(&mut config, Setting::LastfmKey, "");
         set_text(&mut config, Setting::LastfmSecret, "");
         assert!(config.scrobble.lastfm.is_none(), "both empty is no service");
+        assert_eq!(value_of(&config, Setting::LastfmLink, &[]), "not linked");
+        // Named with no key, a box opened and confirmed empty changes
+        // nothing; a key typed and taken back is no service again.
+        config.scrobble.lastfm = Some(Default::default());
+        set_text(&mut config, Setting::LastfmSecret, "");
+        assert_eq!(config.scrobble.lastfm, Some(Default::default()));
+        set_text(&mut config, Setting::LastfmKey, "k");
+        set_text(&mut config, Setting::LastfmKey, "");
+        assert!(config.scrobble.lastfm.is_none());
 
         set_text(&mut config, Setting::MalojaUrl, "https://maloja");
         set_text(&mut config, Setting::MalojaKey, "k");
