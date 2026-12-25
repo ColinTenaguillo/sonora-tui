@@ -1302,18 +1302,22 @@ fn artists_behind(tracks: &[music::Track], albums: &[music::Album]) -> Vec<Shown
     seen.into_iter().map(|(b, _)| b).collect()
 }
 
-/// Whether `again` is the start of `picks`, track for track.
-fn same_tracks(again: &[GenreItem], picks: &[GenreItem]) -> bool {
-    let id = |item: &GenreItem| match item {
-        GenreItem::Track(t) => t.id.clone(),
-        _ => None,
+/// The shelves of a service's home `feed`, Quick picks first: what the
+/// account played lately, in whatever shape the service lists it, then the
+/// service's picks that are not among it, as Sonora draws them in one deck.
+fn feed_shelves(feed: music::HomeFeed) -> Vec<GenreSection> {
+    use logic::home::{pruned, quick_picks, RECENT_LIMIT};
+    let recent = &feed.listen_again[..feed.listen_again.len().min(RECENT_LIMIT)];
+    let picks: Vec<GenreItem> = (feed.quick_picks.into_iter().flatten())
+        .map(GenreItem::Track)
+        .collect();
+    let deck = GenreSection {
+        title: "Quick picks".into(),
+        items: quick_picks(recent, &picks),
+        more: None,
     };
-    !again.is_empty()
-        && again.len() <= picks.len()
-        && again
-            .iter()
-            .zip(picks)
-            .all(|(a, p)| id(a).is_some() && id(a) == id(p))
+    let deck = Some(deck).filter(|deck| !deck.items.is_empty());
+    deck.into_iter().chain(pruned(&feed.sections)).collect()
 }
 
 /// A shelf's title as text. Several of sonora's providers name a shelf by
@@ -2814,36 +2818,7 @@ impl Session {
     /// its picks ahead of it where the service has them.
     pub async fn home(&self) -> Result<Home> {
         let feed = self.api.home().await.map_err(error)?;
-        let mut sections = feed.sections;
-        if let Some(picks) = feed.quick_picks.filter(|p| !p.is_empty()) {
-            sections.insert(
-                0,
-                GenreSection {
-                    title: "Quick picks".into(),
-                    items: picks.into_iter().map(GenreItem::Track).collect(),
-                    more: None,
-                },
-            );
-        }
-        // Subsonic and a folder of files have no history to draw on, and
-        // sonora fills both shelves from the same random draw: one row of
-        // it is enough.
-        let repeats = match sections.first() {
-            Some(picks) if picks.title == "Quick picks" => {
-                same_tracks(&feed.listen_again, &picks.items)
-            }
-            _ => false,
-        };
-        if !feed.listen_again.is_empty() && !repeats {
-            sections.insert(
-                0,
-                GenreSection {
-                    title: "Listen again".into(),
-                    items: feed.listen_again,
-                    more: None,
-                },
-            );
-        }
+        let sections = feed_shelves(feed);
         let sections = self.with_portraits(sections).await;
         Ok(self.rows(self.items_on_disk(sections)))
     }
@@ -4687,20 +4662,62 @@ mod tests {
     }
 
     #[test]
-    fn a_listen_again_row_that_repeats_the_quick_picks_is_recognised() {
-        let track = |id: &str| {
-            super::GenreItem::Track(music::Track {
-                id: Some(id.into()),
-                ..Default::default()
-            })
+    fn what_was_played_lately_leads_the_quick_picks_and_is_not_picked_twice() {
+        let track = |id: &str| music::Track {
+            id: Some(id.into()),
+            name: id.into(),
+            ..Default::default()
         };
-        let picks = vec![track("a"), track("b"), track("c")];
-        assert!(super::same_tracks(&[track("a"), track("b")], &picks));
-        assert!(!super::same_tracks(&[track("b"), track("a")], &picks));
-        assert!(
-            !super::same_tracks(&[], &picks),
-            "an empty row repeats nothing"
+        let album = super::GenreItem::Album(music::Album {
+            id: music::ItemId::provider("x"),
+            name: "X".into(),
+            ..Default::default()
+        });
+        let again = [album, super::GenreItem::Track(track("a"))];
+        let mixes = super::GenreSection {
+            title: "Mixes".into(),
+            items: vec![super::GenreItem::Track(track("m"))],
+            more: None,
+        };
+        let empty = super::GenreSection {
+            title: "Nothing".into(),
+            items: Vec::new(),
+            more: None,
+        };
+        let feed = music::HomeFeed {
+            listen_again: again.to_vec(),
+            quick_picks: Some(vec![track("a"), track("b")]),
+            sections: vec![mixes, empty],
+        };
+        let named = |item: &super::GenreItem| match item {
+            super::GenreItem::Track(track) => track.name.clone(),
+            super::GenreItem::Album(album) => album.name.clone(),
+            _ => String::new(),
+        };
+        let shelves: Vec<(String, Vec<String>)> = (super::feed_shelves(feed).iter())
+            .map(|shelf| (shelf.title.clone(), shelf.items.iter().map(named).collect()))
+            .collect();
+        let deck = (
+            "Quick picks".to_owned(),
+            vec!["X".into(), "a".into(), "b".into()],
         );
+        assert_eq!(shelves, [deck, ("Mixes".to_owned(), vec!["m".into()])]);
+        // A service that lists neither has no such shelf.
+        assert!(super::feed_shelves(music::HomeFeed::default()).is_empty());
+        // Ten of what was played, and thirty cards in all, as Sonora's deck.
+        let many = |kind: &'static str, n: usize| (0..n).map(move |i| track(&format!("{kind}{i}")));
+        let feed = music::HomeFeed {
+            listen_again: many("played", 12).map(super::GenreItem::Track).collect(),
+            quick_picks: Some(many("pick", 40).collect()),
+            sections: Vec::new(),
+        };
+        let deck: Vec<String> = (super::feed_shelves(feed)[0].items.iter())
+            .map(named)
+            .collect();
+        let wanted: Vec<String> = ((0..10).map(|i| format!("played{i}")))
+            .chain((0..20).map(|i| format!("pick{i}")))
+            .collect();
+        assert_eq!(deck, wanted);
     }
 
     #[test]
