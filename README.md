@@ -200,7 +200,7 @@ Each signs in from the same screen, its own way:
 | `spotify` | A link opens in the browser; authorise there and come back. Needs Premium, and an account Spotify still hands playback keys to: it refuses them to some newer accounts (late 2025 on) whatever their plan. |
 | `apple` | Paste the `Cookie` header of a signed-in music.apple.com tab. Playback needs Google's Widevine module: see below. |
 | `deezer` | Paste the `Cookie` header (or just the `arl` cookie) of a signed-in deezer.com tab; on a family plan, pick your profile. |
-| `soundcloud` | Paste the `Cookie` header of a signed-in soundcloud.com tab. Label releases need Google's Widevine module: see below. When SoundCloud doubts the app, it asks you to show it you are not a robot in a window of its own: pass the check there and what it stopped goes through; close it and that is given up. |
+| `soundcloud` | Paste the `Cookie` header of a signed-in soundcloud.com tab. Label releases play on Linux only, with Google's Widevine module: see below. When SoundCloud doubts the app, it asks you to show it you are not a robot in a window of its own: pass the check there and what it stopped goes through; close it and that is given up. |
 | `youtube` | `g` to continue as a guest, or paste the `Cookie` header of a signed-in music.youtube.com tab; with several accounts on it, pick one, and switch to another later on the YouTube channel row of Settings. A guest signs in to an account with Enter on the Service row of Settings, or on the sign-in screen. |
 | `subsonic` | Server and user asked on the login screen the first time, then kept in the config; from the password, `Shift-Tab` goes back to the user, then to the server, to correct them. The password is typed at sign-in, and the session is kept until the user or the server's address changes, `http://` to `https://` included. At an address changed in Settings or in the config, an empty password signs in with the one kept. The songs played from the old address then show no cover in the history until they are played again from the library. |
 | `jellyfin` | The same as `subsonic`; an account with no password signs in with an empty one, and an empty user signs in by Quick Connect. |
@@ -359,8 +359,10 @@ Google's update service, as Chrome and Kodi get theirs, shows Google's terms
 out of the archive, and installs it into its own store only on a second yes.
 `SONORA_WIDEVINE_CDM=/path/to/module` names one of your own instead.
 Declined, Apple Music keeps its catalogue and refuses to play. SoundCloud's
-label releases are encrypted the same way: once a SoundCloud account is in,
-the module is looked for and offered alike, and declined, those tracks do
+label releases are encrypted the same way, and play on Linux only: on macOS
+and Windows SoundCloud turns the app down with or without the module, and
+the status line says so. On Linux, once a SoundCloud account is in, the
+module is looked for and offered alike, and declined, those tracks do
 not play while the rest of SoundCloud does. Enter on the Service row in
 Settings offers it again. The module runs in a process of its own, this
 binary started again, so its memory is spent only while an encrypted track

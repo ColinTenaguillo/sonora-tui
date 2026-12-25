@@ -721,6 +721,14 @@ fn translate(event: music::PlaybackEvent, starts: &mut Starts) -> Option<Playbac
             &id,
             "the service did not answer in time; check the connection".into(),
         )),
+        // SoundCloud does, for its label releases on macOS and Windows.
+        Engine::Unavailable {
+            id: Some(id),
+            cause: music::Unplayable::Unverified,
+        } => Some(failed(
+            &id,
+            "the service plays this track only in apps Widevine has verified".into(),
+        )),
         Engine::Unavailable { id: Some(id), .. } => {
             Some(failed(&id, "track not available for playback".into()))
         }
@@ -1134,6 +1142,19 @@ mod tests {
             }
             other => panic!("expected Failed, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_track_kept_to_verified_apps_says_so_and_not_that_it_is_unavailable() {
+        let refused = music::PlaybackEvent::Unavailable {
+            id: Some("655911".into()),
+            cause: music::Unplayable::Unverified,
+        };
+        let event = translate(refused, &mut Starts::default());
+        assert!(
+            matches!(&event, Some(PlaybackEvent::Failed { message, .. }) if message.contains("Widevine has verified")),
+            "{event:?}"
+        );
     }
 
     #[test]
