@@ -416,6 +416,32 @@ impl Session {
         self.features.has::<dyn Radio>()
     }
 
+    /// Whether smart shuffle has songs to mix in here: the service
+    /// recommends some for a playlist, or has a radio to draw them from.
+    pub fn recommends(&self) -> bool {
+        logic::smart::offered(&self.features)
+    }
+
+    /// Songs for smart shuffle to mix into `mixed`, drawn `from` where the
+    /// ones before left off, and where the next are drawn from: none once
+    /// the service has no more. Drawn as Sonora draws them.
+    pub async fn recommendations(
+        &self,
+        mixed: &logic::smart::Mixed,
+        from: logic::smart::Source,
+        skip_ai: bool,
+    ) -> Result<(Vec<Track>, Option<logic::smart::Source>)> {
+        let features = &self.features;
+        let (mut tracks, next) = logic::smart::draw(self.api.as_ref(), features, mixed, from)
+            .await
+            .map_err(error)?;
+        if let Some(marks) = self.marks(skip_ai) {
+            drop_marked(marks.as_ref(), &mut tracks).await;
+        }
+        let playable = tracks.into_iter().filter(|t| t.playable);
+        Ok((self.tracks(playable), next))
+    }
+
     /// What the service is called, for the log and the status line.
     pub fn name(&self) -> &'static str {
         self.name
@@ -5575,6 +5601,34 @@ mod tests {
         let p = TrackId("p".into());
         let radio = session.track_radio(&p, false).await.expect("the radio");
         assert_eq!(ids(radio), ["a"]);
+    }
+
+    #[tokio::test]
+    async fn smart_shuffle_s_songs_are_drawn_from_the_radio_of_the_list_s_own() {
+        use logic::smart::{Mixed, Source};
+        let pulled = music::Track {
+            playable: false,
+            ..a_track("pulled")
+        };
+        let found = vec![pulled, a_track("a"), a_track("m")];
+        let shelf = Arc::new(super::super::Shelf {
+            tracks: [("radio of p".to_owned(), found)].into(),
+            marked: Some(vec!["m".into()]),
+            ..Default::default()
+        });
+        let session = super::Session::sample_with(shelf);
+        assert!(session.recommends());
+        let mixed = Mixed::Songs(vec!["p".into()]);
+        let drawn = |skip_ai| session.recommendations(&mixed, Source::Provider, skip_ai);
+        // Not the one that cannot play, nor with them the one made by AI.
+        let (found, _) = drawn(false).await.expect("the songs");
+        assert_eq!(ids(found), ["a", "m"]);
+        let (found, _) = drawn(true).await.expect("the songs");
+        assert_eq!(ids(found), ["a"]);
+        // A playlist with no songs to seed a radio brings an error.
+        let nothing = Mixed::Playlist("none".into());
+        let drawn = session.recommendations(&nothing, Source::Provider, false);
+        assert!(drawn.await.is_err());
     }
 
     #[tokio::test]

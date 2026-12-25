@@ -1593,6 +1593,7 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         Action::PlayQueued => play_queued(app, cmd_tx),
         Action::HoldQueued => hold_next(app, cmd_tx),
         Action::Autoplay { seed } => autoplay(app, seed, action_tx),
+        Action::Recommend(draw) => recommend(app, draw, action_tx),
         Action::RunSearch(query) => run_search(app, query, action_tx),
         Action::LoadHome => load_list(app, sidebar::Section::Music, action_tx),
         Action::LoadFavourites => {
@@ -3072,6 +3073,32 @@ fn autoplay(
             }
         });
     }
+}
+
+/// Smart shuffle: the service is asked for the songs to mix into the list
+/// playing, and the queue told what came, or that nothing did.
+fn recommend(
+    app: &App,
+    draw: &crate::playback::Draw,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    let Some(session) = &app.session else {
+        return;
+    };
+    let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
+    let (draw, skip_ai) = (draw.clone(), !app.config.playback.ai);
+    tokio::spawn(async move {
+        let found = client.recommendations(&draw.mixed, draw.from, skip_ai);
+        let found = found
+            .await
+            .map_err(|e| tracing::warn!("smart shuffle: {e}"));
+        let round = draw.round;
+        let found = found.ok();
+        // Another service's songs cannot play here, and the queue counts
+        // its rounds from nought again for each.
+        let answer = Action::Recommended { round, found };
+        let _ = tx.send(from_session(&client, answer));
+    });
 }
 
 fn run_search(app: &App, query: &str, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
@@ -6049,6 +6076,69 @@ mod tests {
         key(&mut looped, KeyCode::Char('u')).await;
         key(&mut looped, KeyCode::Esc).await;
         assert_eq!(queue_drawn(&mut looped, &songs).await, ["Song 1", "Song 2"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn z_twice_over_the_saved_songs_mixes_in_a_song_of_their_radio_under_a_star() {
+        let song = |id: &str| music::Track {
+            id: Some(id.into()),
+            name: format!("Song {id}"),
+            playable: true,
+            ..Default::default()
+        };
+        let saved = ["1", "2", "3", "4", "5"];
+        let radio = |id: &&str| (format!("radio of {id}"), vec![song(&format!("r{id}"))]);
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(saved.map(song).to_vec()),
+            tracks: saved.iter().map(radio).collect(),
+            marked: Some(saved.iter().map(|id| format!("r{id}")).collect()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        looped.press_code(KeyCode::Enter).await;
+        // The radio's songs are all made by AI: none while those are left
+        // out.
+        looped.app.config.playback.ai = false;
+        looped.press('z').await;
+        looped.press('z').await;
+        assert_eq!(looped.app.queue.len(), 5);
+        looped.press('z').await;
+        looped.app.config.playback.ai = true;
+        looped.press('z').await;
+        assert_eq!(looped.app.queue.len(), 5, "shuffle alone adds nothing");
+        looped.press('z').await;
+        // One, after three of the four songs to come.
+        assert_eq!(looped.app.queue.len(), 6);
+        assert!(looped.app.queue.recommended_at(4));
+        key(&mut looped, KeyCode::Char('Q')).await;
+        let drawn = screen(&mut looped);
+        let star = crate::shell::icons::recommended();
+        assert!(drawn.contains(&format!("{star} Song r")), "{drawn}");
+        // Off, it leaves with the shuffle.
+        key(&mut looped, KeyCode::Char('z')).await;
+        assert_eq!(looped.app.queue.len(), 5);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_songs_a_service_since_left_recommends_are_not_mixed_in() {
+        let mut looped = playing(&["1", "2", "3", "4", "5"]).await;
+        let queue = &mut looped.app.queue;
+        queue.set_shuffled(true, &mut |bound| bound - 1);
+        queue.set_smart(true);
+        let draw = queue.draw().expect("smart shuffle asks");
+        let song = |id: &str| music::Track {
+            id: Some(id.into()),
+            playable: true,
+            ..Default::default()
+        };
+        let radio = |id: &str| (format!("radio of {id}"), vec![song(&format!("r{id}"))]);
+        let left = crate::catalogue::Shelf {
+            tracks: ["1", "2", "3", "4", "5"].map(radio).into(),
+            ..Default::default()
+        };
+        looped.answered_late(left, Action::Recommend(draw)).await;
+        assert_eq!(looped.app.queue.len(), 5);
     }
 
     #[tokio::test(start_paused = true)]
@@ -13665,7 +13755,7 @@ mod tests {
         assert!(screen(&mut looped).contains("Song c — "));
 
         // Shuffle is turned on, and not off by a second word of it: smart
-        // shuffle is one, whose added songs are the other app's.
+        // shuffle is one.
         use music::connect::Shuffle;
         looped.carry_out(asked(Command::Shuffle(Shuffle::On))).await;
         looped

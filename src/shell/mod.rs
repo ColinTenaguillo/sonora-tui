@@ -511,6 +511,15 @@ pub enum Action {
     /// Nothing came back for this seed, so it is not asked about again until
     /// another song starts or the queue runs out.
     AutoplayFailed(crate::domain::TrackId),
+    /// Smart shuffle's songs reach too short a way ahead: ask the service
+    /// for more to mix in.
+    Recommend(crate::playback::Draw),
+    /// They came back, with where the next are drawn from, or did not:
+    /// `round` is the ask's.
+    Recommended {
+        round: u64,
+        found: Option<(Vec<crate::domain::Track>, Option<logic::smart::Source>)>,
+    },
     /// Ask the service which of these songs, coming up in the queue, are
     /// made by AI.
     AskAiMarks(Vec<crate::domain::Track>),
@@ -1235,26 +1244,37 @@ impl App {
     /// selection is, for the service to file or show what plays from it
     /// under it.
     fn selected_origin(&self, list: &[crate::domain::Track]) -> Option<crate::playback::Origin> {
-        let all = match self.showing() {
-            Showing::Tracks => &self.tracks,
+        use crate::catalogue::Context;
+        use music::connect::Collection as Listed;
+        let (all, from) = match self.showing() {
+            // The songs saved at the service, which no one opens.
+            Showing::Section(sidebar::Section::Tracks) => {
+                (&self.tracks, Context::Collection(Listed::Saved))
+            }
+            Showing::Tracks => (&self.tracks, self.opened_context()?),
             // An album is drawn as an artist's page is.
             Showing::Artist => {
                 let on_tracks = self.artist.lit() == Some(artistview::Section::Tracks);
-                &self.artist.page.as_ref().filter(|_| on_tracks)?.top_tracks
+                let page = self.artist.page.as_ref().filter(|_| on_tracks)?;
+                (&page.top_tracks, self.opened_context()?)
             }
-            _ => return None,
-        };
-        use crate::catalogue::Context;
-        use music::connect::Collection as Listed;
-        let from = match self.open.as_ref()?.target.clone()? {
-            Collection::Playlist(id) => Context::Collection(Listed::Playlist(id)),
-            Collection::Album(id) => Context::Collection(Listed::Album(id)),
-            Collection::Station(id) => Context::Station(id),
             _ => return None,
         };
         // Neither filtered nor sorted another way.
         let whole = list.iter().map(|t| &t.id).eq(all.iter().map(|t| &t.id));
         Some(crate::playback::Origin { from, whole })
+    }
+
+    /// What the album, playlist or station opened is to the queue.
+    fn opened_context(&self) -> Option<crate::catalogue::Context> {
+        use crate::catalogue::Context;
+        use music::connect::Collection as Listed;
+        Some(match self.open.as_ref()?.target.clone()? {
+            Collection::Playlist(id) => Context::Collection(Listed::Playlist(id)),
+            Collection::Album(id) => Context::Collection(Listed::Album(id)),
+            Collection::Station(id) => Context::Station(id),
+            _ => return None,
+        })
     }
 
     /// The tracks of the row the selected card sits in, and where the card
@@ -4345,6 +4365,45 @@ impl App {
         Some(Action::Autoplay { seed })
     }
 
+    /// Shuffle turned `on` or off, mixing recommended songs in where
+    /// `smart`, the queue's list staying on the row it was on.
+    fn shuffle_as(&mut self, on: bool, smart: bool) -> Option<Action> {
+        let lit = self.queue.uid_at(self.queue_list.selected);
+        self.queue
+            .set_shuffled(on, &mut crate::playback::clock_rng());
+        self.queue.set_smart(smart);
+        self.follow_queue_cursor(lit, self.queue_list.selected);
+        self.recommendations_wanted()
+    }
+
+    /// Whether the service signed in to has songs for smart shuffle, and
+    /// the queue a list to mix them into.
+    fn can_recommend(&self) -> bool {
+        self.queue.mixable() && self.session.as_ref().is_some_and(|s| s.recommends())
+    }
+
+    /// Whether shuffle mixes recommended songs in now. Smart shuffle left
+    /// on over a list it cannot mix into is a plain shuffle, and shown as
+    /// one.
+    pub fn shuffles_smartly(&self) -> bool {
+        self.queue.mixes() && self.can_recommend()
+    }
+
+    /// Whether the song on the bar is one smart shuffle mixed in: the one
+    /// the queue is on, where that is the one playing. A song started
+    /// from no list plays with the queue on another.
+    pub fn plays_recommended(&self) -> bool {
+        let queued = self.queue.current().map(|track| &track.id);
+        let playing = self.now_playing.track.as_ref().map(|track| &track.id);
+        queued == playing && self.queue.recommended_at(self.queue.position())
+    }
+
+    /// The songs to ask the service for, for smart shuffle to mix in.
+    fn recommendations_wanted(&mut self) -> Option<Action> {
+        let draw = self.can_recommend().then(|| self.queue.draw());
+        draw.flatten().map(Action::Recommend)
+    }
+
     /// Lets autoplay ask again about the songs no radio came back for. Not
     /// with an ask still out: it is about the end the queue has with those
     /// passed over, and its answer is dropped for any other.
@@ -5527,6 +5586,7 @@ impl App {
             a @ (Action::ToggleShuffle
             | Action::CycleRepeat
             | Action::AutoplayFailed(..)
+            | Action::Recommended { .. }
             | Action::ToggleAutoplay
             | Action::PutBackQueued
             | Action::QueueRadio { .. }
@@ -5659,6 +5719,7 @@ impl App {
             | Action::PlayQueued
             | Action::HoldQueued
             | Action::Autoplay { .. }
+            | Action::Recommend(..)
             | Action::ToggleFavourite
             | Action::ToggleFollow
             | Action::ListOutputs
@@ -6311,15 +6372,24 @@ impl App {
     /// The queue's modes and what is added to it.
     fn on_queue_action(&mut self, action: Action) -> Option<Action> {
         match action {
-            Action::ToggleShuffle => {
-                let on = !self.queue.shuffled();
+            // Off, shuffle, smart shuffle where the list takes it, and off
+            // again, as Sonora's button goes. No message: the transport
+            // row lights the button, which says it better than a notice
+            // that covers the view.
+            Action::ToggleShuffle => match (self.queue.shuffled(), self.shuffles_smartly()) {
+                (false, _) => self.shuffle_as(true, false),
+                (true, false) if self.can_recommend() => self.shuffle_as(true, true),
+                (true, _) => self.shuffle_as(false, false),
+            },
+            Action::Recommended { round, found } => {
                 let lit = self.queue.uid_at(self.queue_list.selected);
-                self.queue
-                    .set_shuffled(on, &mut crate::playback::clock_rng());
+                match found {
+                    Some((tracks, next)) => self.queue.recommend(round, tracks, next),
+                    None => self.queue.draw_failed(round),
+                }
                 self.follow_queue_cursor(lit, self.queue_list.selected);
-                // No message: the transport row lights the button, which
-                // says it better than a notice that covers the view.
-                None
+                // One answer may not reach far enough ahead.
+                self.recommendations_wanted()
             }
             Action::CycleRepeat => {
                 self.queue.repeat = self.queue.repeat.cycle();
@@ -8479,9 +8549,8 @@ impl App {
         match command {
             Command::Next => Some(Action::QueueNext),
             Command::SelectQueue(uid) => self.queue.row_of(&uid).map(Action::JumpInQueue),
-            // Smart shuffle is a shuffle: its added songs are the other app's.
             Command::Shuffle(how) => {
-                (how.shuffles() != self.queue.shuffled()).then_some(Action::ToggleShuffle)
+                self.shuffle_as(how.shuffles(), how == music::connect::Shuffle::Smart)
             }
             Command::Repeat(mode) => {
                 self.queue.repeat = mode.into();
@@ -8613,6 +8682,7 @@ impl App {
             // for the request with nothing in their ears. The reply
             // appends, so this does not interrupt anything. A lookup or a
             // jump going out first puts it off to the next position.
+            .or_else(|| self.recommendations_wanted())
             .or_else(|| self.autoplay_seed())
     }
 

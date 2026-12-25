@@ -689,11 +689,26 @@ fn draw_list(
     } else {
         "Queue · autoplay off"
     };
+    // A song smart shuffle mixed in says so before its title, as on the
+    // bar: the row is drawn from a copy that carries the star.
+    let starred = |(row, (track, _)): (usize, &(&crate::domain::Track, _))| {
+        let starred = || crate::domain::Track {
+            title: format!("{} {}", super::icons::recommended(), track.title),
+            ..(*track).clone()
+        };
+        app.queue.recommended_at(row).then(starred)
+    };
+    let starred: Vec<Option<crate::domain::Track>> = match showing == Showing::Queue {
+        true => entries.iter().enumerate().map(starred).collect(),
+        false => Vec::new(),
+    };
     let (heading, tracks, state): (&str, Vec<&crate::domain::Track>, _) =
         if showing == Showing::Queue {
             (
                 queue_heading,
-                entries.iter().map(|(t, _)| *t).collect(),
+                (entries.iter().zip(&starred))
+                    .map(|((track, _), starred)| starred.as_ref().unwrap_or(track))
+                    .collect(),
                 &app.queue_list,
             )
         } else {
@@ -756,6 +771,8 @@ fn draw_bar(
     // actually plays next.
     let modes = nowplaying::Modes {
         shuffled: app.queue.shuffled(),
+        smart: app.shuffles_smartly(),
+        recommended: app.plays_recommended(),
         repeat: app.queue.repeat,
         sleep: app.sleep_mark(),
         // Only while something plays: a paused track's last frame

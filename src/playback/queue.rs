@@ -11,6 +11,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use logic::smart::{self, Mixed, Supply};
 use music::connect::{self, Collection, QueuedTrack};
 
 use crate::catalogue::Context;
@@ -97,6 +98,23 @@ pub struct Origin {
     pub whole: bool,
 }
 
+/// How many of the list's songs play between two of the songs smart
+/// shuffle mixes in, and how far ahead those reach before more are asked
+/// for: Sonora's numbers.
+const SMART_SPACING: usize = 3;
+const SMART_REACH: usize = 4 * SMART_SPACING;
+
+/// What smart shuffle asks the service for: songs to mix into `mixed`,
+/// from where the ones before left off.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Draw {
+    /// Which run of recommendations it is for: an answer to an older one
+    /// is for a list or an order the queue no longer has.
+    pub round: u64,
+    pub mixed: Mixed,
+    pub from: smart::Source,
+}
+
 /// A track another app of the service put in what is to come.
 #[derive(Debug, Clone)]
 pub enum Wanted {
@@ -139,6 +157,9 @@ struct Entry {
     uid: u64,
     /// Whether it ever started.
     heard: bool,
+    /// Whether smart shuffle mixed it into the list, which does not have
+    /// it: it leaves with smart shuffle.
+    recommended: bool,
 }
 
 impl Entry {
@@ -151,7 +172,14 @@ impl Entry {
             source,
             uid,
             heard: false,
+            recommended: false,
         }
+    }
+
+    /// Whether smart shuffle put it in the queue and the listener left it
+    /// where it was put: it has no place there without smart shuffle.
+    fn mixed_in(&self) -> bool {
+        self.recommended && self.source != Source::User
     }
 
     /// The same for the service's player. None for a file or a station,
@@ -161,6 +189,7 @@ impl Entry {
         Some(QueuedTrack {
             uid: self.uid.to_string(),
             suggested: self.source == Source::Autoplay,
+            recommended: self.recommended,
             ..QueuedTrack::new(id.provider()?.to_owned(), self.source == Source::User)
         })
     }
@@ -234,6 +263,19 @@ pub struct Queue {
     /// The entry that started last, by its uid: the one the queue is on,
     /// unless that one waits to start.
     started: Option<u64>,
+    /// Whether shuffle mixes recommended songs in, where the list is a
+    /// playlist or the saved songs. On only with shuffle; over anything
+    /// else it stays on and does nothing, as in Sonora.
+    smart: bool,
+    /// How far the service's recommendations have been drawn.
+    supply: Supply,
+    /// Counts the lists and orders recommendations were drawn for.
+    round: u64,
+    /// Whether recommendations are on their way.
+    drawing: bool,
+    /// The entry playing as a draw failed: no other is tried before the
+    /// next one plays.
+    missed: Option<u64>,
 }
 
 /// How many played tracks to remember.
@@ -260,6 +302,11 @@ impl Queue {
             dead_ends: std::collections::HashSet::new(),
             unanswered: std::collections::HashSet::new(),
             started: None,
+            smart: false,
+            supply: Supply::default(),
+            round: 0,
+            drawing: false,
+            missed: None,
         };
         q.at = q.position_of_track(q.at);
         q
@@ -334,6 +381,7 @@ impl Queue {
         self.at = start.min(self.list.len().saturating_sub(1));
         self.origin = origin.map(|origin| origin.from);
         self.forget_dead_ends();
+        self.forget_recommendations();
         lay_out(self);
         self.put_next(by_hand);
         tracing::debug!(
@@ -434,18 +482,195 @@ impl Queue {
         let played: Vec<usize> = self.order.iter().take(self.at).copied().collect();
         self.drop_tracks(|i, source| source == Source::Autoplay && played.contains(&i));
 
-        let mut known: std::collections::HashSet<TrackId> = self
-            .history
-            .iter()
-            .chain(self.list.iter().map(|entry| &*entry.track))
-            .map(|t| t.id.clone())
-            .collect();
+        let mut known = self.known();
         for track in tracks {
             if !known.insert(track.id.clone()) {
                 continue;
             }
             self.order.push(self.list.len());
             self.list.push(Entry::new(track, Source::Autoplay));
+        }
+    }
+
+    /// The tracks queued or heard already, which nothing found for the
+    /// listener brings again.
+    fn known(&self) -> std::collections::HashSet<TrackId> {
+        let queued = self.list.iter().map(|entry| &*entry.track);
+        let known = self.history.iter().chain(queued);
+        known.map(|t| t.id.clone()).collect()
+    }
+
+    /// Whether shuffle is asked to mix recommended songs in.
+    pub fn smart(&self) -> bool {
+        self.smart
+    }
+
+    /// Whether it does: a shuffled playlist, or the saved songs.
+    pub fn mixes(&self) -> bool {
+        self.smart && self.shuffled && self.mixable()
+    }
+
+    /// Whether the list is one recommended songs can be mixed into: only
+    /// a playlist and the saved songs are.
+    pub fn mixable(&self) -> bool {
+        let origin = self.origin.as_ref().and_then(Context::collection);
+        matches!(origin, Some(Collection::Playlist(_) | Collection::Saved))
+    }
+
+    /// Have shuffle mix recommended songs in, or no longer: those mixed
+    /// in leave with it.
+    pub fn set_smart(&mut self, on: bool) {
+        if on == self.smart {
+            return;
+        }
+        self.smart = on;
+        self.drop_mixed_in();
+    }
+
+    /// Take out the songs smart shuffle mixed in, and start recommending
+    /// over. The one playing plays on, and one the listener has since put
+    /// among those queued by hand was asked for: both stay.
+    fn drop_mixed_in(&mut self) {
+        let playing = self.order.get(self.at).copied();
+        let mixed_in = |(i, entry): (usize, &Entry)| entry.mixed_in() && Some(i) != playing;
+        let gone: Vec<bool> = self.list.iter().enumerate().map(mixed_in).collect();
+        self.drop_tracks(|i, _| gone[i]);
+        self.forget_recommendations();
+    }
+
+    /// The queue moved to another song. A song mixed in that played on
+    /// as smart shuffle went leaves now; and as repeat starts the list
+    /// `again` they all do, for others to be mixed in.
+    fn moved_on(&mut self, again: bool) {
+        let mixed_in = self.list.iter().any(Entry::mixed_in);
+        if mixed_in && (again || !self.mixes()) {
+            self.drop_mixed_in();
+        }
+    }
+
+    /// Recommendations start over, and one on its way is for nothing.
+    fn forget_recommendations(&mut self) {
+        self.round += 1;
+        self.supply = Supply::default();
+        self.drawing = false;
+        self.missed = None;
+    }
+
+    /// Whether smart shuffle mixed in the track at `row` of the queue.
+    pub fn recommended_at(&self, row: usize) -> bool {
+        self.entry_at(row).is_some_and(|entry| entry.recommended)
+    }
+
+    fn entry_at(&self, row: usize) -> Option<&Entry> {
+        self.list.get(*self.order.get(row)?)
+    }
+
+    /// What to ask the service for now, for smart shuffle: nothing while
+    /// the songs mixed in reach far enough ahead, too little of the list
+    /// follows them to take another, an answer is on its way or the
+    /// service has no more to give. Once given, it is on its way.
+    pub fn draw(&mut self) -> Option<Draw> {
+        let playing = self.playing().map(|entry| entry.uid);
+        if self.drawing || !self.mixes() || (self.missed.is_some() && self.missed == playing) {
+            return None;
+        }
+        let from = self.supply.next()?.clone();
+        let (first, mixed_end) = (self.first_to_come(), self.mixed_end());
+        let unmixed = (mixed_end..self.end_of_asked_for()).filter(|row| self.spaces(*row));
+        if mixed_end - first >= SMART_REACH || unmixed.count() < SMART_SPACING {
+            return None;
+        }
+        let mixed = self.mixed()?;
+        self.drawing = true;
+        let round = self.round;
+        Some(Draw { round, mixed, from })
+    }
+
+    /// What recommendations are drawn for. The saved songs have no name
+    /// at the service, so the queue's own stand for them.
+    fn mixed(&self) -> Option<Mixed> {
+        match self.origin.as_ref()?.collection()? {
+            Collection::Playlist(id) => Some(Mixed::Playlist(id.clone())),
+            Collection::Saved => {
+                let listed = |entry: &&Entry| entry.source == Source::Context && !entry.recommended;
+                let id = |entry: &Entry| {
+                    let id = music::TrackId::from(entry.track.id.as_str());
+                    id.provider().map(str::to_owned)
+                };
+                Some(Mixed::Songs(
+                    self.list.iter().filter(listed).filter_map(id).collect(),
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    /// The row after the one playing.
+    fn first_to_come(&self) -> usize {
+        (self.at + 1).min(self.order.len())
+    }
+
+    /// The gap right after the last song mixed in ahead, or after the one
+    /// playing where there is none.
+    fn mixed_end(&self) -> usize {
+        let first = self.first_to_come();
+        let last = (first..self.order.len()).rfind(|row| self.recommended_at(*row));
+        last.map_or(first, |row| row + 1)
+    }
+
+    /// Whether the track at `row`, past the last song mixed in, counts
+    /// toward the next: one of the list that can play, not one queued by
+    /// hand.
+    fn spaces(&self, row: usize) -> bool {
+        let listed = |entry: &Entry| entry.source == Source::Context && !entry.track.unavailable;
+        self.entry_at(row).is_some_and(listed)
+    }
+
+    /// Mix `tracks` into what is to come, one after every third song of
+    /// the list from the last one mixed in on, and keep `next` as where
+    /// the service goes on from. Those queued or heard already are left
+    /// out, and so are those the list has no room for. An answer to an
+    /// older `round` is dropped.
+    pub fn recommend(&mut self, round: u64, tracks: Vec<Track>, next: Option<smart::Source>) {
+        if round != self.round {
+            return;
+        }
+        self.drawing = false;
+        let mut known = self.known();
+        let fresh: Vec<Track> = (tracks.into_iter())
+            .filter(|track| known.insert(track.id.clone()))
+            .collect();
+        self.supply.landed(fresh.len(), next);
+        let mut fresh = fresh.into_iter();
+        // In the list right behind all that was asked for, which leaves
+        // every song of it the place a track taken out goes back to by.
+        let asked_for = |entry: &Entry| entry.source != Source::Autoplay;
+        let mut at = self.list.iter().rposition(asked_for).map_or(0, |i| i + 1);
+        let (mut row, mut end, mut counted) = (self.mixed_end(), self.end_of_asked_for(), 0);
+        while row < end {
+            let song = self.spaces(row);
+            row += 1;
+            counted += usize::from(song);
+            if !song || counted < SMART_SPACING {
+                continue;
+            }
+            let Some(track) = fresh.next() else {
+                break;
+            };
+            let entry = Entry {
+                recommended: true,
+                ..Entry::new(track, Source::Context)
+            };
+            self.insert_by_hand(at, row, vec![entry]);
+            (at, row, end, counted) = (at + 1, row + 1, end + 1, 0);
+        }
+    }
+
+    /// The recommendations asked for in `round` did not come.
+    pub fn draw_failed(&mut self, round: u64) {
+        if round == self.round {
+            self.drawing = false;
+            self.missed = self.playing().map(|entry| entry.uid);
         }
     }
 
@@ -602,7 +827,10 @@ impl Queue {
     /// of it, in its order. A player told it plays inside one goes on to
     /// the songs of it the queue leaves out.
     fn follows_origin(&self) -> bool {
-        let context = self.list.iter().filter(|e| e.source == Source::Context);
+        // A song smart shuffle mixed in, still playing with shuffle off,
+        // is none of the album's or playlist's.
+        let listed = |e: &&Entry| e.source == Source::Context && !e.recommended;
+        let context = self.list.iter().filter(listed);
         !self.shuffled && context.map(|e| e.uid).eq(self.whole.iter().copied())
     }
 
@@ -744,6 +972,7 @@ impl Queue {
     pub fn emptied(self) -> Self {
         Self {
             shuffled: self.shuffled,
+            smart: self.smart,
             repeat: self.repeat,
             history: self.history,
             ..Self::default()
@@ -757,6 +986,7 @@ impl Queue {
             return None;
         }
         self.at = at;
+        self.moved_on(false);
         self.current()
     }
 
@@ -771,6 +1001,7 @@ impl Queue {
     /// shuffle is dropped. A stretch with songs the list here lacks is of
     /// another list, and nothing says where that one is from.
     pub fn follow(&mut self, now: Option<(Track, Option<usize>)>, upcoming: Vec<(Track, bool)>) {
+        self.set_smart(false);
         let known = self.list.iter().filter(|e| e.source != Source::User);
         let known: std::collections::HashMap<_, _> =
             known.map(|e| (&e.track.id, e.source)).collect();
@@ -894,7 +1125,11 @@ impl Queue {
     /// however far playback moved meanwhile. A place past the end of the
     /// queue as it is now is its end.
     pub fn put_back(&mut self, taken: Vec<Taken>) {
-        for taken in taken.into_iter().rev() {
+        // A song smart shuffle mixed in has nowhere to go back to once it
+        // mixes no more.
+        let mixes = self.mixes();
+        let kept = |taken: &Taken| mixes || !taken.entry.mixed_in();
+        for taken in taken.into_iter().rev().filter(kept) {
             let place = match taken.was {
                 Was::Played => taken.place.min(self.at),
                 // Where it was, among what is to come once playback went
@@ -1053,7 +1288,10 @@ impl Queue {
     /// repeating track should still move.
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Option<&Track> {
-        self.at = self.after()?;
+        let after = self.after()?;
+        let again = after <= self.at;
+        self.at = after;
+        self.moved_on(again);
         self.current()
     }
 
@@ -1061,6 +1299,7 @@ impl Queue {
     /// whole queue repeats.
     pub fn previous(&mut self) -> Option<&Track> {
         self.at = self.before()?;
+        self.moved_on(false);
         self.current()
     }
 
@@ -1134,7 +1373,18 @@ impl Queue {
         if on == self.shuffled {
             return;
         }
-        let playing = self.order.get(self.at).copied();
+        if !on {
+            self.set_smart(false);
+        }
+        let mut playing = self.order.get(self.at).copied();
+        // A song mixed in that plays on has no place in the list: it goes
+        // to its head, and the list follows it from its top.
+        let mixed_in = |at: &usize| self.list.get(*at).is_some_and(Entry::mixed_in);
+        if let Some(at) = playing.filter(mixed_in) {
+            let playing_on = self.list.remove(at);
+            self.list.insert(0, playing_on);
+            playing = Some(0);
+        }
         self.shuffled = on;
         self.order = (0..self.list.len()).collect();
         if on {
@@ -2382,6 +2632,301 @@ mod tests {
                 t
             })
             .collect()
+    }
+
+    /// Ten songs of the playlist "p", shuffled into the order they have,
+    /// the first playing, with smart shuffle on.
+    fn smart(n: usize) -> Queue {
+        let mut q = Queue::default();
+        let from = Context::Collection(Collection::Playlist("p".into()));
+        q.start_context(tracks(n), 0, Some(Origin { from, whole: true }));
+        q.set_shuffled(true, &mut |bound| bound - 1);
+        q.set_smart(true);
+        q
+    }
+
+    /// The queue's rows, the songs smart shuffle mixed in starred.
+    fn mixed(q: &Queue) -> Vec<String> {
+        let star = |(row, title): (usize, String)| match q.recommended_at(row) {
+            true => format!("{title}*"),
+            false => title,
+        };
+        rows(q).into_iter().enumerate().map(star).collect()
+    }
+
+    fn found(names: &[&str]) -> Vec<Track> {
+        // Named by its letter, so that two answers bring different songs.
+        let named = |name: &&str| named(name, 100 + u64::from(name.as_bytes()[0]));
+        names.iter().map(named).collect()
+    }
+
+    #[test]
+    fn smart_shuffle_asks_for_songs_for_a_shuffled_playlist_one_ask_at_a_time() {
+        let mut q = smart(10);
+        let draw = q.draw().expect("asks");
+        assert_eq!(draw.mixed, Mixed::Playlist("p".into()));
+        assert_eq!(draw.from, smart::Source::Provider);
+        assert_eq!(q.draw(), None, "the first is still out");
+
+        // Not with plain shuffle, nor with shuffle off.
+        let mut plain = smart(10);
+        plain.set_smart(false);
+        assert_eq!(plain.draw(), None);
+        let mut unshuffled = smart(10);
+        unshuffled.set_shuffled(false, &mut |_| 0);
+        assert!(!unshuffled.smart(), "smart shuffle goes with shuffle");
+        assert_eq!(unshuffled.draw(), None);
+        // Nor for an album, where it stays on for the next playlist.
+        let mut album = smart(10);
+        let from = Context::Collection(Collection::Album("a".into()));
+        let origin = Some(Origin { from, whole: true });
+        album.start_context_shuffled(tracks(10), 0, origin, &mut |bound| bound - 1);
+        assert!(album.smart() && !album.mixes());
+        assert_eq!(album.draw(), None);
+        // Nor with fewer than three of the list's songs to come.
+        assert_eq!(smart(3).draw(), None);
+        assert!(smart(4).draw().is_some());
+        // Nor over a playlist started in its own order.
+        let mut ordered = smart(10);
+        let from = Context::Collection(Collection::Playlist("p".into()));
+        ordered.start_context(tracks(10), 0, Some(Origin { from, whole: true }));
+        assert_eq!(ordered.draw(), None);
+        // What the service's songs leave behind keeps it on, as shuffle.
+        assert!(smart(4).emptied().smart());
+    }
+
+    #[test]
+    fn the_saved_songs_are_named_to_the_service_by_the_songs_queued() {
+        let mut q = Queue::default();
+        let from = Context::Collection(Collection::Saved);
+        q.start_context(tracks(4), 0, Some(Origin { from, whole: true }));
+        q.set_shuffled(true, &mut |bound| bound - 1);
+        q.set_smart(true);
+        q.play_next(named("By hand", 50));
+        let ids = ["0", "1", "2", "3"].map(String::from).to_vec();
+        assert_eq!(q.draw().map(|draw| draw.mixed), Some(Mixed::Songs(ids)));
+    }
+
+    #[test]
+    fn a_recommended_song_follows_every_third_song_of_the_list() {
+        let mut q = smart(11);
+        let draw = q.draw().expect("asks");
+        q.recommend(draw.round, found(&["A", "B", "C", "D"]), None);
+        assert_eq!(
+            mixed(&q),
+            ["0", "1", "2", "3", "A*", "4", "5", "6", "B*", "7", "8", "9", "C*", "10"],
+            "and the one there is no room for is dropped"
+        );
+        assert_eq!(q.current().map(|t| t.title.as_str()), Some("Track 0"));
+        // A service's player is told which ones were mixed in.
+        let told = q.shared(|_| true).queue.upcoming;
+        let starred: Vec<&str> = (told.iter().filter(|t| t.recommended))
+            .map(|t| t.id.as_str())
+            .collect();
+        assert_eq!(starred, ["165", "166", "167"]);
+        // They reach twelve songs ahead: enough, whatever follows them.
+        assert_eq!(q.draw(), None);
+        let mut long = smart(20);
+        let draw = long.draw().expect("asks");
+        long.recommend(draw.round, found(&["A", "B", "C"]), None);
+        assert!(long.recommended_at(12));
+        assert_eq!(long.draw(), None);
+        long.next();
+        assert!(long.draw().is_some(), "eleven is not");
+        // Shuffle off, the list is as it was, in its order.
+        q.next();
+        q.set_shuffled(false, &mut |_| 0);
+        assert_eq!(
+            mixed(&q),
+            (0..11).map(|i| i.to_string()).collect::<Vec<_>>()
+        );
+        assert_eq!(q.current().map(|t| t.title.as_str()), Some("Track 1"));
+    }
+
+    #[test]
+    fn more_are_asked_for_from_where_the_last_left_off_and_follow_those_mixed_in() {
+        let mut list = tracks(12);
+        list[8].unavailable = true;
+        let mut q = Queue::default();
+        let from = Context::Collection(Collection::Playlist("p".into()));
+        q.start_context(list, 0, Some(Origin { from, whole: true }));
+        q.set_shuffled(true, &mut |bound| bound - 1);
+        q.set_smart(true);
+        q.play_next(named("By hand", 50));
+        let draw = q.draw().expect("asks");
+        let next = Some(smart::Source::Radio(None));
+        // One queued, one heard and one named twice: only "A" is new.
+        q.remember(&named("Heard", 40));
+        let answer = vec![
+            named("Track 5", 5),
+            named("Heard", 40),
+            named("A", 60),
+            named("A", 60),
+        ];
+        q.recommend(draw.round, answer, next.clone());
+        // The one queued by hand does not count among the three.
+        assert_eq!(mixed(&q)[..6], ["0", "By hand+", "1", "2", "3", "A*"]);
+
+        let draw = q.draw().expect("one song does not reach far enough");
+        assert_eq!(Some(draw.from), next);
+        q.recommend(draw.round, found(&["B", "C", "D"]), None);
+        assert_eq!(
+            mixed(&q)[5..],
+            ["A*", "4", "5", "6", "B*", "7", "8", "9", "10", "C*", "11"],
+            "nor does the ninth song, which cannot play"
+        );
+    }
+
+    #[test]
+    fn the_songs_mixed_in_leave_with_smart_shuffle_but_for_the_one_playing() {
+        let mut q = smart(12);
+        let draw = q.draw().expect("asks");
+        q.recommend(draw.round, found(&["A"]), None);
+        q.jump_to(4);
+        assert_eq!(q.current().map(|t| t.title.as_str()), Some("A"));
+        let draw = q.draw().expect("asks for more");
+        let next = Some(smart::Source::Radio(None));
+        q.recommend(draw.round, found(&["B"]), next);
+        assert_eq!(mixed(&q)[4..9], ["A*", "4", "5", "6", "B*"]);
+        let late = q.draw().expect("and more");
+        q.set_smart(false);
+        let mut left: Vec<String> = (0..12).map(|i| i.to_string()).collect();
+        left.insert(4, "A*".into());
+        assert_eq!(mixed(&q), left);
+        assert_eq!(q.current().map(|t| t.title.as_str()), Some("A"));
+        assert!(q.shuffled(), "plain shuffle is left");
+        // What was on its way is for a queue that mixes no longer.
+        q.set_smart(true);
+        q.recommend(late.round, found(&["C"]), None);
+        assert_eq!(mixed(&q).len(), 13);
+        let again = q.draw().expect("asks again");
+        assert_eq!(again.from, smart::Source::Provider, "from the start");
+        // Shuffle off as it plays, the playlist follows it from its top,
+        // and a service's player is told the playlist plays.
+        q.set_shuffled(false, &mut |_| 0);
+        assert_eq!(mixed(&q)[..3], ["A*", "0", "1"]);
+        assert_eq!(q.current().map(|t| t.title.as_str()), Some("A"));
+        let within = Some(Collection::Playlist("p".into()));
+        assert_eq!(q.shared(|_| true).within, within);
+        // Once it has played it is gone, whichever way the queue moves.
+        for step in [Queue::next, Queue::previous] {
+            let mut q = q.clone();
+            q.repeat = Repeat::All;
+            step(&mut q);
+            let left: Vec<String> = (0..12).map(|i| i.to_string()).collect();
+            assert_eq!(mixed(&q), left);
+        }
+        assert_eq!(q.next().map(|t| t.title.as_str()), Some("Track 0"));
+        // Nor does it play on behind a plain shuffle.
+        let mut plain = smart(12);
+        let draw = plain.draw().expect("asks");
+        plain.recommend(draw.round, found(&["A"]), None);
+        plain.jump_to(4);
+        plain.set_smart(false);
+        plain.set_shuffled(false, &mut |_| 0);
+        plain.jump_to(3);
+        assert_eq!(plain.current().map(|t| t.title.as_str()), Some("Track 2"));
+        assert_eq!(plain.len(), 12);
+    }
+
+    #[test]
+    fn repeat_starting_the_playlist_again_has_other_songs_mixed_in() {
+        let mut q = smart(5);
+        q.repeat = Repeat::All;
+        let draw = q.draw().expect("asks");
+        q.recommend(draw.round, found(&["A"]), Some(smart::Source::Radio(None)));
+        while q.position() < 5 {
+            q.next();
+        }
+        assert_eq!(q.current().map(|t| t.title.as_str()), Some("Track 4"));
+        assert_eq!(q.next().map(|t| t.title.as_str()), Some("Track 0"));
+        assert_eq!(mixed(&q), ["0", "1", "2", "3", "4"]);
+        let again = q.draw().expect("asks again");
+        assert_eq!(again.from, smart::Source::Provider);
+        assert_ne!(again.round, draw.round);
+    }
+
+    #[test]
+    fn a_song_mixed_in_and_then_queued_by_hand_outlives_smart_shuffle() {
+        let mut q = smart(8);
+        let draw = q.draw().expect("asks");
+        q.recommend(draw.round, found(&["A"]), None);
+        q.play_next(named("By hand", 50));
+        assert_eq!(mixed(&q)[..6], ["0", "By hand+", "1", "2", "3", "A*"]);
+        // Moved up beside the one queued by hand, it is queued by hand.
+        assert_eq!(q.move_rows(&[5], 2), Some(2));
+        assert_eq!(mixed(&q)[..3], ["0", "By hand+", "A+*"]);
+        q.set_shuffled(false, &mut |_| 0);
+        assert!(mixed(&q).contains(&"A+*".to_owned()), "{:?}", mixed(&q));
+        assert_eq!(q.len(), 10);
+    }
+
+    #[test]
+    fn a_song_mixed_in_and_taken_out_goes_back_only_while_smart_shuffle_is_on() {
+        let mut q = smart(8);
+        let draw = q.draw().expect("asks");
+        q.recommend(draw.round, found(&["A"]), None);
+        let taken = vec![q.take(4).expect("the song mixed in")];
+        q.put_back(taken.clone());
+        assert_eq!(mixed(&q)[3..6], ["3", "A*", "4"]);
+        // A song of the playlist taken out before others were mixed in
+        // goes back to its place in the playlist.
+        let mut q = smart(8);
+        let song = vec![q.take(5).expect("the sixth song")];
+        let draw = q.draw().expect("asks");
+        q.recommend(draw.round, found(&["A"]), None);
+        q.put_back(song);
+        q.set_shuffled(false, &mut |_| 0);
+        assert_eq!(mixed(&q), (0..8).map(|i| i.to_string()).collect::<Vec<_>>());
+        // Smart shuffle off, the one mixed in stays out.
+        q.put_back(taken);
+        assert_eq!(q.len(), 8);
+    }
+
+    #[test]
+    fn a_session_s_order_takes_none_of_the_songs_smart_shuffle_asked_for() {
+        let mut q = smart(8);
+        let late = q.draw().expect("asks");
+        q.follow(None, vec![(named("Track 1", 1), false)]);
+        assert!(!q.smart() && !q.shuffled());
+        q.recommend(late.round, found(&["A"]), None);
+        assert!(mixed(&q).iter().all(|row| !row.ends_with('*')));
+    }
+
+    #[test]
+    fn a_new_list_takes_none_of_the_songs_found_for_the_one_before() {
+        let mut q = smart(8);
+        let late = q.draw().expect("asks");
+        let from = Context::Collection(Collection::Playlist("other".into()));
+        let origin = Some(Origin { from, whole: true });
+        q.start_context_shuffled(tracks(8), 0, origin, &mut |bound| bound - 1);
+        q.recommend(late.round, found(&["A"]), None);
+        assert_eq!(mixed(&q).len(), 8);
+        // Nor does it wait for the next song as that ask fails.
+        q.draw_failed(late.round);
+        let draw = q.draw().expect("asks for the new one");
+        assert_eq!(draw.mixed, Mixed::Playlist("other".into()));
+    }
+
+    #[test]
+    fn recommendations_that_did_not_come_are_asked_for_again_with_the_next_song() {
+        let mut q = smart(8);
+        let draw = q.draw().expect("asks");
+        q.draw_failed(draw.round);
+        assert_eq!(q.draw(), None, "not at once");
+        q.next();
+        assert!(q.draw().is_some());
+    }
+
+    #[test]
+    fn a_service_with_nothing_left_to_recommend_is_asked_no_more() {
+        let mut q = smart(8);
+        // It brought some and ran out, started over and brought nothing.
+        for answer in [found(&["A"]), vec![]] {
+            let draw = q.draw().expect("asks");
+            q.recommend(draw.round, answer, None);
+        }
+        assert_eq!(q.draw(), None);
     }
 
     /// A deterministic stand-in for a random number source.

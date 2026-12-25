@@ -157,6 +157,13 @@ pub fn shuffle() -> &'static str {
     pick("⇄", "\u{f074}")
 }
 
+/// On a song smart shuffle mixed into the list, and by the shuffle button
+/// while it does: a four-pointed star, plain text in both sets, which every
+/// font asked for one has or the terminal finds elsewhere.
+pub fn recommended() -> &'static str {
+    "\u{2726}"
+}
+
 /// Repeat-all and repeat-one.
 ///
 /// One cell each, in both sets: a control that changes width when it is
