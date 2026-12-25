@@ -2733,9 +2733,9 @@ impl Session {
         Ok(super::song::about_album(&detail.album, listed))
     }
 
-    /// The artist's page, with what the service's catalogue adds to it:
-    /// the top tracks where the page carried fewer than are shown, and
-    /// what the artist appears on.
+    /// The artist's page, with what the service fills in once its overview
+    /// is up: the whole of the records, the top tracks as it ranks them,
+    /// and what the artist appears on.
     pub async fn artist_page(&self, id: &str) -> Result<ArtistPage> {
         let peek = Peek::Artist(id.to_owned());
         self.pages_ahead.open(&peek, self.read_artist(id)).await
@@ -2743,22 +2743,26 @@ impl Session {
 
     async fn read_artist(&self, id: &str) -> Result<ArtistPage> {
         let (artist, more) = tokio::join!(self.api.artist(id), self.api.artist_catalogue(id, &[]));
-        let mut page = page(id, artist.map_err(error)?);
+        let mut artist = artist.map_err(error)?;
+        let more = more.unwrap_or_else(|e| {
+            tracing::warn!("the page of the artist {id} is not filled in: {e:#}");
+            Default::default()
+        });
+        // A list filled in replaces the overview's, which may hold the
+        // start of it alone: TIDAL's has the first albums and none of the
+        // EPs and singles, YouTube Music's ten of each.
+        if !more.albums.is_empty() {
+            artist.albums = more.albums;
+        }
+        if !more.top_tracks.is_empty() {
+            artist.top_tracks = more.top_tracks;
+        }
+        let mut page = page(id, artist);
+        page.appears_on = more.appears_on.into_iter().map(album).collect();
         // The service tells whose files they are, not the id, which is text
         // here and a server's to write.
         let own_files = self.deletes_files();
         page.picture = (page.picture).filter(|address| drawable(address, own_files));
-        if let Ok(more) = more {
-            if !more.top_tracks.is_empty() {
-                page.top_tracks = more
-                    .top_tracks
-                    .into_iter()
-                    .take(TOP_TRACKS)
-                    .map(track)
-                    .collect();
-            }
-            page.appears_on = more.appears_on.into_iter().map(album).collect();
-        }
         self.mark_art(&mut page.top_tracks);
         page.top_tracks = self.on_disk(page.top_tracks);
         Ok(page)
@@ -6250,6 +6254,59 @@ mod tests {
             TOP_TRACKS,
             "a handful, as the web shows"
         );
+    }
+
+    #[tokio::test]
+    async fn an_artists_page_lists_what_the_service_fills_in_after_its_overview() {
+        use music::ReleaseType::{Album, Ep, Single};
+        let record = |name: &str, release_type| music::Album {
+            id: music::ItemId::provider(name),
+            name: name.into(),
+            release_type,
+            ..Default::default()
+        };
+        let filled_in = music::ArtistCatalogue {
+            albums: vec![
+                record("So What", Single),
+                record("Kind of Blue", Album),
+                record("Milestones", Album),
+                record("Blue Haze", Ep),
+            ],
+            top_tracks: (0..=TOP_TRACKS)
+                .map(|n| a_track(&format!("ranked {n}")))
+                .collect(),
+            appears_on: vec![record("Somethin' Else", Album)],
+            ..Default::default()
+        };
+        let artists = ["filled", "whole", "down"];
+        let session = Session::sample_with(Arc::new(crate::catalogue::Shelf {
+            tracks: artists.map(|id| (id.into(), vec![a_track("first")])).into(),
+            overviews: artists
+                .map(|id| (id.into(), vec![record("Kind of Blue", Album)]))
+                .into(),
+            discographies: [("filled".into(), filled_in)].into(),
+            ..Default::default()
+        }));
+        let titles = |records: &[crate::library::Album]| -> Vec<String> {
+            records.iter().map(|record| record.title.clone()).collect()
+        };
+        let ids = |tracks: &[Track]| -> Vec<String> {
+            tracks.iter().map(|track| track.id.0.clone()).collect()
+        };
+        let page = session.artist_page("filled").await.expect("a page");
+        assert_eq!(titles(&page.albums), ["Kind of Blue", "Milestones"]);
+        assert_eq!(titles(&page.singles), ["So What", "Blue Haze"]);
+        assert_eq!(titles(&page.appears_on), ["Somethin' Else"]);
+        let ranked: Vec<_> = (0..TOP_TRACKS).map(|n| format!("ranked {n}")).collect();
+        assert_eq!(ids(&page.top_tracks), ranked, "a handful of them too");
+        // An overview that holds every record has nothing filled in, and
+        // one whose rest fails to come stays up as it is.
+        for id in ["whole", "down"] {
+            let page = session.artist_page(id).await.expect("a page");
+            assert_eq!(titles(&page.albums), ["Kind of Blue"], "{id}");
+            assert_eq!(titles(&page.singles), [""; 0], "{id}");
+            assert_eq!(ids(&page.top_tracks), ["first"], "{id}");
+        }
     }
 
     #[test]
