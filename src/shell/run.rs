@@ -13589,9 +13589,13 @@ mod tests {
         }
         assert!(screen(&mut looped).contains("Song c — "));
 
-        // Shuffle is turned on, and not off by a second word of it.
-        looped.carry_out(asked(Command::Shuffle(true))).await;
-        looped.carry_out(asked(Command::Shuffle(true))).await;
+        // Shuffle is turned on, and not off by a second word of it: smart
+        // shuffle is one, whose added songs are the other app's.
+        use music::connect::Shuffle;
+        looped.carry_out(asked(Command::Shuffle(Shuffle::On))).await;
+        looped
+            .carry_out(asked(Command::Shuffle(Shuffle::Smart)))
+            .await;
         assert!(looped.app.queue.shuffled());
         // Nothing of this is a device of its own.
         looped.carry_out(asked(Command::Released)).await;

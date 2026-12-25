@@ -222,7 +222,7 @@ by the provider's own credential store, never written to the config.
 
 What each view shows is what the service answers with. The mixes are
 TIDAL's; the local library has no radio. The quality badge shows on any service that names how its stream
-is encoded. The audio quality in Settings is asked of every service that
+is encoded, and on any stream decoded here, local files included. The audio quality in Settings is asked of every service that
 has levels to choose from, from the track playing, which is fetched again
 where it was; a server or the local files, which have none, play on. Normalisation and gapless are heard as it plays, on any
 service but Spotify through Soloist, which starts its player again.
@@ -715,6 +715,9 @@ each by what it takes:
   account's history; YouTube Music as a guest is told nothing.
 - Spotify is told, as a track is left, how long it was heard and which
   playlist or album it was played from, for the account's recently played.
+- TIDAL is told, as a track heard for thirty seconds or to its end is
+  left, when and where in it playback began, paused, jumped and ended, for
+  the account's recently played and its history.
 
 A server that cannot be reached only leaves a line in the log; the music
 goes on.

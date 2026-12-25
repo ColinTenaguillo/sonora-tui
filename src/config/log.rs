@@ -14,7 +14,7 @@ use tracing_subscriber::EnvFilter;
 /// `Cargo.toml` from sonora's workspace goes here too, or what it warns of
 /// is dropped: a test checks it.
 const DEFAULT_FILTER: &str = "sonora_tui=info,music=warn,storage=warn,webview=warn,rodio=warn,\
-    engine=warn,sound=warn,soloist=warn,spotify=warn,spotifyapis=warn,tidal=warn,apple=warn,\
+    engine=warn,sound=warn,soloist=warn,spotify=warn,spotiffi=warn,tidal=warn,apple=warn,\
     deezer=warn,soundcloud=warn,youtube=warn,jellyfin=warn,plex=warn,subsonic=warn,local=warn,\
     logic=warn,scrobble=warn,lyrics=warn,lyric_sources=warn,artwork=warn,widevine=warn";
 
@@ -227,7 +227,11 @@ pub(crate) mod tests {
             .collect();
         let missing: Vec<String> = manifest
             .lines()
-            .filter(|line| line.contains("github.com/sonorahq/sonora\""))
+            // Its app's repository, or the one of the crates its apps share.
+            .filter(|line| {
+                let from = |repo: &str| line.contains(&format!("github.com/sonorahq/{repo}\""));
+                from("sonora") || from("sonora-core")
+            })
             .map(|line| {
                 let named = line.split(" = ").next().unwrap_or(line);
                 // A crate renamed here logs under its own name.

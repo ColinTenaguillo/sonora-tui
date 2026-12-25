@@ -2026,7 +2026,7 @@ fn the_terms_scroll_no_further_than_their_last_line() {
 fn word_of_widevine_for_a_service_since_left_is_not_taken_for_the_next_one_s() {
     // On its way as the listener switched. The terms came up over the next
     // service, where a yes installed nothing and "Installing" stayed up for
-    // good; a failure kept SoundCloud from looking for the module.
+    // good; a failure kept the next one from looking for the module.
     for said in [
         Action::CdmFound(None),
         Action::CdmOffered {
@@ -2037,9 +2037,12 @@ fn word_of_widevine_for_a_service_since_left_is_not_taken_for_the_next_one_s() {
     ] {
         let what = format!("{said:?}");
         let mut app = signed_in(sidebar::Section::Tracks);
-        app.provider = Some(std::sync::Arc::new(apple::AppleProvider::new()));
+        app.provider = Some(std::sync::Arc::new(soundcloud::SoundCloudProvider::new()));
         app.update(Action::SessionReady);
-        app.config.provider.kind = crate::config::ProviderKind::Soundcloud;
+        // As on Linux: elsewhere SoundCloud refuses the app with or without
+        // the module, which is not looked for.
+        app.cdm = drmview::Cdm::Looking;
+        app.config.provider.kind = crate::config::ProviderKind::Apple;
         app.update(Action::SwitchProvider);
         app.update(said);
         app.update(Action::SessionOpened(sample_session()));

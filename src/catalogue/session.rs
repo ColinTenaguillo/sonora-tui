@@ -83,6 +83,8 @@ pub struct Streamed {
     /// How long it actually played: pauses and the distance a seek jumped
     /// are not counted.
     pub played: Duration,
+    /// The parts of it that were heard, in the order they were.
+    pub parts: Vec<music::Stretch>,
     pub began: music::Cause,
     pub stopped: music::Cause,
     pub shuffle: bool,
@@ -2478,6 +2480,7 @@ impl Session {
             started: s.started,
             ended: s.ended,
             played: s.played,
+            stretches: s.parts.clone(),
             began: s.began,
             stopped: s.stopped,
             shuffle: s.shuffle,
