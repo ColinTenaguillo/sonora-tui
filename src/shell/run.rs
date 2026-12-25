@@ -3432,8 +3432,14 @@ fn load_lyrics(
             let _ = tx.send(Action::LyricsLoaded { id: of, found });
         });
         let search = (id.clone(), search.abort_handle());
-        if let Some((_, before)) = app.lyrics_task.replace(search) {
-            before.abort();
+        // The one before is given up, unless it is for a station's song:
+        // its answer is kept under that song's own key, and a station that
+        // names two notes in turn faster than the slowest source answers
+        // would have the words of neither.
+        if let Some((of, before)) = app.lyrics_task.replace(search) {
+            if !crate::catalogue::Session::is_station(&of) {
+                before.abort();
+            }
         }
     }
 }
@@ -9634,6 +9640,135 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn the_words_of_the_song_a_station_names_are_asked_for_and_follow_it_from_song_to_song() {
+        let mut looped = Looped::signed_in(stations(true), Section::Radio).await;
+        looped.carry_out(Action::LoadStations).await;
+        looped.press_code(KeyCode::Enter).await;
+        let jazz = "station:http://jazz.test/live";
+        // By hand from here: a search carried out asks the lyrics sites.
+        // The key a song's words are asked under, if they are.
+        let asked = |asked: Option<Action>| match asked {
+            Some(Action::LoadLyrics(key)) => Some(key),
+            _ => None,
+        };
+        // A sheet longer than the pane, to scroll.
+        let words = |key: &crate::domain::TrackId, of: &str| {
+            let lines = (1..=80).map(|i| format!("{of} line {i}."));
+            let lyrics = lyrics::plain(lines.collect::<Vec<_>>().join("\n"));
+            let credit = Vec::new();
+            let found = crate::shell::lyricsview::Found::Sheet { lyrics, credit };
+            let id = key.clone();
+            Action::LyricsLoaded { id, found }
+        };
+        // The station alone names no song to look up.
+        assert!(looped.app.update(Action::ToggleLyrics).is_none());
+        assert!(screen(&mut looped).contains("No lyrics found"));
+
+        let so_what = || titled(jazz, Some("Miles Davis - So What"));
+        let first = asked(looped.app.update(so_what())).expect("asked");
+        assert!(screen(&mut looped).contains("Looking for the words…"));
+        // By its name and its artist alone: the album is the station's
+        // name, and neither the id nor a length is the song's.
+        let (query, _) = looped.app.lyrics_ask(&first).expect("asked");
+        let by = music::LyricsQuery {
+            title: "So What".into(),
+            artist: "Miles Davis".into(),
+            ..Default::default()
+        };
+        assert_eq!(query, by);
+        looped.app.update(words(&first, "So what"));
+        assert!(screen(&mut looped).contains("So what line 1."));
+
+        // The next song's words are asked for, and the last one's go...
+        let naima = || titled(jazz, Some("John Coltrane - Naima"));
+        let second = asked(looped.app.update(naima())).expect("asked");
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Looking for the words…"), "{drawn}");
+        assert!(!drawn.contains("So what"), "{drawn}");
+        // ...an answer about it still on its way included.
+        looped.app.update(words(&first, "So what"));
+        let drawn = screen(&mut looped);
+        assert!(!drawn.contains("So what"), "{drawn}");
+        // Its own start from their top, whatever was pressed meanwhile.
+        let scroll = |looped: &mut Looped| {
+            for _ in 0..5 {
+                let down = KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE);
+                if let Some(scroll) = looped.app.on_key(down) {
+                    looped.app.update(scroll);
+                }
+            }
+        };
+        scroll(&mut looped);
+        looped.app.update(words(&second, "Naima"));
+        assert!(screen(&mut looped).contains("Naima line 1."));
+
+        // A note with no artist names no song: nothing is looked up.
+        let unnamed = titled(jazz, Some("Blue in Green"));
+        assert!(looped.app.update(unnamed).is_none());
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("No lyrics found"), "{drawn}");
+        assert!(!drawn.contains("Naima"), "{drawn}");
+
+        // A song played again has its words in hand, and shows them from
+        // their top however far the last one's were scrolled.
+        assert!(looped.app.update(naima()).is_none());
+        scroll(&mut looped);
+        assert!(!screen(&mut looped).contains("Naima line 1."));
+        assert!(looped.app.update(so_what()).is_none());
+        assert!(screen(&mut looped).contains("So what line 1."));
+
+        // With the pane shut nothing is asked, until it opens on the song
+        // then on air.
+        looped.app.update(Action::ToggleLyrics);
+        let unseen = titled(jazz, Some("Bill Evans - Peace Piece"));
+        assert!(looped.app.update(unseen).is_none());
+        let third = asked(looped.app.update(Action::ToggleLyrics)).expect("asked");
+        let (query, _) = looped.app.lyrics_ask(&third).expect("asked");
+        assert_eq!(query.title, "Peace Piece");
+
+        // The search out for a song is left to answer rather than started
+        // over: a station names its song before it is heard, and both ask.
+        let search = tokio::spawn(std::future::pending::<()>());
+        looped.app.lyrics_task = Some((third.clone(), search.abort_handle()));
+        looped.app.update(Action::ToggleLyrics);
+        assert!(looped.app.update(Action::ToggleLyrics).is_none());
+        // One that ended with no answer is no reason to wait.
+        search.abort();
+        assert!(given_up(search).await);
+        looped.app.update(Action::ToggleLyrics);
+        let again = asked(looped.app.update(Action::ToggleLyrics));
+        assert_eq!(again.as_ref(), Some(&third));
+        // Nor is the search out for another song.
+        let search = tokio::spawn(std::future::pending::<()>());
+        looped.app.lyrics_task = Some((third, search.abort_handle()));
+        let waltz = titled(jazz, Some("Bill Evans - Waltz for Debby"));
+        assert!(asked(looped.app.update(waltz)).is_some());
+        search.abort();
+
+        // Nor is it given up as the next song is looked up: its answer is
+        // kept under its own name, and a station that names two notes in
+        // turn faster than the slowest source answers would show neither.
+        let before = tokio::spawn(std::future::pending::<()>());
+        looped.app.lyrics_task = Some((first.clone(), before.abort_handle()));
+        let almost_blue = titled(jazz, Some("Chet Baker - Almost Blue"));
+        let fourth = asked(looped.app.update(almost_blue)).expect("asked");
+        looped.send(Some(Action::LoadLyrics(fourth)));
+        // Given up before it runs: it would ask the lyrics sites.
+        let (_, started) = looped.app.lyrics_task.take().expect("a search");
+        started.abort();
+        assert!(!given_up(before).await);
+
+        // Let go of, the station names no song, and the words of the last
+        // one are not left under it.
+        looped.app.update(so_what());
+        assert!(screen(&mut looped).contains("So what line 1."));
+        looped.press_code(KeyCode::Char(' ')).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("No lyrics found"), "{drawn}");
+        assert!(!drawn.contains("So what"), "{drawn}");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn the_song_a_station_names_shows_in_the_bar_over_it_until_it_names_none() {
         let _plain = crate::shell::icons::Fixed::at(false);
         let mut looped = Looped::signed_in(stations(true), Section::Radio).await;
@@ -9690,7 +9825,7 @@ mod tests {
         assert_eq!(heard(&mut looped), said("Jazz FM"));
         let playing = looped.app.now_playing.track.as_ref().expect("playing");
         assert_eq!(playing.id.to_string(), jazz, "the station still plays");
-        // Its songs change under one id, and none is looked up.
+        // It names no song now, and none is looked up.
         assert!(looped.app.update(Action::ToggleLyrics).is_none());
         assert!(screen(&mut looped).contains("No lyrics found"));
         looped.app.update(Action::ToggleLyrics);
@@ -15562,6 +15697,18 @@ mod tests {
         search.abort();
         assert_eq!(of, files[0].id);
         assert!(given_up(before).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_search_out_for_a_track_is_started_over_as_the_pane_asks_again() {
+        // Its length may have come since, which the sheets are matched by.
+        let (mut looped, files, search) = looking_up(0).await;
+        let opened = looped.app.update(Action::ToggleLyrics);
+        assert!(
+            matches!(opened, Some(Action::LoadLyrics(ref id)) if *id == files[0].id),
+            "{opened:?}"
+        );
+        search.abort();
     }
 
     #[tokio::test(start_paused = true)]

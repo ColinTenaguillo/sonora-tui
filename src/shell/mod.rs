@@ -813,9 +813,10 @@ pub enum Action {
     /// The picture of an artist, by the service's slug and the artist's id
     /// there, for the Discord status's badge.
     PortraitFound((&'static str, String), Result<Option<String>, String>),
-    /// Ask the lyrics providers about this track.
+    /// Ask the lyrics providers about the track playing, named by the key
+    /// its words are kept under: `lyricsview::key`.
     LoadLyrics(crate::domain::TrackId),
-    /// What they said.
+    /// What they said, under that key.
     LyricsLoaded {
         id: crate::domain::TrackId,
         found: lyricsview::Found,
@@ -2652,9 +2653,10 @@ pub struct App {
     pub setting_edit: Option<settings::Edit>,
     /// The lyrics, on "L".
     pub lyrics: lyricsview::Pane,
-    /// The last search for them and the track it is for, to give up as the
-    /// next starts, or once the track no longer has the tags it goes by. A
-    /// track left without an answer is asked about again as it comes back.
+    /// The last search for them and the `lyricsview::key` it is for, to
+    /// give up as the next starts, or once the track no longer has the tags
+    /// it goes by. A track left without an answer is asked about again as
+    /// it comes back.
     pub lyrics_task: Option<(crate::domain::TrackId, tokio::task::AbortHandle)>,
     /// The service being asked why a track failed, to give up as one is
     /// loaded: the same one started again would be taken down by the answer.
@@ -3628,8 +3630,9 @@ impl App {
         }
     }
 
-    /// What the words of track `id` are asked with, while it is the one
-    /// playing: the query, and the service's own lyrics where it keeps any.
+    /// What the words kept under `id` are asked with, while they are those
+    /// of the track playing: the query, and the service's own lyrics where
+    /// it keeps any.
     pub fn lyrics_ask(
         &self,
         id: &crate::domain::TrackId,
@@ -3638,7 +3641,8 @@ impl App {
         Option<std::sync::Arc<dyn music::LyricsProvider>>,
     )> {
         let session = self.session.as_ref()?;
-        let track = self.now_playing.track.as_ref().filter(|t| t.id == *id)?;
+        let playing = self.now_playing.track.as_ref();
+        let track = playing.filter(|t| lyricsview::key(t) == *id)?;
         let query = lyricsview::query(track, session.slug(), session.kind());
         Some((query, session.lyrics()))
     }
@@ -3650,19 +3654,28 @@ impl App {
         if !self.lyrics.open {
             return None;
         }
-        let id = self.now_playing.track.as_ref()?.id.clone();
-        if !self.lyrics.wants(&id) {
+        let track = self.now_playing.track.as_ref()?;
+        if lyricsview::unnamed(track) {
             return None;
         }
-        // A station's songs change under one id: none is looked up, as
-        // Sonora looks none up.
-        let station = crate::catalogue::Session::is_station(&id);
-        let found = match station {
-            true => lyricsview::Found::Nothing,
-            false => lyricsview::Found::Searching,
-        };
-        self.lyrics.found.insert(id.clone(), found);
-        (!station).then_some(Action::LoadLyrics(id))
+        let key = lyricsview::key(track);
+        if !self.lyrics.wants(&key) {
+            return None;
+        }
+        // A station names its song before it is heard, and both ask for
+        // the words: the search still out for that song is left to answer.
+        // Any other track's is started over, as its length may have come
+        // since, which the sheets are matched by.
+        let station = crate::catalogue::Session::is_station(&track.id);
+        let out =
+            |(of, search): &(_, tokio::task::AbortHandle)| *of == key && !search.is_finished();
+        if station && self.lyrics_task.as_ref().is_some_and(out) {
+            return None;
+        }
+        self.lyrics
+            .found
+            .insert(key.clone(), lyricsview::Found::Searching);
+        Some(Action::LoadLyrics(key))
     }
 
     /// The read the comments pane waits on, open on the song playing or
@@ -5949,7 +5962,8 @@ impl App {
                 home,
             } => self.on_page_loaded(request, title, home.rows),
             Action::LyricsLoaded { id, found } => {
-                let on_screen = self.now_playing.track.as_ref().is_some_and(|t| t.id == id);
+                let playing = self.now_playing.track.as_ref();
+                let on_screen = playing.is_some_and(|t| lyricsview::key(t) == id);
                 self.lyrics.arrived(id, found, on_screen);
                 None
             }
@@ -8757,7 +8771,9 @@ impl App {
         // Discord and the desktop hear of each song as of a new track.
         self.presence_shown = None;
         self.announced = None;
-        None
+        // And the pane shows this song's words, from their top.
+        self.lyrics.restart();
+        self.lyrics_wanted()
     }
 
     /// The sections marked in `id`, kept while it is the track playing,
