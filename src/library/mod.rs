@@ -143,6 +143,9 @@ pub struct ArtistPage {
     /// people's albums.
     pub appears_on: Vec<Album>,
     pub similar: Vec<Artist>,
+    /// The playlists the artist put together, where the service keeps
+    /// them apart from the records, as SoundCloud does.
+    pub playlists: Vec<Playlist>,
 }
 
 impl ArtistPage {

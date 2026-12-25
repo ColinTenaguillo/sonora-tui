@@ -113,6 +113,7 @@ fn no_view_paints_under_the_now_playing_bar() {
                 similar: Vec::new(),
                 bio: None,
                 singles: Vec::new(),
+                playlists: Vec::new(),
                 appears_on: Vec::new(),
             }),
         });

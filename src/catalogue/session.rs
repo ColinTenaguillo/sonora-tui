@@ -2772,6 +2772,7 @@ impl Session {
         }
         let mut page = page(id, artist);
         page.appears_on = more.appears_on.into_iter().map(album).collect();
+        page.playlists = more.playlists.into_iter().map(playlist).collect();
         // The service tells whose files they are, not the id, which is text
         // here and a server's to write.
         let own_files = self.deletes_files();
@@ -6289,7 +6290,11 @@ mod tests {
                 .map(|n| a_track(&format!("ranked {n}")))
                 .collect(),
             appears_on: vec![record("Somethin' Else", Album)],
-            ..Default::default()
+            playlists: vec![music::Playlist {
+                id: music::ItemId::provider("pl-1"),
+                name: "Tour warm-up".into(),
+                ..Default::default()
+            }],
         };
         let artists = ["filled", "whole", "down"];
         let session = Session::sample_with(Arc::new(crate::catalogue::Shelf {
@@ -6310,6 +6315,9 @@ mod tests {
         assert_eq!(titles(&page.albums), ["Kind of Blue", "Milestones"]);
         assert_eq!(titles(&page.singles), ["So What", "Blue Haze"]);
         assert_eq!(titles(&page.appears_on), ["Somethin' Else"]);
+        assert_eq!(page.playlists.len(), 1);
+        assert_eq!(page.playlists[0].uuid, "pl-1");
+        assert_eq!(page.playlists[0].title, "Tour warm-up");
         let ranked: Vec<_> = (0..TOP_TRACKS).map(|n| format!("ranked {n}")).collect();
         assert_eq!(ids(&page.top_tracks), ranked, "a handful of them too");
         // An overview that holds every record has nothing filled in, and
@@ -6319,6 +6327,7 @@ mod tests {
             assert_eq!(titles(&page.albums), ["Kind of Blue"], "{id}");
             assert_eq!(titles(&page.singles), [""; 0], "{id}");
             assert_eq!(ids(&page.top_tracks), ["first"], "{id}");
+            assert!(page.playlists.is_empty(), "{id}");
         }
     }
 
