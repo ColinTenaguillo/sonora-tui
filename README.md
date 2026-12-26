@@ -151,6 +151,20 @@ The flake builds on Linux (x86_64, aarch64):
 nix run github:ColinTenaguillo/sonora-tui
 ```
 
+### Arch Linux
+
+Not on the AUR. The repository carries the PKGBUILD of a binary package,
+`sonora-tui-bin` (x86_64, aarch64), which `makepkg` builds from the
+release's archive and installs:
+
+```sh
+curl -LO https://raw.githubusercontent.com/ColinTenaguillo/sonora-tui/main/packaging/aur/PKGBUILD
+makepkg -si
+```
+
+The same two commands bring a newer version once the PKGBUILD names it;
+the app does not check for one itself.
+
 ### Prebuilt archive
 
 Each [release](https://github.com/ColinTenaguillo/sonora-tui/releases/latest)

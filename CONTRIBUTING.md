@@ -107,9 +107,10 @@ plan` shows what a tag would produce without building it; after editing
 `dist-workspace.toml`, `dist generate` rewrites the workflow.
 
 `packaging/aur` holds the PKGBUILD of a binary package for Arch Linux,
-which is not on the AUR. Nothing moves it: once a release is out, give
-`PKGBUILD` and `.SRCINFO` its version and the SHA-256 of its two Linux
-archives, which the release carries as `.tar.xz.sha256` files.
+which is not on the AUR: the README sends Arch users to it. Nothing
+moves it: once a release is out, give `PKGBUILD` and `.SRCINFO` its
+version and the SHA-256 of its two Linux archives, which the release
+carries as `.tar.xz.sha256` files.
 
 ## Media keys
 
