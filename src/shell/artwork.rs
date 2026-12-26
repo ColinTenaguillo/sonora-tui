@@ -642,10 +642,11 @@ fn cover_resize() -> ratatui_image::Resize {
 /// Two hosts encode the size in the URL and hand out the small one. Google's
 /// names the thumbnail YouTube Music's own page would draw at that spot --
 /// 60 pixels for a row of quick picks. Spotify's names each size by the
-/// four hex digits after the kind: a track carries its album's 64 pixel
-/// cover and an artist row its 160 pixel portrait. Asking for the large one
-/// costs the same request and gives a card that is not a blur. An address
-/// that already names a larger one than a card needs is left as it is.
+/// four hex digits after the kind, and a row carries one of the two small
+/// ones: 64 or 300 pixels for an album's cover, 160 or 320 for an artist's
+/// portrait. Asking for the large one costs the same request and gives a
+/// card that is not a blur. An address that already names a larger one than
+/// a card needs is left as it is.
 fn sized(url: &str) -> std::borrow::Cow<'_, str> {
     if let Some(rest) = url.strip_prefix("https://i.scdn.co/image/") {
         let large = match rest.get(..16) {
@@ -1202,6 +1203,14 @@ mod tests {
         );
         assert_eq!(
             sized("https://i.scdn.co/image/ab6761610000f178aabbcc"),
+            "https://i.scdn.co/image/ab6761610000e5ebaabbcc"
+        );
+        assert_eq!(
+            sized("https://i.scdn.co/image/ab67616d00001e02aabbcc"),
+            "https://i.scdn.co/image/ab67616d0000b273aabbcc"
+        );
+        assert_eq!(
+            sized("https://i.scdn.co/image/ab67616100005174aabbcc"),
             "https://i.scdn.co/image/ab6761610000e5ebaabbcc"
         );
         for untouched in [
