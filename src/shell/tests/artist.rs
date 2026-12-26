@@ -305,6 +305,374 @@ fn a_playlist_the_artist_put_together_opens_from_their_page() {
     );
 }
 
+/// The page of an artist whose service hands their singles out a page at
+/// a time: an album and an EP older than every single come with the page,
+/// then a page of singles for each of `pages`, of that many, the newest
+/// first. With none, the service has no such pages.
+async fn a_paged_artists_page(pages: &[usize]) -> crate::library::ArtistPage {
+    use music::ReleaseType::{Album, Ep, Single};
+    let record = |name: String, release_type, year: usize| music::Album {
+        id: music::ItemId::provider(name.as_str()),
+        name,
+        release_type,
+        release_date: music::ReleaseDate::parse(&format!("{year}-01-01")),
+        ..Default::default()
+    };
+    let single = |n: usize| record(format!("Single {n}"), Single, 2090 - n);
+    let mut numbered = 0..;
+    let mut page = |of: &usize| numbered.by_ref().take(*of).map(single).collect();
+    let overview = vec![
+        record("Long player".into(), Album, 2000),
+        record("Old EP".into(), Ep, 1990),
+    ];
+    let paged =
+        (!pages.is_empty()).then(|| ("paged".into(), pages.iter().map(&mut page).collect()));
+    let shelf = crate::catalogue::Shelf {
+        tracks: [("paged".into(), Vec::new())].into(),
+        overviews: [("paged".into(), overview)].into(),
+        singles: paged.into_iter().collect(),
+        ..Default::default()
+    };
+    let session = crate::catalogue::Session::sample_with(std::sync::Arc::new(shelf));
+    session.artist_page("paged").await.expect("a page")
+}
+
+/// What `asked` leads to, down to the last action: each page of singles
+/// asked for is read and handed back, as the loop does. In more turns
+/// than any artist here has pages, so that a read that never ends fails
+/// a test instead of hanging it.
+async fn read_through(app: &mut App, mut asked: Option<Action>) {
+    for _ in 0..20 {
+        let Some(action) = asked else {
+            return;
+        };
+        asked = match action {
+            Action::ReadSingles { request, feed } => {
+                let (records, _) = feed.next().await;
+                app.update(Action::SinglesRead { request, records })
+            }
+            other => app.update(other),
+        };
+    }
+    panic!("still asking: {asked:?}");
+}
+
+/// The page of singles the clock's turn asks for, when it asks for one.
+fn singles_asked(app: &mut App) -> Option<Action> {
+    let asked = app.update(Action::Tick);
+    asked.filter(|action| matches!(action, Action::ReadSingles { .. }))
+}
+
+/// The EPs and singles the artist's page on screen holds.
+fn singles_held(app: &App) -> Vec<&str> {
+    let page = app.artist.page.as_ref().expect("an artist's page");
+    page.singles.iter().map(|s| s.title.as_str()).collect()
+}
+
+/// An artist's page open on the first page of their singles.
+async fn with_paged_singles(pages: &[usize]) -> App {
+    let mut app = with_artist_open();
+    let first = app.update(Action::ArtistLoaded {
+        request: open_request(&app),
+        page: Box::new(a_paged_artists_page(pages).await),
+    });
+    read_through(&mut app, first).await;
+    app
+}
+
+#[tokio::test]
+async fn an_artists_singles_are_read_a_page_at_a_time_as_the_cursor_nears_the_last_held() {
+    let mut app = with_artist_open();
+    let first = app.update(Action::ArtistLoaded {
+        request: open_request(&app),
+        page: Box::new(a_paged_artists_page(&[30, 30]).await),
+    });
+    // The first page is asked for as the artist's lands, and one page at
+    // a time: none while that one is read.
+    assert!(
+        matches!(first, Some(Action::ReadSingles { .. })),
+        "{first:?}"
+    );
+    assert_eq!(singles_held(&app), ["Old EP"]);
+    assert!(singles_asked(&mut app).is_none());
+    read_through(&mut app, first).await;
+    // The EP waits for the pages that may hold a single older than it.
+    assert_eq!(singles_held(&app).len(), 30);
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 40)).unwrap();
+    terminal.draw(|f| draw(f, &mut app)).unwrap();
+    let text = geometry::text(terminal.backend().buffer());
+    assert!(
+        text.contains("Single 0") && !text.contains("Old EP"),
+        "{text}"
+    );
+
+    // From the album down to the EPs and singles, and along them: nothing
+    // is asked for until the cursor is twelve cards from the last.
+    assert!(singles_asked(&mut app).is_none(), "on the first card");
+    press(&mut app, KeyCode::Char('j'));
+    for _ in 0..17 {
+        press(&mut app, KeyCode::Char('l'));
+    }
+    assert!(singles_asked(&mut app).is_none(), "thirteen from the last");
+    press(&mut app, KeyCode::Char('l'));
+    let second = singles_asked(&mut app);
+    assert!(second.is_some(), "twelve from the last");
+    read_through(&mut app, second).await;
+    assert_eq!(singles_held(&app).len(), 60);
+    let lit = |app: &App| app.selected_card().map(|card| card.title);
+    assert_eq!(lit(&app).as_deref(), Some("Single 18"), "still the one lit");
+
+    // Past the last page the EP is listed, and nothing is left to ask for.
+    for _ in 0..30 {
+        press(&mut app, KeyCode::Char('l'));
+    }
+    let last = singles_asked(&mut app);
+    assert!(last.is_some(), "twelve from the last again");
+    read_through(&mut app, last).await;
+    assert_eq!(singles_held(&app).len(), 61);
+    assert_eq!(singles_held(&app).last(), Some(&"Old EP"));
+    assert_eq!(lit(&app).as_deref(), Some("Single 48"));
+    assert!(singles_asked(&mut app).is_none(), "every page is read");
+}
+
+#[tokio::test]
+async fn few_singles_are_read_to_the_last_page_with_the_cursor_anywhere() {
+    // Five singles leave the cursor within twelve cards of the last
+    // wherever it is: the read that finds no page after them follows
+    // theirs at once, and the EP held back for it is listed.
+    let app = with_paged_singles(&[5]).await;
+    let held = singles_held(&app);
+    assert_eq!(held.len(), 6, "{held:?}");
+    assert_eq!(held.last(), Some(&"Old EP"));
+}
+
+#[tokio::test]
+async fn a_page_with_no_more_singles_to_read_asks_for_none() {
+    // A service with no such pages is asked once, and answers the page
+    // as it is.
+    let mut app = with_paged_singles(&[]).await;
+    assert_eq!(singles_held(&app), ["Old EP"]);
+    let page = app.artist.page.as_ref().expect("an artist's page");
+    assert!(page.releases.is_none() && page.albums.len() == 1);
+    assert!(singles_asked(&mut app).is_none());
+    // A page that came with nothing to read on asks for nothing at all.
+    let mut app = with_artist_open();
+    let asked = app.update(Action::ArtistLoaded {
+        request: open_request(&app),
+        page: Box::new(an_artist_page()),
+    });
+    assert!(asked.is_none(), "{asked:?}");
+    assert!(singles_asked(&mut app).is_none());
+}
+
+#[tokio::test]
+async fn an_artists_page_landing_again_asks_for_its_singles_again() {
+    // A read asked for by the page before it may never be answered.
+    let mut app = with_artist_open();
+    for _ in 0..2 {
+        let asked = app.update(Action::ArtistLoaded {
+            request: open_request(&app),
+            page: Box::new(a_paged_artists_page(&[30, 30]).await),
+        });
+        assert!(
+            matches!(asked, Some(Action::ReadSingles { .. })),
+            "{asked:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_artists_singles_opened_whole_read_on_as_the_cursor_nears_the_last_card() {
+    let mut app = with_paged_singles(&[30, 30]).await;
+    let request = open_request(&app);
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('o'));
+    assert_eq!(app.open_cards.len(), 30);
+    for _ in 0..17 {
+        press(&mut app, KeyCode::Char('l'));
+    }
+    assert!(singles_asked(&mut app).is_none(), "thirteen from the last");
+    press(&mut app, KeyCode::Char('l'));
+    // Asked for the page the grid was opened from.
+    let second = singles_asked(&mut app);
+    assert!(
+        matches!(&second, Some(Action::ReadSingles { request: of, .. }) if *of == request),
+        "{second:?}"
+    );
+    read_through(&mut app, second).await;
+    assert_eq!(app.open_cards.len(), 60);
+    let lit = app.selected_card().map(|card| card.title);
+    assert_eq!(lit.as_deref(), Some("Single 18"), "still the one lit");
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 40)).unwrap();
+    terminal.draw(|f| draw(f, &mut app)).unwrap();
+    let text = geometry::text(terminal.backend().buffer());
+    assert!(text.contains("Single 18"), "{text}");
+    // Back on the page, its row holds them too.
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(singles_held(&app).len(), 60);
+}
+
+#[tokio::test]
+async fn singles_read_while_their_grid_is_left_are_in_it_on_the_way_back() {
+    let mut app = with_paged_singles(&[30, 30]).await;
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('o'));
+    for _ in 0..18 {
+        press(&mut app, KeyCode::Char('l'));
+    }
+    let second = singles_asked(&mut app);
+    assert!(second.is_some());
+    // The single lit is opened before the page asked for is read.
+    press(&mut app, KeyCode::Enter);
+    assert!(app.open_cards.is_empty(), "the single's own view");
+    read_through(&mut app, second).await;
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.open_cards.len(), 60);
+    let lit = app.selected_card().map(|card| card.title);
+    assert_eq!(lit.as_deref(), Some("Single 18"), "still the one lit");
+    // Another row opened whole is no place to read the singles on from.
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('k'));
+    press(&mut app, KeyCode::Char('o'));
+    assert_eq!(app.open_cards.len(), 1, "the albums");
+    assert!(singles_asked(&mut app).is_none());
+}
+
+#[tokio::test]
+async fn a_single_opened_from_its_row_is_not_taken_for_the_row_opened_whole() {
+    let mut app = with_paged_singles(&[30, 30]).await;
+    press(&mut app, KeyCode::Char('j'));
+    for _ in 0..18 {
+        press(&mut app, KeyCode::Char('l'));
+    }
+    let second = singles_asked(&mut app);
+    assert!(second.is_some());
+    // The page read lands under the single's own view: it stays that
+    // view, and asks for no page of its own.
+    press(&mut app, KeyCode::Enter);
+    read_through(&mut app, second).await;
+    assert!(app.open_cards.is_empty());
+    assert!(singles_asked(&mut app).is_none());
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(singles_held(&app).len(), 60);
+}
+
+#[tokio::test]
+async fn a_grid_of_singles_reads_on_from_the_cards_its_filter_keeps() {
+    let mut app = with_paged_singles(&[30, 30]).await;
+    let request = open_request(&app);
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('o'));
+    // Eleven of the thirty cards are kept: the first is near the last.
+    app.open_grid.filter = "Single 2".into();
+    let second = singles_asked(&mut app);
+    assert!(second.is_some(), "{:?}", app.open_cards.len());
+    // A page that leaves no EP or single to list leaves the grid its
+    // cards, and the albums it brings are the page's.
+    let album = |title: &str| crate::library::Album {
+        id: title.into(),
+        title: title.into(),
+        ..an_artist_page().albums.remove(0)
+    };
+    let records = crate::catalogue::Discography {
+        albums: vec![album("Brought"), album("Long player")],
+        singles: Vec::new(),
+        more: true,
+    };
+    app.update(Action::SinglesRead { request, records });
+    assert_eq!(app.open_cards.len(), 30);
+    press(&mut app, KeyCode::Esc);
+    let page = app.artist.page.as_ref().expect("an artist's page");
+    let albums: Vec<_> = page.albums.iter().map(|a| a.title.as_str()).collect();
+    assert_eq!(albums, ["Brought", "Long player"]);
+}
+
+#[tokio::test]
+async fn a_grid_of_singles_stays_on_its_card_when_a_page_goes_above_it() {
+    let mut app = with_paged_singles(&[30, 30]).await;
+    let request = open_request(&app);
+    let page = app.artist.page.clone().expect("an artist's page");
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('o'));
+    press(&mut app, KeyCode::Char('l'));
+    let lit = |app: &App| app.selected_card().map(|card| card.title);
+    assert_eq!(lit(&app).as_deref(), Some("Single 1"));
+    // A single put out since the first page was read comes with the next.
+    let newer = crate::library::Album {
+        id: "newer".into(),
+        title: "Newer".into(),
+        ..page.singles[0].clone()
+    };
+    let records = crate::catalogue::Discography {
+        albums: page.albums,
+        singles: [vec![newer], page.singles].concat(),
+        more: true,
+    };
+    app.update(Action::SinglesRead { request, records });
+    assert_eq!(app.open_cards.len(), 31);
+    assert_eq!(lit(&app).as_deref(), Some("Single 1"), "still the one lit");
+}
+
+#[tokio::test]
+async fn another_row_opened_whole_before_the_singles_land_is_not_taken_for_theirs() {
+    // With no track, album or EP, the playlists are the row lit as the
+    // page lands, and the EPs and singles once their first page is read.
+    let mut app = with_artist_open();
+    let mut list = crate::library::Playlist::sample("Tour warm-up", 12);
+    list.uuid = "pl-9".into();
+    let first = app.update(Action::ArtistLoaded {
+        request: open_request(&app),
+        page: Box::new(crate::library::ArtistPage {
+            albums: Vec::new(),
+            singles: Vec::new(),
+            playlists: vec![list],
+            ..a_paged_artists_page(&[30]).await
+        }),
+    });
+    let Some(Action::ReadSingles { request, feed }) = first else {
+        panic!("{first:?}");
+    };
+    press(&mut app, KeyCode::Char('o'));
+    let (mut records, _) = feed.next().await;
+    records.albums.clear();
+    app.update(Action::SinglesRead { request, records });
+    let cards: Vec<_> = app.open_cards.iter().map(|c| c.title.as_str()).collect();
+    assert_eq!(cards, ["Tour warm-up"]);
+    assert!(singles_asked(&mut app).is_none());
+    // The page left is on the row opened, not on the one that landed.
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(singles_held(&app).len(), 30);
+    assert_eq!(app.artist.lit(), Some(artistview::Section::Playlists));
+}
+
+#[tokio::test]
+async fn singles_read_for_a_page_gone_back_from_are_on_it_on_the_way_forward() {
+    // Opened from the artists, so that going back leaves a view to
+    // come forward to.
+    let mut app = signed_in(sidebar::Section::Profiles);
+    app.artists = vec![crate::library::Artist {
+        id: "paged".into(),
+        name: "Paged".into(),
+        picture: None,
+    }];
+    app.update(Action::ActivateSelection);
+    let first = app.update(Action::ArtistLoaded {
+        request: open_request(&app),
+        page: Box::new(a_paged_artists_page(&[30, 30]).await),
+    });
+    press(&mut app, KeyCode::Char('['));
+    assert!(app.artist.page.is_none(), "back on the artists");
+    read_through(&mut app, first).await;
+    press(&mut app, KeyCode::Char(']'));
+    assert_eq!(singles_held(&app).len(), 30);
+    // Its read is over: the next page is asked for from there.
+    press(&mut app, KeyCode::Char('j'));
+    for _ in 0..18 {
+        press(&mut app, KeyCode::Char('l'));
+    }
+    assert!(singles_asked(&mut app).is_some());
+}
+
 #[test]
 fn a_page_without_tracks_opens_on_its_first_card() {
     // A page starts on its tracks, and a service may have none to give of

@@ -262,6 +262,11 @@ pub struct Shelf {
     /// artist's id; what fills in the page of the artist "down" fails to
     /// come.
     pub discographies: HashMap<String, ArtistCatalogue>,
+    /// The singles each artist put out on their own, page by page, by the
+    /// artist's id, each opening written down in `listed` as "singles of
+    /// {artist}": those of the artist "cut" fail after their pages, and an
+    /// artist with none here is one whose service hands out no such pages.
+    pub singles: HashMap<String, Vec<Vec<Album>>>,
 }
 
 /// What `held` holds now.
@@ -625,6 +630,13 @@ impl MusicApi for Sample {
             bail!("what fills in the page of {id} is down");
         }
         Ok((self.kept(|shelf| shelf.discographies.get(id))).unwrap_or_default())
+    }
+    async fn artist_releases(&self, id: &str) -> Result<Option<music::Pages<Album>>> {
+        let Some(pages) = self.kept(|shelf| shelf.singles.get(id)).ok() else {
+            return Ok(None);
+        };
+        self.write_down(|shelf| &shelf.listed, format!("singles of {id}"))?;
+        Ok(Some(paged(pages, id == "cut")))
     }
     async fn artist_tracks(&self, id: &str) -> Result<Vec<Track>> {
         self.listed("the artist's tracks");

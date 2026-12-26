@@ -650,6 +650,18 @@ pub enum Action {
         request: RequestId,
         page: Box<crate::library::ArtistPage>,
     },
+    /// Read the next page of the singles of the artist whose page
+    /// `request` opened.
+    ReadSingles {
+        request: RequestId,
+        feed: crate::catalogue::ReleaseFeed,
+    },
+    /// The albums, EPs and singles of that artist with the page read
+    /// among them.
+    SinglesRead {
+        request: RequestId,
+        records: crate::catalogue::Discography,
+    },
     /// A song's own page.
     SongLoaded {
         request: RequestId,
@@ -1846,6 +1858,11 @@ pub enum Collection {
     /// radio is.
     Station(String),
 }
+
+/// How near the last of an artist's singles held the cursor comes before
+/// the next page is asked for: two rows of a grid in a pane of common
+/// width, as Sonora's grid asks two rows early.
+const READ_ON: usize = 12;
 
 /// Which request an opened view is waiting on.
 ///
@@ -5009,6 +5026,9 @@ impl App {
         self.tracklist = level.tracklist;
         self.open_cards = level.open_cards;
         self.open_grid = level.open_grid;
+        // An artist's singles opened whole may have been read on while
+        // the grid was away.
+        self.follow_singles();
         // What a folder holds may have changed since it was left: the
         // playlist opened from it may be deleted.
         if let Some(held) = self.opened_folder_cards() {
@@ -5530,6 +5550,7 @@ impl App {
             a @ (Action::TracksLoaded { .. }
             | Action::CollectionLoaded { .. }
             | Action::ArtistLoaded { .. }
+            | Action::SinglesRead { .. }
             | Action::PageLoaded { .. }
             | Action::OpenTarget { .. }
             | Action::ArtistsCredited { .. }
@@ -5727,6 +5748,7 @@ impl App {
             | Action::ReloadTrack
             | Action::LoadLyrics(_)
             | Action::ReadComments(_)
+            | Action::ReadSingles { .. }
             | Action::ReadListening { .. }
             | Action::StartFrom(_)
             | Action::LoadSkips(_)
@@ -5767,6 +5789,7 @@ impl App {
                 self.woken(now)
                     .or_else(|| self.let_go())
                     .or_else(|| self.sleep_due())
+                    .or_else(|| self.read_on())
                     .or_else(|| self.look_ahead(now))
             }
             Action::LargerCovers { of, urls } => {
@@ -5957,6 +5980,7 @@ impl App {
                 self.on_collection_loaded(request, tracks)
             }
             Action::ArtistLoaded { request, page } => self.on_artist_loaded(request, *page),
+            Action::SinglesRead { request, records } => self.on_singles_read(request, records),
             Action::PageLoaded {
                 request,
                 title,
@@ -7346,10 +7370,107 @@ impl App {
                 self.artist.page = Some(page);
                 // What was typed over the wait is for the page's own box.
                 self.artist.tracks.filter = std::mem::take(&mut self.tracklist.filter);
+                // The first page of the singles is read as the artist's
+                // lands, as Sonora reads it. A read the page before this
+                // one asked for may have been dropped as late: it holds
+                // this one back from nothing.
+                self.artist.reading = false;
+                self.more_singles(request)
             }
-            _ => tracing::info!("dropping the page for {:?}", page.name),
+            _ => {
+                tracing::info!("dropping the page for {:?}", page.name);
+                None
+            }
         }
-        None
+    }
+
+    /// Every artist's or album's page held with the request it was read
+    /// for: the one on screen, and those in the views back and forward.
+    fn artists(&mut self) -> impl Iterator<Item = (RequestId, &mut artistview::Open)> {
+        let held = self.back.iter_mut().chain(&mut self.forward);
+        let held = held.map(|level| (level.open.as_ref(), &mut level.artist));
+        std::iter::once((self.open.as_ref(), &mut self.artist))
+            .chain(held)
+            .filter_map(|(open, artist)| Some((open?.request, artist)))
+    }
+
+    /// The next page of the singles of the artist whose page `request`
+    /// opened, asked for unless one is on its way or none is left.
+    fn more_singles(&mut self, request: RequestId) -> Option<Action> {
+        let (_, artist) = self.artists().find(|(asked, _)| *asked == request)?;
+        let feed = artist.page.as_ref()?.releases.clone()?;
+        if std::mem::replace(&mut artist.reading, true) {
+            return None;
+        }
+        Some(Action::ReadSingles { request, feed })
+    }
+
+    /// A page of an artist's singles let into their page, where it is
+    /// still held, and into the grid of them on screen.
+    fn on_singles_read(
+        &mut self,
+        request: RequestId,
+        records: crate::catalogue::Discography,
+    ) -> Option<Action> {
+        if let Some((_, artist)) = self.artists().find(|(asked, _)| *asked == request) {
+            artist.list(records);
+        }
+        self.follow_singles();
+        // A page that leaves the cursor near the last card: the next one
+        // at once.
+        self.read_on()
+    }
+
+    /// The view the one on screen was opened from, where that one is the
+    /// EPs and singles of an artist's page opened whole: a section opened
+    /// whole is the one grid of cards a page opens, and the page left
+    /// says which.
+    fn singles_whole(&self) -> Option<&Level> {
+        let below = self.back.last().filter(|_| !self.open_cards.is_empty())?;
+        let page = below.artist.page.as_ref()?;
+        let singles = artistview::Section::Singles;
+        (below.artist.section == singles.index() && !page.singles.is_empty()).then_some(below)
+    }
+
+    /// The EPs and singles opened whole listed again from the page they
+    /// were opened from, which may have read on since, on the card lit.
+    fn follow_singles(&mut self) {
+        let below = self.singles_whole();
+        let Some(page) = below.and_then(|below| below.artist.page.as_ref()) else {
+            return;
+        };
+        let now = artistview::cards(page, artistview::Section::Singles);
+        self.open_grid.follow(&self.open_cards, &now);
+        self.open_cards = now;
+    }
+
+    /// The next page of an artist's singles, asked for as the cursor
+    /// comes within [`READ_ON`] cards of the last one held, in their row
+    /// or in that row opened whole: Sonora's grid reads on as its last
+    /// rows come into sight.
+    fn read_on(&mut self) -> Option<Action> {
+        let whole = self.singles_whole();
+        let (open, artist) = match whole {
+            Some(below) => (below.open.as_ref(), &below.artist),
+            None => (self.open.as_ref(), &self.artist),
+        };
+        let (request, page) = (open?.request, artist.page.as_ref()?);
+        // Asked at every turn of the clock: nothing is counted for a
+        // page with no more to read, or with a read on its way.
+        if artist.reading || page.releases.is_none() {
+            return None;
+        }
+        let (at, held) = match whole {
+            Some(_) => {
+                let shown = self.kept_items(self.sidebar.section()).len();
+                (self.open_grid.selected, shown)
+            }
+            None => {
+                let row = &artist.rows[artistview::Section::Singles.index()];
+                (row.selected, page.singles.len())
+            }
+        };
+        (at + READ_ON >= held).then(|| self.more_singles(request))?
     }
 
     /// A song's page, and what is read for it once it shows.
@@ -7988,6 +8109,9 @@ impl App {
         if cards.is_empty() {
             return None;
         }
+        // The page left says which of its rows was opened whole, even one
+        // lit for want of the row the selection started on.
+        self.artist.section = section.index();
         let identity = self.heading_only(heading);
         self.open_view(identity, cards);
         None

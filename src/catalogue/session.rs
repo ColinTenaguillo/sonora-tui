@@ -57,6 +57,134 @@ impl std::fmt::Debug for CommentFeed {
     }
 }
 
+/// The rest of an artist's records, where their service hands the singles
+/// out a page at a time, as SoundCloud does the tracks an artist uploaded
+/// on their own: shared, so the artist's page holds it between pages, and
+/// read by one reader at a time. It keeps the records as the service
+/// dated them, which the rows of the page do not, to put each page among
+/// them where Sonora does.
+///
+/// The service stops fetching once the last copy is dropped: until then a
+/// page left with singles unread, in the history or held for its next
+/// opening, keeps the service's reader waiting on the page it has ready.
+#[derive(Clone)]
+pub struct ReleaseFeed {
+    api: Arc<dyn MusicApi>,
+    reading: Arc<tokio::sync::Mutex<Reading>>,
+}
+
+struct Reading {
+    artist: String,
+    pages: Singles,
+    /// Every record read so far: the albums, the EPs and the singles.
+    held: Vec<music::Album>,
+    reach: logic::discography::Reach,
+}
+
+/// The pages of an artist's singles.
+enum Singles {
+    /// Not asked for yet: a page read ahead for a card the cursor rests
+    /// on is seldom opened, and asking starts the service reading. Or to
+    /// be asked for again, a page having failed: the next opening of the
+    /// artist starts them over, among the records held.
+    Unasked,
+    Coming(music::Pages<music::Album>),
+    /// Past the last page, or never there to be read.
+    Over,
+}
+
+/// An artist's records once a page of their singles is among them: the two
+/// rows of their page, and whether another page may come.
+#[derive(Debug, Clone)]
+pub struct Discography {
+    pub albums: Vec<Album>,
+    pub singles: Vec<Album>,
+    pub more: bool,
+}
+
+impl ReleaseFeed {
+    fn of(api: Arc<dyn MusicApi>, artist: &str, held: Vec<music::Album>) -> Self {
+        let reading = Reading {
+            artist: artist.to_owned(),
+            pages: Singles::Unasked,
+            held,
+            reach: Default::default(),
+        };
+        Self {
+            api,
+            reading: Arc::new(tokio::sync::Mutex::new(reading)),
+        }
+    }
+
+    /// The artist's records with the next page of their singles among
+    /// them, newest first, and why that page did not come where the
+    /// service failed on it. After the last page, or a failure, they are
+    /// the same again, with no more to come.
+    pub async fn next(&self) -> (Discography, Option<Error>) {
+        let mut reading = self.reading.lock().await;
+        let reading = &mut *reading;
+        let failure = match reading.page(self.api.as_ref()).await {
+            Ok(Some(page)) => {
+                reading.reach.admit(&mut reading.held, page);
+                None
+            }
+            Ok(None) => {
+                reading.pages = Singles::Over;
+                None
+            }
+            Err(e) => {
+                tracing::warn!("the singles of the artist {}: {e:#}", reading.artist);
+                reading.pages = Singles::Unasked;
+                Some(match error(e) {
+                    Error::Other(why) => Error::Other(format!("no more singles: {why}")),
+                    refused => refused,
+                })
+            }
+        };
+        (reading.records(), failure)
+    }
+}
+
+impl Reading {
+    /// The next page of the singles, none once they are over.
+    async fn page(&mut self, api: &dyn MusicApi) -> anyhow::Result<Option<Vec<music::Album>>> {
+        if matches!(self.pages, Singles::Unasked) {
+            self.pages = match api.artist_releases(&self.artist).await? {
+                Some(pages) => Singles::Coming(pages),
+                None => Singles::Over,
+            };
+        }
+        let Singles::Coming(pages) = &mut self.pages else {
+            return Ok(None);
+        };
+        let page = pages.recv().await.transpose()?;
+        Ok(page.map(|page| page.items))
+    }
+
+    fn records(&self) -> Discography {
+        let more = matches!(self.pages, Singles::Coming(_));
+        // While a page may come, the EPs and singles stop at the first
+        // one a single of that page could go above, as Sonora's do: none
+        // slides in over the card the cursor is on.
+        let settled = match more {
+            true => self.reach.settled(&self.held),
+            false => self.held.len(),
+        };
+        let (albums, singles) = two_rows(&self.held, settled);
+        Discography {
+            albums,
+            singles,
+            more,
+        }
+    }
+}
+
+impl std::fmt::Debug for ReleaseFeed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ReleaseFeed")
+    }
+}
+
 /// How loud a song is along its length, each moment from 0 to 1, and the
 /// comments its service pins along that, in the song's order.
 #[derive(Debug, Clone, Default)]
@@ -1573,12 +1701,19 @@ fn rows(sections: Vec<GenreSection>) -> Home {
 /// them is a list, not a page.
 const TOP_TRACKS: usize = 10;
 
+/// An artist's records as the two rows of their page: the albums, and the
+/// EPs and singles among the first `settled` of the records.
+fn two_rows(records: &[music::Album], settled: usize) -> (Vec<Album>, Vec<Album>) {
+    let short = |a: &&music::Album| matches!(a.release_type, ReleaseType::Single | ReleaseType::Ep);
+    let row = |records: Vec<&music::Album>| records.into_iter().cloned().map(album).collect();
+    let albums = records.iter().filter(|a| !short(a)).collect();
+    let singles = records.iter().take(settled).filter(short).collect();
+    (row(albums), row(singles))
+}
+
 /// The page an artist or an album is shown on, from what the service said.
 fn page(id: &str, a: music::Artist) -> ArtistPage {
-    let (albums, singles): (Vec<_>, Vec<_>) = a
-        .albums
-        .into_iter()
-        .partition(|a| !matches!(a.release_type, ReleaseType::Single | ReleaseType::Ep));
+    let (albums, singles) = two_rows(&a.albums, a.albums.len());
     ArtistPage {
         kind: PageKind::Artist,
         id: id.to_owned(),
@@ -1592,8 +1727,8 @@ fn page(id: &str, a: music::Artist) -> ArtistPage {
             .take(TOP_TRACKS)
             .map(track)
             .collect(),
-        albums: albums.into_iter().map(album).collect(),
-        singles: singles.into_iter().map(album).collect(),
+        albums,
+        singles,
         ..ArtistPage::default()
     }
 }
@@ -2295,6 +2430,13 @@ impl Session {
         Arc::ptr_eq(&self.provider, &other.provider)
     }
 
+    /// Whether `feed` reads from this session: one that came with a page
+    /// read before the sign-in was renewed reads from the session this one
+    /// replaced, whose refusals are not this one's.
+    pub fn reads(&self, feed: &ReleaseFeed) -> bool {
+        Arc::ptr_eq(&self.api, &feed.api)
+    }
+
     /// Whether `other` is signed in as the same user, by the id the service
     /// gives them, as Sonora tells two accounts apart. Apple Music's is no
     /// more than the account's country.
@@ -2770,7 +2912,9 @@ impl Session {
         if !more.top_tracks.is_empty() {
             artist.top_tracks = more.top_tracks;
         }
+        let records = artist.albums.clone();
         let mut page = page(id, artist);
+        page.releases = Some(ReleaseFeed::of(Arc::clone(&self.api), id, records));
         page.appears_on = more.appears_on.into_iter().map(album).collect();
         page.playlists = more.playlists.into_iter().map(playlist).collect();
         // The service tells whose files they are, not the id, which is text
@@ -6320,6 +6464,10 @@ mod tests {
         assert_eq!(page.playlists[0].title, "Tour warm-up");
         let ranked: Vec<_> = (0..TOP_TRACKS).map(|n| format!("ranked {n}")).collect();
         assert_eq!(ids(&page.top_tracks), ranked, "a handful of them too");
+        // What is read on from there starts from the records filled in.
+        let (read, _) = page.releases.expect("the rest of the records").next().await;
+        assert_eq!(titles(&read.albums), ["Kind of Blue", "Milestones"]);
+        assert_eq!(titles(&read.singles), ["So What", "Blue Haze"]);
         // An overview that holds every record has nothing filled in, and
         // one whose rest fails to come stays up as it is.
         for id in ["whole", "down"] {
@@ -6329,6 +6477,136 @@ mod tests {
             assert_eq!(ids(&page.top_tracks), ["first"], "{id}");
             assert!(page.playlists.is_empty(), "{id}");
         }
+    }
+
+    /// A record of the kind `release_type`, put out on `date`.
+    fn dated(name: &str, release_type: ReleaseType, date: &str) -> music::Album {
+        music::Album {
+            id: music::ItemId::provider(name),
+            name: name.into(),
+            release_type,
+            release_date: music::ReleaseDate::parse(date),
+            ..Default::default()
+        }
+    }
+
+    fn titles(records: &[crate::library::Album]) -> Vec<&str> {
+        records.iter().map(|record| record.title.as_str()).collect()
+    }
+
+    #[tokio::test]
+    async fn an_artists_singles_come_a_page_at_a_time_among_their_other_records() {
+        use ReleaseType::{Album, Ep, Single};
+        let overview = vec![
+            dated("New EP", Ep, "2024-01-10"),
+            dated("Long player", Album, "2020-06-01"),
+            dated("First EP", Ep, "2010-02-01"),
+        ];
+        let pages = vec![
+            vec![
+                dated("Latest", Single, "2025-05-01"),
+                dated("Earlier", Single, "2023-03-01"),
+            ],
+            // A record the page holds already comes once.
+            vec![
+                dated("New EP", Ep, "2024-01-10"),
+                dated("Oldest", Single, "2011-01-01"),
+            ],
+        ];
+        let shelf = Arc::new(crate::catalogue::Shelf {
+            tracks: [("paged".into(), vec![a_track("first")])].into(),
+            overviews: [("paged".into(), overview)].into(),
+            singles: [("paged".into(), pages)].into(),
+            ..Default::default()
+        });
+        let session = Session::sample_with(Arc::clone(&shelf));
+        let page = session.artist_page("paged").await.expect("a page");
+        assert_eq!(titles(&page.albums), ["Long player"]);
+        assert_eq!(titles(&page.singles), ["New EP", "First EP"]);
+        let feed = page.releases.expect("the rest of the records");
+        let asked = || shelf.listed.lock().expect("what was listed").clone();
+        assert_eq!(asked(), [""; 0], "no page is asked for with the artist's");
+
+        // The first EP waits: a page still to come may hold a single put
+        // out before it, which would go above it.
+        let (first, failure) = feed.next().await;
+        assert!(failure.is_none(), "{failure:?}");
+        assert_eq!(asked(), ["singles of paged"]);
+        assert_eq!(titles(&first.albums), ["Long player"]);
+        assert_eq!(titles(&first.singles), ["Latest", "New EP", "Earlier"]);
+        assert!(first.more);
+        let (second, _) = feed.next().await;
+        assert_eq!(titles(&second.albums), ["Long player"]);
+        assert_eq!(
+            titles(&second.singles),
+            ["Latest", "New EP", "Earlier", "Oldest"]
+        );
+        assert!(second.more);
+        // Past the last page every record is in its place.
+        let whole = ["Latest", "New EP", "Earlier", "Oldest", "First EP"];
+        for _ in 0..2 {
+            let (last, failure) = feed.next().await;
+            assert!(failure.is_none(), "{failure:?}");
+            assert_eq!(titles(&last.albums), ["Long player"]);
+            assert_eq!(titles(&last.singles), whole);
+            assert!(!last.more);
+        }
+        assert_eq!(asked(), ["singles of paged"], "opened once");
+    }
+
+    #[tokio::test]
+    async fn singles_that_stop_coming_or_never_came_leave_the_records_whole() {
+        use ReleaseType::{Album, Ep, Single};
+        let overview = vec![
+            dated("Long player", Album, "2020-06-01"),
+            dated("First EP", Ep, "2010-02-01"),
+        ];
+        let page = vec![dated("Latest", Single, "2025-05-01")];
+        let artists = ["cut", "whole"];
+        let shelf = Arc::new(crate::catalogue::Shelf {
+            tracks: ["cut", "whole", "al-1"]
+                .map(|id| (id.into(), vec![a_track("first")]))
+                .into(),
+            overviews: artists.map(|id| (id.into(), overview.clone())).into(),
+            singles: [("cut".into(), vec![page])].into(),
+            ..Default::default()
+        });
+        let session = Session::sample_with(Arc::clone(&shelf));
+        // The pages of "cut" fail after the first: what was read stays,
+        // the EP held back for the pages to come is shown again, and why
+        // is told.
+        let cut = session.artist_page("cut").await.expect("a page");
+        let feed = cut.releases.expect("the rest of the records");
+        let (first, failure) = feed.next().await;
+        assert_eq!(titles(&first.singles), ["Latest"]);
+        assert!(first.more && failure.is_none());
+        let (failed, failure) = feed.next().await;
+        assert_eq!(titles(&failed.albums), ["Long player"]);
+        assert_eq!(titles(&failed.singles), ["Latest", "First EP"]);
+        assert!(!failed.more);
+        let why = failure.expect("why the page did not come").to_string();
+        assert_eq!(why, "no more singles: cut off");
+        // The artist opened again starts their singles over, among the
+        // records held.
+        let opened = || shelf.listed.lock().expect("what was listed").len();
+        assert_eq!(opened(), 1);
+        let (again, failure) = feed.next().await;
+        assert_eq!(opened(), 2, "asked for again");
+        assert_eq!(titles(&again.singles), ["Latest"]);
+        assert!(again.more && failure.is_none());
+        // A service with no such pages answers the page as it is.
+        let whole = session.artist_page("whole").await.expect("a page");
+        let feed = whole.releases.expect("asked once");
+        let (read, failure) = feed.next().await;
+        assert_eq!(titles(&read.albums), ["Long player"]);
+        assert_eq!(titles(&read.singles), ["First EP"]);
+        assert!(!read.more && failure.is_none());
+        // It reads from the session its page came from, and no other.
+        assert!(session.reads(&feed));
+        assert!(!Session::sample().reads(&feed));
+        // An album's page has no records of its own to read on.
+        let album = session.album_page("al-1", "An album").await;
+        assert!(album.expect("a page").releases.is_none());
     }
 
     #[test]

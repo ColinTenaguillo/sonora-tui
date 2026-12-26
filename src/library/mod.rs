@@ -1,6 +1,7 @@
 //! The library's records as the shell draws them: playlists, albums,
 //! artists, and the page an artist or an album opens.
 
+use crate::catalogue::ReleaseFeed;
 use crate::domain::{Credit, Track};
 
 pub(crate) mod outline;
@@ -146,6 +147,10 @@ pub struct ArtistPage {
     /// The playlists the artist put together, where the service keeps
     /// them apart from the records, as SoundCloud does.
     pub playlists: Vec<Playlist>,
+    /// The rest of the albums, EPs and singles, where the service hands
+    /// the singles out a page at a time, until the last page is read. An
+    /// album's page has none.
+    pub releases: Option<ReleaseFeed>,
 }
 
 impl ArtistPage {
