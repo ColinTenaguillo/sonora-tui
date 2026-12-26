@@ -106,6 +106,11 @@ Homebrew formula, and attaches them all to a GitHub release whose notes are that
 plan` shows what a tag would produce without building it; after editing
 `dist-workspace.toml`, `dist generate` rewrites the workflow.
 
+`packaging/aur` holds the PKGBUILD of a binary package for Arch Linux,
+which is not on the AUR. Nothing moves it: once a release is out, give
+`PKGBUILD` and `.SRCINFO` its version and the SHA-256 of its two Linux
+archives, which the release carries as `.tar.xz.sha256` files.
+
 ## Media keys
 
 The keys never reach a terminal: the desktop takes them and delivers them to

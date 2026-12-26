@@ -1,8 +1,8 @@
 # Maintainer: Colin Tenaguillo <tenaguillo.c@gmail.com>
 pkgname=sonora-tui-bin
-pkgver=0.7.1
+pkgver=0.40.0
 pkgrel=1
-pkgdesc="Terminal music player for TIDAL, Spotify, Apple Music, Deezer, YouTube Music, Subsonic and local files"
+pkgdesc="Terminal music player for TIDAL, Spotify, Apple Music, Deezer, SoundCloud, YouTube Music, Subsonic, Jellyfin, Plex and local files"
 arch=('x86_64' 'aarch64')
 url="https://github.com/ColinTenaguillo/sonora-tui"
 license=('GPL-3.0-or-later')
@@ -13,8 +13,8 @@ options=('!strip' '!debug')
 _base="$url/releases/download/v$pkgver"
 source_x86_64=("$_base/sonora-tui-x86_64-unknown-linux-gnu.tar.xz")
 source_aarch64=("$_base/sonora-tui-aarch64-unknown-linux-gnu.tar.xz")
-sha256sums_x86_64=('508bfead962659295b14fd25631be49d37f9f7140bbd2626c3cf2cc705ef5cc6')
-sha256sums_aarch64=('50459a75921d15b9e426a79bef04fdb401ec995ee0ff8fb21a10761a2520f714')
+sha256sums_x86_64=('80781fab54a5e6c142129f59e1bc47d06346175ea191c2bbb5d1cf4e1bc0ddf4')
+sha256sums_aarch64=('9192e60e22bef91ff640ea6bee9732e36f625e2798b8d8d286a74b192d1587ca')
 
 package() {
   cd "sonora-tui-$CARCH-unknown-linux-gnu"
