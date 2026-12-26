@@ -1657,6 +1657,7 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         }
         Action::LoadLyrics(id) => load_lyrics(app, id, action_tx),
         Action::ReadComments(ask) => read_comments(app, ask, action_tx),
+        Action::ReadSingles { request, feed } => read_singles(app, *request, feed, action_tx),
         Action::ReadListening { request, seed } => {
             read_listening(app, *request, seed, action_tx);
         }
@@ -3442,6 +3443,27 @@ fn load_lyrics(
             }
         }
     }
+}
+
+/// The next page of an artist's singles, sent back among their records
+/// for the page `request` opened. A page the service fails on is said as
+/// any failed request is, and one it refuses asks for the sign-in again,
+/// unless the feed reads from a session since replaced.
+fn read_singles(
+    app: &App,
+    request: RequestId,
+    feed: &crate::catalogue::ReleaseFeed,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    let client = app.session.clone().filter(|session| session.reads(feed));
+    let (feed, tx) = (feed.clone(), action_tx.clone());
+    tokio::spawn(async move {
+        let (records, failure) = feed.next().await;
+        let _ = tx.send(Action::SinglesRead { request, records });
+        if let (Some(client), Some(error)) = (client, failure) {
+            let _ = tx.send(refusal(&client, error));
+        }
+    });
 }
 
 /// A page of the comments on the song playing, sent back for the round
@@ -9297,6 +9319,82 @@ mod tests {
         );
         looped.carry_out(Action::ReadAheadDone).await;
         assert_eq!(read(&looped), ["album al2"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_artists_page_opened_is_followed_by_the_singles_their_service_pages() {
+        use music::ReleaseType::{Ep, Single};
+        let record = |name: &str, release_type, date: &str| music::Album {
+            id: music::ItemId::provider(name),
+            name: name.into(),
+            release_type,
+            release_date: music::ReleaseDate::parse(date),
+            ..Default::default()
+        };
+        let mut shelf = pinned(&[]);
+        shelf.tracks.insert("ar1".into(), Vec::new());
+        let overview = vec![record("Old EP", Ep, "1990-01-01")];
+        shelf.overviews.insert("ar1".into(), overview);
+        let page = vec![record("Solo", Single, "2025-01-01")];
+        shelf.singles.insert("ar1".into(), vec![page]);
+        let mut looped = Looped::signed_in(shelf, Section::Profiles).await;
+        looped.press_code(KeyCode::Enter).await;
+        // One single leaves the cursor near the last: the read that finds
+        // no page after it follows, and the EP it held back is listed.
+        let page = looped.app.artist.page.as_ref().expect("the artist's page");
+        let singles: Vec<_> = page.singles.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(singles, ["Solo", "Old EP"]);
+        assert!(page.releases.is_none(), "read to the last page");
+        let listed = looped.shelf.listed.lock().expect("listed").clone();
+        let opened = listed.iter().filter(|l| *l == "singles of ar1").count();
+        assert_eq!(opened, 1, "{listed:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_page_of_singles_the_service_fails_on_is_said_after_the_records_read() {
+        let solo = music::Album {
+            id: music::ItemId::provider("Solo"),
+            name: "Solo".into(),
+            release_type: music::ReleaseType::Single,
+            release_date: music::ReleaseDate::parse("2025-01-01"),
+            ..Default::default()
+        };
+        // The pages of the artist "cut" fail after the first.
+        let mut shelf = pinned(&[]);
+        shelf.tracks.insert("cut".into(), Vec::new());
+        shelf.singles.insert("cut".into(), vec![vec![solo]]);
+        let looped = Looped::signed_in(shelf, Section::Profiles).await;
+        let session = looped.app.session.clone().expect("a session");
+        let page = session.artist_page("cut").await.expect("a page");
+        let feed = page.releases.expect("the rest of the records");
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let asked = crate::shell::RequestId(7);
+        let mut read = async |app: &App| {
+            super::read_singles(app, asked, &feed, &tx);
+            let records = match rx.recv().await {
+                Some(Action::SinglesRead { request, records }) if request == asked => records,
+                other => panic!("{other:?}"),
+            };
+            (records.more, rx.try_recv().ok())
+        };
+        let (more, said) = read(&looped.app).await;
+        assert!(more && said.is_none(), "{said:?}");
+        let (more, said) = read(&looped.app).await;
+        assert!(!more);
+        assert!(
+            matches!(&said, Some(Action::Error(why)) if why == "no more singles: cut off"),
+            "{said:?}"
+        );
+        // Read from a session that replaced the feed's, the failure is
+        // not that session's to tell.
+        let other = App {
+            session: Some(crate::catalogue::Session::sample()),
+            ..App::default()
+        };
+        let (more, said) = read(&other).await;
+        assert!(more && said.is_none(), "the singles started over: {said:?}");
+        let (more, said) = read(&other).await;
+        assert!(!more && said.is_none(), "{said:?}");
     }
 
     #[tokio::test(start_paused = true)]

@@ -16,7 +16,8 @@ use ratatui::Frame;
 use super::carousel::Card;
 use super::theme::Palette;
 use super::{carousel, compacthead, tracklist};
-use crate::library::{ArtistPage, PageKind};
+use crate::catalogue::Discography;
+use crate::library::{Album, ArtistPage, PageKind};
 
 /// An artist's page as the pane holds it: the page, once it has arrived,
 /// and where the user is on it. Goes onto the history whole, so coming back
@@ -40,6 +41,9 @@ pub struct Open {
     /// a field each meant a new one to remember every time a section was
     /// added, and two of them went without.
     pub rows: [carousel::CarouselState; Section::ALL.len()],
+    /// Whether a page of the artist's singles is on its way: they are
+    /// read one page at a time.
+    pub reading: bool,
 }
 
 /// How a page's header is drawn.
@@ -53,6 +57,30 @@ pub enum Head {
 }
 
 impl Open {
+    /// The albums, EPs and singles of the page as `records` lists them,
+    /// read with a page of singles more, each row staying on its card.
+    pub fn list(&mut self, records: Discography) {
+        self.reading = false;
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        let albums = std::mem::replace(&mut page.albums, records.albums);
+        let singles = std::mem::replace(&mut page.singles, records.singles);
+        if !records.more {
+            page.releases = None;
+        }
+        stay_on(
+            &mut self.rows[Section::Albums.index()],
+            &albums,
+            &page.albums,
+        );
+        stay_on(
+            &mut self.rows[Section::Singles.index()],
+            &singles,
+            &page.singles,
+        );
+    }
+
     /// The section the selection is in: the page's first where it is on one
     /// the page has nothing for, as on its tracks, where every page starts.
     /// None before the page has arrived, and on one with nothing at all.
@@ -87,6 +115,17 @@ impl Open {
 
 /// The heading and the blank line under it.
 pub const HEADER_ROWS: u16 = carousel::HEADING_ROWS;
+
+/// `row` kept on the record it was on among those listed `before`, where
+/// that one is among those listed `now`, and at the same place in the pane;
+/// else on the last of them, where it was past it.
+fn stay_on(row: &mut carousel::CarouselState, before: &[Album], now: &[Album]) {
+    let lit = before.get(row.selected).map(|record| &record.id);
+    let at = now.iter().position(|record| Some(&record.id) == lit);
+    let at = at.unwrap_or(row.selected.min(now.len().saturating_sub(1)));
+    row.offset = (row.offset + at).saturating_sub(row.selected);
+    row.selected = at;
+}
 
 /// The clear line between one section and the next.
 const SECTION_GAP: u16 = 1;
@@ -1051,7 +1090,49 @@ mod tests {
             playlists: (0..3)
                 .map(|i| crate::library::Playlist::sample(&format!("Playlist {i}"), 3))
                 .collect(),
+            releases: None,
         }
+    }
+
+    #[test]
+    fn a_row_stays_on_its_card_when_a_page_of_singles_goes_above_it() {
+        let named = |names: &[&str]| -> Vec<Album> {
+            let record = |name: &&str| Album {
+                id: (*name).into(),
+                title: (*name).into(),
+                ..full_page().albums.remove(0)
+            };
+            names.iter().map(record).collect()
+        };
+        let mut open = Open {
+            page: Some(ArtistPage {
+                albums: named(&["a", "b"]),
+                singles: named(&["x", "y", "z"]),
+                ..full_page()
+            }),
+            reading: true,
+            ..Default::default()
+        };
+        let (albums, singles) = (Section::Albums.index(), Section::Singles.index());
+        let on = |selected, offset| carousel::CarouselState { offset, selected };
+        (open.rows[albums], open.rows[singles]) = (on(1, 0), on(2, 1));
+        open.list(Discography {
+            albums: named(&["b", "a"]),
+            singles: named(&["new", "newer", "x", "y", "z"]),
+            more: true,
+        });
+        // On the same cards, as far from the left of the pane as before.
+        let at = |open: &Open, row: usize| (open.rows[row].selected, open.rows[row].offset);
+        assert_eq!((at(&open, albums), at(&open, singles)), ((0, 0), (4, 3)));
+        assert!(!open.reading);
+        // Its card gone, a row is on the last one left.
+        open.list(Discography {
+            albums: named(&["b", "a"]),
+            singles: named(&["newer"]),
+            more: true,
+        });
+        assert_eq!(at(&open, singles), (0, 0));
+        assert_eq!(at(&open, albums), (0, 0));
     }
 
     #[test]
