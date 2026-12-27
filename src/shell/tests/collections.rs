@@ -1184,6 +1184,7 @@ fn a_track_card_is_not_a_collection() {
         heading: "New Tracks".into(),
         cards: vec![track_card("Bass Persuades", "", "9")],
         state: carousel::CarouselState::default(),
+        stations: false,
     }];
 
     assert!(app.selected_collection().is_none());
@@ -1210,6 +1211,7 @@ fn a_card_with_no_identifier_does_nothing() {
             ..Default::default()
         }],
         state: carousel::CarouselState::default(),
+        stations: false,
     }];
 
     assert!(app.selected_collection().is_none());
@@ -1427,6 +1429,7 @@ fn a_row_that_fits_offers_nothing_but_still_opens() {
         kind: crate::browse::RowKind::Carousel,
         cards: vec![carousel::Card::new("The only card", "artist")],
         state: carousel::CarouselState::default(),
+        stations: false,
     });
 
     let buf = geometry::draw(120, 30, |f, _area, _p| draw(f, &mut app));

@@ -143,6 +143,7 @@ fn no_page_of_rows_paints_under_the_now_playing_bar_whatever_the_height() {
             .map(|c| carousel::Card::new(format!("R{i} C{c}"), "An Artist"))
             .collect(),
         state: carousel::CarouselState::default(),
+        stations: false,
     };
     let rows = || (0..6).map(row).collect();
     let mut music = signed_in(sidebar::Section::Music);
@@ -1137,6 +1138,7 @@ fn playing_from_a_row_of_track_cards_queues_the_row() {
     album.target = Some(carousel::Target::Album("9".into()));
     cards.insert(2, album);
     app.home.rows = vec![home::Row {
+        stations: false,
         more: None,
         heading: "New Tracks".into(),
         kind: crate::browse::RowKind::Carousel,
@@ -1185,6 +1187,7 @@ fn a_track_played_from_a_card_is_the_whole_track_the_page_gave() {
         kind: crate::browse::RowKind::Carousel,
         cards: vec![card],
         state: Default::default(),
+        stations: false,
     }];
     app.home.row = 0;
     let (list, at) = app.selected_list();

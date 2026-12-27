@@ -277,14 +277,21 @@ was played on this service, the newest first: here, then on the account's
 other devices as the service lists them, each album once and the
 song itself where it names no album; `o` on it opens the history, where
 every play is. Then, wherever New releases is
-listed, a row of its newest twenty, and on Spotify and Apple Music a row
+listed, a row of its newest twenty; then Stations, up to twenty: the
+stations the page's rows show, each once, where the service has stations of
+its own to play, as Apple Music does, and after them the playlists a server
+fills from rules, as Navidrome's smart playlists are; and on Spotify and
+Apple Music a row
 of Editors' picks, the featured picks or else the first shelf; `o` on
-either goes to its entry. A row of the service's own for one of these
+New releases or Editors' picks goes to its entry. A row of the service's
+own for one of these
 gives way to the app's, unless it opens a page of its own or is Apple
-Music's Recently played, which knows what was played on every device. A
+Music's Recently played, which knows what was played on every device; for
+Stations, it is a row of nothing but stations that are all on the app's. A
 row that arrives while the page is on screen goes below the others, and
 takes its place at the top once the page is left, so nothing moves under
-the cursor.
+the cursor; Stations on screen keeps its cards, and takes the new ones
+after them.
 
 On Spotify, Apple Music and TIDAL, Playlists lists the folders the
 account files its playlists into before the playlists outside them, each

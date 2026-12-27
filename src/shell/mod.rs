@@ -740,6 +740,9 @@ pub enum Action {
     /// Read a page of what the account played: the newest, or the one a
     /// cursor points at.
     LoadPlays(Option<String>),
+    /// The playlists the service fills from rules, as cards, for the home
+    /// page's row of stations.
+    SmartLoaded(Vec<crate::domain::Card>),
     CarouselNext,
     CarouselPrevious,
     RowNext,
@@ -2585,6 +2588,9 @@ pub struct App {
     /// The home page's rows as the service gave them, before the app adds
     /// its own among them.
     pub home_feed: Vec<crate::browse::HomeRow>,
+    /// The playlists the service fills from rules, which the home page's
+    /// row of stations ends with.
+    pub home_smart: Vec<carousel::Card>,
     /// Explore's own rows. The same shape as the home page's, drawn by the
     /// same renderer — it is a page of card rows like any other.
     pub explore: home::HomeState,
@@ -3266,6 +3272,7 @@ impl App {
                 kind: crate::browse::RowKind::Carousel,
                 cards,
                 state: carousel::CarouselState::default(),
+                stations: false,
             })
             .collect();
         self.home.replace_rows(rows);
@@ -4220,6 +4227,13 @@ impl App {
         // Nor is what `x` took out of the last one's playlists, which the
         // service had yet to hear of, this one's to take out.
         self.removing.clear();
+        // Nor are its stations this one's: its feed is not composed again,
+        // and the row drawn of them is not one to keep the cards of.
+        self.home_feed.clear();
+        for row in &mut self.home.rows {
+            row.stations = false;
+        }
+        self.home_smart.clear();
         // Nor did this one play what the last one's service lists.
         self.on_plays_loaded(false, Vec::new(), None);
     }
@@ -5599,6 +5613,7 @@ impl App {
             | Action::HomeLoaded(..)
             | Action::PlaysLoaded { .. }
             | Action::PlaysFailed { .. }
+            | Action::SmartLoaded(..)
             | Action::LoadFailed { .. }
             | Action::FavouriteIdsLoaded(..)) => self.on_collection_action(a),
             a @ (Action::TrackNext
@@ -6147,6 +6162,10 @@ impl App {
         let added = [
             added_row("Recently played", played, Some(history)),
             added_row("New releases", releases, Some(releases_page)),
+            added_row(home::STATIONS, self.home_stations(), None).map(|row| {
+                let stations = true;
+                crate::browse::HomeRow { stations, ..row }
+            }),
             added_row(
                 "Editors' picks",
                 picks.unwrap_or_default(),
@@ -6156,6 +6175,23 @@ impl App {
         let drawn = seen.then_some(self.home.rows.as_slice());
         let rows = home::compose(self.home_feed.clone(), added, drawn);
         self.home.replace_rows(home_rows(rows));
+    }
+
+    /// The cards of the home page's row of stations, as Sonora's shelf
+    /// holds them: the stations the service's rows show, each once and
+    /// those of the quick picks last, where it has stations of its own to
+    /// play, then the playlists it fills from rules.
+    fn home_stations(&self) -> Vec<carousel::Card> {
+        let plays = self.session.as_ref().is_some_and(|s| s.plays_stations());
+        let mut seen = std::collections::HashSet::new();
+        let picked = |row: &&crate::browse::HomeRow| row.heading == home::QUICK_PICKS;
+        let (picks, rows): (Vec<_>, Vec<_>) = self.home_feed.iter().partition(picked);
+        let shown = rows.into_iter().chain(picks).flat_map(|row| &row.cards);
+        let stations = shown.filter(|card| match &card.target {
+            Some(carousel::Target::Station(id)) => plays && seen.insert(id),
+            _ => false,
+        });
+        stations.chain(&self.home_smart).cloned().collect()
     }
 
     /// What the home page's added rows wait on next: the editors' picks,
@@ -6254,6 +6290,11 @@ impl App {
                     let why = music::redact(&why);
                     self.say(format!("could not read older plays: {why}"));
                 }
+                None
+            }
+            Action::SmartLoaded(cards) => {
+                self.home_smart = cards;
+                self.compose_home();
                 None
             }
             Action::LoadFailed { section, why } => {
@@ -8570,6 +8611,13 @@ impl App {
             }
         }
         if deleted {
+            // Nor is it a station of the home page's from here on.
+            let gone = |card: &carousel::Card| match &card.target {
+                Some(carousel::Target::Playlist(id)) => *id == uuid,
+                _ => false,
+            };
+            self.home_smart.retain(|card| !gone(card));
+            self.compose_home();
             self.left_library(&uuid);
             return self.close_deleted(&Collection::Playlist(uuid));
         }
@@ -13119,6 +13167,7 @@ fn added_row(
         cards: cards.into_iter().take(ADDED_LIMIT).collect(),
         more,
         own_played: false,
+        stations: false,
     })
 }
 
@@ -13130,6 +13179,7 @@ fn home_rows(rows: Vec<crate::browse::HomeRow>) -> Vec<home::Row> {
             kind: row.kind,
             cards: row.cards,
             state: carousel::CarouselState::default(),
+            stations: row.stations,
             more: row.more,
         })
         .collect()

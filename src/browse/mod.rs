@@ -31,6 +31,9 @@ pub struct HomeRow {
     /// The service's own account of what was played lately, on every
     /// device: it says more than the app's history, and stands for it.
     pub own_played: bool,
+    /// The row the app makes of stations: none of the service's is it,
+    /// whatever it is headed.
+    pub stations: bool,
 }
 
 /// A page a row is the first of, which the row opens.

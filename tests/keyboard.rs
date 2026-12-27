@@ -502,6 +502,7 @@ fn with_explore(app: &mut App) {
         "pages/genre_hip_hop".into(),
     ));
     app.explore.rows.push(sonora_tui::shell::home::Row {
+        stations: false,
         more: None,
         heading: "Genres".into(),
         kind: sonora_tui::browse::RowKind::Carousel,
@@ -541,6 +542,7 @@ fn a_genre_page_can_be_left_for_another() {
     );
     let mut home = sonora_tui::browse::Home::default();
     home.rows.push(sonora_tui::browse::HomeRow {
+        stations: false,
         heading: "Essential Rap".into(),
         kind: sonora_tui::browse::RowKind::Carousel,
         cards: vec![sonora_tui::shell::carousel::Card::new(
@@ -573,6 +575,7 @@ fn open_hip_hop(app: &mut App) {
     press(app, KeyCode::Enter);
     let mut home = sonora_tui::browse::Home::default();
     home.rows.push(sonora_tui::browse::HomeRow {
+        stations: false,
         heading: "Essential Rap".into(),
         kind: sonora_tui::browse::RowKind::Carousel,
         cards: vec![sonora_tui::shell::carousel::Card::new(
@@ -669,6 +672,7 @@ fn back_leaves_a_row_opened_with_see_all() {
     // there was no way out of it but the nav.
     let mut app = app();
     app.home.rows.push(sonora_tui::shell::home::Row {
+        stations: false,
         more: None,
         heading: "New Tracks".into(),
         kind: sonora_tui::browse::RowKind::Carousel,
@@ -727,6 +731,7 @@ fn opening_a_genre_says_it_is_loading_rather_than_drawing_an_empty_list() {
     // The reply ends the wait and the page takes the pane.
     let mut home = sonora_tui::browse::Home::default();
     home.rows.push(sonora_tui::browse::HomeRow {
+        stations: false,
         heading: "Essential Rap".into(),
         kind: sonora_tui::browse::RowKind::Carousel,
         cards: vec![sonora_tui::shell::carousel::Card::new(
@@ -978,6 +983,7 @@ fn on_links(titles: impl IntoIterator<Item = String>) -> App {
     };
     let mut app = app();
     app.explore.rows.push(sonora_tui::shell::home::Row {
+        stations: false,
         more: None,
         heading: "Genres".into(),
         kind: sonora_tui::browse::RowKind::Links,
@@ -1146,6 +1152,7 @@ fn ctrl_d_and_ctrl_u_go_by_half_the_lines_of_links_drawn() {
     // than the first of those rows.
     let mut app = on_forty_genres();
     let covers = (0..4).map(|n| sonora_tui::shell::home::Row {
+        stations: false,
         more: None,
         heading: format!("Covers {n}"),
         kind: sonora_tui::browse::RowKind::Carousel,
@@ -1632,6 +1639,7 @@ fn r_on_a_home_track_card_opens_its_radio() {
     let mut card = sonora_tui::shell::carousel::Card::new("A Track", "Someone");
     card.target = Some(sonora_tui::shell::carousel::Target::Track(Box::new(track)));
     app.home.rows.push(sonora_tui::shell::home::Row {
+        stations: false,
         more: None,
         heading: "New Tracks".into(),
         kind: sonora_tui::browse::RowKind::Carousel,
