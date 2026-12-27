@@ -252,6 +252,7 @@ fn a_deleted_file_s_card_does_not_come_back_when_the_home_page_is_composed_again
             .collect(),
         more: None,
         own_played: false,
+        stations: false,
     };
     let rows = vec![
         row("Quick picks", vec![file("a", "Alpha"), file("b", "Beta")]),
@@ -277,6 +278,7 @@ fn a_deleted_file_s_card_does_not_come_back_when_the_home_page_is_composed_again
 fn a_deleted_file_leaves_the_cards_of_the_home_page_and_of_a_page_gone_back_from() {
     let mut app = on_files(0);
     let row = |tracks: Vec<crate::domain::Track>| home::Row {
+        stations: false,
         more: None,
         heading: "Quick picks".into(),
         kind: crate::browse::RowKind::Carousel,

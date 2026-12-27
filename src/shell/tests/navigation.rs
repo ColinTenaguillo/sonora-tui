@@ -331,6 +331,7 @@ fn enter_on_an_explore_link_opens_its_page() {
         kind: crate::browse::RowKind::Carousel,
         cards: vec![card],
         state: carousel::CarouselState::default(),
+        stations: false,
     });
 
     assert!(
@@ -352,6 +353,7 @@ fn enter_on_an_explore_link_opens_its_page() {
         cards: vec![carousel::Card::new("A Playlist", "TIDAL")],
         more: None,
         own_played: false,
+        stations: false,
     });
     app.update(Action::PageLoaded {
         request: open_request(&app),
@@ -398,6 +400,7 @@ fn back_after_forward_to_a_genre_finds_explore_s_list_as_it_was() {
         kind: crate::browse::RowKind::Carousel,
         cards: vec![genre("Pop"), genre("Hip-Hop")],
         state: carousel::CarouselState::default(),
+        stations: false,
     });
     press(&mut app, KeyCode::Char('l'));
     app.update(Action::ActivateSelection);
@@ -444,6 +447,7 @@ fn a_genre_on_the_home_page_opens_there_and_its_number_comes_back_to_the_list() 
         kind: crate::browse::RowKind::Carousel,
         cards: vec![card],
         state: carousel::CarouselState::default(),
+        stations: false,
     });
     app.update(Action::ActivateSelection);
     app.update(Action::PageLoaded {
@@ -837,6 +841,7 @@ fn picks_of_one() -> crate::browse::Home {
             cards: vec![lead],
             more: None,
             own_played: false,
+            stations: false,
         }],
     }
 }
@@ -1087,6 +1092,7 @@ fn an_album_card_on_the_home_page_opens_too() {
             ..Default::default()
         }],
         state: carousel::CarouselState::default(),
+        stations: false,
     }];
 
     assert!(matches!(
@@ -1117,6 +1123,7 @@ fn an_album_opened_from_the_home_page_is_not_still_the_home_page() {
             ..Default::default()
         }],
         state: carousel::CarouselState::default(),
+        stations: false,
     }];
     app.update(Action::ActivateSelection);
     app.tracks = vec![crate::domain::Track::sample(
@@ -1143,6 +1150,7 @@ fn the_home_rows_are_shown_when_they_land() {
             cards: vec![carousel::Card::new("A track", "An artist")],
             more: None,
             own_played: false,
+            stations: false,
         }],
     };
     app.update(Action::HomeLoaded(Box::new(fresh)));
@@ -1171,6 +1179,7 @@ fn the_selected_home_row_is_never_the_cut_one() {
                 .map(|c| carousel::Card::new(format!("R{i} C{c}"), "artist"))
                 .collect(),
             state: carousel::CarouselState::default(),
+            stations: false,
         });
     }
     app.home = home;
@@ -1213,6 +1222,7 @@ fn home_of_rows(n: usize) -> App {
             .map(|c| carousel::Card::new(format!("R{i} C{c}"), "artist"))
             .collect(),
         state: carousel::CarouselState::default(),
+        stations: false,
     };
     app.home.rows = (0..n).map(row).collect();
     app
@@ -1364,6 +1374,7 @@ fn the_movement_keys_drive_explores_own_rows() {
         cards: vec![carousel::Card::new("80s", "")],
         more: None,
         own_played: false,
+        stations: false,
     });
     app.update(Action::ExploreLoaded(Box::new(home)));
     app.last_main_height = 40;
@@ -1587,6 +1598,131 @@ fn see_all_on_the_app_s_recently_played_row_opens_the_history() {
     assert_eq!(open.title, "Recently played");
 }
 
+/// A home page of Quick picks, of Mixes with a station among its albums,
+/// and of a row of nothing but stations.
+fn rows_with_stations() -> Box<crate::browse::Home> {
+    let station = |id: &str| {
+        let mut card = carousel::Card::new(format!("{id} fm"), "");
+        card.target = Some(carousel::Target::Station(id.into()));
+        card
+    };
+    let mut home = rows_of(&["Quick picks", "Mixes"]);
+    home.rows[0].cards.push(station("news"));
+    home.rows[1].cards.push(station("jazz"));
+    home.rows.push(crate::browse::HomeRow {
+        heading: "Radio for you".into(),
+        cards: vec![station("jazz"), station("rock")],
+        ..home.rows[1].clone()
+    });
+    home
+}
+
+#[test]
+fn the_home_page_has_a_row_of_the_stations_its_rows_hold_then_of_the_playlists_filled_from_rules() {
+    // Every row of it at once.
+    let page = |app: &mut App| drawn_sized(app, 160, 90);
+    let mut app = signed_in(sidebar::Section::Music);
+    let own = crate::catalogue::Shelf {
+        own_stations: true,
+        ..Default::default()
+    };
+    app.session = Some(crate::catalogue::Session::sample_with(own.into()));
+    app.update(Action::HomeLoaded(rows_with_stations()));
+    let shown = page(&mut app);
+    let at = |what: &str| {
+        shown
+            .find(what)
+            .unwrap_or_else(|| panic!("{what}: {shown}"))
+    };
+    // After the quick picks, each station once; the service's row of
+    // nothing else gave way, and Mixes keeps the one among its albums.
+    assert!(at("Quick picks") < at("Stations"), "{shown}");
+    assert!(at("Stations") < at("Mixes"), "{shown}");
+    assert!(!shown.contains("Radio for you"), "{shown}");
+    assert_eq!(shown.matches("jazz fm").count(), 2, "{shown}");
+    assert_eq!(shown.matches("rock fm").count(), 1, "{shown}");
+    // Those of the quick picks, played lately, come after the others'.
+    let row = &shown[at("Stations")..at("Mixes")];
+    let on = |what: &str| row.find(what).unwrap_or_else(|| panic!("{what}: {row}"));
+    assert!(on("jazz fm") < on("rock fm"), "{row}");
+    assert!(on("rock fm") < on("news fm"), "{row}");
+    // The playlists filled from rules arrive after them, on the row drawn.
+    let mut smart = carousel::Card::new("Workout", "");
+    smart.target = Some(carousel::Target::Playlist("workout".into()));
+    app.update(Action::SmartLoaded(vec![smart.clone()]));
+    let shown = page(&mut app);
+    let at = |what: &str| {
+        shown
+            .find(what)
+            .unwrap_or_else(|| panic!("{what}: {shown}"))
+    };
+    assert!(at("rock fm") < at("Workout"), "{shown}");
+    assert!(at("Workout") < at("Mixes"), "{shown}");
+    assert_eq!(shown.matches("Stations").count(), 1, "{shown}");
+    // Read again with the page out of sight, they are after every station.
+    press(&mut app, KeyCode::Char('5'));
+    app.update(Action::HomeLoaded(rows_with_stations()));
+    press(&mut app, KeyCode::Char('1'));
+    let shown = page(&mut app);
+    let row = &shown[shown.find("Stations").expect("the row")..];
+    let on = |what: &str| row.find(what).unwrap_or_else(|| panic!("{what}: {row}"));
+    assert!(on("news fm") < on("Workout"), "{row}");
+    // Deleted, a playlist is no station of the page's any more.
+    press(&mut app, KeyCode::Char('5'));
+    let mut kept = carousel::Card::new("Focus", "");
+    kept.target = Some(carousel::Target::Playlist("focus".into()));
+    app.update(Action::SmartLoaded(vec![smart.clone(), kept]));
+    app.update(Action::PlaylistEdited {
+        message: String::new(),
+        uuid: "workout".into(),
+        deleted: true,
+        count_delta: 0,
+    });
+    press(&mut app, KeyCode::Char('1'));
+    let shown = page(&mut app);
+    assert!(!shown.contains("Workout"), "{shown}");
+    assert!(shown.contains("Focus"), "{shown}");
+    // Another account's stations are not this one's, nor its playlists.
+    app.update(Action::SmartLoaded(vec![smart.clone()]));
+    let other = crate::catalogue::Shelf {
+        own_stations: true,
+        ..Default::default()
+    };
+    let other = crate::catalogue::Session::sample_with(other.into());
+    app.update(Action::SessionOpened(other));
+    let mut home = rows_with_stations();
+    home.rows.pop();
+    home.rows[0].cards.pop();
+    app.update(Action::HomeLoaded(home));
+    let shown = page(&mut app);
+    assert_eq!(shown.matches("jazz fm").count(), 2, "{shown}");
+    for theirs in ["rock fm", "news fm", "Workout"] {
+        assert!(!shown.contains(theirs), "{theirs}: {shown}");
+    }
+
+    // A service with no stations of its own to play shows its rows as
+    // they are, and the playlists alone make the row.
+    let mut app = signed_in(sidebar::Section::Music);
+    app.update(Action::HomeLoaded(rows_with_stations()));
+    let shown = page(&mut app);
+    assert!(!shown.contains("Stations"), "{shown}");
+    assert!(shown.contains("Radio for you"), "{shown}");
+    app.update(Action::SmartLoaded(vec![smart]));
+    // Arrived on the page looked at, it is under the others.
+    let shown = page(&mut app);
+    let at = |what: &str| {
+        shown
+            .find(what)
+            .unwrap_or_else(|| panic!("{what}: {shown}"))
+    };
+    assert!(at("Radio for you") < at("Stations"), "{shown}");
+    assert!(at("Stations") < at("Workout"), "{shown}");
+    // Another account's playlists are not this one's.
+    app.update(Action::SessionOpened(sample_session()));
+    app.update(Action::HomeLoaded(rows_with_stations()));
+    assert!(!page(&mut app).contains("Workout"));
+}
+
 #[test]
 fn the_app_s_recently_played_row_shows_what_the_service_lists_as_played_too() {
     let mut app = signed_in(sidebar::Section::Music);
@@ -1641,6 +1777,7 @@ fn rows_of(headings: &[&str]) -> Box<crate::browse::Home> {
             cards: vec![card],
             more: None,
             own_played: false,
+            stations: false,
         }
     };
     Box::new(crate::browse::Home {
@@ -1774,6 +1911,7 @@ fn mixes(n: usize) -> Box<crate::browse::Home> {
             cards: (0..n).map(card).collect(),
             more: None,
             own_played: false,
+            stations: false,
         }],
     })
 }
@@ -1960,6 +2098,7 @@ fn an_empty_home_is_built_from_the_collection_as_it_loads() {
             cards: vec![carousel::Card::new("x", "y")],
             more: None,
             own_played: false,
+            stations: false,
         }],
     })));
     app.update(Action::AlbumsLoaded(Vec::new()));

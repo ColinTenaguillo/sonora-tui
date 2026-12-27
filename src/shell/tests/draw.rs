@@ -146,6 +146,7 @@ fn a_status_message_sits_in_the_corner() {
         heading: "The Hits".into(),
         cards: vec![carousel::Card::new("A Card", "An Artist")],
         state: carousel::CarouselState::default(),
+        stations: false,
     }];
     app.status = Some("Network error".into());
 

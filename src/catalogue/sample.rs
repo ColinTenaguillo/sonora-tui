@@ -183,7 +183,8 @@ pub struct Shelf {
     /// as "rules of {playlist}", a playlist made as "create smart {name}:
     /// {rules}" and a change as "update {playlist}: {what changed}", both
     /// as the server is sent them. It refuses to make one named "locked",
-    /// or to change the playlist "locked".
+    /// or to change the playlist "locked", and is busy the first time it
+    /// is asked for the rules of the playlist "flaky".
     pub rules: Option<Mutex<HashMap<String, SmartRules>>>,
     /// An ordinary playlist takes rules, which turn it into a smart one,
     /// as on Navidrome; without, only one filled from rules has them, as
@@ -1290,7 +1291,13 @@ impl Sample {
 #[async_trait]
 impl SmartPlaylists for Sample {
     async fn smart_playlist(&self, id: &str) -> Result<SmartPlaylist> {
-        self.write_down(|shelf| &shelf.listed, format!("rules of {id}"))?;
+        let asked = format!("rules of {id}");
+        self.write_down(|shelf| &shelf.listed, asked.clone())?;
+        let listed = self.shelf.as_ref().and_then(|s| s.listed.lock().ok());
+        let times = listed.map_or(0, |all| all.iter().filter(|line| **line == asked).count());
+        if id == "flaky" && times == 1 {
+            bail!("the server is busy");
+        }
         self.smart_of(id)
     }
 

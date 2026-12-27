@@ -292,8 +292,13 @@ fn drawn(app: &mut App) -> String {
 }
 
 fn drawn_at(app: &mut App, width: u16) -> String {
+    drawn_sized(app, width, 30)
+}
+
+/// The screen at a `height` that shows more of a page than two of its rows.
+fn drawn_sized(app: &mut App, width: u16, height: u16) -> String {
     let mut terminal =
-        ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 30)).unwrap();
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
     terminal.draw(|f| draw(f, app)).unwrap();
     geometry::text(terminal.backend().buffer())
 }
@@ -463,6 +468,7 @@ fn home_with_a_track_row() -> App {
             .map(|i| track_card(&format!("Track {i}"), "", &i.to_string()))
             .collect(),
         state: carousel::CarouselState::default(),
+        stations: false,
     }];
     app
 }
@@ -481,6 +487,7 @@ fn home_with_a_carousel_row() -> App {
             })
             .collect(),
         state: carousel::CarouselState::default(),
+        stations: false,
     }];
     app
 }
@@ -496,6 +503,7 @@ fn home_with_a_long_row() -> App {
             .map(|i| carousel::Card::new(format!("Release {i}"), "An Artist"))
             .collect(),
         state: carousel::CarouselState::default(),
+        stations: false,
     }];
     app.last_main_width = 100;
     app.last_main_height = 40;
@@ -510,6 +518,7 @@ fn explore_rows() -> crate::browse::Home {
             cards: vec![carousel::Card::new("Rock", "")],
             more: None,
             own_played: false,
+            stations: false,
         }],
     }
 }

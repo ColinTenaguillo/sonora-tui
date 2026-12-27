@@ -271,6 +271,7 @@ fn sample_app(section: Section) -> App {
         heading: None,
         rows: vec![
             Row {
+                stations: false,
                 more: None,
                 kind: sonora_tui::browse::RowKind::Carousel,
                 heading: "Shortcuts".into(),
@@ -288,6 +289,7 @@ fn sample_app(section: Section) -> App {
                 state: Default::default(),
             },
             Row {
+                stations: false,
                 more: None,
                 kind: sonora_tui::browse::RowKind::Carousel,
                 heading: "New Albums".into(),
@@ -301,6 +303,7 @@ fn sample_app(section: Section) -> App {
                 state: CarouselState::default(),
             },
             Row {
+                stations: false,
                 more: None,
                 kind: sonora_tui::browse::RowKind::Carousel,
                 heading: "The Hits".into(),

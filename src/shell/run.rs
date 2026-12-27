@@ -4305,9 +4305,23 @@ async fn load_home_rows(
         tracing::info!("loaded home: {} rows", home.rows.len());
         let _ = t.send(from_session(&client, Action::HomeLoaded(Box::new(home))));
     };
-    if let Err(e) = client.home(skip_ai, page).await {
-        load_failed(&client, sidebar::Section::Music, &e, &t);
-    }
+    let home = async {
+        if let Err(e) = client.home(skip_ai, page).await {
+            load_failed(&client, sidebar::Section::Music, &e, &t);
+        }
+    };
+    // Read apart from the page, which does not wait for them: its row of
+    // stations ends with them once they are in. None is an answer too, as
+    // the last of them may have been deleted.
+    let smart = async {
+        let tell = |cards| {
+            let _ = t.send(from_session(&client, Action::SmartLoaded(cards)));
+        };
+        if let Err(e) = client.smart_playlists(tell).await {
+            tracing::warn!("could not read the playlists filled from rules: {e}");
+        }
+    };
+    tokio::join!(home, smart);
 }
 
 /// Signs in to `provider`, in its own task so the UI stays responsive. A
@@ -6656,6 +6670,7 @@ mod tests {
             cards: vec![crate::shell::carousel::Card::new("Mix", "")],
             more: None,
             own_played: false,
+            stations: false,
         }];
         let played = |looped: &Looped| -> Vec<(String, usize)> {
             let rows = looped.app.home.rows.iter();
@@ -11696,6 +11711,33 @@ mod tests {
         let pressed = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
         let asked = looped.app.on_key(pressed).expect("half a page");
         looped.carry_out(asked).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_home_page_s_stations_end_with_the_playlists_the_server_fills_from_rules() {
+        let station = music::GenreItem::Station(music::Station {
+            id: music::ItemId::provider("st-1"),
+            name: "Chill FM".into(),
+            cover: None,
+        });
+        let shelf = crate::catalogue::Shelf {
+            feed: vec![music::GenreSection {
+                title: "Radio for you".into(),
+                items: vec![station],
+                more: None,
+            }],
+            own_stations: true,
+            ..smart(false)
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Music).await;
+        looped.carry_out(Action::LoadHome).await;
+        let text = screen(&mut looped);
+        let at = |what: &str| text.find(what).unwrap_or_else(|| panic!("{what}: {text}"));
+        assert!(!text.contains("Radio for you"), "{text}");
+        assert!(at("Stations") < at("Chill FM"), "{text}");
+        // Workout is filled from rules; Mine and Theirs are not.
+        assert!(at("Chill FM") < at("Workout"), "{text}");
+        assert!(!text.contains("Mine") && !text.contains("Theirs"), "{text}");
     }
 
     #[tokio::test(start_paused = true)]

@@ -980,6 +980,7 @@ fn a_track_card_without_ids_still_opens_its_album_and_artist() {
         kind: crate::browse::RowKind::Carousel,
         cards: vec![card],
         state: Default::default(),
+        stations: false,
     }];
     app.home.row = 0;
     assert!(
@@ -1545,6 +1546,7 @@ fn a_track_card_credited_to_several_artists_asks_once_the_track_names_them() {
         kind: crate::browse::RowKind::Carousel,
         cards: vec![card],
         state: Default::default(),
+        stations: false,
     }];
     press(&mut app, KeyCode::Char('a'));
     assert_eq!(app.showing(), Showing::Loading, "the track is looked up");
@@ -1600,6 +1602,7 @@ fn waiting_on_a_collaborations_artists() -> App {
         kind: crate::browse::RowKind::Carousel,
         cards: vec![card],
         state: Default::default(),
+        stations: false,
     }];
     press(&mut app, KeyCode::Char('a'));
     app

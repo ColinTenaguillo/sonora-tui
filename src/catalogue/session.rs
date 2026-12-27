@@ -254,6 +254,9 @@ pub struct Session {
     /// How many times the home page was asked for: a mix that comes after
     /// a later reading began is not that reading's.
     home_reads: std::sync::atomic::AtomicU64,
+    /// How many times the playlists filled from rules were asked for: what
+    /// an older reading still finds is not told over a later one's.
+    smart_reads: std::sync::atomic::AtomicU64,
 }
 
 /// The saved songs and the saved albums as last read. Each is a walk of
@@ -361,6 +364,7 @@ impl Session {
             memberships: Default::default(),
             saved: Default::default(),
             home_reads: Default::default(),
+            smart_reads: Default::default(),
         }
     }
 
@@ -1681,6 +1685,7 @@ fn rows(sections: Vec<GenreSection>) -> Home {
                 };
                 HomeRow {
                     own_played: section.title == logic::home::PLAYED_TITLE,
+                    stations: false,
                     heading: heading(section.title),
                     kind,
                     cards,
@@ -2133,6 +2138,43 @@ impl Session {
             .skip_segments(&id.0)
             .await
             .map_err(error)
+    }
+
+    /// Whether the service has stations of its own to play, as Apple Music
+    /// does.
+    pub fn plays_stations(&self) -> bool {
+        self.features.has::<dyn Stations>()
+    }
+
+    /// The playlists the server fills from rules, told as cards in the
+    /// order it lists its playlists; nothing is told where it fills none
+    /// so. One it lets nobody change may be an ordinary playlist of someone
+    /// else's, so each of those is asked for its rules, as Sonora does for
+    /// its shelf of stations. One whose rules could not be read is left out
+    /// and asked about again after a while, as Sonora asks, the list then
+    /// told anew.
+    pub async fn smart_playlists(&self, mut tell: impl FnMut(Vec<Card>)) -> Result<()> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let Some(smart) = self.features.get::<dyn SmartPlaylists>() else {
+            return Ok(());
+        };
+        let reading = self.smart_reads.fetch_add(1, SeqCst) + 1;
+        let playlists = self.api.playlists().await.map_err(error)?;
+        let mut scan = logic::home::smart_playlists(playlists, smart.as_ref()).await;
+        let mut waits = logic::home::RETRIES.into_iter();
+        loop {
+            // Read again since: this older list would take the newer's place.
+            if self.smart_reads.load(SeqCst) != reading {
+                return Ok(());
+            }
+            let filled = scan.playlists().cloned().map(GenreItem::Playlist);
+            tell(filled.map(card).collect());
+            let Some(wait) = waits.next().filter(|_| scan.incomplete()) else {
+                return Ok(());
+            };
+            tokio::time::sleep(wait).await;
+            scan = scan.retry(smart.as_ref()).await;
+        }
     }
 
     /// The fields and tests the service fills a playlist from, where it
@@ -4778,6 +4820,89 @@ mod tests {
             .build()
             .expect("a runtime")
             .block_on(what)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_playlists_filled_from_rules_come_as_cards_each_asked_for_its_rules() {
+        let playlist = |id: &str, name: &str, read_only| music::Playlist {
+            id: music::ItemId::provider(id),
+            name: name.into(),
+            read_only,
+            ..Default::default()
+        };
+        let listed = || {
+            vec![
+                playlist("mine", "Mine", false),
+                // The server is busy the first time it is asked about it.
+                playlist("flaky", "Flaky", true),
+                playlist("workout", "Workout", true),
+                // Another account's, which nobody here may change either.
+                playlist("theirs", "Theirs", true),
+            ]
+        };
+        let rules = music::SmartRules::new(music::RuleGroup::All(Vec::new()));
+        let filled = || {
+            let rules = ["workout", "flaky"].map(|id| (id.to_owned(), rules.clone()));
+            Arc::new(crate::catalogue::Shelf {
+                playlists: listed(),
+                rules: Some(std::sync::Mutex::new(rules.into())),
+                ..Default::default()
+            })
+        };
+        let shelf = filled();
+        let session = super::Session::sample_with(Arc::clone(&shelf));
+        let mut told: Vec<Vec<Card>> = Vec::new();
+        let began = tokio::time::Instant::now();
+        let read = session.smart_playlists(|cards| told.push(cards)).await;
+        read.expect("its playlists");
+        assert_eq!(began.elapsed(), logic::home::RETRIES[0], "asked again once");
+        let titles = |cards: &[Card]| -> Vec<String> {
+            cards.iter().map(|card| card.title.clone()).collect()
+        };
+        // Told at once without the one it could not ask about, then with
+        // it, where the server lists it.
+        assert_eq!(told.len(), 2);
+        assert_eq!(titles(&told[0]), ["Workout"]);
+        assert_eq!(titles(&told[1]), ["Flaky", "Workout"]);
+        assert_eq!(told[1][1].target, Some(Target::Playlist("workout".into())));
+        // Only those nobody may change were asked about, and only the one
+        // left unanswered a second time.
+        let asked = shelf.listed.lock().expect("listed").clone();
+        let asked: Vec<&str> = (asked.iter().map(String::as_str))
+            .filter(|asked| asked.starts_with("rules"))
+            .collect();
+        let once = ["rules of flaky", "rules of workout", "rules of theirs"];
+        assert_eq!(asked, [&once[..], &["rules of flaky"]].concat());
+        // Read again while it waits to ask once more, an older reading
+        // tells no more: the newer one found them all.
+        let session = super::Session::sample_with(filled());
+        let (mut older, mut newer) = (Vec::new(), Vec::new());
+        let first = session.smart_playlists(|cards| older.push(cards.len()));
+        let second = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            session
+                .smart_playlists(|cards| newer.push(cards.len()))
+                .await
+        };
+        let (first, second) = tokio::join!(first, second);
+        first.and(second).expect("both read");
+        assert_eq!((older, newer), (vec![1], vec![2]));
+        // A server that fills none from rules tells none, and is not asked.
+        let plain = Arc::new(crate::catalogue::Shelf {
+            playlists: listed(),
+            ..Default::default()
+        });
+        let session = super::Session::sample_with(Arc::clone(&plain));
+        let mut tells = 0;
+        session.smart_playlists(|_| tells += 1).await.expect("none");
+        assert_eq!(tells, 0);
+        assert!(plain.listed.lock().expect("listed").is_empty());
+        assert!(!session.plays_stations());
+        let own = crate::catalogue::Shelf {
+            own_stations: true,
+            ..Default::default()
+        };
+        assert!(super::Session::sample_with(Arc::new(own)).plays_stations());
     }
 
     #[test]

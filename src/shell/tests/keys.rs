@@ -207,6 +207,7 @@ fn the_keys_and_the_pane_agree_about_what_is_on_screen() {
             kind: crate::browse::RowKind::Carousel,
             cards: vec![carousel::Card::new("A Playlist", "TIDAL")],
             state: carousel::CarouselState::default(),
+            stations: false,
         }],
         ..Default::default()
     });
@@ -263,6 +264,7 @@ fn the_keys_act_on_what_is_drawn_not_on_the_hidden_track_list() {
         kind: crate::browse::RowKind::Carousel,
         cards: vec![card],
         state: Default::default(),
+        stations: false,
     }];
     app.home.row = 0;
     assert_eq!(
@@ -310,6 +312,7 @@ fn c_and_a_on_a_new_release_on_the_home_page_open_the_album_and_its_artist() {
         kind: crate::browse::RowKind::Carousel,
         cards: vec![carousel::release_card(&release)],
         state: Default::default(),
+        stations: false,
     }];
     app.home.row = 0;
     let home = app.showing();

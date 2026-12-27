@@ -159,6 +159,7 @@ async fn written_tags_put_the_track_as_read_again_in_every_list_and_card_held_an
         heading: "Quick picks".into(),
         kind: crate::browse::RowKind::Carousel,
         state: carousel::CarouselState::default(),
+        stations: false,
         cards: (both().into_iter())
             .map(|track| carousel::Card {
                 title: track.title.clone(),
@@ -174,6 +175,7 @@ async fn written_tags_put_the_track_as_read_again_in_every_list_and_card_held_an
         cards: app.home.rows[0].cards.clone(),
         more: None,
         own_played: false,
+        stations: false,
     }];
     app.now_playing.track = Some(file("b", "Beta"));
     let session = read_again(&app).await;
