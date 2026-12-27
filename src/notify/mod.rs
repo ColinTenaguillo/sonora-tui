@@ -43,14 +43,13 @@ impl Notice {
 pub fn spawn() -> UnboundedSender<Notice> {
     let (sender, mut receiver) = unbounded_channel::<Notice>();
     tokio::spawn(async move {
-        let http = crate::config::http();
         // Named once: naming it looks on disk for an older app's folders.
         let runtime = crate::config::paths::runtime_dir();
         while let Some(notice) = receiver.recv().await {
-            let (http, runtime) = (&http, runtime.as_deref());
+            let runtime = runtime.as_deref();
             let picture = |cover: Option<String>| async move {
                 let cover = cover.filter(|_| takes_pictures())?;
-                picture_of(http, runtime, &cover).await
+                picture_of(runtime, &cover).await
             };
             let (notice, picture) = latest(notice, &mut receiver, picture).await;
             // The system's call blocks, on a bus or on the window server.
@@ -84,15 +83,11 @@ async fn latest<P: std::future::Future<Output = Option<PathBuf>>>(
 
 /// The cover as a file the system can read, or nothing when it cannot be
 /// had: the notification is then shown without it.
-async fn picture_of(
-    http: &reqwest::Client,
-    runtime: Option<&Path>,
-    cover: &str,
-) -> Option<PathBuf> {
+async fn picture_of(runtime: Option<&Path>, cover: &str) -> Option<PathBuf> {
     if let Some(path) = cover.strip_prefix("file://") {
         return Some(PathBuf::from(path));
     }
-    let bytes = crate::config::picture(http, cover, COVER_WAIT).await?;
+    let bytes = crate::config::picture(cover, COVER_WAIT).await?;
     write_first(picture_paths(runtime, "cover", &bytes), &bytes).await
 }
 
@@ -410,11 +405,11 @@ mod tests {
         let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
         let port = server.local_addr().expect("its address").port();
         let cover = format!("http://127.0.0.1:{port}/cover.jpg");
-        let http = crate::config::http();
-        let given_up = tokio::time::timeout(
-            std::time::Duration::from_secs(60),
-            picture_of(&http, None, &cover),
-        );
+        // A server of the listener's own: one of this machine nobody signed
+        // in to is not asked at all.
+        music::picture::trust(&cover);
+        let given_up =
+            tokio::time::timeout(std::time::Duration::from_secs(60), picture_of(None, &cover));
         assert_eq!(given_up.await, Ok(None));
     }
 
@@ -423,10 +418,9 @@ mod tests {
         use crate::config::tests::{scan, TOO_LARGE};
         let folder =
             std::env::temp_dir().join(format!("sonora-tui-notify-scan-{}", std::process::id()));
-        let http = crate::config::http();
         let mut written = Vec::new();
         for side in [8, TOO_LARGE] {
-            let picture = picture_of(&http, Some(&folder), &scan(side)).await;
+            let picture = picture_of(Some(&folder), &scan(side)).await;
             written.push(picture.is_some());
         }
         let _ = std::fs::remove_dir_all(&folder);
@@ -473,9 +467,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_cover_already_on_disk_is_handed_over_where_it_is() {
-        let http = crate::config::http();
         assert_eq!(
-            picture_of(&http, None, "file:///music/album/cover.jpg").await,
+            picture_of(None, "file:///music/album/cover.jpg").await,
             Some(PathBuf::from("/music/album/cover.jpg"))
         );
     }

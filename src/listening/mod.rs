@@ -14,7 +14,8 @@ pub(crate) mod matches;
 pub(crate) mod server;
 pub(crate) mod wire;
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::sync::{PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use music::{Track, TrackId};
@@ -883,8 +884,13 @@ impl Listening {
     /// `state` as it can play here, with the songs found here for those of
     /// other services and only the covers this app may fetch.
     fn localise(&self, state: &Shared, session: &str, here: &Here) -> Localised {
+        let said = state.track.iter().chain(&state.upcoming);
+        let named = said.filter_map(|carried| carried.track.cover.as_deref());
         match self.matches.localise(state, session, here.provider) {
-            Localised::Ready(local) => Localised::Ready(with_public_covers(local, here.public_art)),
+            Localised::Ready(local) => {
+                let named = named.collect();
+                Localised::Ready(with_public_covers(local, here.public_art, &named))
+            }
             held => held,
         }
     }
@@ -1488,6 +1494,24 @@ pub fn private(id: &TrackId) -> bool {
     id.is_private() || id.station().is_some_and(signs_in)
 }
 
+/// The covers this app took on a member's word, by address.
+static PICKED: RwLock<BTreeSet<String>> = RwLock::new(BTreeSet::new());
+
+/// Notes the cover at `address` as another listener's pick: sonora then
+/// looks its host up here before a proxy is asked for it, and the history
+/// marks it, to be asked for as carefully in a later run.
+pub fn pick(address: &str) {
+    music::picture::distrust(address);
+    let mut picked = PICKED.write().unwrap_or_else(PoisonError::into_inner);
+    picked.insert(address.to_owned());
+}
+
+/// Whether the cover at `address` is one another listener picked.
+pub fn picked(address: &str) -> bool {
+    let picked = PICKED.read().unwrap_or_else(PoisonError::into_inner);
+    picked.contains(address)
+}
+
 /// Whether a track is one to tell the other members of, or to take from
 /// them.
 fn shareable(track: &Track) -> bool {
@@ -1520,13 +1544,19 @@ fn outgoing(track: &Track, public_art: bool) -> Track {
 
 /// `state` with only the covers this app may fetch on another member's word:
 /// none where this service keeps its own private, as they carry that
-/// member's address, and https ones elsewhere. A `file://` one would be read
-/// from this disk, and a plain http one asked of any host on this network,
-/// where https goes only to one with a certificate for its name.
-fn with_public_covers(mut state: Shared, public_art: bool) -> Shared {
+/// member's address, and elsewhere those sonora takes from another listener:
+/// short https ones that name neither a private address nor a server of
+/// this listener's own. A `file://` one would be read from this disk, and a
+/// plain http one asked of any host on this network. Each kept that a
+/// member `named` is noted as their pick; the cover of a song found here
+/// for theirs is this service's own.
+fn with_public_covers(mut state: Shared, public_art: bool, named: &HashSet<&str>) -> Shared {
     let public = |mut carried: Carried| {
         let cover = carried.track.cover.take();
-        carried.track.cover = cover.filter(|url| public_art && url.starts_with("https://"));
+        let cover = cover.filter(|url| public_art && music::picture::accepts(url));
+        let theirs = cover.as_deref().filter(|url| named.contains(url));
+        theirs.into_iter().for_each(pick);
+        carried.track.cover = cover;
         carried
     };
     state.track = state.track.map(public);

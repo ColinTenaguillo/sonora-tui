@@ -483,13 +483,13 @@ impl NetworkConfig {
     }
 }
 
-/// A client for the requests this app makes itself: the covers, the
-/// lyrics. It checks certificates with sonora's one shared verifier, so the
-/// system's roots are read once rather than by each client built, and it
-/// is built afresh, since reqwest reads the proxy settings as a client is
-/// built. reqwest is built without a TLS provider of its own and panics
-/// when none is installed: this installs the app's first, which `main`
-/// has already done and a test has not.
+/// A client for the requests this app makes itself, the lyrics among them;
+/// a picture goes through [`picture`]. It checks certificates with sonora's
+/// one shared verifier, so the system's roots are read once rather than by
+/// each client built, and it is built afresh, since reqwest reads the proxy
+/// settings as a client is built. reqwest is built without a TLS provider
+/// of its own and panics when none is installed: this installs the app's
+/// first, which `main` has already done and a test has not.
 pub fn http() -> reqwest::Client {
     install_tls_provider();
     let builder = music::tls::preconfigure(reqwest::Client::builder());
@@ -501,26 +501,32 @@ pub fn http() -> reqwest::Client {
 pub(crate) const LARGEST_PICTURE: usize = 64 * 1024 * 1024;
 
 /// The picture at `url`, as it came, or nothing when it cannot be had in
-/// `wait` or is larger than [`LARGEST_PICTURE`].
+/// `wait`, is larger than [`LARGEST_PICTURE`] or is not where a picture may
+/// be asked for.
 ///
-/// A server, or another member of a Session, chooses the address, so what
+/// A server, or another member of a Session, chooses the address. sonora
+/// asks for it: of any machine where the listener signed in to it, and of
+/// public addresses alone anywhere else, at each redirect as well. What
 /// comes is counted as it is read, once unpacked: a few kilobytes of a
 /// compressed answer can hold gigabytes, and fill the memory long before the
 /// wait is over.
-pub(crate) async fn picture(
-    http: &reqwest::Client,
-    url: &str,
-    wait: std::time::Duration,
-) -> Option<Vec<u8>> {
-    let mut answer = http.get(url).timeout(wait).send().await.ok()?;
-    let mut picture = Vec::new();
-    while let Some(chunk) = answer.chunk().await.ok()? {
-        if picture.len() + chunk.len() > LARGEST_PICTURE {
-            return None;
+pub(crate) async fn picture(url: &str, wait: std::time::Duration) -> Option<Vec<u8>> {
+    // Sends nothing: it writes the request, with the name and password of an
+    // address in the header a server behind a gate reads them from.
+    static WRITER: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(http);
+    let request = WRITER.get(url).build().ok()?;
+    let read = async {
+        let mut answer = music::picture::send(request).await.ok()?;
+        let mut picture = Vec::new();
+        while let Some(chunk) = answer.chunk().await.ok()? {
+            if picture.len() + chunk.len() > LARGEST_PICTURE {
+                return None;
+            }
+            picture.extend_from_slice(&chunk);
         }
-        picture.extend_from_slice(&chunk);
-    }
-    Some(picture)
+        Some(picture)
+    };
+    tokio::time::timeout(wait, read).await.ok()?
 }
 
 /// Chooses the TLS crypto provider every connection of the process goes
@@ -1394,9 +1400,16 @@ pub(crate) mod tests {
         );
     }
 
-    /// The address of a server on this machine that answers one request, with
-    /// these headers and `body`.
+    /// The address of a server of the listener's own on this machine, which
+    /// answers one request with these headers and `body`.
     fn answering(headers: &str, body: Vec<u8>) -> String {
+        let url = serving(headers, body);
+        music::picture::trust(&url);
+        url
+    }
+
+    /// The same of a server nobody signed in to.
+    fn serving(headers: &str, body: Vec<u8>) -> String {
         use std::io::{Read as _, Write as _};
         let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
         let address = server.local_addr().expect("its address");
@@ -1428,7 +1441,7 @@ pub(crate) mod tests {
         let read = async |headers: &str, body: &[u8]| {
             let url = answering(headers, body.to_vec());
             let wait = std::time::Duration::from_secs(60);
-            let read = picture(&http(), &url, wait).await;
+            let read = picture(&url, wait).await;
             read.map(|picture| picture.len())
         };
         assert_eq!(read("Content-Length: 1000", &[7; 1000]).await, Some(1000));
@@ -1444,6 +1457,45 @@ pub(crate) mod tests {
             let headers = format!("Content-Encoding: br\r\nContent-Length: {}", packed.len());
             assert_eq!(read(&headers, &packed).await, found);
         }
+    }
+
+    /// Whoever picks a picture's address, a service or a member of a Session,
+    /// would otherwise have this app ask any machine of this network for it.
+    #[tokio::test]
+    async fn a_picture_of_this_network_is_asked_only_of_a_server_signed_in_to() {
+        let wait = std::time::Duration::from_secs(60);
+        let url = serving("Content-Length: 4", vec![7; 4]);
+        // By a name no test signs in to: the ports of this machine come
+        // round again, and another test may have signed in to this one.
+        let unsigned = url.replace("127.0.0.1", "localhost");
+        assert_eq!(picture(&unsigned, wait).await, None);
+        music::picture::trust(&url);
+        assert_eq!(picture(&url, wait).await, Some(vec![7; 4]));
+    }
+
+    /// A server behind a gate that asks for a name and password is signed
+    /// in to at an address that carries them, and so are its covers.
+    #[tokio::test]
+    async fn a_name_and_password_in_a_picture_s_address_go_with_the_request() {
+        use std::io::{Read as _, Write as _};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let port = server.local_addr().expect("its address").port();
+        let (heard, asked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let Ok((mut client, _)) = server.accept() else {
+                return;
+            };
+            let mut request = [0; 4096];
+            let read = client.read(&mut request).unwrap_or_default();
+            let _ = heard.send(String::from_utf8_lossy(&request[..read]).into_owned());
+            let _ = client.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n7");
+        });
+        let url = format!("http://me:secret@127.0.0.1:{port}/cover");
+        music::picture::trust(&url);
+        let wait = std::time::Duration::from_secs(60);
+        assert_eq!(picture(&url, wait).await, Some(vec![b'7']));
+        let asked = asked.recv().expect("a request");
+        assert!(asked.contains("Basic bWU6c2VjcmV0"), "{asked}");
     }
 
     #[test]

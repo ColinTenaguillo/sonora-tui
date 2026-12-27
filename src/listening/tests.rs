@@ -1455,18 +1455,69 @@ fn a_member_s_cover_is_shown_only_from_a_public_web_address() {
     };
     // Another song plays here, or already the member's.
     let (another, same) = (here("x", 0, &[]), here("a", 0, &[]));
+    // A server of the listener's own, which a member has no word in.
+    music::picture::trust("https://own.example");
+    let long = format!("https://covers.example/{}", "a".repeat(2048));
     for unshown in [
         "file:///dev/zero",
         r"file://\\host\share\a.jpg",
         "http://192.168.1.1/a",
+        "http://covers.example/a.jpg",
+        "https://192.168.1.1/a.jpg",
+        "https://localhost/a.jpg",
+        "https://[::1]/a.jpg",
+        "https://own.example/rest/getCoverArt?id=1",
+        long.as_str(),
     ] {
         assert_eq!(shown(unshown, &another), [None, None], "{unshown}");
         assert_eq!(shown(unshown, &same), [None], "{unshown}, what is to come");
     }
     let public = "https://covers.example/a.jpg";
     let kept = || Some(public.to_owned());
+    assert!(!music::picture::is_distrusted(public));
     assert_eq!(shown(public, &another), [kept(), kept()]);
     assert_eq!(shown(public, &same), [kept()]);
+    // It is another listener's pick, and asked for as one.
+    assert!(music::picture::is_distrusted(public));
+    assert!(picked(public));
+    // So is each one a member names, of the song playing and of the next.
+    let mut both = state("a", "deezer", true, 0);
+    both["track"]["cover"] = "https://covers.example/playing.jpg".into();
+    both["upcoming"][0]["cover"] = "https://covers.example/next.jpg".into();
+    let (mut listening, _sent) = joined(false, Some(both), &another);
+    listening.orders();
+    assert!(picked("https://covers.example/playing.jpg"));
+    assert!(picked("https://covers.example/next.jpg"));
+    // A song of another service plays here as this one's own, under the
+    // cover this service gives it: nobody's pick.
+    let mut theirs = state("x", "spotify", true, 0);
+    theirs["track"]["cover"] = "https://theirs.example/x.jpg".into();
+    let (mut listening, _sent) = joined(false, Some(theirs), &another);
+    let (wanted, _) = finds(&mut listening);
+    let ours = "https://ours.example/x.jpg";
+    let found = wanted.into_iter().map(|wanted| {
+        let hit = logic::matching::Hit {
+            track: Track {
+                cover: Some(ours.into()),
+                ..song("x-dz")
+            },
+            proof: logic::matching::Proof::Isrc,
+            drift: None,
+            score: None,
+        };
+        (wanted, Found::Here(std::sync::Arc::new(hit)))
+    });
+    listening.found(found.collect(), "deezer", &another);
+    let played = listening
+        .orders()
+        .into_iter()
+        .find_map(|order| match order {
+            Order::Play { track, .. } => Some(track.cover.as_deref().map(str::to_owned)),
+            _ => None,
+        });
+    assert_eq!(played, Some(Some(ours.to_owned())));
+    assert!(!picked(ours));
+    assert!(!music::picture::is_distrusted(ours));
     // A service whose own covers are not anyone's to fetch shows no member's.
     let private = Here {
         public_art: false,
