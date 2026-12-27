@@ -3477,7 +3477,11 @@ impl App {
             // Read by the loop after each action: turned on while a track
             // plays, that track is announced at once, which shows it works.
             | settings::Setting::Notifications
-            | settings::Setting::NerdFont => None,
+            | settings::Setting::NerdFont
+            // Read each time the lyrics are drawn.
+            | settings::Setting::Romanized
+            | settings::Setting::RomanizedFirst
+            | settings::Setting::Romanize(_) => None,
             // What Discord shows follows now.
             settings::Setting::LocalArtwork
             | settings::Setting::DiscordName

@@ -85,7 +85,8 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
   picked as new
 - Smart playlists, which a Navidrome or Plex server fills from rules on
   the tracks' fields, made and changed from the keyboard
-- Synced lyrics, following the track
+- Synced lyrics, following the track, with how a line in another writing
+  system is read under it
 - What listeners wrote about the song playing, on YouTube Music and
   SoundCloud
 - Scrobbling to Last.fm, Libre.fm, ListenBrainz, Maloja and teal.fm, and
@@ -575,7 +576,7 @@ delivers them rather than the terminal.
 ## Settings
 
 Settings, the last nav entry, edits `config.toml` in place, row by row: the service, the
-sound, the content filters, the look, the proxy, the scrobbling accounts and whether the
+sound, the content filters, the look, how lyrics are romanised, the proxy, the scrobbling accounts and whether the
 service's plays go to them, the Discord application, the Subsonic and Jellyfin servers
 and the music folders. `h`/`l` step a value, Enter opens a box on a text row and
 saves on Enter, `x` drops the last music folder, or forgets Last.fm on its account row. A secret is drawn as dots
@@ -668,6 +669,26 @@ its artist too, gets its words as a page to scroll, once every source has
 answered: nothing tells how far into the song the stream is. Under them, where
 they came from, linked where the source asks for it, who wrote them, and
 who submitted them to Unison.
+
+A line in another writing system has how it is read in Latin letters under
+it, muted: a romanisation worked out on your machine, as Sonora's is.
+Japanese, Chinese and Korean are romanised unless told otherwise. Settings ›
+Lyrics picks the writing systems, turns the romanisation off, or makes it
+the line with the original under it, and what is on screen follows at once;
+so does the config:
+
+```toml
+[lyrics]
+romanized = true               # false: the lyrics as they are written, alone
+romanized_first = false        # true: the romanisation as the line, the original under it
+romanization.japanese = true   # the writing systems romanised
+romanization.chinese = true
+romanization.korean = true
+romanization.cyrillic = false
+romanization.greek = false
+romanization.arabic = false
+romanization.other = false     # any other: Hebrew, Thai, Devanagari…
+```
 
 ## Comments
 

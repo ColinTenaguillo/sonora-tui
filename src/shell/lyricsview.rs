@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use lyrics::romanize::{Reading, Romanizer, Scripts};
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -268,6 +269,10 @@ async fn search_in(
         })
         .collect();
     let on_air = query.track.is_none();
+    // Every writing system is romanised, whichever the listener reads: the
+    // pane picks theirs as it draws, so a setting changed shows on a sheet
+    // already found.
+    let mut romanizer = Romanizer::new(Scripts::ALL);
     let (mut hits, mut unanswered, mut shown) = (Vec::new(), false, false);
     let mut displayed: Option<music::LyricsHit> = None;
     while let Some((name, answer)) = futures::StreamExt::next(&mut answers).await {
@@ -284,7 +289,8 @@ async fn search_in(
         if on_air {
             continue;
         }
-        let Some(on) = display(&query, &hits, &order, &mut displayed) else {
+        let best_first = ranked(&query, &hits, &order, &mut romanizer);
+        let Some(on) = display(best_first, &mut displayed) else {
             continue;
         };
         if !logic::lyrics::awaits_better(&query, on, &pending, &order, WORDED_FIRST) {
@@ -296,23 +302,20 @@ async fn search_in(
         }
     }
     if on_air {
-        let mut as_written = lyrics::romanize::Romanizer::new(lyrics::romanize::Scripts::NONE);
-        let plain = logic::lyrics::unsynced(&query, hits.clone(), &order, &mut as_written);
+        let plain = logic::lyrics::unsynced(&query, hits.clone(), &order, &mut romanizer);
         displayed = plain.into_iter().next();
     }
     settled(&query, &hits, displayed, unanswered)
 }
 
-/// Rank `hits` and keep the best as `displayed`, a synced sheet there
-/// giving way to a synced one alone; that one, if synced, is to be shown
-/// while the others answer.
-fn display<'a>(
-    query: &music::LyricsQuery,
-    hits: &[music::LyricsHit],
-    order: &[String],
-    displayed: &'a mut Option<music::LyricsHit>,
-) -> Option<&'a music::LyricsHit> {
-    let best = ranked(query, hits.to_vec(), order).into_iter().next();
+/// Keep the best of `ranked` as `displayed`, a synced sheet there giving
+/// way to a synced one alone; that one, if synced, is to be shown while
+/// the others answer.
+fn display(
+    ranked: Vec<music::LyricsHit>,
+    displayed: &mut Option<music::LyricsHit>,
+) -> Option<&music::LyricsHit> {
+    let best = ranked.into_iter().next();
     let synced = displayed.as_ref().is_some_and(|hit| hit.lyrics.synced());
     if let Some(best) = best.filter(|best| !synced || best.lyrics.synced()) {
         *displayed = Some(best);
@@ -337,15 +340,15 @@ fn settled(
 }
 
 /// `hits` best first by Sonora's ranking, a word-timed sheet of a source
-/// that may be loose fitted to the lines of the best synced one.
+/// that may be loose fitted to the lines of the best synced one, and each
+/// with its lines romanised.
 fn ranked(
     query: &music::LyricsQuery,
-    hits: Vec<music::LyricsHit>,
+    hits: &[music::LyricsHit],
     order: &[String],
+    romanizer: &mut Romanizer,
 ) -> Vec<music::LyricsHit> {
-    let mut ranked = lyrics::rank_with_priority(query, hits, order, WORDED_FIRST);
-    lyrics::reshape(&mut ranked);
-    ranked
+    logic::lyrics::ordered_with_romanizer(query, hits.to_vec(), order, WORDED_FIRST, romanizer)
 }
 
 /// `hit`'s words as the pane shows them, with its credit.
@@ -403,12 +406,13 @@ fn dots(from: Duration, until: Duration, at: Duration) -> &'static str {
 }
 
 /// What a synced sheet draws, in turn: when it starts, its words, and
-/// those romanised where they are. A break is one of them, so that the line
+/// under them the romanisation the listener reads, or the original where
+/// they read that first. A break is one of them, so that the line
 /// sung before it is over once it starts. None follows a line the source
 /// gives no end for: it may be sung until the next.
 type Cue<'a> = (Duration, &'a str, Option<&'a str>);
 
-fn cues(lines: &[music::LyricsLine], at: Duration) -> Vec<Cue<'_>> {
+fn cues(lines: &[music::LyricsLine], at: Duration, reading: Reading) -> Vec<Cue<'_>> {
     let mut cues = Vec::with_capacity(lines.len());
     // When the last voice falls silent: a line may outlast the next.
     let mut silent = Some(Duration::ZERO);
@@ -419,29 +423,30 @@ fn cues(lines: &[music::LyricsLine], at: Duration) -> Vec<Cue<'_>> {
         }
         let ends = line.sung_end();
         silent = ends.map(|end| end.max(silent.unwrap_or_default()));
-        let text = match line.text.trim().is_empty() {
+        let read = reading.line(line);
+        let text = match read.main.text.trim().is_empty() {
             true => "♪",
-            false => line.text.as_str(),
+            false => read.main.text,
         };
-        let romanized = line.romanized.as_ref().map(|r| r.text.as_str());
-        cues.push((line.start, text, romanized));
+        cues.push((line.start, text, read.under.map(|under| under.text)));
     }
     cues
 }
 
-/// The lines a synced sheet draws, the active one marked, with the
-/// romanisation under a line that has one.
+/// The lines a synced sheet draws, the active one marked, with its other
+/// text muted under a line read with its romanisation.
 fn synced_lines<'a>(
     lines: &'a [music::LyricsLine],
     at: Duration,
+    reading: Reading,
     palette: &Palette,
 ) -> (Vec<Line<'a>>, Option<usize>) {
     use std::cmp::Ordering;
-    let cues = cues(lines, at);
+    let cues = cues(lines, at, reading);
     let active = cues.iter().rposition(|(start, ..)| *start <= at);
     let mut out = Vec::with_capacity(cues.len() * 2);
     let mut active_row = None;
-    for (i, (_, text, romanized)) in cues.into_iter().enumerate() {
+    for (i, (_, text, under)) in cues.into_iter().enumerate() {
         let style = match active.map(|active| i.cmp(&active)) {
             Some(Ordering::Less) => palette.subtitle(),
             Some(Ordering::Equal) => {
@@ -451,7 +456,7 @@ fn synced_lines<'a>(
             _ => Style::default().fg(palette.text),
         };
         out.push(Line::styled(text, style));
-        out.extend(romanized.map(|text| Line::styled(text, palette.subtitle())));
+        out.extend(under.map(|text| Line::styled(text, palette.subtitle())));
     }
     (out, active_row)
 }
@@ -462,6 +467,7 @@ fn body<'a>(
     found: Option<&'a Found>,
     playing: bool,
     at: Duration,
+    reading: Reading,
     palette: &Palette,
 ) -> (Vec<Line<'a>>, Option<usize>) {
     let say = |text: &str| (vec![Line::from(keymap.fill(text))], None);
@@ -473,20 +479,30 @@ fn body<'a>(
             say("No lyrics found, but a source did not answer. {L} twice asks again.")
         }
         Some(Found::Instrumental) => say("♪ Instrumental ♪"),
-        Some(Found::Sheet { lyrics, credit }) => sheet_lines(lyrics, credit, at, palette),
+        Some(Found::Sheet { lyrics, credit }) => sheet_lines(lyrics, credit, at, reading, palette),
     }
 }
 
-/// A sheet's lines, then its credit, muted, after a blank line.
+/// A sheet's lines, then its credit, muted, after a blank line. A plain
+/// line read with its romanisation has its other text muted under it, as
+/// a synced one has.
 fn sheet_lines<'a>(
     lyrics: &'a music::Lyrics,
     credit: &'a [String],
     at: Duration,
+    reading: Reading,
     palette: &Palette,
 ) -> (Vec<Line<'a>>, Option<usize>) {
     let (mut lines, active) = match lyrics {
-        music::Lyrics::Plain { text, .. } => (text.lines().map(Line::from).collect(), None),
-        music::Lyrics::Synced { lines } => synced_lines(lines, at, palette),
+        music::Lyrics::Plain { text, romanized } => {
+            let read = reading.plain(text, romanized.as_ref()).flat_map(|line| {
+                let under = line.under.map(|under| under.text);
+                let under = under.map(|text| Line::styled(text, palette.subtitle()));
+                std::iter::once(Line::from(line.main.text)).chain(under)
+            });
+            (read.collect(), None)
+        }
+        music::Lyrics::Synced { lines } => synced_lines(lines, at, reading, palette),
     };
     lines.push(Line::from(""));
     let credit = credit
@@ -502,7 +518,9 @@ fn wrapped(lines: Vec<Line<'_>>) -> Paragraph<'_> {
 }
 
 /// Draw the pane over `area`. `at` is the position in the track, which a
-/// synced sheet follows.
+/// synced sheet follows, and `reading` the romanisation the listener
+/// reads.
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     frame: &mut Frame,
     area: Rect,
@@ -511,6 +529,7 @@ pub fn render(
     pane: &mut Pane,
     track: Option<&Track>,
     at: Duration,
+    reading: Reading,
 ) {
     let found = track.and_then(|t| pane.held(t));
     let modal = centred(area, width(found), area.height.saturating_sub(2));
@@ -532,7 +551,7 @@ pub fn render(
     let inner = block.inner(modal);
     frame.render_widget(block, modal);
 
-    let words = body(keymap, found, track.is_some(), at, palette);
+    let words = body(keymap, found, track.is_some(), at, reading, palette);
     pane.scroll = draw_words(frame, inner, Alignment::Center, pane.by_hand(), words);
 }
 
@@ -548,8 +567,9 @@ pub fn render_bare(
     pane: &mut Pane,
     track: &Track,
     at: Duration,
+    reading: Reading,
 ) {
-    let words = body(keymap, pane.held(track), true, at, palette);
+    let words = body(keymap, pane.held(track), true, at, reading, palette);
     let rows = wrapped(words.0.clone()).line_count(area.width);
     let spare = (area.height as usize).saturating_sub(rows) as u16;
     let area = Rect {
@@ -743,7 +763,8 @@ mod tests {
 
     fn drawn_in(width: u16, pane: &mut Pane, track: Option<&Track>, at: Duration) -> String {
         let buf = crate::shell::geometry::draw(width, 12, |f, area, p| {
-            render(f, area, p, &Keymap::default(), pane, track, at)
+            let as_written = Reading::default();
+            render(f, area, p, &Keymap::default(), pane, track, at, as_written)
         });
         crate::shell::geometry::text(&buf)
     }
@@ -787,7 +808,8 @@ mod tests {
         let music::Lyrics::Synced { lines } = &sheet else {
             unreachable!()
         };
-        let (lines, active) = synced_lines(lines, Duration::from_secs(12), &Palette::detect());
+        let (at, as_written) = (Duration::from_secs(12), Reading::default());
+        let (lines, active) = synced_lines(lines, at, as_written, &Palette::detect());
         assert_eq!(lines.len(), 3);
         assert_eq!(active, Some(1), "ten seconds in: the second line");
         let backs = lines.iter().map(|line| line.spans[0].style.bg);
@@ -1027,6 +1049,133 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_page_of_a_song_a_station_plays_is_found_with_how_each_line_is_read() {
+        let on_air = Track {
+            id: TrackId::from("station:http://jazz.test/live"),
+            ..Track::sample("Song", "Someone", Duration::ZERO)
+        };
+        let asked = query(&on_air, "own", "own");
+        let sheet = timed(["Привет", "Hello", "мир"], false);
+        let lrclib = Arc::new(Answers(lyrics::catalog::hit("LrcLib", &asked, sheet)));
+        let found = search_in(asked, vec![lrclib], |_| ()).await;
+        let Found::Sheet { lyrics, .. } = found else {
+            panic!("{found:?}")
+        };
+        let music::Lyrics::Plain { romanized, .. } = lyrics else {
+            panic!("{lyrics:?}")
+        };
+        let read = romanized.map(|read| read.text);
+        assert_eq!(read.as_deref(), Some("Privet\n\nmir"));
+    }
+
+    #[test]
+    fn a_sheet_in_another_writing_system_is_found_with_how_each_line_is_read() {
+        let track = Track::sample("Song", "Someone", Duration::from_secs(30));
+        let read = |texts: [&str; 3]| {
+            let own: Arc<dyn music::LyricsProvider> = Arc::new(Own(Some(timed(texts, false))));
+            let found = ends_on(query(&track, "own", "own"), vec![own]);
+            let Found::Sheet { lyrics, .. } = found else {
+                panic!("{found:?}")
+            };
+            let music::Lyrics::Synced { lines } = lyrics else {
+                panic!("{lyrics:?}")
+            };
+            let read = |line: &music::LyricsLine| line.romanized.as_ref().map(|r| r.text.clone());
+            lines.iter().map(read).collect::<Vec<_>>()
+        };
+        let read_as = |texts: [Option<&str>; 3]| texts.map(|text| text.map(str::to_owned));
+        assert_eq!(
+            read(["こんにちは世界", "Hello", "Third"]),
+            read_as([Some("konnichiwa sekai"), None, None])
+        );
+        assert_eq!(
+            read(["Привет", "мир", "Third"]),
+            read_as([Some("Privet"), Some("mir"), None]),
+            "one the listener may not read: the pane picks as it draws"
+        );
+    }
+
+    /// A pane on `lyrics` as a search leaves them, every line romanised,
+    /// over a line of credit: the last row drawn, muted.
+    fn romanised(mut lyrics: music::Lyrics) -> Pane {
+        Romanizer::new(Scripts::ALL).sheet(&mut lyrics);
+        holding(lyrics, vec!["From a test".to_owned()])
+    }
+
+    /// How a listener reads who picked `system` alone.
+    fn reads(system: music::WritingSystem, romanized_first: bool) -> Reading {
+        Reading {
+            scripts: std::iter::once(system).collect(),
+            romanized_first,
+        }
+    }
+
+    /// The rows `rows_read` gives, without their styles.
+    fn texts_read(pane: &Pane, reading: Reading) -> Vec<String> {
+        let rows = rows_read(pane, 0.0, reading).into_iter();
+        rows.map(|(text, _)| text).collect()
+    }
+
+    #[test]
+    fn a_line_is_drawn_over_how_it_is_read_in_the_writing_systems_the_listener_picked() {
+        use music::WritingSystem::{Cyrillic, Greek};
+        let pane = romanised(timed(["Привет", "Hello", "мир"], false));
+        let under = reads(Cyrillic, false);
+        assert_eq!(
+            texts_read(&pane, under),
+            ["Привет", "Privet", "Hello", "мир", "mir", "From a test"]
+        );
+        let rows = rows_read(&pane, 0.0, under);
+        assert!(is_lit(&rows[0]) && !is_lit(&rows[1]), "sung as written");
+        assert_eq!(rows[1].1, rows[5].1, "muted under the line sung");
+        assert_eq!(rows[4].1, rows[5].1, "and under one to come");
+        assert_ne!(rows[3].1, rows[4].1, "a line to come and what is under it");
+        assert_eq!(
+            texts_read(&pane, reads(Greek, false)),
+            ["Привет", "Hello", "мир", "From a test"],
+            "not in one the listener picked"
+        );
+
+        let over = reads(Cyrillic, true);
+        assert_eq!(
+            texts_read(&pane, over),
+            ["Privet", "Привет", "Hello", "mir", "мир", "From a test"]
+        );
+        let rows = rows_read(&pane, 0.0, over);
+        assert!(is_lit(&rows[0]) && !is_lit(&rows[1]), "sung as read");
+        assert_eq!(rows[1].1, rows[5].1, "the original muted under it");
+    }
+
+    #[test]
+    fn a_page_of_plain_lyrics_has_how_each_line_is_read_under_it() {
+        use music::WritingSystem::{Cyrillic, Greek};
+        let pane = romanised(lyrics::plain("Привет\nHello\nмир"));
+        let under = reads(Cyrillic, false);
+        assert_eq!(
+            texts_read(&pane, under),
+            ["Привет", "Privet", "Hello", "мир", "mir", "From a test"]
+        );
+        let rows = rows_read(&pane, 0.0, under);
+        assert_eq!(rows[0].1, rows[2].1, "as any line of the page");
+        assert_eq!(rows[1].1, rows[5].1, "muted");
+        assert_eq!(rows[4].1, rows[5].1, "each of them");
+        assert_ne!(rows[0].1, rows[1].1, "a line and what is under it");
+        assert_eq!(
+            texts_read(&pane, reads(Greek, false)),
+            ["Привет", "Hello", "мир", "From a test"],
+            "not in one the listener picked"
+        );
+        let over = reads(Cyrillic, true);
+        assert_eq!(
+            texts_read(&pane, over),
+            ["Privet", "Привет", "Hello", "mir", "мир", "From a test"]
+        );
+        let rows = rows_read(&pane, 0.0, over);
+        assert_eq!(rows[0].1, rows[2].1, "the romanisation as any line");
+        assert_eq!(rows[1].1, rows[5].1, "the original muted under it");
+    }
+
+    #[tokio::test]
     async fn a_sheet_shows_once_the_sources_that_could_beat_it_answered_without_waiting_for_the_rest(
     ) {
         let track = Track::sample("Song", "Someone", Duration::from_secs(30));
@@ -1179,22 +1328,28 @@ mod tests {
                 ..Default::default()
             })
             .collect();
+        holding(music::Lyrics::Synced { lines }, Vec::new())
+    }
+
+    /// A pane that follows the music, on `lyrics` and their `credit`.
+    fn holding(lyrics: music::Lyrics, credit: Vec<String>) -> Pane {
         let mut pane = Pane {
             following: true,
             ..Pane::default()
         };
-        let found = Found::Sheet {
-            lyrics: music::Lyrics::Synced { lines },
-            credit: Vec::new(),
-        };
         let track = Track::sample("Song", "Someone", Duration::from_secs(60));
-        pane.found.insert(track.id, found);
+        pane.found.insert(track.id, Found::Sheet { lyrics, credit });
         pane
     }
 
     /// What the pane draws of `pane` at `at` seconds: each row of the sheet
     /// with something on it, and the style of its words.
     fn rows_at(pane: &Pane, at: f64) -> Vec<(String, ratatui::style::Style)> {
+        rows_read(pane, at, Reading::default())
+    }
+
+    /// As `rows_at`, for a listener who reads lyrics as `reading` says.
+    fn rows_read(pane: &Pane, at: f64, reading: Reading) -> Vec<(String, ratatui::style::Style)> {
         let track = Track::sample("Song", "Someone", Duration::from_secs(60));
         let at = Duration::from_secs_f64(at);
         let mut pane = Pane {
@@ -1203,7 +1358,8 @@ mod tests {
             ..Pane::default()
         };
         let buf = crate::shell::geometry::draw(80, 14, |f, area, p| {
-            render(f, area, p, &Keymap::default(), &mut pane, Some(&track), at)
+            let keys = Keymap::default();
+            render(f, area, p, &keys, &mut pane, Some(&track), at, reading)
         });
         let inside = buf.area.inner(ratatui::layout::Margin::new(5, 2));
         inside
@@ -1347,7 +1503,18 @@ mod tests {
         let zen = |pane: &mut Pane, track: &Track| {
             let buf = crate::shell::geometry::draw(60, 12, |f, area, p| {
                 let (keys, at) = (Keymap::default(), Duration::ZERO);
-                render_bare(f, area, Alignment::Center, p, &keys, pane, track, at)
+                let as_written = Reading::default();
+                render_bare(
+                    f,
+                    area,
+                    Alignment::Center,
+                    p,
+                    &keys,
+                    pane,
+                    track,
+                    at,
+                    as_written,
+                )
             });
             crate::shell::geometry::text(&buf)
         };
@@ -1402,6 +1569,7 @@ mod tests {
                 pane,
                 Some(track),
                 Duration::from_secs(at),
+                Reading::default(),
             )
         });
         let text = crate::shell::geometry::text(&buf);

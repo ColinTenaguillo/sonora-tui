@@ -109,6 +109,8 @@ pub struct Config {
     /// The server Sonora Sessions go through: Sonora's own, unless another
     /// is named.
     pub sessions: SessionsConfig,
+    /// How lyrics in another writing system are read.
+    pub lyrics: LyricsConfig,
     /// Rebound keys, as `action = "key"`. Empty is the normal case, and the
     /// defaults are in `shell::keymap::ACTIONS`.
     #[serde(default)]
@@ -387,6 +389,46 @@ impl DiscordName {
             Self::Artist => "Artist",
             Self::AlbumArtist => "Album artist",
             Self::ArtistTitle => "Artist - Title",
+        }
+    }
+}
+
+/// How lyrics in another writing system are read, as Sonora's Lyrics
+/// settings have it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct LyricsConfig {
+    /// Whether a line in one of the writing systems picked is drawn with
+    /// how it is read in Latin letters. On by default, as in Sonora.
+    pub romanized: bool,
+    /// Whether the romanisation is the line, and the original stands under
+    /// it.
+    pub romanized_first: bool,
+    /// The writing systems romanised: Japanese, Chinese and Korean unless
+    /// said otherwise, as in Sonora, whose own table this is.
+    pub romanization: logic::lyrics::sources::RomanizationScripts,
+}
+
+impl Default for LyricsConfig {
+    fn default() -> Self {
+        Self {
+            romanized: true,
+            romanized_first: false,
+            romanization: Default::default(),
+        }
+    }
+}
+
+impl LyricsConfig {
+    /// How the listener reads a sheet: with the romanisation of the
+    /// writing systems picked, of none while it is off.
+    pub fn reading(&self) -> lyrics::romanize::Reading {
+        lyrics::romanize::Reading {
+            scripts: match self.romanized {
+                true => self.romanization.scripts(),
+                false => lyrics::romanize::Scripts::NONE,
+            },
+            romanized_first: self.romanized_first,
         }
     }
 }
@@ -1707,6 +1749,19 @@ pub(crate) mod tests {
             [sessions]
             server = "wss://sessions.example.org"
 
+            [lyrics]
+            romanized = false
+            romanized_first = true
+
+            [lyrics.romanization]
+            japanese = false
+            chinese = false
+            korean = false
+            cyrillic = true
+            greek = true
+            arabic = true
+            other = true
+
             [keys]
             down = "J"
         "##;
@@ -1717,6 +1772,46 @@ pub(crate) mod tests {
         // default above would be no change, and missing here.
         let written = saved_over("", |config| *config = read);
         assert_eq!(written.parse::<toml::Table>().unwrap(), all);
+    }
+
+    #[test]
+    fn lyrics_are_romanised_for_japanese_chinese_and_korean_unless_the_config_says_otherwise() {
+        use music::WritingSystem as System;
+        let read = |text: &str| toml::from_str::<Config>(text).unwrap().lyrics.reading();
+        let romanised = |text: &str| {
+            let all = System::ALL.into_iter();
+            all.filter(|system| read(text).scripts.contains(*system))
+                .collect::<Vec<_>>()
+        };
+        let sonoras = vec![System::Japanese, System::Chinese, System::Korean];
+        assert_eq!(romanised(""), sonoras, "no config at all");
+        assert!(!read("").romanized_first);
+        assert_eq!(
+            romanised("[lyrics.romanization]\ncyrillic = true"),
+            [sonoras.clone(), vec![System::Cyrillic]].concat(),
+            "one picked by hand keeps the others as they were"
+        );
+        assert_eq!(
+            romanised("[lyrics.romanization]\njapanese = false\nother = true"),
+            vec![System::Chinese, System::Korean, System::Other]
+        );
+        let off = "[lyrics]\nromanized = false\n[lyrics.romanization]\ngreek = true";
+        assert_eq!(romanised(off), vec![], "off, whatever is picked");
+        assert!(read("[lyrics]\nromanized_first = true").romanized_first);
+        assert_eq!(
+            romanised("[lyrics]\nromanized_first = true"),
+            sonoras,
+            "a [lyrics] table without the keys"
+        );
+    }
+
+    #[test]
+    fn the_readme_shows_every_key_of_the_lyrics_table_at_its_default() {
+        let readme = include_str!("../../README.md");
+        let block = (readme.split("[lyrics]").nth(1)).and_then(|s| s.split("```").next());
+        let shown: toml::Table = toml::from_str(block.unwrap()).unwrap();
+        let ours = toml::Table::try_from(LyricsConfig::default()).unwrap();
+        assert_eq!(shown, ours);
     }
 
     #[test]
