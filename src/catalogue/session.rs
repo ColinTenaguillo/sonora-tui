@@ -2720,6 +2720,22 @@ impl Session {
         self.api.report(&id.0, report, at).await.map_err(error)
     }
 
+    /// What the service says the account played, on any device, newest
+    /// first: its newest page, or the one the cursor `from` of the page
+    /// before points at, with the cursor of the page after where there is
+    /// one. A service that keeps no such list answers with nothing. Each is
+    /// a song of this service, with no day named: the one it carries is
+    /// when it was played, not when it joined a library.
+    pub async fn account_plays(&self, from: Option<&str>) -> Result<(Vec<Track>, Option<String>)> {
+        let page = self.api.recently_played_page(from).await.map_err(error)?;
+        let mut plays = self.tracks(page.tracks);
+        for play in &mut plays {
+            play.service = Some(self.slug().to_owned());
+            play.added = None;
+        }
+        Ok((plays, page.next))
+    }
+
     /// A finished listen that began `at`.
     pub async fn played(&self, id: &TrackId, at: SystemTime) -> Result<()> {
         self.api.played(&id.0, at).await.map_err(error)
@@ -4855,6 +4871,55 @@ mod tests {
                 ("a genre's page, looked up", cards[1].cover_url.clone()),
             ]
         })
+    }
+
+    #[test]
+    fn the_account_s_plays_come_as_songs_of_this_service_a_page_at_a_time() {
+        let song = |id: &str| music::Track {
+            id: Some(id.into()),
+            name: id.into(),
+            playable: true,
+            // When it was played, which is not when it joined a library.
+            added_at: Some(1_796_205_600),
+            ..Default::default()
+        };
+        let page = |ids: &[&str], next: Option<&str>| music::Plays {
+            tracks: ids.iter().copied().map(song).collect(),
+            next: next.map(str::to_owned),
+            dated: true,
+        };
+        let session = super::Session::sample_with(Arc::new(crate::catalogue::Shelf {
+            account_plays: [
+                (None, page(&["new", "newer"], Some("older"))),
+                (Some("older".to_owned()), page(&["old"], None)),
+            ]
+            .into(),
+            ..Default::default()
+        }));
+        let read = |from: Option<&'static str>| {
+            let (plays, next) = wait(session.account_plays(from)).expect("a page");
+            let seen = |play: &Track| {
+                (
+                    play.id.0.clone(),
+                    play.service.clone(),
+                    play.added.is_some(),
+                )
+            };
+            (plays.iter().map(seen).collect::<Vec<_>>(), next)
+        };
+        let here = || Some(session.slug().to_owned());
+        let (plays, next) = read(None);
+        assert_eq!(
+            plays,
+            [
+                ("new".into(), here(), false),
+                ("newer".into(), here(), false)
+            ]
+        );
+        assert_eq!(next.as_deref(), Some("older"));
+        let (plays, next) = read(Some("older"));
+        assert_eq!(plays, [("old".into(), here(), false)]);
+        assert_eq!(next, None);
     }
 
     #[test]

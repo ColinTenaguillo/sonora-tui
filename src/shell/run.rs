@@ -459,18 +459,20 @@ fn load_track(
     let from = if station { Duration::ZERO } else { from };
     // Remembered as it starts rather than as it ends: a track skipped half
     // way through is still one the user heard and may want to name later.
-    if app.queue.remember(&track) && app.history_list.selected > 0 {
-        // The cursor of the history goes down with its song. On the newest
-        // it stays there: one left open goes on showing what plays.
-        let played = app.queue.history().count();
-        super::cursor::step(&mut app.history_list.selected, true, 1, played);
+    if let Some(moved) = app.queue.remember(&track) {
+        // The cursor of the history stays on its song, wherever that went.
+        // On the newest it stays there: one left open goes on showing what
+        // plays.
+        let last = app.queue.history().count().saturating_sub(1);
+        let lit = &mut app.history_list.selected;
+        if *lit > 0 {
+            *lit = moved.row(*lit).min(last);
+        }
     }
     // The home page's row of what was played lately follows the history.
     app.compose_home();
     app.tally.starts += 1;
-    if let Some(path) = &app.history_file {
-        crate::playback::save_history(path, app.queue.history());
-    }
+    app.keep_history();
     // The engine fetches the stream itself and reports back as events: a
     // rejected session as `SessionExpired`, anything else as `Failed`.
     share_queue(app, cmd_tx);
@@ -1597,6 +1599,7 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         Action::Recommend(draw) => recommend(app, draw, action_tx),
         Action::RunSearch(query) => run_search(app, query, action_tx),
         Action::LoadHome => load_list(app, sidebar::Section::Music, action_tx),
+        Action::LoadPlays(from) => read_plays(app, from.clone(), action_tx),
         Action::LoadFavourites => {
             if let Some(session) = &app.session {
                 let skip_ai = !app.config.playback.ai;
@@ -1880,6 +1883,11 @@ fn session_ready(app: &mut App, out: &Outlets) {
             update_soloist(out.action_tx.clone());
         }
     }
+    // What the account played, for the history and the home page's row of
+    // it.
+    if let Some(Action::LoadPlays(from)) = app.ask_plays(None) {
+        read_plays(app, from, &out.action_tx);
+    }
     // The searches that went out on a session opened again since, on screen or
     // left, have no answer yet. One is waited for no more once other words are
     // typed over its own.
@@ -2134,9 +2142,7 @@ fn forget_track(
     let older = app.queue.history().skip(row);
     let left = older.filter(|t| t.id != *id).count();
     app.queue.forget(id);
-    if let Some(path) = &app.history_file {
-        crate::playback::save_history(path, app.queue.history());
-    }
+    app.keep_history();
     let follows = follows && app.move_to_playable(true, |_| true);
     match (playing, follows) {
         (true, true) if app.now_playing.playing => play_queued(app, cmd_tx),
@@ -2699,9 +2705,7 @@ fn retag_queue(
         return;
     }
     app.queue.retag(fresh);
-    if let Some(path) = &app.history_file {
-        crate::playback::save_history(path, app.queue.history());
-    }
+    app.keep_history();
     look_up_again(app, session, fresh, action_tx);
 }
 
@@ -4259,6 +4263,37 @@ async fn load_favourite_ids(
     let _ = t.send(from_session(&client, Action::FavouriteIdsLoaded(ids)));
 }
 
+/// A page of what the account played read on the session signed in.
+fn read_plays(app: &App, from: Option<String>, t: &tokio::sync::mpsc::UnboundedSender<Action>) {
+    if let Some(session) = &app.session {
+        tokio::spawn(load_plays(std::sync::Arc::clone(session), from, t.clone()));
+    }
+}
+
+/// A page of what the service says the account played, the newest for no
+/// cursor. With none read, the history lists what was played here alone. A
+/// session the service no longer takes signs out, as for any other read.
+async fn load_plays(
+    client: std::sync::Arc<crate::catalogue::Session>,
+    from: Option<String>,
+    t: tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    let told = match client.account_plays(from.as_deref()).await {
+        Ok((plays, next)) => {
+            tracing::info!("loaded {} plays of the account", plays.len());
+            let older = from.is_some();
+            Action::PlaysLoaded { older, plays, next }
+        }
+        Err(crate::catalogue::Error::Unauthorized) => Action::SessionExpired,
+        Err(e) => {
+            tracing::warn!("could not read what the account played: {e}");
+            let (older, why) = (from.is_some(), e.to_string());
+            Action::PlaysFailed { older, why }
+        }
+    };
+    let _ = t.send(from_session(&client, told));
+}
+
 /// The home page, sent as it is read: once as the service gives it, and
 /// again with Quick picks mixed from the library where it picks nothing.
 async fn load_home_rows(
@@ -5548,6 +5583,129 @@ mod tests {
         assert!(looped.edits().is_empty(), "{:?}", looped.edits());
         key(&mut looped, KeyCode::Char('n')).await;
         assert_eq!(told(&looped), ["play 2"], "what followed before");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_account_s_plays_are_read_at_sign_in_and_a_page_further_back_from_the_history() {
+        let song = |id: &str| music::Track {
+            id: Some(id.into()),
+            name: format!("Song {id}"),
+            playable: true,
+            ..Default::default()
+        };
+        let page = |ids: &[&str], next: Option<&str>| music::Plays {
+            tracks: ids.iter().copied().map(song).collect(),
+            next: next.map(str::to_owned),
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(vec![song("1")]),
+            account_plays: [
+                (None, page(&["8", "9"], Some("older"))),
+                (Some("older".to_owned()), page(&["7"], None)),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        looped.carry_out(Action::SessionReady).await;
+        let file = std::env::temp_dir().join(format!("plays-{}.json", std::process::id()));
+        looped.app.history_file = Some(file.clone());
+        let listed = |looped: &Looped| -> Vec<String> {
+            let played = looped.app.queue.history();
+            played.map(|t| t.title.clone()).collect()
+        };
+        // The row the cursor of the history is on.
+        let lit = |looped: &Looped| listed(looped)[looped.app.history_list.selected].clone();
+        let walk = |looped: &mut Looped, keys: &str| {
+            for key in keys.chars() {
+                let pressed = KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE);
+                assert!(looped.app.on_key(pressed).is_none(), "{key} asked");
+            }
+        };
+        // Read as the session opens, before anything is played here.
+        assert_eq!(listed(&looped), ["Song 8", "Song 9"]);
+        looped.press_code(KeyCode::Enter).await;
+        assert_eq!(listed(&looped), ["Song 1", "Song 8", "Song 9"]);
+        // Read again as the history opens, and the page before from its
+        // last row.
+        looped.press('H').await;
+        walk(&mut looped, "j");
+        looped.press('j').await;
+        assert_eq!(listed(&looped), ["Song 1", "Song 8", "Song 9", "Song 7"]);
+        walk(&mut looped, "j");
+        // Played here in turn, a song leaves its row of the service's list
+        // for the top, and the cursor on it goes with it.
+        assert_eq!(lit(&looped), "Song 7");
+        looped.press_code(KeyCode::Enter).await;
+        looped.press('n').await;
+        assert_eq!(listed(&looped), ["Song 7", "Song 1", "Song 8", "Song 9"]);
+        assert_eq!(lit(&looped), "Song 7");
+        // A cursor under the row left stays where it is: its song did not
+        // move.
+        walk(&mut looped, "jj");
+        looped.press_code(KeyCode::Enter).await;
+        walk(&mut looped, "j");
+        looped.press('n').await;
+        assert_eq!(listed(&looped), ["Song 8", "Song 7", "Song 1", "Song 9"]);
+        assert_eq!(lit(&looped), "Song 9");
+        // One over it goes a row down, as its song did.
+        looped.press_code(KeyCode::Enter).await;
+        walk(&mut looped, "kk");
+        assert_eq!(lit(&looped), "Song 7");
+        looped.press('n').await;
+        assert_eq!(listed(&looped), ["Song 9", "Song 8", "Song 7", "Song 1"]);
+        assert_eq!(lit(&looped), "Song 7");
+        // Only what was played here is kept for the next run.
+        let kept = crate::playback::load_history(&file);
+        let _ = std::fs::remove_file(&file);
+        let kept: Vec<&str> = kept.iter().map(|t| &*t.title).collect();
+        assert_eq!(kept, ["Song 9", "Song 8", "Song 7", "Song 1"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_page_of_the_account_s_plays_that_fails_is_told_and_a_session_refused_signs_out() {
+        use std::sync::Arc;
+        let shelf = Arc::new(crate::catalogue::Shelf {
+            account_plays: [(Some("down".to_owned()), Default::default())].into(),
+            ..Default::default()
+        });
+        let session = crate::catalogue::Session::sample_with(Arc::clone(&shelf));
+        let read = async |from: Option<&str>| {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            super::load_plays(Arc::clone(&session), from.map(str::to_owned), tx).await;
+            said_by(&session, rx.recv().await.expect("an answer"))
+        };
+        // A page a key asked for, then the newest.
+        for (from, asked) in [(Some("older"), true), (None, false)] {
+            let failed = read(from).await;
+            assert!(
+                matches!(&failed, Action::PlaysFailed { older, why }
+                    if *older == asked && why.contains("the service is down")),
+                "{failed:?}"
+            );
+        }
+        shelf.expired.store(true, Ordering::Relaxed);
+        let refused = read(None).await;
+        assert!(matches!(refused, Action::SessionExpired), "{refused:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_cursor_on_the_oldest_row_of_a_full_history_stays_on_the_list_as_that_row_goes() {
+        let mut looped = playing(&["1", "2"]).await;
+        let old = (0..60).map(|n| crate::domain::Track {
+            id: crate::domain::TrackId(format!("old {n}")),
+            ..crate::domain::Track::sample(&format!("Old {n}"), "Band", Duration::from_secs(1))
+        });
+        // No more are kept than the history holds: Song 1, then the old.
+        looped.app.queue.restore_history(old);
+        let last = looped.app.queue.history().count() - 1;
+        looped.app.history_list.selected = last;
+        looped.press('n').await;
+        let listed = looped.app.queue.history().count();
+        assert_eq!(listed - 1, last, "one in, one out");
+        assert_eq!(looped.app.history_list.selected, last);
     }
 
     #[tokio::test(start_paused = true)]
