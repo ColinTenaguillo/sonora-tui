@@ -253,6 +253,9 @@ pub struct Queue {
     /// convenience, not a listening log, and an unbounded one would grow
     /// for the life of the process.
     history: std::collections::VecDeque<Track>,
+    /// What the service lists of the account's plays and this app did not
+    /// play itself, newest first: shown after the history, never kept.
+    elsewhere: Vec<Track>,
     /// The tracks whose radio had nothing to add, so autoplay does not ask
     /// the same question on every tick. A new context forgets them: what is
     /// new depends on the queue and the history, and both have moved.
@@ -299,6 +302,7 @@ impl Queue {
             origin: None,
             whole: Vec::new(),
             history: std::collections::VecDeque::new(),
+            elsewhere: Vec::new(),
             dead_ends: std::collections::HashSet::new(),
             unanswered: std::collections::HashSet::new(),
             started: None,
@@ -894,9 +898,38 @@ impl Queue {
         self.list.get_mut(*self.order.get(self.at)?)
     }
 
-    /// What has been played, newest first.
+    /// What has been played, newest first: here, then what the service
+    /// lists of the account's plays on any device, as Sonora's history
+    /// puts them.
     pub fn history(&self) -> impl Iterator<Item = &Track> {
+        self.history.iter().chain(&self.elsewhere)
+    }
+
+    /// What this app played, newest first: what it keeps between runs. The
+    /// service's list is read again at each sign-in.
+    pub fn played_here(&self) -> impl Iterator<Item = &Track> {
         self.history.iter()
+    }
+
+    /// Take up what the service says the account played, newest first, in
+    /// place of what it said last. A song played here is listed there
+    /// already, and one the service lists twice is listed once.
+    pub fn heard_elsewhere(&mut self, plays: Vec<Track>) {
+        self.elsewhere.clear();
+        self.heard_before(plays);
+    }
+
+    /// Take up an older page of what the service says the account played,
+    /// after what is held of it. A song left out as played here is not put
+    /// back when its row here goes, the oldest of a full history: the next
+    /// reading of the list has it again.
+    pub fn heard_before(&mut self, plays: Vec<Track>) {
+        for play in plays {
+            let listed = self.history().any(|known| same_song(known, &play));
+            if !listed {
+                self.elsewhere.push(play);
+            }
+        }
     }
 
     /// Remember a track as played.
@@ -910,8 +943,9 @@ impl Queue {
     /// service may be another's track of that number. Its play count stays
     /// behind: it was one short as soon as the track played.
     ///
-    /// Gives whether it took a row, each of the others a step further down.
-    pub fn remember(&mut self, track: &Track) -> bool {
+    /// Gives nothing where it took no row, else how the rows of the history
+    /// moved for it.
+    pub fn remember(&mut self, track: &Track) -> Option<Moved> {
         // The queue is on it, unless it was started from no list.
         let on = self.playing_mut();
         if let Some(entry) = on.filter(|entry| entry.track.id == track.id) {
@@ -929,21 +963,31 @@ impl Queue {
         }
         if let Some(last) = self.history.front_mut().filter(|last| again(last)) {
             last.service.clone_from(&track.service);
-            return false;
+            return None;
         }
         let played = Track {
             plays: None,
             ..track.clone()
         };
+        let left = (self.elsewhere.iter()).position(|row| same_song(row, &played));
+        if let Some(at) = left {
+            self.elsewhere.remove(at);
+        }
+        let here = self.history.len();
         self.history.push_front(played);
         self.history.truncate(HISTORY);
-        true
+        Some(Moved {
+            here,
+            full: here == HISTORY,
+            left,
+        })
     }
 
-    /// Every track queued or played, each copy of it.
+    /// Every track queued or played, here or as the service lists it, each
+    /// copy of it.
     pub fn copies(&mut self) -> impl Iterator<Item = &mut Track> {
         let queued = self.list.iter_mut().map(|entry| &mut *entry.track);
-        queued.chain(&mut self.history)
+        queued.chain(&mut self.history).chain(&mut self.elsewhere)
     }
 
     /// `fresh` in place of every copy queued or played, as its file reads
@@ -958,6 +1002,7 @@ impl Queue {
     /// to come back to.
     pub fn forget(&mut self, id: &TrackId) {
         self.history.retain(|t| t.id != *id);
+        self.elsewhere.retain(|t| t.id != *id);
     }
 
     /// Take up what a previous run played, newest first, behind anything
@@ -1409,6 +1454,44 @@ impl Queue {
             }
         }
     }
+}
+
+/// How the rows of the history moved for a track remembered at their top.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Moved {
+    /// How many rows this app's plays took before it.
+    here: usize,
+    /// Whether those were as many as are kept: the last then went out, and
+    /// the service's rows stayed where they were.
+    full: bool,
+    /// The row the track left in the service's list, from its first.
+    left: Option<usize>,
+}
+
+impl Moved {
+    /// Where the song of the row `at` is now: a step down, or not, and at
+    /// the top for the one remembered. The row that went out has none: the
+    /// one that took its place stands for it.
+    pub fn row(self, at: usize) -> usize {
+        let Some(listed) = at.checked_sub(self.here) else {
+            return at + 1;
+        };
+        let down = at + usize::from(!self.full);
+        match self.left.map(|left| listed.cmp(&left)) {
+            Some(std::cmp::Ordering::Equal) => 0,
+            Some(std::cmp::Ordering::Greater) => down - 1,
+            _ => down,
+        }
+    }
+}
+
+/// Whether two rows of the history are one song: the same id on the same
+/// service. A row with no service named may be any service's song of that
+/// number, and is the same one only under the same title.
+fn same_song(known: &Track, other: &Track) -> bool {
+    let anywhere = known.service.is_none() || other.service.is_none();
+    let same = known.service == other.service || (anywhere && known.title == other.title);
+    known.id == other.id && same
 }
 
 /// Whether a Sonora Session is never told of `track`, and so never names
@@ -2227,6 +2310,106 @@ mod tests {
         let covers: Vec<_> = covers.collect();
         let again = (Some("https://m.test/1"), true);
         assert_eq!(covers, [again, (None, false), again], "in every row of it");
+    }
+
+    #[test]
+    fn what_the_service_lists_as_played_comes_after_what_was_played_here_each_song_once() {
+        let song = |t: &str| Track {
+            id: crate::domain::TrackId(t.into()),
+            ..Track::sample(t, "Band", std::time::Duration::from_secs(1))
+        };
+        let titles = |q: &Queue| -> Vec<String> { q.history().map(|t| t.title.clone()).collect() };
+        let mut q = Queue::default();
+        q.restore_history([song("Here"), song("Both")]);
+        q.heard_elsewhere(vec![
+            song("Both"),
+            song("There"),
+            song("There"),
+            song("Far"),
+        ]);
+        assert_eq!(titles(&q), ["Here", "Both", "There", "Far"]);
+        // Only what this app played is its own to keep.
+        let here: Vec<&str> = q.played_here().map(|t| t.title.as_str()).collect();
+        assert_eq!(here, ["Here", "Both"]);
+        // Played here in turn, a song is listed once, where it was played.
+        assert!(q.remember(&song("There")).is_some());
+        assert_eq!(titles(&q), ["There", "Here", "Both", "Far"]);
+        assert_eq!(q.remember(&song("There")), None, "twice in a row");
+        // A song of another service under the same id is another song.
+        let mut other = song("Far");
+        other.service = Some("deezer".into());
+        q.heard_elsewhere(vec![Track {
+            service: Some("tidal".into()),
+            ..song("Far")
+        }]);
+        assert!(q.remember(&other).is_some());
+        assert_eq!(titles(&q), ["Far", "There", "Here", "Both", "Far"]);
+        // A row kept before the service was is that song under its title
+        // alone: another service may number another song the same.
+        let unnamed = |title: &str| Track {
+            service: None,
+            title: title.into(),
+            ..song("7")
+        };
+        let mut old = Queue::default();
+        old.restore_history([unnamed("Seven")]);
+        old.heard_elsewhere(vec![
+            Track {
+                service: Some("tidal".into()),
+                ..unnamed("Seven")
+            },
+            Track {
+                service: Some("tidal".into()),
+                ..unnamed("Another song")
+            },
+        ]);
+        assert_eq!(titles(&old), ["Seven", "Another song"]);
+        // A newer answer stands for the last one, and a song whose file is
+        // gone leaves both lists.
+        q.heard_elsewhere(vec![song("Gone"), song("Kept")]);
+        q.forget(&song("Gone").id);
+        q.forget(&song("Here").id);
+        assert_eq!(titles(&q), ["Far", "There", "Both", "Kept"]);
+        // Another service's account played none of it.
+        assert_eq!(titles(&q.emptied()), ["Far", "There", "Both"]);
+    }
+
+    #[test]
+    fn each_row_of_the_history_is_found_again_once_a_track_is_remembered() {
+        let song = |t: &str| Track {
+            id: crate::domain::TrackId(t.into()),
+            ..Track::sample(t, "Band", std::time::Duration::from_secs(1))
+        };
+        let titles = |q: &Queue| -> Vec<String> { q.history().map(|t| t.title.clone()).collect() };
+        // Every song still listed is on the row its old one is said to be.
+        let follows = |q: &mut Queue, played: &str| {
+            let before = titles(q);
+            let moved = q.remember(&song(played)).expect("it took a row");
+            let after = titles(q);
+            assert_eq!(after[0], played);
+            for (at, title) in before.iter().enumerate() {
+                if after.contains(title) {
+                    assert_eq!(&after[moved.row(at)], title, "{played}: row {at}");
+                }
+            }
+            before.len().abs_diff(after.len())
+        };
+        let listed = ["A", "B", "C"].map(song).to_vec();
+        // A short history: a new song, then one of the service's list.
+        let mut q = Queue::default();
+        q.restore_history([song("1"), song("2")]);
+        q.heard_elsewhere(listed.clone());
+        assert_eq!(follows(&mut q, "new"), 1, "one row more");
+        assert_eq!(follows(&mut q, "B"), 0, "it only moved");
+        // A full one: its oldest song goes out as another comes in, and
+        // the service's rows stay where they are.
+        let mut q = Queue::default();
+        q.restore_history((0..HISTORY).map(|n| song(&format!("old {n}"))));
+        q.heard_elsewhere(listed);
+        assert_eq!(follows(&mut q, "new"), 0, "one in, one out");
+        assert_eq!(q.history().nth(HISTORY).map(|t| &*t.title), Some("A"));
+        assert_eq!(follows(&mut q, "B"), 1, "the oldest out, and B only moved");
+        assert_eq!(titles(&q)[HISTORY..], ["A", "C"]);
     }
 
     #[test]

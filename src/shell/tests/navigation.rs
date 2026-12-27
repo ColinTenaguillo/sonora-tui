@@ -1563,15 +1563,17 @@ fn see_all_on_the_app_s_recently_played_row_opens_the_history() {
     assert!(shown.contains("Recently played"), "{shown}");
     assert_eq!(shown.matches("See all").count(), 1, "{shown}");
     let home = app.showing();
-    press(&mut app, KeyCode::Char('o'));
+    // As from `H`, the service's list of the account's plays is read again.
+    let asked = key(&mut app, KeyCode::Char('o')).and_then(|see_all| app.update(see_all));
+    assert!(matches!(asked, Some(Action::LoadPlays(None))), "{asked:?}");
     assert_eq!(app.showing(), Showing::History);
     assert!(app.open.is_none(), "no page of the row");
     // A level of its own, as from `H`: back is the home page.
     press(&mut app, KeyCode::Esc);
     assert_eq!(app.showing(), home);
 
-    // A service's own row of that name holds what the account played
-    // anywhere, which the history here does not: it opens as any row.
+    // A service's own row of that name holds albums and mixes too, where
+    // the history lists songs: it opens as any row.
     let mut app = signed_in(sidebar::Section::Music);
     app.update(Action::HomeLoaded(rows_of(&[
         "Quick picks",
@@ -1583,6 +1585,25 @@ fn see_all_on_the_app_s_recently_played_row_opens_the_history() {
     press(&mut app, KeyCode::Char('o'));
     let open = app.open.as_ref().expect("the row opened");
     assert_eq!(open.title, "Recently played");
+}
+
+#[test]
+fn the_app_s_recently_played_row_shows_what_the_service_lists_as_played_too() {
+    let mut app = signed_in(sidebar::Section::Music);
+    app.update(Action::HomeLoaded(rows_of(&["Quick picks", "Mixes"])));
+    let shown = drawn(&mut app);
+    assert!(!shown.contains("Recently played"), "{shown}");
+    // Played on another device: the service says so, stamped as its own.
+    let mut plays = some_tracks(&["On the phone"]);
+    plays[0].service = app.session.as_ref().map(|s| s.slug().to_owned());
+    let (older, next) = (false, None);
+    app.update(Action::PlaysLoaded { older, plays, next });
+    // A row that arrives while the page is looked at goes under the others.
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('j'));
+    let shown = drawn(&mut app);
+    assert!(shown.contains("Recently played"), "{shown}");
+    assert!(shown.contains("On the phone"), "{shown}");
 }
 
 #[test]

@@ -1022,6 +1022,40 @@ fn on_jellyfin() -> App {
 }
 
 #[test]
+fn a_cover_the_service_lists_at_the_address_its_server_left_goes_as_the_session_is_opened_again() {
+    // The address signs in to the account, in clear here: the history
+    // drawn would send it there again.
+    let signed = "http://m.example.org/rest/getCoverArt?u=me&t=s3cret&s=salt&id=1";
+    let mut app = signed_in(sidebar::Section::Music);
+    app.config.subsonic.server = "https://m.example.org".into();
+    let mut play = crate::domain::Track::sample("On the phone", "Someone", Duration::ZERO);
+    play.cover = Some(signed.into());
+    let (older, plays, next) = (false, vec![play], None);
+    app.update(Action::PlaysLoaded { older, plays, next });
+    // The same account: what it played is still its own.
+    let again = app.session.clone().expect("a session");
+    app.update(Action::SessionReopened(Ok(again)));
+    let listed = app
+        .queue
+        .history()
+        .map(|song| (&*song.title, song.cover.clone()));
+    assert_eq!(listed.collect::<Vec<_>>(), [("On the phone", None)]);
+}
+
+#[test]
+fn a_session_opened_again_is_asked_anew_for_what_the_account_played() {
+    let mut app = signed_in(sidebar::Section::Music);
+    let asked = key(&mut app, KeyCode::Char('H'));
+    assert!(matches!(asked, Some(Action::LoadPlays(None))), "{asked:?}");
+    press(&mut app, KeyCode::Char('H'));
+    // The answer was the last session's to give, and is never taken.
+    let again = app.session.clone().expect("a session");
+    app.update(Action::SessionReopened(Ok(again)));
+    let asked = key(&mut app, KeyCode::Char('H'));
+    assert!(matches!(asked, Some(Action::LoadPlays(None))), "{asked:?}");
+}
+
+#[test]
 fn a_user_typed_while_the_session_is_opened_again_is_kept_for_the_next_sign_in() {
     // The account of the session opened again took its place in the config.
     let mut app = on_jellyfin();

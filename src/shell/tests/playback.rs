@@ -1262,6 +1262,141 @@ fn the_history_is_a_list_the_keys_work_in() {
     assert!(app.list == Some(List::Queue) && app.list != Some(List::History));
 }
 
+/// Songs titled as named and numbered from `from`, as the service signed
+/// in to lists them among the account's plays.
+fn account_plays(app: &App, from: u64, titles: &[&str]) -> Vec<crate::domain::Track> {
+    let here = app.session.as_ref().map(|s| s.slug().to_owned());
+    let numbered = some_tracks(titles).into_iter().zip(from..);
+    let stamped = numbered.map(|(track, id)| crate::domain::Track {
+        id: id.into(),
+        service: here.clone(),
+        ..track
+    });
+    stamped.collect()
+}
+
+#[test]
+fn the_history_lists_what_the_service_says_the_account_played_after_what_was_played_here() {
+    let mut app = signed_in(sidebar::Section::Music);
+    let here = account_plays(&app, 1, &["Played here", "Played on both"]);
+    app.queue.restore_history(here);
+    let loaded = |app: &mut App, older, plays, next: Option<&str>| {
+        let next = next.map(str::to_owned);
+        app.update(Action::PlaysLoaded { older, plays, next });
+    };
+    let failed = |app: &mut App, older| {
+        let why = "the service is down".to_owned();
+        app.update(Action::PlaysFailed { older, why });
+    };
+    let step = |app: &mut App| key(app, KeyCode::Char('j'));
+    let asks_older = |asked: &Option<Action>| matches!(asked, Some(Action::LoadPlays(Some(from))) if from == "older");
+    // Another device may have played since the sign-in: opening it asks
+    // again, and for nothing more until that is answered.
+    let opened = key(&mut app, KeyCode::Char('H'));
+    assert!(
+        matches!(opened, Some(Action::LoadPlays(None))),
+        "{opened:?}"
+    );
+    press(&mut app, KeyCode::Char('H'));
+    let again = key(&mut app, KeyCode::Char('H'));
+    assert!(again.is_none(), "one read at a time: {again:?}");
+    assert!(app.list == Some(List::History), "open all the same");
+    // That one failing is told to no one, and asked at the next opening.
+    failed(&mut app, false);
+    let shown = drawn(&mut app);
+    assert!(!shown.contains("could not read"), "{shown}");
+    press(&mut app, KeyCode::Char('H'));
+    let again = key(&mut app, KeyCode::Char('H'));
+    assert!(matches!(again, Some(Action::LoadPlays(None))), "{again:?}");
+    // The service lists the song played here too.
+    let plays = account_plays(&app, 2, &["Played on both", "On the phone", "In the car"]);
+    loaded(&mut app, false, plays, Some("older"));
+    let shown = drawn(&mut app);
+    let at = |title: &str| {
+        shown
+            .find(title)
+            .unwrap_or_else(|| panic!("{title}: {shown}"))
+    };
+    assert!(at("Played here") < at("Played on both"), "{shown}");
+    assert!(at("Played on both") < at("On the phone"), "{shown}");
+    assert!(at("On the phone") < at("In the car"), "{shown}");
+    assert_eq!(shown.matches("Played on both").count(), 1, "{shown}");
+    // The page before these is asked for from the last row, once.
+    for _ in 0..2 {
+        assert!(step(&mut app).is_none(), "not yet");
+    }
+    let asked = step(&mut app);
+    assert!(asks_older(&asked), "{asked:?}");
+    assert!(step(&mut app).is_none(), "asked once");
+    // One that could not be read is said, and asked for again.
+    failed(&mut app, true);
+    let shown = drawn(&mut app);
+    let said = "could not read older plays: the service is down";
+    assert!(shown.contains(said), "{shown}");
+    assert!(shown.contains("In the car"), "what is held stays: {shown}");
+    let asked = step(&mut app);
+    assert!(asks_older(&asked), "{asked:?}");
+    // It goes after what is held, and names no page before it.
+    let mut plays = account_plays(&app, 5, &["Last week"]);
+    plays.extend(account_plays(&app, 3, &["On the phone"]));
+    loaded(&mut app, true, plays, None);
+    let shown = drawn(&mut app);
+    let at = |title: &str| {
+        shown
+            .find(title)
+            .unwrap_or_else(|| panic!("{title}: {shown}"))
+    };
+    assert!(at("In the car") < at("Last week"), "{shown}");
+    assert_eq!(shown.matches("On the phone").count(), 1, "{shown}");
+    assert!(step(&mut app).is_none(), "no page left");
+    assert!(highlighted(&mut app).contains("Last week"));
+    // A newer answer stands for the whole of the last one, and the cursor
+    // stays on a row there is.
+    let plays = account_plays(&app, 3, &["On the phone"]);
+    loaded(&mut app, false, plays, Some("older"));
+    let shown = drawn(&mut app);
+    assert!(!shown.contains("In the car"), "{shown}");
+    assert!(!shown.contains("Last week"), "{shown}");
+    assert!(highlighted(&mut app).contains("On the phone"));
+    // The newest page failing leaves what is held, and its cursor: the
+    // next opening asks again, and the last row waits for its answer.
+    press(&mut app, KeyCode::Char('H'));
+    assert!(key(&mut app, KeyCode::Char('H')).is_some());
+    for _ in 0..2 {
+        assert!(step(&mut app).is_none(), "not while the newest is read");
+    }
+    failed(&mut app, false);
+    assert!(drawn(&mut app).contains("On the phone"));
+    let asked = step(&mut app);
+    assert!(asks_older(&asked), "{asked:?}");
+    // Another account played none of it.
+    app.update(Action::SessionOpened(sample_session()));
+    let shown = drawn(&mut app);
+    assert!(shown.contains("Played here"), "{shown}");
+    assert!(!shown.contains("On the phone"), "{shown}");
+    assert!(highlighted(&mut app).contains("Played on both"));
+    press(&mut app, KeyCode::Char('H'));
+    let opened = key(&mut app, KeyCode::Char('H'));
+    assert!(opened.is_some(), "and its own are asked for");
+}
+
+#[test]
+fn only_what_was_played_here_is_kept_for_the_next_run() {
+    let mut app = signed_in(sidebar::Section::Music);
+    let file = std::env::temp_dir().join(format!("kept-plays-{}.json", std::process::id()));
+    app.history_file = Some(file.clone());
+    let here = account_plays(&app, 1, &["Played here"]);
+    app.queue.restore_history(here);
+    let plays = account_plays(&app, 2, &["On the phone"]);
+    let (older, next) = (false, None);
+    app.update(Action::PlaysLoaded { older, plays, next });
+    app.keep_history();
+    let kept = crate::playback::load_history(&file);
+    let _ = std::fs::remove_file(&file);
+    let kept: Vec<&str> = kept.iter().map(|t| &*t.title).collect();
+    assert_eq!(kept, ["Played here"]);
+}
+
 /// The history open on Song 1, Song 2 and so on, one played on each of
 /// `services`, by its slug, or before the service was kept.
 pub(super) fn on_history_of(services: &[Option<&str>]) -> App {

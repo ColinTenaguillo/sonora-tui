@@ -273,7 +273,8 @@ for an account), the picks are mixed from the library a moment after the
 page: songs and albums saved, and songs like
 them from the service's radio, without those made by AI when Settings
 skips them. Under it, Recently played is what
-was played here on this service, the newest first, each album once and the
+was played on this service, the newest first: here, then on the account's
+other devices as the service lists them, each album once and the
 song itself where it names no album; `o` on it opens the history, where
 every play is. Then, wherever New releases is
 listed, a row of its newest twenty, and on Spotify and Apple Music a row
@@ -482,7 +483,7 @@ Press `?` in the app for the full list.
 | `.` / `,` | Ten seconds forward / back in the track |
 | `e` / `E` | Queue the selected track, the tracks picked with `v`, or a whole album or playlist, next or after the rest, ahead of what autoplay found |
 | `Q` | What is playing next — `j`/`k` to move, `x` to remove, enter to play, `i` to switch autoplay off or on |
-| `H` | What has been played; Enter queues the song next, and `n` goes to it. One played on another service than the one in use stays listed, and `Y` still finds a link to it; the other keys that act on a track say where it was played instead, as its id there may be another song's here |
+| `H` | What has been played; Enter queues the song next, and `n` goes to it. After what was played here comes what the service in use lists of the account's plays on any device, as in Sonora's history: Apple Music and SoundCloud keep such a list, and so do Jellyfin, Plex and the Subsonic servers that date each play. It is read at sign-in and each time the history opens, a page further back from its last row, and never kept in the history file. One played on another service than the one in use stays listed, and `Y` still finds a link to it; the other keys that act on a track say where it was played instead, as its id there may be another song's here |
 | `z` | Shuffle the queue; again, over a playlist or your saved songs, smart shuffle: a song the service recommends (marked ✦) after every three of the list's; again, off. In a folder, play the tracks of every playlist in it, however deep, shuffled |
 | `r` | Repeat: off, all, one |
 | `S` | Sleep timer: 15, 30, 45, 60 minutes, end of track, off |
@@ -966,7 +967,7 @@ What does not go through it:
 | Listens not sent yet | `scrobble-backlog.json` alongside the config, mode `0600` | same | `scrobble-backlog.json` alongside the config, under your profile's own access rules |
 | How the views were left: list or covers (`v`), each list's sort (`O`, `I`), the tag form's Keep file date | `state.json` alongside the config | same | same |
 | How often each song was played, for its page | `plays.json` alongside the config | same | same |
-| What has been played (`H`) | `~/.cache/sonora-tui/history.json`, mode `0600` | `~/Library/Caches/sonora-tui/history.json`, mode `0600` | `%LOCALAPPDATA%\sonora-tui\cache\history.json`, under your profile's own access rules |
+| What has been played here (`H`) | `~/.cache/sonora-tui/history.json`, mode `0600` | `~/Library/Caches/sonora-tui/history.json`, mode `0600` | `%LOCALAPPDATA%\sonora-tui\cache\history.json`, under your profile's own access rules |
 | Local-files index, Widevine module | under the cache directory | same | same |
 | Log | `~/.cache/sonora-tui/sonora-tui.log`, mode `0600` | `~/Library/Caches/sonora-tui/sonora-tui.log`, mode `0600` | `%LOCALAPPDATA%\sonora-tui\cache\sonora-tui.log`, under your profile's own access rules |
 

@@ -723,6 +723,23 @@ pub enum Action {
     /// Action carries, and every other variant would otherwise grow to
     /// match it.
     HomeLoaded(Box<crate::browse::Home>),
+    /// A page of what the service says the account played, on any device:
+    /// its newest, or an `older` one that goes after those held, with the
+    /// cursor of the page after it where there is one.
+    PlaysLoaded {
+        older: bool,
+        plays: Vec<crate::domain::Track>,
+        next: Option<String>,
+    },
+    /// A page of what the account played could not be read: an `older`
+    /// one, which a key asked for, or the newest.
+    PlaysFailed {
+        older: bool,
+        why: String,
+    },
+    /// Read a page of what the account played: the newest, or the one a
+    /// cursor points at.
+    LoadPlays(Option<String>),
     CarouselNext,
     CarouselPrevious,
     RowNext,
@@ -2589,6 +2606,12 @@ pub struct App {
     /// Where the history is kept between runs. Set by `run` alone, so a
     /// test that plays a track writes nothing to the user's cache.
     pub history_file: Option<std::path::PathBuf>,
+    /// The cursor of the page after what is held of the account's plays,
+    /// until that page lands.
+    pub plays_next: Option<String>,
+    /// Whether a page of the account's plays is being read: no other is
+    /// asked for meanwhile, as their answers could land in either order.
+    pub plays_reading: bool,
     /// The address of the Subsonic server sonora keeps a sign-in to, which
     /// the config may leave out, as after a sign-in made in the Sonora app,
     /// or name without its scheme. Set by `run` alone, so that no test reads
@@ -4197,6 +4220,8 @@ impl App {
         // Nor is what `x` took out of the last one's playlists, which the
         // service had yet to hear of, this one's to take out.
         self.removing.clear();
+        // Nor did this one play what the last one's service lists.
+        self.on_plays_loaded(false, Vec::new(), None);
     }
 
     /// A session is in, from a sign-in, resumed from the last run or opened
@@ -4236,6 +4261,9 @@ impl App {
         self.wall_clock = spotify.then(std::time::SystemTime::now);
         self.opened_at = Some(tokio::time::Instant::now());
         self.session = Some(session);
+        // The answer the last session owed of the account's plays is never
+        // taken.
+        self.plays_reading = false;
         self.forget_moved_covers();
         self.read_open_again();
         self.favourites.forget();
@@ -4313,8 +4341,8 @@ impl App {
                 any = true;
             }
         }
-        if let (true, Some(path)) = (any, &self.history_file) {
-            crate::playback::save_history(path, self.queue.history());
+        if any {
+            self.keep_history();
         }
     }
 
@@ -5569,6 +5597,8 @@ impl App {
             | Action::AlbumsLoaded(..)
             | Action::ArtistsLoaded(..)
             | Action::HomeLoaded(..)
+            | Action::PlaysLoaded { .. }
+            | Action::PlaysFailed { .. }
             | Action::LoadFailed { .. }
             | Action::FavouriteIdsLoaded(..)) => self.on_collection_action(a),
             a @ (Action::TrackNext
@@ -5731,6 +5761,7 @@ impl App {
             | Action::LookForCdm
             | Action::DownloadCdm
             | Action::LoadHome
+            | Action::LoadPlays(_)
             | Action::LoadExplore
             | Action::LoadPicks
             | Action::AskAiMarks(_)
@@ -6211,6 +6242,20 @@ impl App {
                 None
             }
             Action::HomeLoaded(home) => self.on_home_loaded(*home),
+            Action::PlaysLoaded { older, plays, next } => {
+                self.on_plays_loaded(older, plays, next);
+                None
+            }
+            Action::PlaysFailed { older, why } => {
+                self.plays_reading = false;
+                // The page a key asked for, which the next one asks again.
+                if older {
+                    // An error often quotes the address it failed on.
+                    let why = music::redact(&why);
+                    self.say(format!("could not read older plays: {why}"));
+                }
+                None
+            }
             Action::LoadFailed { section, why } => {
                 self.on_load_failed(section, &why);
                 None
@@ -8117,8 +8162,47 @@ impl App {
         None
     }
 
-    /// The history, over whatever is shown.
-    fn open_history(&mut self) {
+    /// What the service says the account played: the history lists it
+    /// after what was played here, and the home page's row of what was
+    /// played lately follows.
+    fn on_plays_loaded(
+        &mut self,
+        older: bool,
+        plays: Vec<crate::domain::Track>,
+        next: Option<String>,
+    ) {
+        match older {
+            true => self.queue.heard_before(plays),
+            false => self.queue.heard_elsewhere(plays),
+        }
+        self.plays_reading = false;
+        self.plays_next = next;
+        // A newer answer may list less than the last one did.
+        let last = self.queue.history().count().saturating_sub(1);
+        self.history_list.selected = self.history_list.selected.min(last);
+        self.compose_home();
+    }
+
+    /// A page of what the account played to ask for: the newest, or the
+    /// one at the cursor `from`. None while another is being read.
+    pub(super) fn ask_plays(&mut self, from: Option<String>) -> Option<Action> {
+        let reading = std::mem::replace(&mut self.plays_reading, true);
+        (!reading).then_some(Action::LoadPlays(from))
+    }
+
+    /// Writes what this app played to its file, where it keeps one: the
+    /// service's own list of the account's plays is read again at each
+    /// sign-in, and is not this app's to keep.
+    pub(super) fn keep_history(&self) {
+        if let Some(path) = &self.history_file {
+            crate::playback::save_history(path, self.queue.played_here());
+        }
+    }
+
+    /// The history, over whatever is shown, and what the service lists of
+    /// the account's plays read again: another device may have played
+    /// since.
+    fn open_history(&mut self) -> Option<Action> {
         // As the queue: a level of its own.
         self.push_level();
         self.open = None;
@@ -8126,18 +8210,19 @@ impl App {
         // From the top, which is the newest: what was just played is what
         // the eye is after.
         self.history_list = Default::default();
+        self.ask_plays(None)
     }
 
     /// A row of the home page, or of a page opened from Explore, opened
     /// whole from what is held. The app's row of what was played lately
     /// opens the history, as its heading does in Sonora: every play is
     /// there, of any service. A service's own row of that name opens what
-    /// the service has of it, which the history here does not hold.
+    /// the service has of it: albums and mixes too, where the history lists
+    /// songs.
     fn see_all_of_row(&mut self) -> Option<Action> {
         let row = self.rows_on_screen().current_row()?;
         if row.more == Some(crate::browse::More::History) {
-            self.open_history();
-            return None;
+            return self.open_history();
         }
         let (heading, cards) = (row.heading.clone(), row.cards.clone());
         // A row the service shows in full holds only its first cards:
@@ -10523,7 +10608,11 @@ impl App {
     fn on_history_key(&mut self, code: KeyCode) -> Option<Option<Action>> {
         let len = self.queue.history().count();
         if (self.history_list).on_step_key(code, len, self.over_list_visible()) {
-            return Some(None);
+            // On the last row, the page after it is asked for, once the
+            // read under way is over.
+            let last = self.history_list.selected + 1 >= len;
+            let older = self.plays_next.clone().filter(|_| last);
+            return Some(older.and_then(|from| self.ask_plays(Some(from))));
         }
         if self.on_history() && self.played_elsewhere(code) {
             return Some(None);
@@ -12215,10 +12304,7 @@ impl App {
             }
             // What has been played. Beside `Q` on the keyboard, and the
             // other half of the same question.
-            KeyCode::Char('H') => {
-                self.open_history();
-                None
-            }
+            KeyCode::Char('H') => self.open_history(),
             // The nav by number, as drawn beside each entry: Music first
             // and Settings last, seven to nine of them as Radio and New
             // releases are listed, and reaching the far end with J took six

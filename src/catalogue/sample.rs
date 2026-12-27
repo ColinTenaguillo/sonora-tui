@@ -88,6 +88,10 @@ pub struct Shelf {
     /// The portrait of each artist that has one, by id; none at all, and
     /// asking for them fails.
     pub portraits: HashMap<String, String>,
+    /// What the account played on any device, a page for each cursor asked
+    /// with, the newest for none. The cursor "down" fails, and so does
+    /// every page of a shelf that holds one for it.
+    pub account_plays: HashMap<Option<String>, music::Plays>,
     /// The tracks under an album, a playlist or an artist, by its id; a
     /// track among them is also what asking for it by its own id answers.
     pub tracks: HashMap<String, Vec<Track>>,
@@ -698,6 +702,16 @@ impl MusicApi for Sample {
     }
     async fn report(&self, id: &str, report: Report, at: Duration) -> Result<()> {
         self.hear(format!("{id} {report:?} at {}s", at.as_secs()))
+    }
+    async fn recently_played_page(&self, from: Option<&str>) -> Result<music::Plays> {
+        self.taken()?;
+        let shelf = self.shelf.as_deref();
+        let down = Some("down".to_owned());
+        if from == Some("down") || shelf.is_some_and(|s| s.account_plays.contains_key(&down)) {
+            bail!("the service is down");
+        }
+        let page = shelf.and_then(|s| s.account_plays.get(&from.map(str::to_owned)));
+        Ok(page.cloned().unwrap_or_default())
     }
     async fn played(&self, id: &str, _: SystemTime) -> Result<()> {
         if id == "stalled" {
