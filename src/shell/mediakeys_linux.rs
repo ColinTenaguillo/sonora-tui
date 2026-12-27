@@ -282,7 +282,6 @@ async fn tell(
     mut told: (State, Instant),
     fetched: tokio::sync::watch::Sender<Art>,
 ) {
-    let http = crate::config::http();
     // Named once: naming it looks on disk for an older app's folders.
     let runtime = crate::config::paths::runtime_dir();
     let mut wanted = None;
@@ -296,7 +295,7 @@ async fn tell(
                 .clone()
                 .filter(|(_, url)| server.imp().art_url(url).is_none());
             fetching = missing
-                .map(|(_, url)| Box::pin(fetch(&http, runtime.as_deref(), url)))
+                .map(|(_, url)| Box::pin(fetch(runtime.as_deref(), url)))
                 .into();
             wanted = cover;
         }
@@ -323,8 +322,8 @@ async fn tell(
 /// The cover at `url` in a file, or nothing when it cannot be had. Given up
 /// midway, for a track skipped, it leaves no file: nothing waits between the
 /// writing of one and the [`Picture`] that removes it.
-async fn fetch(http: &reqwest::Client, runtime: Option<&Path>, url: String) -> Art {
-    let read = tokio::time::timeout(COVER_WAIT, super::artwork::cover_bytes(http, &url));
+async fn fetch(runtime: Option<&Path>, url: String) -> Art {
+    let read = tokio::time::timeout(COVER_WAIT, super::artwork::cover_bytes(&url));
     let bytes = read.await.ok()??;
     // A name of its own, since desktops keep a picture by where it is, and
     // one drawn at random, that says nothing of the address.

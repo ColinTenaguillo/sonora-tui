@@ -233,7 +233,6 @@ type Place = (String, Shape, Rect, Size, Rect);
 pub struct Artwork {
     cache: HashMap<(String, Shape), Entry>,
     picker: Picker,
-    http: reqwest::Client,
     tx: UnboundedSender<Loaded>,
     /// The cover Zen shows, by its address, and the larger pictures of it,
     /// best first: none until they were looked up. Those of one cover only,
@@ -321,7 +320,6 @@ impl Artwork {
         Self {
             cache: HashMap::new(),
             picker,
-            http: crate::config::http(),
             tx,
             larger: None,
             frame: 0,
@@ -764,11 +762,11 @@ impl Artwork {
             return;
         }
         let picker = self.picker.clone();
-        let (url, http, tx) = (url.to_string(), self.http.clone(), self.tx.clone());
+        let (url, tx) = (url.to_string(), self.tx.clone());
 
         let mut task = tokio::task::JoinSet::new();
         task.spawn(async move {
-            let decoded = fetch_and_decode(&http, &picker, &url, shape, whole, cut).await;
+            let decoded = fetch_and_decode(&picker, &url, shape, whole, cut).await;
             if decoded.is_none() {
                 tracing::debug!("no cover from {url}");
             }
@@ -872,12 +870,12 @@ const COVER_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The picture at `url`, as it came: an address, asked for at a size worth
 /// drawing, or `file://` and a path.
-pub async fn cover_bytes(http: &reqwest::Client, url: &str) -> Option<Vec<u8>> {
+pub async fn cover_bytes(url: &str) -> Option<Vec<u8>> {
     match url.strip_prefix("file://") {
         // The local provider's covers: the file beside the album, or the
         // tag's picture written out to the cache.
         Some(path) => tokio::fs::read(path).await.ok(),
-        None => crate::config::picture(http, &sized(url), COVER_WAIT).await,
+        None => crate::config::picture(&sized(url), COVER_WAIT).await,
     }
 }
 
@@ -889,14 +887,13 @@ static DECODING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 /// The cover at `url`, encoded at the size of `whole` and, where there is
 /// one, as `cut` shows it.
 async fn fetch_and_decode(
-    http: &reqwest::Client,
     picker: &Picker,
     url: &str,
     shape: Shape,
     whole: Size,
     cut: Option<Size>,
 ) -> Option<Ready> {
-    let bytes = cover_bytes(http, url).await?;
+    let bytes = cover_bytes(url).await?;
     let picker = picker.clone();
     let turn = DECODING.acquire().await;
 
@@ -1019,7 +1016,6 @@ mod tests {
         image::RgbImage::new(8, 8).save(&path).unwrap();
         let url = format!("file://{}", path.display());
         let decoded = fetch_and_decode(
-            &crate::config::http(),
             &Picker::halfblocks(),
             &url,
             Shape::Square,
@@ -1041,9 +1037,9 @@ mod tests {
         for (name, w, h) in [("scan", 1700, 1600), ("large", 1280, 1280)] {
             let path = dir.join(format!("{name}.png"));
             image::RgbImage::new(w, h).save(&path).unwrap();
-            let (http, url) = (crate::config::http(), format!("file://{}", path.display()));
+            let url = format!("file://{}", path.display());
             let (picker, card) = (Picker::halfblocks(), Size::new(16, 8));
-            let decoded = fetch_and_decode(&http, &picker, &url, Shape::Square, card, None).await;
+            let decoded = fetch_and_decode(&picker, &url, Shape::Square, card, None).await;
             let image = decoded.expect("read").image;
             sides.push((image.width(), image.height()));
         }
@@ -1080,6 +1076,8 @@ mod tests {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/cover", server.local_addr().unwrap());
+        // The listener's own server: no other of this machine is asked.
+        music::picture::trust(&url);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let mut art = Artwork::with_picker(Picker::halfblocks(), tx);
         assert!(!shown(&mut art, &url));
@@ -1145,6 +1143,7 @@ mod tests {
         // It takes the requests and answers none, as a server that hangs.
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = server.local_addr().unwrap();
+        music::picture::trust(&format!("http://{address}"));
         let left: Vec<_> = (0..AT_ONCE)
             .map(|i| format!("http://{address}/{i}.jpg"))
             .collect();

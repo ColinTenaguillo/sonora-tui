@@ -96,7 +96,8 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
 - The keyboard's media keys and the desktop's player widget — MPRIS on
   Linux, Now Playing on macOS (none yet on Windows)
 - Cover art through the terminal's image protocol, or half blocks where
-  there is none
+  there is none, asked only of public addresses and of a server you
+  signed in to
 - Seven themes, and any colour by hand
 
 ## Install

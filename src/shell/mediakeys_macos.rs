@@ -110,12 +110,12 @@ pub fn spawn(actions: tokio::sync::mpsc::UnboundedSender<Action>, state: StateRe
         Err(e) => tracing::warn!("could not register for the macOS media keys: {e}"),
     }
 
-    tokio::spawn(tell(state, crate::config::http()));
+    tokio::spawn(tell(state));
 }
 
 /// Keep the Control Center told what plays, and with its cover, for as
 /// long as the app runs.
-async fn tell(mut watch: StateReceiver, http: reqwest::Client) {
+async fn tell(mut watch: StateReceiver) {
     // Held to the end: dropping a center clears what the Control Center
     // shows.
     let center = NowPlayingInfoCenter::default_center();
@@ -128,7 +128,7 @@ async fn tell(mut watch: StateReceiver, http: reqwest::Client) {
         if cover.of != wanted {
             let reading = wanted
                 .clone()
-                .map(|of| tokio::spawn(fetch(http.clone(), of, read.clone())));
+                .map(|of| tokio::spawn(fetch(of, read.clone())));
             cover = Cover {
                 of: wanted,
                 art: None,
@@ -164,12 +164,8 @@ type CoverOf = (crate::domain::TrackId, String);
 /// Read the cover `of` names and send it back with it, in a task of its
 /// own: the track is told at once, and a pause while an address is slow
 /// to give its cover is told too.
-async fn fetch(
-    http: reqwest::Client,
-    of: CoverOf,
-    read: tokio::sync::mpsc::UnboundedSender<(CoverOf, Option<Artwork>)>,
-) {
-    let art = Cover::read(&http, &of.1).await;
+async fn fetch(of: CoverOf, read: tokio::sync::mpsc::UnboundedSender<(CoverOf, Option<Artwork>)>) {
+    let art = Cover::read(&of.1).await;
     let _ = read.send((of, art));
 }
 
@@ -198,8 +194,8 @@ impl Drop for Cover {
 }
 
 impl Cover {
-    async fn read(http: &reqwest::Client, url: &str) -> Option<Artwork> {
-        let read = tokio::time::timeout(COVER_WAIT, super::artwork::cover_bytes(http, url));
+    async fn read(url: &str) -> Option<Artwork> {
+        let read = tokio::time::timeout(COVER_WAIT, super::artwork::cover_bytes(url));
         let bytes = read.await.ok()??;
         // Decoding is CPU-bound and would stall the runtime's worker.
         let decoded = tokio::task::spawn_blocking(move || Artwork::from_image_data(&bytes, None));
@@ -290,7 +286,7 @@ mod tests {
         tokio::task::JoinHandle<()>,
     ) {
         let (states, state) = super::super::mediakeys::channel();
-        (states, tokio::spawn(tell(state, crate::config::http())))
+        (states, tokio::spawn(tell(state)))
     }
 
     /// Stop telling, the center dropped before the next test takes its turn.
@@ -391,6 +387,7 @@ mod tests {
         // Takes the request and never answers it.
         let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
         let port = server.local_addr().expect("its address").port();
+        music::picture::trust(&format!("http://127.0.0.1:{port}"));
         let (states, task) = telling();
         let playing = State {
             track: Some(a_track(format!("http://127.0.0.1:{port}/cover.jpg"))),
@@ -420,6 +417,7 @@ mod tests {
         let _turn = TURN.lock().await;
         let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
         let port = server.local_addr().expect("its address").port();
+        music::picture::trust(&format!("http://127.0.0.1:{port}"));
         // Answers with a picture, half a second late.
         std::thread::spawn(move || {
             let mut picture = std::io::Cursor::new(Vec::new());
@@ -473,6 +471,7 @@ mod tests {
         let _turn = TURN.lock().await;
         let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
         let port = server.local_addr().expect("its address").port();
+        music::picture::trust(&format!("http://127.0.0.1:{port}"));
         // Takes the request, never answers it, and says when it is taken
         // and when it is hung up on.
         let (heard, said) = std::sync::mpsc::channel();

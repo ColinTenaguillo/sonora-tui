@@ -632,6 +632,7 @@ fn restore_history(app: &mut App) {
     app.history_file = crate::config::paths::history_file();
     // Tells which of its covers are at an address their server has left.
     app.subsonic_kept_at = crate::catalogue::kept_subsonic_server();
+    crate::catalogue::trust_kept_servers();
     if let Some(path) = &app.history_file {
         app.queue
             .restore_history(crate::playback::load_history(path));

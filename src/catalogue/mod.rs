@@ -192,6 +192,16 @@ pub fn kept_subsonic_server() -> Option<String> {
     subsonic::SubsonicProvider::new().location()
 }
 
+/// Reads the sign-ins sonora keeps to a Jellyfin and a Plex server, whatever
+/// the service in use: sonora notes a server as the listener's own, to ask
+/// for the pictures at its address, as it reads the sign-in, and the history
+/// draws covers of a server this run may never open. A Subsonic one is read
+/// by [`kept_subsonic_server`].
+pub fn trust_kept_servers() {
+    let _ = jellyfin::JellyfinProvider::new().location();
+    let _ = plex::PlexProvider::new().location();
+}
+
 /// What plays an internet radio station, whatever the service: sonora's
 /// engine of files and stations, which needs no sign-in.
 pub fn station_engine() -> Option<Arc<dyn music::PlaybackFactory>> {

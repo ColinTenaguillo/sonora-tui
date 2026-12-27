@@ -13,11 +13,22 @@ use crate::domain::Track;
 struct Kept<T> {
     #[serde(flatten)]
     track: T,
-    /// Another listener picked the station. It is held to public addresses
+    /// Another listener shared the station: it is held to public addresses
     /// for as long as it can be played again, which from a history is in
     /// any later run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     shared: bool,
+    /// Another listener picked the cover, which is drawn again as long.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    picked: bool,
+}
+
+/// The address of the cover of `track` where another listener picked it.
+fn picked(track: &Track) -> Option<&str> {
+    track
+        .cover
+        .as_deref()
+        .filter(|cover| crate::listening::picked(cover))
 }
 
 /// The address of the station `track` is, where it is one.
@@ -30,10 +41,14 @@ fn station(track: &Track) -> Option<String> {
 /// it cannot be read. A history that does not load is not worth a dialog.
 pub fn load_history(path: &Path) -> Vec<Track> {
     let kept: Vec<Kept<Track>> = load(path).unwrap_or_default();
-    let theirs = kept.iter().filter(|kept| kept.shared);
-    theirs
-        .filter_map(|kept| station(&kept.track))
-        .for_each(|address| music::stations::note_shared(&address));
+    for kept in &kept {
+        let address = station(&kept.track).filter(|_| kept.shared);
+        address
+            .iter()
+            .for_each(|address| music::stations::note_shared(address));
+        let cover = kept.track.cover.as_deref().filter(|_| kept.picked);
+        cover.into_iter().for_each(crate::listening::pick);
+    }
     kept.into_iter().map(|kept| kept.track).collect()
 }
 
@@ -49,6 +64,7 @@ pub(super) fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
 pub fn save_history<'a>(path: &Path, tracks: impl Iterator<Item = &'a Track>) {
     let kept = tracks.map(|track| Kept {
         shared: station(track).is_some_and(|address| music::stations::is_shared(&address)),
+        picked: picked(track).is_some(),
         track,
     });
     save(path, &kept.collect::<Vec<_>>());
@@ -138,6 +154,51 @@ mod tests {
         assert_eq!(back[0], station("http://next-run.example/theirs"));
         assert!(music::stations::is_shared("http://next-run.example/theirs"));
         assert!(!music::stations::is_shared("http://next-run.example/own"));
+    }
+
+    /// The history draws a cover again in a later run, and it is asked for
+    /// then as carefully as when the Session named it.
+    #[test]
+    fn a_cover_another_listener_picked_is_still_theirs_in_the_next_run() {
+        let path = scratch("picked-cover");
+        let with_cover = |url: &str| Track {
+            cover: Some(url.into()),
+            ..Track::sample("Song", "Band", Duration::from_secs(200))
+        };
+        crate::listening::pick("https://covers.this-run.example/theirs.jpg");
+        let station = Track {
+            id: crate::domain::TrackId("station:http://this-run.example/logo-own".into()),
+            ..with_cover("https://covers.this-run.example/theirs.jpg")
+        };
+        let played = [
+            with_cover("https://covers.this-run.example/theirs.jpg"),
+            with_cover("https://covers.this-run.example/own.jpg"),
+            with_cover("https://other.this-run.example/own.jpg"),
+            station,
+        ];
+        save_history(&path, played.iter());
+        assert_eq!(load_history(&path), played, "the tracks come back whole");
+        // The next run starts with nothing noted.
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, text.replace("this-run", "next-run")).unwrap();
+        // Only the one picked is marked, whatever else its host serves.
+        assert_eq!(text.matches("\"picked\":true").count(), 2, "{text}");
+        let theirs = "https://covers.next-run.example/theirs.jpg";
+        assert!(!music::picture::is_distrusted(theirs));
+        load_history(&path);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        assert!(music::picture::is_distrusted(theirs));
+        assert!(crate::listening::picked(theirs));
+        assert!(!crate::listening::picked(
+            "https://covers.next-run.example/own.jpg"
+        ));
+        assert!(!music::picture::is_distrusted(
+            "https://other.next-run.example/own.jpg"
+        ));
+        // A station of the listener's own under such a cover stays their own.
+        assert!(!music::stations::is_shared(
+            "http://next-run.example/logo-own"
+        ));
     }
 
     #[test]

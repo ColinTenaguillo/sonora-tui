@@ -300,6 +300,9 @@ fn music_server() -> (
     use std::io::{Read as _, Write as _};
     let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
     let address = format!("http://{}", server.local_addr().expect("its address"));
+    // The listener's own server: no other of this machine is asked for a
+    // picture.
+    music::picture::trust(&address);
     let (heard, requests) = std::sync::mpsc::channel();
     let (answer, answers) = std::sync::mpsc::channel::<Vec<u8>>();
     std::thread::spawn(move || {
