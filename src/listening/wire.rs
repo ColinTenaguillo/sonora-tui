@@ -229,13 +229,11 @@ impl Deref for Carried {
 }
 
 impl Shared {
-    /// The shareable upcoming tracks, each with whether it was queued by hand. A file on another
-    /// member's disk means nothing here.
+    /// The upcoming tracks, each with whether it was queued by hand.
     pub fn upcoming_marked(&self) -> Vec<(Track, bool)> {
         self.upcoming
             .iter()
             .enumerate()
-            .filter(|(_, carried)| carried.id.as_ref().is_some_and(|id| !id.is_local()))
             .map(|(index, carried)| (carried.track.clone(), self.queued.contains(&index)))
             .collect()
     }

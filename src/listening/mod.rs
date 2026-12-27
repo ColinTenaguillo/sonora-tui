@@ -266,6 +266,9 @@ pub struct Listening {
     cleaned: Option<TrackId>,
     /// The session's songs that failed to load here: not loaded again.
     unplayable: HashSet<TrackId>,
+    /// The stations this app told the session of, by their addresses: it
+    /// naming one back does not make it another listener's.
+    stations: HashSet<String>,
     orders: Vec<Order>,
 }
 
@@ -559,6 +562,8 @@ impl Listening {
         *self = Self {
             server: std::mem::take(&mut self.server),
             me: std::mem::take(&mut self.me),
+            // A session left may be joined again, and still names them.
+            stations: std::mem::take(&mut self.stations),
             closing: self.closing.take(),
             orders,
             ..Self::default()
@@ -740,7 +745,11 @@ impl Listening {
             }
             Localised::Missing(track) => {
                 self.stop_for(&track, Held::MovingOn, here);
-                self.tell_about(&track, "is not on this service");
+                let why = match shareable(&track) {
+                    true => "is not on this service",
+                    false => "only plays for the member who shared it",
+                };
+                self.tell_about(&track, why);
                 self.waiting = Some(state);
                 return;
             }
@@ -883,12 +892,9 @@ impl Listening {
     /// Plays what `state` says, from where the session is now. Only what
     /// differs is touched, so a pause from another member does not load the
     /// track again here. A move that has to wait is kept as the session has
-    /// it, `shared`, as more of its songs may be found here meanwhile. A
-    /// file is passed over: no member shares one, and the server would have
-    /// this app open any path it names.
+    /// it, `shared`, as more of its songs may be found here meanwhile.
     fn apply(&mut self, state: Shared, shared: Shared, here: &Here) {
-        let playing = state.track.as_deref().filter(|track| shareable(track));
-        let Some(track) = playing.cloned() else {
+        let Some(track) = state.track.as_deref().cloned() else {
             return;
         };
         let Some(id) = track.id.clone() else {
@@ -907,12 +913,15 @@ impl Listening {
                 .upcoming
                 .iter()
                 .position(|(t, _)| t.id.as_ref() == Some(&id));
+            let upcoming = state.upcoming_marked();
+            let then = upcoming.iter().map(|(track, _)| track);
+            self.note_brought(std::iter::once(&track).chain(then));
             self.orders.push(Order::Play {
                 track: Box::new(track),
                 at,
                 playing: state.playing,
                 ahead,
-                upcoming: state.upcoming_marked(),
+                upcoming,
             });
         } else {
             self.keep_in_step(&state, at, here);
@@ -942,6 +951,7 @@ impl Listening {
     fn queue_up(&mut self, state: &Shared, here: &Here) {
         let upcoming = state.upcoming_marked();
         if ids(&upcoming) != ids(&here.upcoming) {
+            self.note_brought(upcoming.iter().map(|(track, _)| track));
             self.orders.push(Order::Upcoming(upcoming));
         }
     }
@@ -1079,11 +1089,28 @@ impl Listening {
         self.settle(here);
     }
 
-    /// Takes what plays and is queued here as songs of the server here.
+    /// Takes what plays and is queued here as the listener's: songs of the
+    /// server here, and stations. One the session brought was noted as
+    /// another listener's as it came, and stays theirs.
     fn own(&mut self, here: &Here) {
         let coming = here.upcoming.iter().map(|(track, _)| track);
         let songs = here.track.iter().chain(coming);
-        self.matches.own(songs, here.provider);
+        self.matches.own(songs.clone(), here.provider);
+        let stations = songs.filter_map(|track| track.id.as_ref()?.station());
+        // As sonora notes one: by its address without the spaces around it.
+        self.stations
+            .extend(stations.map(|address| address.trim().to_owned()));
+    }
+
+    /// Notes the stations among `brought`, which the session has this app
+    /// play or queue, as another listener's: sonora then holds them to
+    /// public addresses as it tunes in. The listener's own are not, and
+    /// play from wherever their names lead at home.
+    fn note_brought<'a>(&self, brought: impl Iterator<Item = &'a Track>) {
+        brought
+            .filter_map(|track| track.id.as_ref()?.station())
+            .filter(|address| !self.stations.contains(address.trim()))
+            .for_each(music::stations::note_shared);
     }
 
     /// Takes playback here as what the session plays.
@@ -1254,9 +1281,9 @@ impl Listening {
         link::now().saturating_add_signed(best.map_or(0, |(_, offset)| *offset))
     }
 
-    /// Playback here as the session sees it. A file stands for nothing
-    /// shared, and a song found here for another service's goes as the
-    /// track the session carries it as.
+    /// Playback here as the session sees it. What is the listener's alone
+    /// stands for nothing shared, and a song found here for another
+    /// service's goes as the track the session carries it as.
     fn snapshot(&self, here: &Here) -> Shared {
         let (track, sent) = self.carried(self.shared.as_ref(), here);
         let sent = self.with_unfound(track.as_ref(), sent, here);
@@ -1412,20 +1439,22 @@ pub fn service_name(slug: &str) -> &str {
 fn mark(here: &Here) -> Mark {
     let track = here.track.as_ref().and_then(|t| t.id.clone());
     Mark {
-        track: track.filter(|id| !id.is_local()),
+        track: track.filter(|id| !private(id)),
         playing: here.playing,
         upcoming: ids(&here.upcoming),
     }
 }
 
 /// The upcoming tracks of a queue a session sees: those queued by hand and
-/// the next `WINDOW` of the list's, no more than `UPCOMING` in all.
+/// the next `WINDOW` of the list's, no more than `UPCOMING` in all. What is
+/// the listener's alone is none of them, and stays in the queue here.
 pub fn shared_upcoming(upcoming: impl Iterator<Item = (Track, bool)>) -> Vec<(Track, bool)> {
     let mut listed = 0;
     let within = |(_, queued): &(Track, bool)| {
         listed += usize::from(!queued);
         *queued || listed <= WINDOW
     };
+    let upcoming = upcoming.filter(|(track, _)| shareable(track));
     upcoming.take_while(within).take(UPCOMING).collect()
 }
 
@@ -1447,10 +1476,22 @@ fn asked_for(needs: &[String]) -> Vec<Capability> {
     needs.iter().filter_map(read).collect()
 }
 
-/// Whether a track means anything to the other members, which a file on
-/// this disk does not.
+/// Whether the track `id` names is the listener's alone: a file on this
+/// disk or a station of this network, which mean nothing to the other
+/// members, or a station whose address signs in to it, which would hand
+/// them the name and password. A session is told of none, and names none.
+pub fn private(id: &TrackId) -> bool {
+    let signs_in = |address: &str| {
+        let read = reqwest::Url::parse(address);
+        read.is_ok_and(|url| !url.username().is_empty() || url.password().is_some())
+    };
+    id.is_private() || id.station().is_some_and(signs_in)
+}
+
+/// Whether a track is one to tell the other members of, or to take from
+/// them.
 fn shareable(track: &Track) -> bool {
-    track.id.as_ref().is_some_and(|id| !id.is_local())
+    track.id.as_ref().is_some_and(|id| !private(id))
 }
 
 /// What the session is told of `track`: what lets the others find and show

@@ -63,12 +63,21 @@ fn joined(
     playing: Option<serde_json::Value>,
     here: &Here,
 ) -> (Listening, UnboundedReceiver<Request>) {
+    let mut listening = Listening::default();
+    let sent = join(&mut listening, hosting, playing, here);
+    (listening, sent)
+}
+
+/// Joins a session on Deezer, as `joined` does.
+fn join(
+    listening: &mut Listening,
+    hosting: bool,
+    playing: Option<serde_json::Value>,
+    here: &Here,
+) -> UnboundedReceiver<Request> {
     let (link, sent) = Link::kept();
-    let mut listening = Listening {
-        link: Some(link),
-        asking: true,
-        ..Listening::default()
-    };
+    listening.link = Some(link);
+    listening.asking = true;
     let members = serde_json::json!([
         {"id": "me", "name": "Me", "host": hosting, "provider": "deezer", "features": ["cross-provider"]},
         {"id": "them", "name": "Them", "host": !hosting, "provider": "spotify", "features": ["cross-provider"]},
@@ -78,7 +87,7 @@ fn joined(
         "you": "me", "members": members, "state": playing,
     });
     listening.heard(reply(joined), here);
-    (listening, sent)
+    sent
 }
 
 /// The states sent, as what each said plays.
@@ -173,7 +182,7 @@ fn a_session_joined_plays_here_where_it_is() {
 }
 
 #[test]
-fn a_song_a_session_hands_out_as_a_file_is_not_played_here() {
+fn a_file_or_a_station_of_a_private_network_a_session_hands_out_is_not_played_here() {
     let now = here("a", 30, &["b"]);
     let ordered = |id: &str| {
         // What the session plays as it is joined.
@@ -203,8 +212,192 @@ fn a_song_a_session_hands_out_as_a_file_is_not_played_here() {
             .all(|orders| *orders == ["play Song x at 0s true then Song b"]),
         "{played:?}"
     );
-    let left_alone = ordered("local:/etc/x.flac");
-    assert!(left_alone.iter().all(Vec::is_empty), "{left_alone:?}");
+    // A station anyone can reach plays as a song does.
+    let tuned = ordered("station:http://ice1.somafm.com/live");
+    let radio = "play Song station:http://ice1.somafm.com/live at 0s true then Song b";
+    assert!(tuned.iter().all(|orders| *orders == [radio]), "{tuned:?}");
+    // What is its sharer's alone is waited out, as a song missing here is.
+    for shut in [
+        "local:/etc/x.flac",
+        "station:http://192.168.1.1/reboot",
+        "station:http://nas.lan:8000/live",
+        "station:https://me:s3cret@radio.example.org/live",
+    ] {
+        let said = format!(
+            "say Song {shut} only plays for the member who shared it. Playback pauses here until the Session moves on."
+        );
+        let [joining, member, host] = ordered(shut);
+        assert_eq!(joining, ["pause", said.as_str()], "{shut}");
+        assert_eq!(member, ["pause", said.as_str()], "{shut}");
+        // Playback was paused already where the host moves the session on.
+        assert_eq!(host, [said.as_str()], "{shut}");
+    }
+}
+
+/// The session's queue is every member's: what this app will not play of it
+/// is still there for whoever shared it.
+#[test]
+fn a_station_of_a_private_network_a_session_names_stays_in_its_queue_and_out_of_the_one_here() {
+    let lan = "station:http://nas.lan:8000/live";
+    let now = here("a", 30, &["b"]);
+    // Joining a session that plays one does not put the song here in its
+    // place.
+    let (mut listening, mut sent) = joined(false, Some(state(lan, "deezer", true, 0)), &now);
+    orders(&mut listening);
+    let paused = Here {
+        playing: false,
+        ..now.clone()
+    };
+    listening.carried_out(&paused);
+    listening.playback(&paused);
+    assert!(shared(&mut sent).is_empty());
+    // One the session has next is not queued here, and is still next for
+    // the others once the listener pauses.
+    let mut playing = state("x", "deezer", true, 0);
+    playing["upcoming"] = serde_json::json!([carried(lan, "deezer"), carried("b", "deezer")]);
+    let (mut listening, mut sent) = joined(false, Some(playing), &now);
+    assert_eq!(
+        orders(&mut listening),
+        ["play Song x at 0s true then Song b"]
+    );
+    let mut there = here("x", 0, &["b"]);
+    listening.carried_out(&there);
+    there.playing = false;
+    listening.playback(&there);
+    assert_eq!(
+        shared(&mut sent),
+        [format!("Song x false then Song {lan}, Song b")]
+    );
+}
+
+#[test]
+fn a_station_of_this_network_is_kept_from_the_session() {
+    let station = |address: &str| Track {
+        id: Some(TrackId::Station(address.into())),
+        name: format!("Radio {address}"),
+        playable: true,
+        ..Track::default()
+    };
+    let tuned = |address: &str| Here {
+        track: Some(station(address)),
+        upcoming: vec![
+            (station("http://nas.lan:8000/next"), false),
+            (song("b"), false),
+        ],
+        ..here("a", 0, &[])
+    };
+    // A station anyone can reach is shared as a song is.
+    let (_, mut sent) = joined(true, None, &tuned("http://ice1.somafm.com/live"));
+    assert_eq!(
+        shared(&mut sent),
+        ["Radio http://ice1.somafm.com/live true then Song b"]
+    );
+    // One of this network is not, and tuning to another is nothing to tell.
+    let (mut listening, mut sent) = joined(true, None, &tuned("http://192.168.1.20:8000/live"));
+    assert_eq!(shared(&mut sent), ["nothing true then Song b"]);
+    listening.playback(&tuned("http://192.168.1.21:8000/live"));
+    assert!(shared(&mut sent).is_empty());
+    // Nor is one whose address signs in to it, which would hand the others
+    // the listener's name and password.
+    for signed in [
+        "https://me:s3cret@radio.example.org/live",
+        "https://me@radio.example.org/live",
+        "https://:s3cret@radio.example.org/live",
+    ] {
+        let (_, mut sent) = joined(true, None, &tuned(signed));
+        assert_eq!(shared(&mut sent), ["nothing true then Song b"], "{signed}");
+    }
+}
+
+/// What holds a station to public addresses is that another listener picked
+/// it: the listener's own plays from wherever its name leads at home.
+#[test]
+fn a_station_the_session_brings_is_noted_as_another_listener_s_and_the_listener_s_own_is_not() {
+    let shared = music::stations::is_shared;
+    let station = |address: &str| Track {
+        id: Some(TrackId::Station(address.into())),
+        name: "Radio".into(),
+        playable: true,
+        ..Track::default()
+    };
+    // The listener's own, shared with the session, echoed by the server and
+    // then named by a member who pauses it. The address of one was typed
+    // with a space after it.
+    let own = Here {
+        track: Some(station("http://own.example/live")),
+        upcoming: vec![
+            (station("http://own.example/next"), true),
+            (station("http://own.example/typed "), true),
+        ],
+        ..here("a", 0, &[])
+    };
+    let (mut listening, _sent) = joined(true, None, &own);
+    let mut theirs = serde_json::json!({
+        "track": carried("station:http://own.example/live", "deezer"),
+        "upcoming": [
+            carried("station:http://own.example/next", "deezer"),
+            carried("station:http://own.example/typed ", "deezer"),
+        ],
+        "queued": [0, 1], "playing": true, "position": 0, "at": link::now(),
+    });
+    listening.heard(says("me", 1, theirs.clone()), &own);
+    theirs["playing"] = false.into();
+    listening.heard(says("them", 1, theirs.clone()), &own);
+    assert_eq!(orders(&mut listening), ["pause"]);
+    assert!(!shared("http://own.example/live"));
+    assert!(!shared("http://own.example/next"));
+    // One a member puts on, and one they queue behind it.
+    theirs["track"] = carried("station:http://brought.example/live", "deezer");
+    theirs["upcoming"][0] = carried("station:http://brought.example/next", "deezer");
+    assert!(!shared("http://brought.example/live"));
+    listening.heard(says("them", 2, theirs.clone()), &own);
+    assert!(shared("http://brought.example/live"));
+    assert!(shared("http://brought.example/next"));
+    assert!(!shared("http://own.example/live"));
+    // One queued behind what already plays here, after the listener's own.
+    let now = Here {
+        track: Some(station("http://brought.example/live")),
+        ..own.clone()
+    };
+    theirs["upcoming"] = serde_json::json!([
+        carried("station:http://own.example/next", "deezer"),
+        carried("station:http://brought.example/later", "deezer"),
+    ]);
+    listening.heard(says("them", 3, theirs.clone()), &now);
+    assert!(shared("http://brought.example/later"));
+    assert!(!shared("http://own.example/next"));
+    // The listener's own that a member goes back to, once neither waits
+    // here any longer.
+    let past = Here {
+        upcoming: Vec::new(),
+        ..now.clone()
+    };
+    theirs["track"] = carried("station:http://own.example/live", "deezer");
+    theirs["upcoming"] = serde_json::json!([carried("station:http://own.example/next", "deezer")]);
+    listening.heard(says("them", 4, theirs), &past);
+    let went_back = "play Song station:http://own.example/live at 0s false then Song station:http://own.example/next";
+    assert_eq!(orders(&mut listening).last(), Some(&went_back.to_owned()));
+    assert!(!shared("http://own.example/live"));
+    assert!(!shared("http://own.example/next"));
+    // Nor one a member names with a space more than its address has, or
+    // with the one it has.
+    let spaced = serde_json::json!({
+        "track": carried("station:http://own.example/next ", "deezer"),
+        "upcoming": [carried("station:http://own.example/typed ", "deezer")],
+        "playing": true, "position": 0, "at": link::now(),
+    });
+    listening.heard(says("them", 5, spaced), &past);
+    assert_eq!(orders(&mut listening).len(), 1);
+    assert!(!shared("http://own.example/next"));
+    assert!(!shared("http://own.example/typed"));
+    // Nor in the session left and joined again, which still has them.
+    listening.leave();
+    let mut again = state("x", "deezer", true, 0);
+    again["upcoming"] = serde_json::json!([carried("station:http://own.example/live", "deezer")]);
+    let _sent = join(&mut listening, false, Some(again), &past);
+    let back_in = "play Song x at 0s true then Song station:http://own.example/live";
+    assert_eq!(orders(&mut listening).last(), Some(&back_in.to_owned()));
+    assert!(!shared("http://own.example/live"));
 }
 
 #[test]
@@ -724,6 +917,22 @@ fn the_session_sees_what_is_queued_by_hand_and_the_next_twenty_of_the_list() {
     assert_eq!(named.last().map(String::as_str), Some("Song 22"));
     let many = (0..300).map(|i| (song(&i.to_string()), true));
     assert_eq!(shared_upcoming(many).len(), UPCOMING);
+    // A station of this network is no one else's to play: it is left out
+    // before the list's twenty are counted.
+    let home = Track {
+        id: Some(TrackId::Station("http://192.168.1.20:8000/live".into())),
+        name: "Home".into(),
+        ..Track::default()
+    };
+    let list = (0..30).map(|i| (song(&i.to_string()), false));
+    let seen = shared_upcoming(
+        [(home.clone(), false), (home, true)]
+            .into_iter()
+            .chain(list),
+    );
+    let named: Vec<String> = seen.iter().map(|(t, _)| t.name.clone()).collect();
+    assert_eq!(named.len(), 20, "{named:?}");
+    assert_eq!(named.last().map(String::as_str), Some("Song 19"));
 }
 
 #[test]
