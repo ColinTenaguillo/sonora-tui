@@ -42,6 +42,8 @@ pub enum More {
     Picks,
     /// The row itself in full, by the service's id of it.
     Shelf(String),
+    /// The history, for the row the app makes of its last plays.
+    History,
 }
 
 /// What the home page turned out to contain.
