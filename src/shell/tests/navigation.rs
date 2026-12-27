@@ -1548,6 +1548,67 @@ fn see_all_on_a_home_row_opens_what_is_already_held() {
     );
 }
 
+#[test]
+fn see_all_on_the_app_s_recently_played_row_opens_the_history() {
+    let mut app = signed_in(sidebar::Section::Music);
+    let here = app.session.as_ref().map(|s| s.slug().to_owned());
+    let mut heard = some_tracks(&["Heard"]);
+    heard[0].service = here;
+    app.queue.restore_history(heard);
+    app.update(Action::HomeLoaded(rows_of(&["Quick picks", "Mixes"])));
+    press(&mut app, KeyCode::Char('j'));
+    // One card, with nothing behind the edge: the heading leads somewhere
+    // all the same, and says so.
+    let shown = drawn(&mut app);
+    assert!(shown.contains("Recently played"), "{shown}");
+    assert_eq!(shown.matches("See all").count(), 1, "{shown}");
+    let home = app.showing();
+    press(&mut app, KeyCode::Char('o'));
+    assert_eq!(app.showing(), Showing::History);
+    assert!(app.open.is_none(), "no page of the row");
+    // A level of its own, as from `H`: back is the home page.
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.showing(), home);
+
+    // A service's own row of that name holds what the account played
+    // anywhere, which the history here does not: it opens as any row.
+    let mut app = signed_in(sidebar::Section::Music);
+    app.update(Action::HomeLoaded(rows_of(&[
+        "Quick picks",
+        "Recently played",
+    ])));
+    press(&mut app, KeyCode::Char('j'));
+    let shown = drawn(&mut app);
+    assert_eq!(shown.matches("See all").count(), 0, "{shown}");
+    press(&mut app, KeyCode::Char('o'));
+    let open = app.open.as_ref().expect("the row opened");
+    assert_eq!(open.title, "Recently played");
+}
+
+#[test]
+fn the_history_opens_over_a_page_and_from_its_newest_song_each_time() {
+    let mut app = signed_in(sidebar::Section::Music);
+    let played = some_tracks(&["Newest", "Older", "Oldest"]);
+    app.queue.restore_history(played);
+    // A row of the home page opened as a page of its own.
+    app.update(Action::HomeLoaded(rows_of(&["Quick picks", "Mixes"])));
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('o'));
+    assert!(drawn(&mut app).contains("Mixes album"), "the page is up");
+    press(&mut app, KeyCode::Char('H'));
+    let shown = drawn(&mut app);
+    assert!(shown.contains("Newest"), "{shown}");
+    assert!(!shown.contains("Mixes"), "the page gave way:\n{shown}");
+    assert!(app.open.is_none(), "and takes no key meant for the history");
+    // Walked down and left: the next look starts from the top again.
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(app.history_list.selected, 2);
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('H'));
+    assert_eq!(app.history_list.selected, 0);
+}
+
 /// A page of rows headed `headings`, an album card in each.
 fn rows_of(headings: &[&str]) -> Box<crate::browse::Home> {
     let row = |heading: &&str| {

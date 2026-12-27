@@ -6098,6 +6098,7 @@ impl App {
     /// The home page composed, `seen` while it is looked at: the rows the
     /// app adds then keep their place, or go to the end as they arrive.
     fn compose_home_seen(&mut self, seen: bool) {
+        use crate::browse::More;
         if self.home_feed.is_empty() {
             return;
         }
@@ -6111,10 +6112,9 @@ impl App {
         let here = self.session.as_ref().map(|s| s.slug());
         let plays = self.queue.history();
         let played = home::played(plays.filter(|song| song.service.as_deref() == here));
-        let (releases_page, picks_page) =
-            (crate::browse::More::Releases, crate::browse::More::Picks);
+        let (history, releases_page, picks_page) = (More::History, More::Releases, More::Picks);
         let added = [
-            added_row("Recently played", played, None),
+            added_row("Recently played", played, Some(history)),
             added_row("New releases", releases, Some(releases_page)),
             added_row(
                 "Editors' picks",
@@ -8117,10 +8117,28 @@ impl App {
         None
     }
 
+    /// The history, over whatever is shown.
+    fn open_history(&mut self) {
+        // As the queue: a level of its own.
+        self.push_level();
+        self.open = None;
+        self.list = Some(List::History);
+        // From the top, which is the newest: what was just played is what
+        // the eye is after.
+        self.history_list = Default::default();
+    }
+
     /// A row of the home page, or of a page opened from Explore, opened
-    /// whole from what is held.
+    /// whole from what is held. The app's row of what was played lately
+    /// opens the history, as its heading does in Sonora: every play is
+    /// there, of any service. A service's own row of that name opens what
+    /// the service has of it, which the history here does not hold.
     fn see_all_of_row(&mut self) -> Option<Action> {
         let row = self.rows_on_screen().current_row()?;
+        if row.more == Some(crate::browse::More::History) {
+            self.open_history();
+            return None;
+        }
         let (heading, cards) = (row.heading.clone(), row.cards.clone());
         // A row the service shows in full holds only its first cards:
         // the rest are asked for.
@@ -12198,13 +12216,7 @@ impl App {
             // What has been played. Beside `Q` on the keyboard, and the
             // other half of the same question.
             KeyCode::Char('H') => {
-                // As the queue: a level of its own.
-                self.push_level();
-                self.open = None;
-                self.list = Some(List::History);
-                // From the top, which is the newest: what was just played
-                // is what the eye is after.
-                self.history_list = Default::default();
+                self.open_history();
                 None
             }
             // The nav by number, as drawn beside each entry: Music first

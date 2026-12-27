@@ -92,7 +92,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "o",
-        what: "see all of a row, or of an artist's section",
+        what: "see all of a row, or of an artist's section; the history from Recently played",
     },
     Binding {
         keys: "b",
