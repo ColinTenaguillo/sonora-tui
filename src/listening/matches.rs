@@ -353,8 +353,14 @@ impl Matches {
     }
 
     /// What `carried` plays as here: `Some(None)` when it was not found, and `None` while it is
-    /// being looked for. A track of this provider plays as itself.
+    /// being looked for. A track of this provider plays as itself. A file, a station of a private
+    /// network or one whose address signs in is its sharer's alone and never found: the server
+    /// passes a track on unread, and would have this app open any path or address of this
+    /// listener's own network a member names.
     fn here(&self, carried: &Carried, session: &str, here: &str) -> Option<Option<Carried>> {
+        if carried.id.as_ref().is_some_and(super::private) {
+            return Some(None);
+        }
         match foreign(carried, session, here) {
             Some(foreign) => Some(
                 self.found

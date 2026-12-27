@@ -8,10 +8,33 @@ use std::path::Path;
 
 use crate::domain::Track;
 
+/// A track as the file holds it.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Kept<T> {
+    #[serde(flatten)]
+    track: T,
+    /// Another listener picked the station. It is held to public addresses
+    /// for as long as it can be played again, which from a history is in
+    /// any later run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    shared: bool,
+}
+
+/// The address of the station `track` is, where it is one.
+fn station(track: &Track) -> Option<String> {
+    let id = music::TrackId::from(track.id.as_str());
+    id.station().map(str::to_owned)
+}
+
 /// What the file holds, newest first, or nothing when there is no file or
 /// it cannot be read. A history that does not load is not worth a dialog.
 pub fn load_history(path: &Path) -> Vec<Track> {
-    load(path).unwrap_or_default()
+    let kept: Vec<Kept<Track>> = load(path).unwrap_or_default();
+    let theirs = kept.iter().filter(|kept| kept.shared);
+    theirs
+        .filter_map(|kept| station(&kept.track))
+        .for_each(|address| music::stations::note_shared(&address));
+    kept.into_iter().map(|kept| kept.track).collect()
 }
 
 /// What the file at `path` holds, where it is there and can be read.
@@ -24,7 +47,11 @@ pub(super) fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
 
 /// Write the whole history, newest first.
 pub fn save_history<'a>(path: &Path, tracks: impl Iterator<Item = &'a Track>) {
-    save(path, &tracks.collect::<Vec<_>>());
+    let kept = tracks.map(|track| Kept {
+        shared: station(track).is_some_and(|address| music::stations::is_shared(&address)),
+        track,
+    });
+    save(path, &kept.collect::<Vec<_>>());
 }
 
 /// Write `kept` to `path`, for its owner alone to read: beside the file and
@@ -81,6 +108,36 @@ mod tests {
             !path.with_extension("json.tmp").exists(),
             "the staging file is gone"
         );
+    }
+
+    /// A history can play a station again in a later run, when nothing is
+    /// left of the Session it came from.
+    #[test]
+    fn a_station_another_listener_shared_is_still_theirs_in_the_next_run() {
+        let path = scratch("shared-station");
+        let station = |address: &str| Track {
+            id: crate::domain::TrackId(format!("station:{address}")),
+            ..Track::sample("Radio", "", Duration::ZERO)
+        };
+        music::stations::note_shared("http://this-run.example/theirs");
+        let played = [
+            station("http://this-run.example/theirs"),
+            station("http://this-run.example/own"),
+            Track::sample("Song", "Band", Duration::from_secs(200)),
+        ];
+        save_history(&path, played.iter());
+        assert_eq!(load_history(&path), played, "the tracks come back whole");
+        // The next run starts with nothing noted.
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, text.replace("this-run", "next-run")).unwrap();
+        assert!(!music::stations::is_shared(
+            "http://next-run.example/theirs"
+        ));
+        let back = load_history(&path);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        assert_eq!(back[0], station("http://next-run.example/theirs"));
+        assert!(music::stations::is_shared("http://next-run.example/theirs"));
+        assert!(!music::stations::is_shared("http://next-run.example/own"));
     }
 
     #[test]

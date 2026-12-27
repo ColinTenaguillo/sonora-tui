@@ -997,9 +997,11 @@ impl Queue {
     /// here past the last of it plays on after it, but none of it after a
     /// song started with no list behind. What autoplay added is not shared,
     /// so it does not count in `n`, and it stays last until the session
-    /// plays another list. A session plays the order it shares, so the
-    /// shuffle is dropped. A stretch with songs the list here lacks is of
-    /// another list, and nothing says where that one is from.
+    /// plays another list. A file or a station of this network is not
+    /// shared either, and stays behind the session's songs. A session plays
+    /// the order it shares, so the shuffle is dropped. A stretch with songs
+    /// the list here lacks is of another list, and nothing says where that
+    /// one is from.
     pub fn follow(&mut self, now: Option<(Track, Option<usize>)>, upcoming: Vec<(Track, bool)>) {
         self.set_smart(false);
         let known = self.list.iter().filter(|e| e.source != Source::User);
@@ -1028,8 +1030,12 @@ impl Queue {
         let (before, after) = self.order.split_at(played.min(self.order.len()));
         let mut behind: Vec<Entry> = before.iter().filter_map(|i| list[*i].take()).collect();
         let coming = after.iter().filter_map(|i| list[*i].take());
-        let (mut found, mut coming): (Vec<Entry>, Vec<Entry>) =
+        let (mut found, coming): (Vec<Entry>, Vec<Entry>) =
             coming.partition(|entry| entry.source == Source::Autoplay);
+        // What the session is never told of is none of what it counts or
+        // names, and not its to drop.
+        let (kept, mut coming): (Vec<Entry>, Vec<Entry>) =
+            (coming.into_iter()).partition(|entry| unshared(&entry.track));
         // Another list drops the radio that was to follow the one here, as
         // one started here does, even where a song of that radio opens it.
         let first = sources.iter().find(|s| **s != Some(Source::Autoplay));
@@ -1049,6 +1055,7 @@ impl Queue {
             }
             None => {}
         }
+        let found = kept.into_iter().chain(found).collect();
         let coming = as_shared(coming, found, upcoming, alone.is_some());
         self.at = behind.len().saturating_sub(1);
         self.list = behind.into_iter().chain(coming).collect();
@@ -1402,6 +1409,12 @@ impl Queue {
             }
         }
     }
+}
+
+/// Whether a Sonora Session is never told of `track`, and so never names
+/// it.
+fn unshared(track: &Track) -> bool {
+    crate::listening::private(&music::TrackId::from(track.id.as_str()))
 }
 
 /// Whether the track at `row` of the queue's list was asked for, by hand
@@ -2560,6 +2573,51 @@ mod tests {
         empty.follow(Some((first, Some(0))), session(&[("W", false)]));
         assert_eq!(named(&empty), "[Z*] W");
         assert!(!empty.shuffled());
+    }
+
+    /// A session names nothing it was not told of, and it is told of no
+    /// station of this network: that one is not the session's to drop.
+    #[test]
+    fn a_station_of_this_network_stays_in_a_queue_that_follows_a_session() {
+        let station = |name: &str, address: &str| Track {
+            id: TrackId(format!("station:{address}")),
+            ..Track::sample(name, "", Duration::ZERO)
+        };
+        let listed = tracks(4);
+        let of_list = |rows: &[usize]| -> Vec<(Track, bool)> {
+            rows.iter()
+                .map(|row| (listed[*row].clone(), false))
+                .collect()
+        };
+        let mut q = Queue::new(listed.clone(), 0);
+        let open = station("Open", "http://radio.example/live");
+        q.play_next(open.clone());
+        q.play_next(station("Home", "http://192.168.1.20:8000/live"));
+        q.append_autoplay(vec![Track {
+            id: TrackId::from("found"),
+            ..Track::sample("Found", "A", Duration::from_secs(1))
+        }]);
+        assert_eq!(rows(&q), ["0", "Open+", "Home+", "1", "2", "3", "Found~"]);
+        // What a member shares back: all it was told of, in another order.
+        let mut shared = of_list(&[1, 2]);
+        shared.push((open, true));
+        q.follow(None, shared);
+        assert_eq!(rows(&q), ["0", "1", "2", "Open+", "3", "Home+", "Found~"]);
+        // The session moves on to its second: the station is not counted.
+        q.follow(Some((listed[2].clone(), Some(1))), Vec::new());
+        assert_eq!(rows(&q), ["0", "1", "2", "3", "Home+", "Found~"]);
+        assert_eq!(q.position(), 2);
+        // Another list drops what autoplay found, and not the station.
+        let other = Track {
+            id: TrackId::from("other"),
+            ..Track::sample("Other", "A", Duration::from_secs(1))
+        };
+        q.follow(Some((other.clone(), None)), vec![(other, false)]);
+        let left = rows(&q);
+        assert!(
+            left.ends_with(&["Other".into(), "Home+".into()]),
+            "{left:?}"
+        );
     }
 
     #[test]
