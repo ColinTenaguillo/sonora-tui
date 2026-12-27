@@ -38,6 +38,14 @@ pub enum Setting {
     Notifications,
     NerdFont,
     Theme,
+    /// Whether a line in another writing system is drawn with how it is
+    /// read in Latin letters.
+    Romanized,
+    /// Whether the romanisation is the line, and the original stands under
+    /// it.
+    RomanizedFirst,
+    /// Whether the lyrics in one writing system are romanised.
+    Romanize(music::WritingSystem),
     /// What the requests to the services go through.
     Proxy,
     /// The Sonora Sessions server of the listener's own.
@@ -98,7 +106,7 @@ pub enum Kind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 45] = [
+    pub const ALL: [Setting; 54] = [
         Setting::Service,
         Setting::Channel,
         Setting::Quality,
@@ -116,6 +124,15 @@ impl Setting {
         Setting::Notifications,
         Setting::NerdFont,
         Setting::Theme,
+        Setting::Romanized,
+        Setting::RomanizedFirst,
+        Setting::Romanize(music::WritingSystem::Japanese),
+        Setting::Romanize(music::WritingSystem::Chinese),
+        Setting::Romanize(music::WritingSystem::Korean),
+        Setting::Romanize(music::WritingSystem::Cyrillic),
+        Setting::Romanize(music::WritingSystem::Greek),
+        Setting::Romanize(music::WritingSystem::Arabic),
+        Setting::Romanize(music::WritingSystem::Other),
         Setting::Proxy,
         Setting::SessionServer,
         Setting::LastfmKey,
@@ -166,6 +183,9 @@ impl Setting {
             | Setting::SponsorBlock
             | Setting::Notifications
             | Setting::NerdFont
+            | Setting::Romanized
+            | Setting::RomanizedFirst
+            | Setting::Romanize(_)
             | Setting::Librefm
             | Setting::ScrobbleService
             | Setting::ShowPaused
@@ -211,6 +231,7 @@ impl Setting {
             | Setting::SponsorBlock
             | Setting::Notifications => "Playback",
             Setting::NerdFont | Setting::Theme => "Appearance",
+            Setting::Romanized | Setting::RomanizedFirst | Setting::Romanize(_) => "Lyrics",
             Setting::LastfmKey
             | Setting::LastfmSecret
             | Setting::LastfmLink
@@ -277,6 +298,17 @@ impl Setting {
             Setting::Notifications => "Notify on track change",
             Setting::NerdFont => "Nerd font icons",
             Setting::Theme => "Theme",
+            Setting::Romanized => "Romanised lyrics",
+            Setting::RomanizedFirst => "Romanisation first",
+            Setting::Romanize(system) => match system {
+                music::WritingSystem::Japanese => "Romanise Japanese",
+                music::WritingSystem::Chinese => "Romanise Chinese",
+                music::WritingSystem::Korean => "Romanise Korean",
+                music::WritingSystem::Cyrillic => "Romanise Cyrillic",
+                music::WritingSystem::Greek => "Romanise Greek",
+                music::WritingSystem::Arabic => "Romanise Arabic",
+                music::WritingSystem::Other => "Romanise other scripts",
+            },
             Setting::LastfmKey => "Last.fm API key",
             Setting::LastfmSecret => "Last.fm API secret",
             Setting::LastfmLink => "Last.fm account",
@@ -329,6 +361,9 @@ impl Setting {
             Setting::Notifications => "A desktop notification, with the cover, when a track starts.",
             Setting::NerdFont => "Needs a nerd font. Empty boxes mean you have none: turn it off.",
             Setting::Theme => "{h} or {l} to pick one; the colours change at once.",
+            Setting::Romanized => "Under a line of the lyrics ({L}) in a writing system picked below, how it is read in Latin letters, worked out on this machine.",
+            Setting::RomanizedFirst => "Make the romanisation the line, with the original under it.",
+            Setting::Romanize(_) => "Romanise the lyrics written in it, while Romanised lyrics is on.",
             Setting::LastfmKey => "Not needed. One of your own, from last.fm/api/account/create, is used with its secret. {Enter} to type it.",
             Setting::LastfmSecret => "Its secret. {Enter} to type it; shown as dots.",
             Setting::LastfmLink => "{Enter} to approve the account in the browser, with no API key or with yours above. Linked, {Enter} switches it off and on; {x} forgets Last.fm, its key too.",
@@ -696,6 +731,12 @@ pub fn cycle(config: &mut crate::config::Config, setting: Setting, forward: bool
             let next = if forward { at + 1 } else { at + n - 1 };
             config.ui.theme = themes[next % n].to_string();
         }
+        Setting::Romanized => config.lyrics.romanized = !config.lyrics.romanized,
+        Setting::RomanizedFirst => config.lyrics.romanized_first = !config.lyrics.romanized_first,
+        Setting::Romanize(system) => {
+            let on = config.lyrics.romanization.contains(system);
+            config.lyrics.romanization.set(system, !on);
+        }
         Setting::Librefm => config.scrobble.librefm = !config.scrobble.librefm,
         Setting::LocalArtwork => config.discord.local_artwork = !config.discord.local_artwork,
         Setting::ShowPaused => config.discord.show_paused = !config.discord.show_paused,
@@ -1052,6 +1093,9 @@ fn value_of(
         Setting::Ai => on_off(config.playback.ai),
         Setting::SponsorBlock => on_off(config.playback.sponsorblock),
         Setting::Notifications => on_off(config.ui.notifications),
+        Setting::Romanized => on_off(config.lyrics.romanized),
+        Setting::RomanizedFirst => on_off(config.lyrics.romanized_first),
+        Setting::Romanize(system) => on_off(config.lyrics.romanization.contains(system)),
         Setting::LocalArtwork => on_off(config.discord.local_artwork),
         Setting::ShowPaused => on_off(config.discord.show_paused),
         Setting::HideDetails => on_off(config.discord.hide_details),
@@ -1662,7 +1706,14 @@ mod tests {
             );
         });
         let text = crate::shell::geometry::text(&buf);
-        for group in ["Network", "Scrobbling", "Discord", "Local files", "TIDAL"] {
+        for group in [
+            "Lyrics",
+            "Network",
+            "Scrobbling",
+            "Discord",
+            "Local files",
+            "TIDAL",
+        ] {
             assert!(text.contains(group), "{group} is headed:\n{text}");
         }
     }
@@ -1761,6 +1812,86 @@ mod tests {
         assert_eq!(value_of(&config, Setting::HideDetails, &[]), "On");
         cycle(&mut config, Setting::HideDetails, false);
         assert!(!config.discord.hide_details);
+    }
+
+    #[test]
+    fn the_lyrics_rows_are_toggles_that_start_as_sonoras_do() {
+        use music::WritingSystem as System;
+        let mut config = crate::config::Config::default();
+        let rows = Setting::ALL
+            .iter()
+            .filter(|row| row.group() == "Lyrics")
+            .map(|row| (row.kind(), value_of(&config, *row, &[])))
+            .collect::<Vec<_>>();
+        let (on, off) = ((Kind::Toggle, "On".into()), (Kind::Toggle, "Off".into()));
+        assert_eq!(
+            rows,
+            [&on, &off, &on, &on, &on, &off, &off, &off, &off].map(Clone::clone),
+            "romanised, not above, then the seven writing systems"
+        );
+        for system in System::ALL {
+            assert!(
+                Setting::ALL.contains(&Setting::Romanize(system)),
+                "{system:?} has a row"
+            );
+        }
+        let buf = crate::shell::geometry::draw(120, tall(), |f, area, palette| {
+            let (keys, state) = (Default::default(), SettingsState::default());
+            render(
+                f,
+                area,
+                palette,
+                &keys,
+                &config,
+                &state,
+                true,
+                Live::default(),
+            );
+        });
+        let page = crate::shell::geometry::text(&buf);
+        let named = [
+            "Romanised lyrics",
+            "Romanisation first",
+            "Romanise Japanese",
+            "Romanise Chinese",
+            "Romanise Korean",
+            "Romanise Cyrillic",
+            "Romanise Greek",
+            "Romanise Arabic",
+            "Romanise other scripts",
+        ];
+        let places = named.map(|name| page.find(name));
+        assert!(places.iter().all(Option::is_some), "{places:?}\n{page}");
+        assert!(places.is_sorted(), "in Sonora's order: {places:?}");
+
+        cycle(&mut config, Setting::RomanizedFirst, true);
+        assert!(config.lyrics.reading().romanized_first);
+        assert_eq!(value_of(&config, Setting::RomanizedFirst, &[]), "On");
+        cycle(&mut config, Setting::Romanize(System::Greek), true);
+        cycle(&mut config, Setting::Romanize(System::Chinese), false);
+        let read = |config: &crate::config::Config| {
+            let all = System::ALL.into_iter();
+            all.filter(|system| config.lyrics.reading().scripts.contains(*system))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            read(&config),
+            [System::Japanese, System::Korean, System::Greek],
+            "each row flips its own"
+        );
+        assert_eq!(
+            value_of(&config, Setting::Romanize(System::Greek), &[]),
+            "On"
+        );
+        assert_eq!(
+            value_of(&config, Setting::Romanize(System::Chinese), &[]),
+            "Off"
+        );
+        cycle(&mut config, Setting::Romanized, true);
+        assert_eq!(value_of(&config, Setting::Romanized, &[]), "Off");
+        assert_eq!(read(&config), [], "off, whatever is picked");
+        cycle(&mut config, Setting::Romanized, false);
+        assert_eq!(read(&config).len(), 3, "and back");
     }
 
     #[test]

@@ -215,6 +215,58 @@ fn reading_of(count: u64, more: &str, at: u64) -> App {
     app
 }
 
+/// Playing a song whose lyrics are held: one line and how it is read, as
+/// a search leaves a Japanese sheet.
+fn japanese() -> App {
+    let mut app = playing(sidebar::Section::Tracks);
+    let read = music::RomanizedText {
+        text: "read like this".into(),
+        words: None,
+        writing_system: music::WritingSystem::Japanese,
+    };
+    let line = music::LyricsLine {
+        text: "Line sung".into(),
+        romanized: Some(read),
+        ..Default::default()
+    };
+    let lyrics = music::Lyrics::Synced {
+        lines: std::iter::once(line).collect(),
+    };
+    let id = app.now_playing.track.as_ref().unwrap().id.clone();
+    let credit = Vec::new();
+    let found = lyricsview::Found::Sheet { lyrics, credit };
+    app.update(Action::LyricsLoaded { id, found });
+    app
+}
+
+#[test]
+fn a_line_is_read_romanised_in_the_pane_and_in_zen_until_its_row_in_settings_turns_it_off() {
+    let mut app = japanese();
+    press(&mut app, KeyCode::Char('L'));
+    let pane = drawn(&mut app);
+    assert!(pane.contains("read like this"), "as in Sonora:\n{pane}");
+    press(&mut app, KeyCode::Char('Z'));
+    let zen = geometry::text(&frame(&mut app));
+    assert!(zen.contains("read like this"), "beside the cover:\n{zen}");
+    assert!(!zen.contains('╭'), "no pane around them:\n{zen}");
+
+    let mut app = japanese();
+    app.sidebar.set_offered(&[sidebar::Section::Settings]);
+    app.sidebar.select(sidebar::Section::Settings);
+    let japanese = settings::Setting::Romanize(music::WritingSystem::Japanese);
+    let row = settings::Setting::ALL.iter().position(|s| *s == japanese);
+    app.settings.selected = row.expect("listed");
+    press(&mut app, KeyCode::Char('l'));
+    press(&mut app, KeyCode::Char('L'));
+    let pane = drawn(&mut app);
+    assert!(pane.contains("Line sung"), "{pane}");
+    assert!(!pane.contains("read like this"), "at once:\n{pane}");
+    press(&mut app, KeyCode::Char('Z'));
+    let zen = geometry::text(&frame(&mut app));
+    assert!(zen.contains("Line sung"), "{zen}");
+    assert!(!zen.contains("read like this"), "nor in Zen:\n{zen}");
+}
+
 #[test]
 fn the_lyrics_open_beside_the_cover_and_ask_for_a_redraw_not_a_wipe() {
     // A wipe blanked the screen and the terminal took a moment to put the

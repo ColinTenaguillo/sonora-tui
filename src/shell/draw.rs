@@ -743,6 +743,7 @@ fn draw_zen(frame: &mut ratatui::Frame, app: &mut App, mut area: ratatui::layout
             &mut app.lyrics,
             track,
             at,
+            app.config.lyrics.reading(),
         );
         area = beside;
     }
@@ -881,6 +882,7 @@ fn draw_panes(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layout::
             &mut app.lyrics,
             app.now_playing.track.as_ref(),
             app.now_playing.position,
+            app.config.lyrics.reading(),
         );
     }
 
