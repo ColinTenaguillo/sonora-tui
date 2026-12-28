@@ -139,6 +139,12 @@ pub struct Shelf {
     /// What each album says of itself, by its id: its name, label,
     /// copyright and day. One not here says nothing of itself.
     pub albums: HashMap<String, Album>,
+    /// What the service lists under each album's songs, by the album's
+    /// id. Those of the album "down" fail to come.
+    pub rails: HashMap<String, music::AlbumCatalogue>,
+    /// Each time what is listed under an album was asked for, as "{album}
+    /// by {artist}", or "{album}" alone where no artist was named.
+    pub rails_asked: Mutex<Vec<String>>,
     /// What listeners made of each track, by its id: its counts and
     /// label, who of the people followed liked it, and its fans. One not
     /// here has none of them; the fans of the track "hidden" fail to come.
@@ -858,6 +864,15 @@ impl MusicApi for Sample {
     }
     async fn album_tracks(&self, id: &str) -> Result<Vec<Track>> {
         self.tracks_under(id)
+    }
+    async fn album_catalogue(&self, id: &str, by: Option<&str>) -> Result<music::AlbumCatalogue> {
+        let asked = by.map_or_else(|| id.to_owned(), |artist| format!("{id} by {artist}"));
+        self.write_down(|shelf| &shelf.rails_asked, asked)?;
+        if id == "down" {
+            bail!("the service is down");
+        }
+        let rail = self.shelf.as_ref().and_then(|s| s.rails.get(id).cloned());
+        Ok(rail.unwrap_or_default())
     }
     async fn playlist(&self, _: &str) -> Result<PlaylistDetail> {
         nothing!()

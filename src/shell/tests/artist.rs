@@ -1215,6 +1215,73 @@ fn f_follows_the_artist_whose_card_is_selected() {
 }
 
 #[test]
+fn an_album_page_takes_what_its_service_lists_under_its_songs_when_that_comes() {
+    // The page is drawn as soon as it lands: the records and artists like
+    // it come in a reply of their own. Opened from the albums, so that
+    // going back leaves a view to come forward to.
+    use crate::library::PageKind;
+    let mut app = with_albums(3);
+    app.update(Action::ActivateSelection);
+    let request = open_request(&app);
+    let page = crate::library::ArtistPage {
+        kind: PageKind::Album,
+        id: "1".into(),
+        name: "Album 0".into(),
+        top_tracks: some_tracks(&["So What"]),
+        ..Default::default()
+    };
+    app.update(Action::ArtistLoaded {
+        request,
+        page: Box::new(page),
+    });
+    let record = |title: &str| crate::library::Album {
+        id: title.into(),
+        title: title.into(),
+        ..an_artist_page().albums.remove(0)
+    };
+    let rail = crate::library::AlbumRail {
+        by_artist: vec![record("Milestones")],
+        related: vec![record("Giant Steps")],
+        artists: vec![crate::library::Artist {
+            id: "ar-9".into(),
+            name: "John Coltrane".into(),
+            picture: None,
+        }],
+    };
+    let rail_of = |request| Action::AlbumRailRead {
+        request,
+        rail: rail.clone(),
+    };
+    let rows = [
+        ("More by the artist", "Milestones"),
+        ("Related artists", "John Coltrane"),
+        ("Related albums", "Giant Steps"),
+    ];
+    // Each row's heading, then its card, down the page.
+    let shown = |app: &mut App| {
+        let screen = drawn_sized(app, 120, 80);
+        let said: Vec<&str> = rows
+            .iter()
+            .flat_map(|(head, card)| [*head, *card])
+            .collect();
+        let at: Vec<_> = said.iter().map(|said| screen.find(said)).collect();
+        at.iter().all(Option::is_some) && at.is_sorted()
+    };
+    assert!(!shown(&mut app), "not before it comes");
+
+    // What comes for a view since closed is for no page.
+    app.update(rail_of(RequestId(request.0 + 1)));
+    assert!(!shown(&mut app), "another view's");
+
+    // Gone back from, the page takes it where it is held.
+    press(&mut app, KeyCode::Char('['));
+    assert!(app.artist.page.is_none(), "back on the albums");
+    app.update(rail_of(request));
+    press(&mut app, KeyCode::Char(']'));
+    assert!(shown(&mut app), "{}", drawn_sized(&mut app, 120, 80));
+}
+
+#[test]
 fn an_album_opens_as_a_page_in_the_artists_shape() {
     // Its rows sit in the artist page's slots, headed for what they
     // hold, and F on the page favourites the album rather than an

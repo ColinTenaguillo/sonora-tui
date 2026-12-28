@@ -1,7 +1,7 @@
 //! The library's records as the shell draws them: playlists, albums,
 //! artists, and the page an artist or an album opens.
 
-use crate::catalogue::ReleaseFeed;
+use crate::catalogue::{RailOf, ReleaseFeed};
 use crate::domain::{Credit, Track};
 
 pub(crate) mod outline;
@@ -119,6 +119,18 @@ pub struct AboutAlbum {
     pub notices: Vec<String>,
 }
 
+/// What a service lists under an album's songs. It comes after the page,
+/// which does not wait for it.
+#[derive(Debug, Default, Clone)]
+pub struct AlbumRail {
+    /// More records by the album's artists, where the service lists no
+    /// other: Sonora heads the same records one way or the other.
+    pub by_artist: Vec<Album>,
+    /// Records like the album, some of them by other artists.
+    pub related: Vec<Album>,
+    pub artists: Vec<Artist>,
+}
+
 /// Everything an artist's page shows -- or an album's, see [`PageKind`].
 #[derive(Debug, Default, Clone)]
 pub struct ArtistPage {
@@ -127,6 +139,9 @@ pub struct ArtistPage {
     pub name: String,
     /// What an album's page says of it under its name. An artist has none.
     pub about: Option<AboutAlbum>,
+    /// What an album's page keeps to ask its service, once it is up, for
+    /// what it lists under the album's songs. An artist's page has none.
+    pub rail: Option<RailOf>,
     /// How many follow them: the "23.8K fans" the web puts under the name.
     /// Only v2 has it, and that request is best-effort.
     pub fans: Option<u64>,

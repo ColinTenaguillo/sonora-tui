@@ -141,10 +141,44 @@ fn open_collection(
     let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
     let skip_ai = !app.config.playback.ai;
     tokio::spawn(async move {
-        for action in opened(&client, &target, &title, request, skip_ai).await {
+        let replies = opened(&client, &target, &title, request, skip_ai).await;
+        let album = replies.iter().find_map(|reply| match reply {
+            Action::ArtistLoaded { page, .. } => page.rail.clone(),
+            _ => None,
+        });
+        for action in replies {
             let _ = tx.send(action);
         }
+        // After the page, which is drawn without waiting for it.
+        let rail = match &album {
+            Some(of) => album_rail(&client, of, request).await,
+            None => None,
+        };
+        if let Some(rail) = rail {
+            let _ = tx.send(rail);
+        }
     });
+}
+
+/// What the loop is told of what the service lists under the songs of the
+/// album whose page `request` opened. A session the service no longer
+/// takes signs out; any other failure leaves the page as it is, with a
+/// line in the log.
+async fn album_rail(
+    client: &std::sync::Arc<crate::catalogue::Session>,
+    of: &crate::catalogue::RailOf,
+    request: RequestId,
+) -> Option<Action> {
+    match client.album_rail(of).await {
+        Ok(rail) => Some(Action::AlbumRailRead { request, rail }),
+        Err(crate::catalogue::Error::Unauthorized) => {
+            Some(from_session(client, Action::SessionExpired))
+        }
+        Err(error) => {
+            tracing::warn!("what is listed under an album did not come: {error}");
+            None
+        }
+    }
 }
 
 /// What the loop is told once `target` is fetched for the view waiting on
@@ -5186,6 +5220,88 @@ mod tests {
             super::tuned(&seed, asked, (vec![one], None)).as_slice(),
             [Action::CollectionLoaded { request, tracks }] if *request == asked && tracks.len() == 1
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_album_s_page_is_sent_at_once_and_what_is_listed_under_it_after_asked_with_its_artist(
+    ) {
+        use crate::shell::{Collection, RequestId};
+        let held = music::Track {
+            id: Some("1".into()),
+            playable: true,
+            ..Default::default()
+        };
+        let made = music::Album {
+            artist_refs: vec![music::ArtistRef {
+                name: "Miles Davis".into(),
+                id: Some(music::ItemId::provider("ar-2")),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let rail = music::AlbumCatalogue {
+            also_like: vec![music::Album::default()],
+            ..Default::default()
+        };
+        let shelf = std::sync::Arc::new(crate::catalogue::Shelf {
+            tracks: ["al-1", "down"]
+                .map(|id| (id.to_owned(), vec![held.clone()]))
+                .into(),
+            albums: [("al-1".to_owned(), made)].into(),
+            rails: [("al-1".to_owned(), rail)].into(),
+            ..Default::default()
+        });
+        let session = crate::catalogue::Session::sample_with(std::sync::Arc::clone(&shelf));
+        let app = App {
+            session: Some(session),
+            ..App::default()
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let asked = RequestId(7);
+        // Bounded: this test keeps a sender of its own, so a reply never
+        // sent would leave the wait open for good.
+        let mut next = async || {
+            let wait = std::time::Duration::from_secs(5);
+            tokio::time::timeout(wait, rx.recv()).await.ok().flatten()
+        };
+        let album = |id: &str| Collection::Album(id.into());
+        super::open_collection(&app, album("al-1"), "Kind of Blue".into(), asked, &tx);
+        assert!(matches!(
+            next().await,
+            Some(Action::ArtistLoaded { request, page })
+                if request == asked && page.appears_on.is_empty() && page.top_tracks.len() == 1
+        ));
+        assert!(matches!(
+            next().await,
+            Some(Action::AlbumRailRead { request, rail }) if request == asked && rail.related.len() == 1
+        ));
+        let rails = || shelf.rails_asked.lock().expect("asked").clone();
+        assert_eq!(rails(), ["al-1 by ar-2"]);
+
+        // One the service fails on leaves the page as it is, with a line
+        // in the log; and an artist's page has none to ask for.
+        super::open_collection(&app, album("down"), String::new(), asked, &tx);
+        let down = match next().await {
+            Some(Action::ArtistLoaded { page, .. }) => page.rail.expect("what to ask with"),
+            other => panic!("{other:?}"),
+        };
+        assert!(next().await.is_none(), "nothing of a rail that failed");
+        assert_eq!(rails(), ["al-1 by ar-2", "down"]);
+        let artist = Collection::Artist("down".into());
+        super::open_collection(&app, artist, String::new(), asked, &tx);
+        assert!(matches!(next().await, Some(Action::ArtistLoaded { .. })));
+        assert!(next().await.is_none(), "an artist has no such rail");
+        assert_eq!(rails().len(), 2);
+
+        // A sign-in the service no longer takes is told as any other
+        // request tells it.
+        let client = app.session.clone().expect("a session");
+        shelf
+            .expired
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let told = super::album_rail(&client, &down, asked).await;
+        let told = said_by(&client, told.expect("said"));
+        assert!(matches!(told, Action::SessionExpired), "{told:?}");
     }
 
     #[tokio::test(start_paused = true)]

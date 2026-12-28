@@ -662,6 +662,12 @@ pub enum Action {
         request: RequestId,
         records: crate::catalogue::Discography,
     },
+    /// What the service lists under the songs of the album whose page
+    /// `request` opened.
+    AlbumRailRead {
+        request: RequestId,
+        rail: crate::library::AlbumRail,
+    },
     /// A song's own page.
     SongLoaded {
         request: RequestId,
@@ -5607,6 +5613,7 @@ impl App {
             | Action::CollectionLoaded { .. }
             | Action::ArtistLoaded { .. }
             | Action::SinglesRead { .. }
+            | Action::AlbumRailRead { .. }
             | Action::PageLoaded { .. }
             | Action::OpenTarget { .. }
             | Action::ArtistsCredited { .. }
@@ -6042,6 +6049,7 @@ impl App {
             }
             Action::ArtistLoaded { request, page } => self.on_artist_loaded(request, *page),
             Action::SinglesRead { request, records } => self.on_singles_read(request, records),
+            Action::AlbumRailRead { request, rail } => self.on_album_rail(request, rail),
             Action::PageLoaded {
                 request,
                 title,
@@ -7520,6 +7528,22 @@ impl App {
         // A page that leaves the cursor near the last card: the next one
         // at once.
         self.read_on()
+    }
+
+    /// What the service lists under an album's songs let into the page
+    /// `request` opened, on screen or held in the views back and forward.
+    /// One for a view since closed is for no page.
+    fn on_album_rail(
+        &mut self,
+        request: RequestId,
+        rail: crate::library::AlbumRail,
+    ) -> Option<Action> {
+        let (_, held) = self.artists().find(|(asked, _)| *asked == request)?;
+        let page = held.page.as_mut()?;
+        page.albums = rail.by_artist;
+        page.appears_on = rail.related;
+        page.similar = rail.artists;
+        None
     }
 
     /// The view the one on screen was opened from, where that one is the
