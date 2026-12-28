@@ -26,8 +26,8 @@ pub use carried::tidal_sign_in as carry_tidal_sign_in_over;
 #[doc(hidden)]
 pub use sample::Shelf;
 pub use session::{
-    session_track, shared_track, unix_now, CommentFeed, Context, Discography, ReleaseFeed, Session,
-    Streamed, Waveform, NO_FILE_DELETION, NO_FOLDER_EDITS, NO_PINS, NO_PLAYLIST_COVERS,
+    session_track, shared_track, unix_now, CommentFeed, Context, Discography, RailOf, ReleaseFeed,
+    Session, Streamed, Waveform, NO_FILE_DELETION, NO_FOLDER_EDITS, NO_PINS, NO_PLAYLIST_COVERS,
     NO_PLAYLIST_FILES, NO_RADIO, NO_RELEASES, NO_SMART_PLAYLISTS, NO_TAG_EDITING,
 };
 

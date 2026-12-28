@@ -75,6 +75,18 @@ impl<T: Clone> Held<T> {
         }
     }
 
+    /// What `peek` names, read with `read` and held for the minute: asked
+    /// for again, it is the read held, waited for if still on its way. One
+    /// that failed is read again.
+    pub async fn kept<E>(
+        &self,
+        peek: &Peek,
+        read: impl Future<Output = Result<T, E>>,
+    ) -> Result<T, E> {
+        let cell = self.cell(peek);
+        cell.get_or_try_init(|| read).await.cloned()
+    }
+
     /// Whether a read of `peek` is held, or on its way.
     pub fn holds(&self, peek: &Peek) -> bool {
         self.fresh().iter().any(|(held, ..)| held == peek)
@@ -206,6 +218,21 @@ mod tests {
         assert_eq!(read_ahead(&held, &ids).await, HELD + 1);
         assert_eq!(read_ahead(&held, &ids[1..]).await, 0);
         assert_eq!(read_ahead(&held, &ids[..1]).await, 1, "the first let go");
+    }
+
+    #[tokio::test]
+    async fn what_is_kept_is_read_once_and_what_failed_is_read_again() {
+        let (held, reads) = (Held::default(), AtomicUsize::new(0));
+        for _ in 0..2 {
+            let kept = held.kept(&album("a"), read(&reads, "kept")).await;
+            assert_eq!(kept.as_deref(), Ok("kept"));
+        }
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        let b = album("b");
+        let down = held.kept(&b, async { Err("down".to_owned()) }).await;
+        assert_eq!(down, Err("down".to_owned()));
+        let again = held.kept(&b, read(&reads, "again")).await;
+        assert_eq!(again.as_deref(), Ok("again"));
     }
 
     #[tokio::test]

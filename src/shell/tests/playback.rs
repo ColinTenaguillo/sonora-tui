@@ -98,6 +98,7 @@ fn no_view_paints_under_the_now_playing_bar() {
                 name: "Daft Punk".into(),
                 picture: None,
                 about: None,
+                rail: None,
                 top_tracks: some_tracks(&["One", "Two", "Three"]),
                 albums: (0..4)
                     .map(|i| crate::library::Album {

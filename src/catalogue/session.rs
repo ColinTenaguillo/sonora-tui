@@ -27,8 +27,8 @@ use crate::domain::{Card, Target};
 use crate::domain::{Credit, Track, TrackId};
 use crate::library::outline::Entry;
 use crate::library::{
-    Album, Artist, ArtistPage, Day, FavouriteIds, Filed, Folder, Heard, PageKind, Playlist,
-    Release, SongPage,
+    Album, AlbumRail, Artist, ArtistPage, Day, FavouriteIds, Filed, Folder, Heard, PageKind,
+    Playlist, Release, SongPage,
 };
 use crate::search::Results;
 
@@ -91,6 +91,15 @@ enum Singles {
     Coming(music::Pages<music::Album>),
     /// Past the last page, or never there to be read.
     Over,
+}
+
+/// The album a page is of, as its service described it: what the page
+/// keeps to ask the service, once it is up, for what it lists under the
+/// album's songs.
+#[derive(Debug, Clone)]
+pub struct RailOf {
+    id: String,
+    album: music::Album,
 }
 
 /// An artist's records once a page of their singles is among them: the two
@@ -243,6 +252,9 @@ pub struct Session {
     /// on a card of one, for the opening that follows.
     pages_ahead: Held<ArtistPage>,
     playlists_ahead: Held<Vec<Track>>,
+    /// What the service lists under an album's songs, held as long as a
+    /// page read ahead: an album opened again asks nothing.
+    rails: Held<AlbumRail>,
     /// The day each favourite was liked, as the service told it when its
     /// favourites were read, or as it was liked here.
     liked: std::sync::Mutex<HashMap<TrackId, Day>>,
@@ -360,6 +372,7 @@ impl Session {
             deleted: Default::default(),
             pages_ahead: Default::default(),
             playlists_ahead: Default::default(),
+            rails: Default::default(),
             liked: Default::default(),
             memberships: Default::default(),
             saved: Default::default(),
@@ -2929,9 +2942,9 @@ impl Session {
         Ok(self.on_disk(self.tracks(tracks)))
     }
 
-    /// The album's tracks, and under them the rail the service draws:
-    /// related records and artists. The rail is extra, so a service that
-    /// cannot answer for it leaves it empty rather than failing the page.
+    /// The album's tracks, and what to ask its service with for what it
+    /// lists under them, which [`Self::album_rail`] reads: the page does
+    /// not wait for it, and one read ahead for a card never asks.
     pub async fn album_page(&self, id: &str, title: &str) -> Result<ArtistPage> {
         let peek = Peek::Album(id.to_owned());
         let page = self.pages_ahead.open(&peek, self.read_album(id)).await?;
@@ -2944,18 +2957,51 @@ impl Session {
     }
 
     async fn read_album(&self, id: &str) -> Result<ArtistPage> {
-        let (detail, rail) = tokio::join!(self.api.album(id), self.api.album_catalogue(id, None));
-        let detail = detail.map_err(error)?;
-        let rail = rail.unwrap_or_default();
+        let detail = self.api.album(id).await.map_err(error)?;
+        let rail = RailOf {
+            id: id.to_owned(),
+            album: detail.album.clone(),
+        };
         Ok(ArtistPage {
             kind: PageKind::Album,
             id: id.to_owned(),
             about: Some(super::song::about_album(&detail.album, detail.tracks.len())),
+            rail: Some(rail),
             picture: detail.album.cover_large.or(detail.album.cover),
             top_tracks: self.on_disk(self.tracks(detail.tracks)),
-            appears_on: rail.also_like.into_iter().map(album).collect(),
-            similar: rail.similar.into_iter().map(artist).collect(),
             ..ArtistPage::default()
+        })
+    }
+
+    /// What the service lists under the songs of the album a page is
+    /// `of`, held for a minute as a page read ahead is: opening the album
+    /// again asks the service nothing.
+    pub async fn album_rail(&self, of: &RailOf) -> Result<AlbumRail> {
+        let peek = Peek::Album(of.id.clone());
+        self.rails.kept(&peek, self.read_rail(of)).await
+    }
+
+    async fn read_rail(&self, of: &RailOf) -> Result<AlbumRail> {
+        // Most services find it through the album's artist, and list
+        // nothing when none is named: the first credited who has a page,
+        // as Sonora asks.
+        let mut credited = of.album.artist_refs.iter();
+        let by = credited.find_map(|artist| artist.id.as_ref());
+        let by = by.map(music::ItemId::as_str);
+        let rail = self.api.album_catalogue(&of.id, by).await;
+        let rail = rail.map_err(error)?;
+        // Headed as Sonora heads them: more by the artist where every one
+        // shares an artist with the album, records like it otherwise.
+        let own = (rail.also_like.iter()).all(|other| other.shares_artist(&of.album));
+        let albums: Vec<Album> = rail.also_like.into_iter().map(album).collect();
+        let (by_artist, related) = match own {
+            true => (albums, Vec::new()),
+            false => (Vec::new(), albums),
+        };
+        Ok(AlbumRail {
+            by_artist,
+            related,
+            artists: rail.similar.into_iter().map(artist).collect(),
         })
     }
 
@@ -3992,6 +4038,94 @@ mod tests {
         assert_eq!((kind, artist.as_str()), ("EP", "Miles Davis"));
         assert_eq!(day.as_deref(), Some("Aug 17, 1959"));
         assert_eq!(notices, ["© 1959 Columbia", "℗ 1959 Sony"]);
+    }
+
+    #[tokio::test]
+    async fn an_album_s_rail_is_read_apart_from_its_page_with_the_first_artist_credited_who_has_one(
+    ) {
+        let credited = |name: &str, id: Option<&str>| music::ArtistRef {
+            name: name.into(),
+            id: id.map(music::ItemId::provider),
+            ..Default::default()
+        };
+        let by = |name: &str, credits: Vec<music::ArtistRef>| music::Album {
+            id: music::ItemId::provider(name),
+            name: name.into(),
+            artist_refs: credits,
+            ..Default::default()
+        };
+        let made = by(
+            "Kind of Blue",
+            vec![
+                credited("A guest", None),
+                credited("Miles Davis", Some("ar-2")),
+                credited("Gil Evans", Some("ar-3")),
+            ],
+        );
+        let theirs = by("Milestones", vec![credited("Gil Evans", Some("ar-3"))]);
+        let guests = by("Guesting", vec![credited("a guest", None)]);
+        let another = by("Giant Steps", vec![credited("John Coltrane", Some("ar-9"))]);
+        let peer = music::SavedArtist {
+            id: music::ItemId::provider("ar-9"),
+            name: "John Coltrane".into(),
+            ..Default::default()
+        };
+        let rail = |albums: &[&music::Album]| music::AlbumCatalogue {
+            also_like: albums.iter().map(|&album| album.clone()).collect(),
+            similar: vec![peer.clone()],
+            ..Default::default()
+        };
+        let shelf = Arc::new(super::super::Shelf {
+            tracks: ["own", "mixed", "down"]
+                .map(|id| (id.to_owned(), vec![a_track("1")]))
+                .into(),
+            albums: ["own", "mixed", "down"]
+                .map(|id| (id.to_owned(), made.clone()))
+                .into(),
+            rails: [
+                ("own".to_owned(), rail(&[&theirs, &guests])),
+                ("mixed".to_owned(), rail(&[&theirs, &another])),
+            ]
+            .into(),
+            ..Default::default()
+        });
+        let session = super::Session::sample_with(Arc::clone(&shelf));
+        let asked = || std::mem::take(&mut *shelf.rails_asked.lock().expect("asked"));
+        let page = async |id| {
+            let page = session.album_page(id, "Kind of Blue").await;
+            page.expect("its page")
+        };
+        let names = |albums: &[Album]| -> Vec<String> {
+            albums.iter().map(|album| album.title.clone()).collect()
+        };
+
+        let own = page("own").await;
+        assert_eq!(asked(), [""; 0], "the page does not wait for its rail");
+        assert!(own.albums.is_empty() && own.appears_on.is_empty() && own.similar.is_empty());
+        let of = own.rail.expect("what to ask with");
+        // Every record shares an artist with the album, by id or, for one
+        // with no page, by name: more by the artist.
+        for _ in 0..2 {
+            let rail = session.album_rail(&of).await.expect("its rail");
+            assert_eq!(names(&rail.by_artist), ["Milestones", "Guesting"]);
+            assert!(rail.related.is_empty());
+            let artists: Vec<_> = rail.artists.iter().map(|a| a.name.as_str()).collect();
+            assert_eq!(artists, ["John Coltrane"]);
+        }
+        assert_eq!(asked(), ["own by ar-2"], "held for the next opening");
+
+        let of = page("mixed").await.rail.expect("what to ask with");
+        let rail = session.album_rail(&of).await.expect("its rail");
+        assert!(rail.by_artist.is_empty());
+        assert_eq!(names(&rail.related), ["Milestones", "Giant Steps"]);
+
+        // One the service failed on is asked for again.
+        let of = page("down").await.rail.expect("what to ask with");
+        let _ = asked();
+        for _ in 0..2 {
+            assert!(session.album_rail(&of).await.is_err());
+        }
+        assert_eq!(asked(), ["down by ar-2", "down by ar-2"]);
     }
 
     #[tokio::test]
