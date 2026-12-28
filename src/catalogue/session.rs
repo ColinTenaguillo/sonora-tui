@@ -6360,6 +6360,7 @@ mod tests {
                 label: String::new(),
                 copyrights: Vec::new(),
                 added_at: None,
+                explicit: false,
             }))
         };
         assert_eq!(album(0, ReleaseType::Single).detail, "Single");
@@ -6565,6 +6566,7 @@ mod tests {
             label: String::new(),
             copyrights: Vec::new(),
             added_at: None,
+            explicit: false,
         };
         let p = page(
             "ar-1",

@@ -344,6 +344,10 @@ highlighted. Enter opens the session again on the choice. The row names
 every library the account reads, those picked in Sonora included, since
 both keep the same sign-in.
 
+Give the address Navidrome itself answers at: what it serves beside the
+Subsonic API, its libraries and its playlists with rules among them, is
+asked there alone, and not of another host the address redirects to.
+
 The internet radio stations the server keeps are listed under Radio, a nav
 entry only a Subsonic server has, between Profiles and Settings. Enter
 plays one, `N` adds one from its name, the address of its stream and
@@ -491,7 +495,7 @@ Press `?` in the app for the full list.
 | `.` / `,` | Ten seconds forward / back in the track |
 | `e` / `E` | Queue the selected track, the tracks picked with `v`, or a whole album or playlist, next or after the rest, ahead of what autoplay found |
 | `Q` | What is playing next — `j`/`k` to move, `x` to remove, enter to play, `i` to switch autoplay off or on |
-| `H` | What has been played; Enter queues the song next, and `n` goes to it. After what was played here comes what the service in use lists of the account's plays on any device, as in Sonora's history: Apple Music and SoundCloud keep such a list, and so do Jellyfin, Plex and the Subsonic servers that date each play. It is read at sign-in and each time the history opens, a page further back from its last row, and never kept in the history file. One played on another service than the one in use stays listed, and `Y` still finds a link to it; the other keys that act on a track say where it was played instead, as its id there may be another song's here |
+| `H` | What has been played; Enter queues the song next, and `n` goes to it. After what was played here comes what the service in use lists of the account's plays on any device, as in Sonora's history: Apple Music, Deezer and SoundCloud keep such a list, and so do Jellyfin, Plex and the Subsonic servers that date each play. It is read at sign-in and each time the history opens, a page further back from its last row, and never kept in the history file. One played on another service than the one in use stays listed, and `Y` still finds a link to it; the other keys that act on a track say where it was played instead, as its id there may be another song's here |
 | `z` | Shuffle the queue; again, over a playlist or your saved songs, smart shuffle: a song the service recommends (marked ✦) after every three of the list's; again, off. In a folder, play the tracks of every playlist in it, however deep, shuffled |
 | `r` | Repeat: off, all, one |
 | `S` | Sleep timer: 15, 30, 45, 60 minutes, end of track, off |
@@ -750,8 +754,10 @@ quit, is filed later rather than lost. When a service answers but takes
 none, the status line says so once, and its row in Settings says why, in its
 words, until it takes one: ListenBrainz does so to an account whose e-mail
 address is not verified. One that cannot be reached only leaves a line in
-the log. A second copy of the app open at the same time keeps its own in
-memory, so the two never send the same listen.
+the log, and so does a server of your own whose address redirects to
+another host: a listen carries the key, and goes no further than the
+address given. A second copy of the app open at the same time keeps its
+own in memory, so the two never send the same listen.
 
 teal.fm reads the listens from your Bluesky or other atproto account, so
 the app writes them there itself, signed in with the handle (or the DID)
@@ -785,6 +791,9 @@ each by what it takes:
 - TIDAL is told, as a track heard for thirty seconds or to its end is
   left, when and where in it playback began, paused, jumped and ended, for
   the account's recently played and its history.
+- Deezer is told, as a track heard for thirty seconds or to its end is
+  left, how long it was heard and which album or playlist it was played
+  from, for the account's history, its recaps and its recommendations.
 
 A server that cannot be reached only leaves a line in the log; the music
 goes on.
