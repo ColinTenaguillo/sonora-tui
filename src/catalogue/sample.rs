@@ -407,6 +407,7 @@ impl Sample {
         ProviderSession {
             profile: UserProfile {
                 id: user.unwrap_or_default(),
+                page: None,
                 display_name: "Sam".into(),
                 avatar: Some("https://pictures.test/sam.jpg".into()),
             },

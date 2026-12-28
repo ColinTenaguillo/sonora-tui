@@ -158,6 +158,7 @@ pub fn query(track: &Track, provider: &'static str, kind: &'static str) -> music
         artist: track.artist.clone(),
         album: (!track.album.is_empty()).then(|| track.album.clone()),
         duration: track.duration,
+        isrc: None,
         track: Some(music::TrackKey {
             provider,
             kind,
