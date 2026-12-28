@@ -73,6 +73,7 @@ fn no_key_moves_the_selection_off_the_main_pane() {
             year: None,
             cover: None,
             track_count: 1,
+            explicit: false,
         })
         .collect();
     // The movement keys and Tab. J and K are left out on purpose: they
@@ -302,6 +303,7 @@ fn c_and_a_on_a_new_release_on_the_home_page_open_the_album_and_its_artist() {
             year: None,
             cover: None,
             track_count: 13,
+            explicit: false,
         },
         day: jiff::civil::date(2026, 12, 4),
         kind: "Album",

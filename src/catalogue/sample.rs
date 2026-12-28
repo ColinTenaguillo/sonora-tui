@@ -140,7 +140,8 @@ pub struct Shelf {
     /// copyright and day. One not here says nothing of itself.
     pub albums: HashMap<String, Album>,
     /// What the service lists under each album's songs, by the album's
-    /// id. Those of the album "down" fail to come.
+    /// id: its other versions, and the albums and artists like it. Those
+    /// of the album "down" fail to come.
     pub rails: HashMap<String, music::AlbumCatalogue>,
     /// Each time what is listed under an album was asked for, as "{album}
     /// by {artist}", or "{album}" alone where no artist was named.

@@ -2829,6 +2829,7 @@ fn with_a_black_cover(app: &mut App) {
         year: None,
         cover: Some("u".into()),
         track_count: 1,
+        explicit: false,
     }];
 }
 

@@ -45,6 +45,10 @@ pub struct Card {
     pub artists: Vec<super::Credit>,
     /// Pinned to the top of the library, and drawn with a pin.
     pub pinned: bool,
+    /// An album whose lyrics are explicit, on a card that says so: among
+    /// the versions of one album, where a clean one often has the same
+    /// name.
+    pub explicit: bool,
     /// The names of the playlists a folder holds, however deep: the filter
     /// keeps the folder when one of them passes, as they are not listed
     /// beside it.

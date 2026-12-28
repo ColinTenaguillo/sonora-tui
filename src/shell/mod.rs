@@ -7540,6 +7540,7 @@ impl App {
     ) -> Option<Action> {
         let (_, held) = self.artists().find(|(asked, _)| *asked == request)?;
         let page = held.page.as_mut()?;
+        page.singles = rail.versions;
         page.albums = rail.by_artist;
         page.appears_on = rail.related;
         page.similar = rail.artists;
@@ -7547,7 +7548,8 @@ impl App {
     }
 
     /// The view the one on screen was opened from, where that one is the
-    /// EPs and singles of an artist's page opened whole: a section opened
+    /// EPs and singles of an artist's page opened whole, or the other
+    /// versions an album's page keeps in their place: a section opened
     /// whole is the one grid of cards a page opens, and the page left
     /// says which.
     fn singles_whole(&self) -> Option<&Level> {

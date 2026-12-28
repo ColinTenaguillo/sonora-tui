@@ -75,6 +75,7 @@ fn an_artist() -> sonora_tui::library::ArtistPage {
         year: Some("2001".into()),
         cover: None,
         track_count: 10,
+        explicit: false,
     };
     // As the live page comes back, with the four or five top tracks TIDAL
     // returns.

@@ -1209,6 +1209,7 @@ fn album(a: music::Album) -> Album {
         year: (a.year != 0).then(|| a.year.to_string()),
         cover: a.cover,
         track_count: a.track_count,
+        explicit: a.explicit,
     }
 }
 
@@ -2999,6 +3000,7 @@ impl Session {
             false => (Vec::new(), albums),
         };
         Ok(AlbumRail {
+            versions: rail.versions.into_iter().map(album).collect(),
             by_artist,
             related,
             artists: rail.similar.into_iter().map(artist).collect(),
@@ -4126,6 +4128,37 @@ mod tests {
             assert!(session.album_rail(&of).await.is_err());
         }
         assert_eq!(asked(), ["down by ar-2", "down by ar-2"]);
+    }
+
+    #[tokio::test]
+    async fn an_album_s_rail_lists_the_other_versions_of_the_album_apart_from_the_albums_like_it() {
+        let named = |id: &str, explicit| music::Album {
+            id: music::ItemId::provider(id),
+            name: "good kid".into(),
+            explicit,
+            ..Default::default()
+        };
+        let rail = music::AlbumCatalogue {
+            versions: vec![named("clean", false), named("deluxe", true)],
+            also_like: vec![named("another", false)],
+            ..Default::default()
+        };
+        let shelf = Arc::new(super::super::Shelf {
+            tracks: [("al-1".to_owned(), vec![a_track("1")])].into(),
+            rails: [("al-1".to_owned(), rail)].into(),
+            ..Default::default()
+        });
+        let session = super::Session::sample_with(shelf);
+        let page = session.album_page("al-1", "good kid").await;
+        let of = page.expect("its page").rail.expect("what to ask with");
+        let rail = session.album_rail(&of).await.expect("its rail");
+        let listed = |albums: &[Album]| -> Vec<(String, bool)> {
+            (albums.iter().map(|a| (a.id.clone(), a.explicit))).collect()
+        };
+        let versions = [("clean".to_owned(), false), ("deluxe".to_owned(), true)];
+        assert_eq!(listed(&rail.versions), versions, "under Other versions");
+        let like_it = [("another".to_owned(), false)];
+        assert_eq!(listed(&rail.related), like_it, "under Related albums");
     }
 
     #[tokio::test]

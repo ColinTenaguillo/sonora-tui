@@ -628,6 +628,7 @@ fn a_feed_that_arrives_over_the_rows_of_the_collection_opens_with_what_was_playe
         year: None,
         cover: None,
         track_count: 1,
+        explicit: false,
     }];
     app.refresh_collection_home();
     assert!(drawn(&mut app).contains("Favourite albums"));
@@ -1959,6 +1960,7 @@ fn a_page_read_again_keeps_each_row_on_its_card_and_explore_comes_back_refreshed
         year: None,
         cover: None,
         track_count: 5,
+        explicit: false,
     }]));
     app.update(Action::ArtistsLoaded(vec![crate::library::Artist {
         id: "7".into(),
@@ -2085,6 +2087,7 @@ fn an_empty_home_is_built_from_the_collection_as_it_loads() {
         year: Some("1959".into()),
         cover: None,
         track_count: 5,
+        explicit: false,
     }]));
     let headings: Vec<&str> = app.home.rows.iter().map(|r| r.heading.as_str()).collect();
     assert_eq!(headings, ["Playlists", "Favourite albums"]);
