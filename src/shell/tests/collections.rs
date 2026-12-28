@@ -18,6 +18,7 @@ fn every_card_a_grid_counts_as_visible_is_drawn() {
                 year: None,
                 cover: None,
                 track_count: 0,
+                explicit: false,
             })
             .collect(),
     ));
@@ -375,6 +376,7 @@ fn an_album(name: &str) -> crate::library::Album {
         year: None,
         cover: None,
         track_count: 1,
+        explicit: false,
     }
 }
 
@@ -990,6 +992,7 @@ fn each_grid_keeps_its_own_place() {
             year: None,
             cover: None,
             track_count: 10,
+            explicit: false,
         })
         .collect();
 

@@ -69,6 +69,9 @@ pub struct Album {
     pub year: Option<String>,
     pub cover: Option<String>,
     pub track_count: u32,
+    /// Whether its lyrics are explicit: its card says so among the other
+    /// versions of an album, where a clean one often has the same name.
+    pub explicit: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -123,6 +126,8 @@ pub struct AboutAlbum {
 /// which does not wait for it.
 #[derive(Debug, Default, Clone)]
 pub struct AlbumRail {
+    /// The album's other versions: its deluxe, clean or remastered ones.
+    pub versions: Vec<Album>,
     /// More records by the album's artists, where the service lists no
     /// other: Sonora heads the same records one way or the other.
     pub by_artist: Vec<Album>,
@@ -153,7 +158,7 @@ pub struct ArtistPage {
     pub top_tracks: Vec<Track>,
     pub albums: Vec<Album>,
     /// EPs and singles, which the web client shows as its own row under the
-    /// albums.
+    /// albums. On an album's page, the album's other versions.
     pub singles: Vec<Album>,
     /// Records the artist appears on rather than made: compilations, other
     /// people's albums.

@@ -1240,6 +1240,7 @@ fn an_album_page_takes_what_its_service_lists_under_its_songs_when_that_comes() 
         ..an_artist_page().albums.remove(0)
     };
     let rail = crate::library::AlbumRail {
+        versions: vec![record("Deluxe")],
         by_artist: vec![record("Milestones")],
         related: vec![record("Giant Steps")],
         artists: vec![crate::library::Artist {
@@ -1252,10 +1253,13 @@ fn an_album_page_takes_what_its_service_lists_under_its_songs_when_that_comes() 
         request,
         rail: rail.clone(),
     };
+    // In Sonora's order: the album's own versions first, then the records
+    // and the artists like it.
     let rows = [
+        ("Other versions", "Deluxe"),
         ("More by the artist", "Milestones"),
-        ("Related artists", "John Coltrane"),
         ("Related albums", "Giant Steps"),
+        ("Related artists", "John Coltrane"),
     ];
     // Each row's heading, then its card, down the page.
     let shown = |app: &mut App| {
@@ -1279,6 +1283,67 @@ fn an_album_page_takes_what_its_service_lists_under_its_songs_when_that_comes() 
     app.update(rail_of(request));
     press(&mut app, KeyCode::Char(']'));
     assert!(shown(&mut app), "{}", drawn_sized(&mut app, 120, 80));
+}
+
+#[test]
+fn an_album_page_lists_its_other_versions_and_marks_the_explicit_one() {
+    // A clean and an explicit master often have one name between them:
+    // the mark is all that tells their two cards apart.
+    use crate::library::PageKind;
+    let mut app = signed_in(sidebar::Section::Albums);
+    app.open = Some(OpenCollection {
+        title: "good kid".into(),
+        subtitle: String::new(),
+        detail: String::new(),
+        cover: None,
+        round_cover: false,
+        came_from: sidebar::Section::Albums,
+        request: RequestId::default(),
+        target: Some(Collection::Album("20556792".into())),
+    });
+    let version = |id: &str, explicit| crate::library::Album {
+        id: id.into(),
+        title: "m.A.A.d city".into(),
+        artist: "Kendrick Lamar".into(),
+        artists: Vec::new(),
+        year: Some("2012".into()),
+        cover: None,
+        track_count: 12,
+        explicit,
+    };
+    let page = crate::library::ArtistPage {
+        kind: PageKind::Album,
+        id: "20556792".into(),
+        name: "good kid".into(),
+        top_tracks: some_tracks(&["Money Trees"]),
+        ..Default::default()
+    };
+    let request = open_request(&app);
+    app.update(Action::ArtistLoaded {
+        request,
+        page: Box::new(page),
+    });
+    let rail = crate::library::AlbumRail {
+        versions: vec![version("clean", false), version("explicit", true)],
+        ..Default::default()
+    };
+    app.update(Action::AlbumRailRead { request, rail });
+
+    let screen = drawn_sized(&mut app, 120, 50);
+    assert!(screen.contains("Other versions"), "{screen}");
+    let titles = (screen.lines())
+        .find(|line| line.matches("m.A.A.d city").count() == 2)
+        .unwrap_or_else(|| panic!("the two cards side by side:\n{screen}"));
+    let after: Vec<&str> = titles.split("m.A.A.d city").skip(1).collect();
+    let marks: Vec<&str> = after.iter().map(|rest| rest.trim()).collect();
+    assert_eq!(marks, ["", icons::explicit()], "{titles}");
+
+    // The same records under an artist are their singles, which Sonora
+    // does not mark.
+    let mut page = app.artist.page.clone().expect("the page");
+    page.kind = PageKind::Artist;
+    let singles = artistview::cards(&page, artistview::Section::Singles);
+    assert_eq!(singles.iter().filter(|card| card.explicit).count(), 0);
 }
 
 #[test]

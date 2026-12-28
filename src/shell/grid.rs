@@ -476,6 +476,7 @@ mod tests {
                 year: None,
                 cover: None,
                 track_count: 14,
+                explicit: false,
             },
             day: jiff::civil::date(2026, 12, 4),
             kind: "Album",

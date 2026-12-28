@@ -136,7 +136,8 @@ pub enum Section {
     #[default]
     Tracks,
     Albums,
-    /// EPs and singles, which the web client draws under the albums.
+    /// EPs and singles, which the web client draws under the albums. An
+    /// album's page keeps the album's other versions there.
     Singles,
     /// The playlists the artist put together, which Sonora draws under
     /// the records.
@@ -164,12 +165,21 @@ impl Section {
     ];
 
     /// The sections in the order they are drawn, skipping the ones this
-    /// artist has nothing for.
+    /// page has nothing for. An album's are in Sonora's order: its other
+    /// versions first, then the records and the artists like it.
     pub fn present(page: &ArtistPage) -> Vec<Section> {
-        Self::ALL
-            .into_iter()
-            .filter(|s| !s.is_empty(page))
-            .collect()
+        let drawn = match page.kind {
+            PageKind::Artist => Self::ALL,
+            PageKind::Album => [
+                Section::Tracks,
+                Section::Singles,
+                Section::Albums,
+                Section::AppearsOn,
+                Section::Similar,
+                Section::Playlists,
+            ],
+        };
+        drawn.into_iter().filter(|s| !s.is_empty(page)).collect()
     }
 
     fn is_empty(self, page: &ArtistPage) -> bool {
@@ -586,7 +596,14 @@ const PORTRAIT_ROWS: u16 = carousel::COVER_HEIGHT;
 pub fn cards(page: &ArtistPage, section: Section) -> Vec<Card> {
     match section {
         Section::Albums => page.albums.iter().map(carousel::album_card).collect(),
-        Section::Singles => page.singles.iter().map(carousel::album_card).collect(),
+        Section::Singles => (page.singles.iter())
+            .map(|record| Card {
+                // Said of a version alone, as in Sonora: a clean and an
+                // explicit one often have one name between them.
+                explicit: page.kind == PageKind::Album && record.explicit,
+                ..carousel::album_card(record)
+            })
+            .collect(),
         Section::Playlists => (page.playlists.iter())
             .map(carousel::playlist_card)
             .collect(),
@@ -1059,6 +1076,7 @@ mod tests {
             year: Some("2001".into()),
             cover: None,
             track_count: 10,
+            explicit: false,
         };
         ArtistPage {
             id: (0).to_string(),
@@ -1333,6 +1351,7 @@ mod tests {
                 year: None,
                 cover: None,
                 track_count: 1,
+                explicit: false,
             })
             .collect();
 
@@ -1767,6 +1786,7 @@ mod tests {
                     year: Some("2001".into()),
                     cover: None,
                     track_count: 10,
+                    explicit: false,
                 })
                 .collect(),
             similar: (0..3)

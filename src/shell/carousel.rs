@@ -804,7 +804,11 @@ pub(crate) fn render_card<F>(
 
     // The heart a favourite track carries, after the title: what `F` did
     // has to show somewhere, and the title line is the one every card has.
-    let mark = heart(liked);
+    // An explicit record's mark comes before it, as on a track's row.
+    let mark = match card.explicit {
+        true => format!(" {}{}", super::icons::explicit(), heart(liked)),
+        false => heart(liked),
+    };
     let title = pinned_title(&card.title, card.pinned);
     let title_line = |width: u16| marked_title(&title, &mark, width, text_style, palette);
 
@@ -1593,6 +1597,7 @@ mod tests {
             year: Some("2001".into()),
             cover: None,
             track_count: 10,
+            explicit: false,
         };
         let card = album_card(&album);
         assert!(!card.round, "an album is a square cover");

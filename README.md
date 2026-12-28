@@ -58,7 +58,8 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
   and a search shows each kind it finds as it lands
 - An album's page as Sonora's: what kind of release it is, who it is by,
   the day it came out, how many songs it has and how long they run, its
-  copyright or label, then its songs and the albums and artists like it
+  copyright or label, then its songs, its other versions, an explicit one
+  marked `E`, and the albums and artists like it
 - A long album, artist or playlist keeps the screen for its songs: scrolled
   past the first ones, its header is down to three rows, a small cover, the
   name and the filter box, and is back whole near the top, the songs staying

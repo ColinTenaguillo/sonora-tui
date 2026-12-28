@@ -326,6 +326,7 @@ fn with_albums(n: u64) -> App {
             year: Some("2026".into()),
             cover: None,
             track_count: 10,
+            explicit: false,
         })
         .collect();
     app
@@ -399,6 +400,7 @@ fn some_results() -> crate::search::Results {
                 year: Some("2001".into()),
                 cover: None,
                 track_count: 10,
+                explicit: false,
             })
             .collect(),
         artists: (0..8)
@@ -537,6 +539,7 @@ fn an_artist_page() -> crate::library::ArtistPage {
                 year: Some("2001".into()),
                 cover: None,
                 track_count: 10,
+                explicit: false,
             })
             .collect(),
         similar: (0..2)
