@@ -1,291 +1,207 @@
-//! The messages traded with the Sonora Session server, one JSON object per WebSocket text frame.
-//! The server keeps the same types in its own repository, so a field added on either side has to
-//! be optional until both know it.
+//! The messages traded with the Sonora Session server: sonora's own, from
+//! its `rooms` crate, so what the protocol gains comes with the pin.
 
-use std::ops::Deref;
+use std::collections::BTreeSet;
 
-use music::Track;
-use serde::{Deserialize, Serialize};
+use music::{fitted, Isrc, ItemId, Track, LONGEST_TRACK};
+use rooms::room::outgoing;
 
-/// The protocol this client speaks.
-pub const VERSION: u32 = 1;
+use super::UPCOMING;
 
-/// What a Session may ask of every app in it: a rule all of them have to follow for the session
-/// to work at all, rather than something one app can simply go without. It is the app's own
-/// doing, not the provider's, so it is nothing like [`music::features`]. The names are what
-/// travels on the wire, and the server matches them without reading them, so a new one needs no
-/// server of its own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Capability {
-    /// The app finds a song shared from another service on the one signed in here, so the
-    /// members of a session need not listen on the same service.
-    CrossProvider,
-}
+pub use rooms::wire::{Capability, Carried, Member, Reason, Reply, Request, Shared, VERSION};
 
-impl Capability {
-    /// Everything this app can do, as the server is told.
-    pub fn supported() -> Vec<String> {
-        [Self::CrossProvider]
-            .iter()
-            .map(|capability| capability.as_str().to_owned())
-            .collect()
-    }
+/// The longest id or address kept: as long as sonora lets an address be,
+/// and longer than any id a service gives.
+const LONGEST: usize = 2048;
 
-    /// The name the wire goes by.
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::CrossProvider => "cross-provider",
+/// More than a Session asks of its apps: each one unknown here is a line
+/// of the log.
+const MOST_NEEDS: usize = 16;
+
+/// The reply held to what this app can draw, save and count with. The
+/// server passes on unread what another listener wrote: a name, a queue,
+/// a length and a position can be anything, and so can what it says
+/// itself, where it is one the listener named.
+///
+/// What a reply may open is [`super::Listening`]'s to say, which tells
+/// the listener's own stations and covers, echoed back in every state,
+/// from another member's. sonora's `Reply::vetted` takes each one of a
+/// reply for another member's and drops what a member should not have
+/// named, which the listener is told of here: it is not what the link
+/// calls.
+pub fn held(mut reply: Reply) -> Reply {
+    // Each kind by name: a kind a later pin brings does not build unheld.
+    let (needs, members, state) = match &mut reply {
+        Reply::Joined {
+            code,
+            provider,
+            needs,
+            members,
+            state,
+            ..
+        } => {
+            fitted::name(code);
+            fitted::name(provider);
+            (Some(needs), Some(members), state.as_mut())
         }
-    }
-
-    /// The capability `name` spells, or `None` for one this app knows nothing of. The server
-    /// only admits an app that listed everything the session asks, so a session this app is in
-    /// never asks for one.
-    pub fn read(name: &str) -> Option<Self> {
-        [Self::CrossProvider]
-            .into_iter()
-            .find(|capability| capability.as_str() == name)
-    }
-}
-
-/// What the client asks of the server.
-#[derive(Clone, Debug, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Request {
-    /// Opens a session on `provider` with this client as its host. `features` is what this app
-    /// can do, which is what the session may come to ask of everyone in it.
-    Create {
-        version: u32,
-        name: String,
-        image: Option<String>,
-        provider: String,
-        features: Vec<String>,
-    },
-    /// Joins the session `code` names. This client keeps the provider it listens on where every
-    /// member can find the others' songs, else it joins on the session's own, which has to be
-    /// among `providers`.
-    Join {
-        version: u32,
-        code: String,
-        name: String,
-        image: Option<String>,
-        providers: Vec<String>,
-        /// The provider this client listens on, which the others see beside its face.
-        provider: Option<String>,
-        features: Vec<String>,
-    },
-    /// What plays here now. `seq` counts this client's own states, which the server echoes.
-    State { state: Box<Shared>, seq: u64 },
-    /// This client listens on `provider` now, after a switch in a session that spans several.
-    Provider { provider: String },
-    /// Leaves the session, which ends it for everyone when the host leaves.
-    Leave,
-    /// Removes a member from the session this client hosts.
-    Kick { member: String },
-    /// Asks for the server's clock. `t` is this client's own, in milliseconds.
-    Ping { t: u64 },
-}
-
-/// What the server tells the client.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Reply {
-    /// This client is in the session now. `needs` is what the session asks of every member. A
-    /// server that knows nothing of it leaves it out, and every member then plays from
-    /// `provider`.
-    Joined {
-        code: String,
-        provider: String,
-        #[serde(default)]
-        needs: Vec<String>,
-        you: String,
-        members: Vec<Member>,
-        state: Option<Shared>,
-    },
-    /// Who is in the session, and what it asks of them, since a member joining on another
-    /// provider adds to it.
-    Members {
-        members: Vec<Member>,
-        #[serde(default)]
-        needs: Vec<String>,
-    },
-    /// What plays in the session now, as member `by` set it in their state `seq`.
-    State {
-        state: Shared,
-        by: String,
-        seq: u64,
-    },
-    Pong {
-        t: u64,
-        now: u64,
-    },
-    /// The host ended the session.
-    Ended,
-    /// The host removed this client from the session.
-    Kicked,
-    Error {
-        reason: Reason,
-        #[serde(default)]
-        provider: Option<String>,
-    },
-}
-
-/// Why the server turned a request down.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum Reason {
-    NotFound,
-    Provider,
-    Full,
-    RateLimited,
-    Busy,
-    /// This address already started as many live sessions as one may.
-    TooMany,
-    Version,
-    /// The session asks something of its members this app did not list among its features.
-    Unsupported,
-    Invalid,
-    #[serde(other)]
-    Unknown,
-}
-
-/// A person in a session, as the server lists them.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-pub struct Member {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub image: Option<String>,
-    pub host: bool,
-    /// The slug of the provider they listen on, when their app and the server said.
-    #[serde(default)]
-    pub provider: Option<String>,
-    /// What their app can do, which an older app or server leaves out. The names are read by
-    /// [`Capability`], the one thing that knows what they mean.
-    #[serde(default)]
-    features: Vec<String>,
-}
-
-impl Member {
-    /// Whether their app can do `capability`.
-    pub fn can(&self, capability: Capability) -> bool {
-        self.features
-            .iter()
-            .any(|listed| Capability::read(listed) == Some(capability))
-    }
-}
-
-/// Playback as one member shares it.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Shared {
-    /// The track playing, or `None` while the member plays nothing that can be shared, such as a
-    /// local file.
-    pub track: Option<Carried>,
-    #[serde(default)]
-    pub upcoming: Vec<Carried>,
-    /// Which of `upcoming` were queued by hand, by index. A member or server that knows nothing
-    /// of it leaves it out, and every upcoming track is then taken to be the collection's.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub queued: Vec<usize>,
-    pub playing: bool,
-    /// Where the track was, in milliseconds, at `at`.
-    pub position: u64,
-    /// The server's clock in milliseconds when the state reached it.
-    #[serde(default)]
-    pub at: u64,
-}
-
-/// A track as the session carries it: the sharer's own model, and the slug of the provider it
-/// is from. A member that names none plays from the session's provider, as every member did
-/// before sessions let several providers in.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Carried {
-    #[serde(flatten)]
-    pub track: Track,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider: Option<String>,
-}
-
-impl Carried {
-    pub fn new(track: Track, provider: &str) -> Self {
-        Self {
-            track,
-            provider: Some(provider.to_owned()),
+        Reply::Members { members, needs } => (Some(needs), Some(members), None),
+        Reply::State { state, .. } => (None, None, Some(state)),
+        Reply::Error { provider, .. } => {
+            provider.iter_mut().for_each(fitted::name);
+            (None, None, None)
         }
+        Reply::Pong { .. } | Reply::Ended | Reply::Kicked => (None, None, None),
+    };
+    if let Some(needs) = needs {
+        needs.truncate(MOST_NEEDS);
+        needs.iter_mut().for_each(fitted::name);
     }
-
-    /// The slug of the provider the track is from, `session` when the sharer named none.
-    pub fn from<'a>(&'a self, session: &'a str) -> &'a str {
-        self.provider.as_deref().unwrap_or(session)
+    for member in members.into_iter().flatten() {
+        fitted::name(&mut member.name);
+        member.provider.iter_mut().for_each(fitted::name);
+        // No face is drawn in a terminal: none is kept to be fetched.
+        member.image = None;
     }
+    let Some(state) = state else {
+        return reply;
+    };
+    let reach = u64::try_from(LONGEST_TRACK.as_millis()).unwrap_or(u64::MAX);
+    state.position = state.position.min(reach);
+    state.upcoming.truncate(UPCOMING);
+    let kept = state.upcoming.len();
+    let marks = state.queued.drain(..).filter(|at| *at < kept);
+    let marks: BTreeSet<usize> = marks.collect();
+    state.queued = marks.into_iter().collect();
+    for carried in state.track.iter_mut().chain(&mut state.upcoming) {
+        carried.provider.iter_mut().for_each(fitted::name);
+        carried.track = taken(&carried.track);
+    }
+    // No app shares a song that names nothing: none plays, as where a
+    // member plays what cannot be shared.
+    state.track.take_if(|carried| carried.id.is_none());
+    reply
 }
 
-impl Deref for Carried {
-    type Target = Track;
-
-    fn deref(&self) -> &Track {
-        &self.track
-    }
+/// A song as this app takes it from a member: what an app tells of one,
+/// so a field no app sends is not read from one that does, each at a size
+/// it can be. An id or a cover's address longer than any is names
+/// nothing and is taken off, of the song, its album or one of its artists.
+/// The code of the recording is read here, once, and is the twelve
+/// characters of one or none.
+fn taken(track: &Track) -> Track {
+    let endless = |id: &ItemId| id.as_str().len() > LONGEST;
+    let mut taken = outgoing(track, false).fitted();
+    // Whether it may be fetched is the Session's to say, as what a reply
+    // may open is.
+    taken.cover = track.cover.clone().filter(|cover| cover.len() <= LONGEST);
+    taken.duration = music::length(taken.duration);
+    taken.id.take_if(|id| id.to_string().len() > LONGEST);
+    taken.album_id.take_if(|id| endless(id));
+    let credited = taken.artist_refs.iter().cloned().map(|mut artist| {
+        artist.id.take_if(|id| endless(id));
+        artist
+    });
+    taken.artist_refs = credited.collect();
+    taken.meta.edit(|meta| {
+        let code = meta.isrc.take().and_then(|code| Isrc::read(&code));
+        meta.isrc = code.map(|code| code.to_string());
+    });
+    taken
 }
 
-impl Shared {
-    /// The upcoming tracks, each with whether it was queued by hand.
-    pub fn upcoming_marked(&self) -> Vec<(Track, bool)> {
-        self.upcoming
-            .iter()
-            .enumerate()
-            .map(|(index, carried)| (carried.track.clone(), self.queued.contains(&index)))
-            .collect()
-    }
-
-    /// The state once its `n`th upcoming track plays, counted from 0, with
-    /// what follows that one still to come.
-    pub fn moved_to(&self, n: usize) -> Option<Self> {
-        let track = self.upcoming.get(n)?.clone();
-        let queued = self.queued.iter();
-        Some(Self {
-            track: Some(track),
-            upcoming: self.upcoming[n + 1..].to_vec(),
-            queued: queued.filter_map(|at| at.checked_sub(n + 1)).collect(),
-            ..*self
-        })
-    }
+/// `shared` once its `n`th upcoming track plays, counted from 0, with
+/// what follows that one still to come.
+pub fn moved_to(shared: &Shared, n: usize) -> Option<Shared> {
+    let track = shared.upcoming.get(n)?.clone();
+    let queued = shared.queued.iter();
+    Some(Shared {
+        track: Some(track),
+        upcoming: shared.upcoming[n + 1..].to_vec(),
+        queued: queued.filter_map(|at| at.checked_sub(n + 1)).collect(),
+        ..*shared
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
-    use music::{TrackId, TrackMeta};
+    use music::Track;
 
     use super::*;
 
-    /// The server reads a track's id at the top of its object to keep local files out, and an
-    /// older member reads the object as a plain track, so the provider sits beside the fields.
     #[test]
-    fn a_carried_track_stays_a_flat_track_object() {
-        let track = Track {
-            id: Some(TrackId::Provider("4uLU6hMCjMI75M1A2tKUQC".into())),
-            name: "Blue Monday".into(),
-            duration: Duration::from_millis(447_500),
-            meta: TrackMeta {
-                isrc: Some("GBAAP0300011".into()),
-                ..TrackMeta::default()
-            }
-            .into(),
-            ..Track::default()
+    fn a_name_is_held_in_every_reply_that_brings_one() {
+        let long = "n".repeat(5_000);
+        let read = |reply: serde_json::Value| {
+            let reply: Reply = serde_json::from_value(reply).expect("a reply");
+            held(reply)
         };
-        let text = serde_json::to_value(Carried::new(track.clone(), "spotify")).unwrap();
-        assert_eq!(text["id"], "4uLU6hMCjMI75M1A2tKUQC");
-        assert_eq!(text["provider"], "spotify");
-        assert_eq!(text["isrc"], "GBAAP0300011");
-        assert_eq!(
-            serde_json::from_value::<Track>(text.clone()).unwrap(),
-            track
-        );
-        let read: Carried = serde_json::from_value(text).unwrap();
-        assert_eq!(read.from("deezer"), "spotify");
-        assert_eq!(read.track, track);
+        let members = serde_json::json!({
+            "type": "members", "needs": vec![long.as_str(); 40],
+            "members": [{"id": "them", "name": long, "host": false, "provider": long}],
+        });
+        let Reply::Members { members, needs } = read(members) else {
+            panic!("the members");
+        };
+        let slug = members[0].provider.as_ref().expect("their service");
+        assert!(members[0].name.len() < long.len() && slug.len() < long.len());
+        assert!(needs[0].len() < long.len(), "what the Session asks");
+        assert_eq!(needs.len(), MOST_NEEDS, "each is a line of the log");
+
+        let state = serde_json::json!({
+            "type": "state", "by": "them", "seq": 1,
+            "state": {"track": {"id": "a", "name": long}, "playing": true, "position": 0},
+        });
+        let Reply::State { state, .. } = read(state) else {
+            panic!("a state");
+        };
+        assert!(state.track.expect("a song").name.len() < long.len());
+
+        let refused = serde_json::json!({"type": "error", "reason": "provider", "provider": long});
+        let Reply::Error { provider, .. } = read(refused) else {
+            panic!("a refusal");
+        };
+        assert!(provider.expect("a service").len() < long.len());
+
+        // A mark that names no song of the queue is none.
+        let song = |id: &str| serde_json::json!({"id": id, "name": id, "isrc": "gb-aap-03-00011"});
+        let mut marked = serde_json::json!({
+            "type": "state", "by": "them", "seq": 2,
+            "state": {
+                "track": song("a"), "upcoming": [song("b"), song("c"), song("d")],
+                "queued": [50, 2, 3], "playing": true, "position": 0,
+            },
+        });
+        let padded = format!("GBAAP0300011{}", "-".repeat(5_000));
+        marked["state"]["upcoming"][0]["isrc"] = padded.into();
+        let Reply::State { state, .. } = read(marked) else {
+            panic!("a state");
+        };
+        assert_eq!(state.queued, [2]);
+        // A code of a recording is read once, however its app wrote it.
+        let codes = state.track.iter().chain(&state.upcoming[..1]);
+        let codes: Vec<_> = codes.map(|song| song.meta.isrc.as_deref()).collect();
+        assert_eq!(codes, [Some("GBAAP0300011"); 2]);
+
+        // What says nothing another listener wrote is passed on as it is.
+        let pong = read(serde_json::json!({"type": "pong", "t": 1, "now": 2}));
+        assert!(matches!(pong, Reply::Pong { t: 1, now: 2 }));
+    }
+
+    #[test]
+    fn a_song_that_names_nothing_is_none_the_session_plays() {
+        // No id, or one longer than any is.
+        let endless = "i".repeat(3_000);
+        for id in [None, Some(endless.as_str())] {
+            let said = serde_json::json!({
+                "type": "state", "by": "them", "seq": 1,
+                "state": {"track": {"id": id, "name": "x"}, "playing": true, "position": 0},
+            });
+            let said: Reply = serde_json::from_value(said).expect("a reply");
+            let Reply::State { state, .. } = held(said) else {
+                panic!("a state");
+            };
+            assert!(state.track.is_none(), "{id:?}");
+        }
     }
 
     #[test]
@@ -308,10 +224,10 @@ mod tests {
             position: 7,
             at: 9,
         };
-        let moved = shared.moved_to(1).unwrap();
+        let moved = moved_to(&shared, 1).unwrap();
         assert_eq!(moved.track.unwrap().name, "c");
         let left: Vec<_> = moved.upcoming.iter().map(|c| c.name.as_str()).collect();
         assert_eq!((left, moved.queued), (vec!["d", "e"], vec![1]));
-        assert!(shared.moved_to(4).is_none());
+        assert!(moved_to(&shared, 4).is_none());
     }
 }

@@ -270,7 +270,7 @@ mod tests {
             ],
         });
         let reply = serde_json::from_value(joined).expect("a reply");
-        listening.heard(Heard::Reply(Box::new(reply)), &Here::default());
+        listening.heard(Heard::said(reply), &Here::default());
         listening
     }
 
@@ -312,7 +312,7 @@ mod tests {
         let members: Vec<_> = members.iter().map(member).collect();
         let reply = serde_json::json!({"type": "members", "members": members});
         let reply = serde_json::from_value(reply).expect("a reply");
-        listening.heard(Heard::Reply(Box::new(reply)), &Here::default());
+        listening.heard(Heard::said(reply), &Here::default());
     }
 
     #[test]

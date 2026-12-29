@@ -2649,7 +2649,7 @@ fn y_and_n_answer_the_widevine_question_whatever_the_keymap_moved() {
 
 /// What the server said, as the link hands it on.
 fn heard(said: serde_json::Value) -> crate::listening::link::Heard {
-    crate::listening::link::Heard::Reply(Box::new(serde_json::from_value(said).expect("a reply")))
+    crate::listening::link::Heard::said(serde_json::from_value(said).expect("a reply"))
 }
 
 /// Joined to the session `123456` on `provider`, hosting it or not, while
