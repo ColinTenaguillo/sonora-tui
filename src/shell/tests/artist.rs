@@ -936,6 +936,7 @@ fn an_album_in_the_favourites_opens_with_its_heart() {
         request: RequestId::default(),
         target: Some(Collection::Album("20556792".into())),
         owner: None,
+        people: None,
     });
     let mut page = an_artist_page();
     page.kind = crate::library::PageKind::Album;
@@ -976,6 +977,7 @@ fn an_artist_the_account_follows_opens_with_its_heart() {
         request: RequestId::default(),
         target: Some(Collection::Artist("42".into())),
         owner: None,
+        people: None,
     });
     let mut page = an_artist_page();
     page.id = "42".into();
@@ -1180,6 +1182,7 @@ fn f_follows_the_artist_whose_page_is_open_whatever_is_selected() {
         request: RequestId::default(),
         target: None,
         owner: None,
+        people: None,
     });
     app.update(Action::ArtistLoaded {
         request: open_request(&app),
@@ -1352,6 +1355,7 @@ fn an_album_page_lists_its_other_versions_and_marks_the_explicit_one() {
         request: RequestId::default(),
         target: Some(Collection::Album("20556792".into())),
         owner: None,
+        people: None,
     });
     let version = |id: &str, explicit| crate::library::Album {
         id: id.into(),
@@ -1416,6 +1420,7 @@ fn an_album_opens_as_a_page_in_the_artists_shape() {
         request: RequestId::default(),
         target: Some(Collection::Album("20556792".into())),
         owner: None,
+        people: None,
     });
     let mut page = an_artist_page();
     page.kind = PageKind::Album;
@@ -1508,6 +1513,7 @@ fn o_sorts_an_album_page_by_title_and_keeps_track_order_until_then() {
         request: RequestId::default(),
         target: Some(Collection::Album("20556792".into())),
         owner: None,
+        people: None,
     });
     let mut page = an_artist_page();
     page.kind = crate::library::PageKind::Album;
@@ -1547,6 +1553,7 @@ fn an_album_page_of(titles: &[&str]) -> App {
         request: RequestId::default(),
         target: Some(Collection::Album("20556792".into())),
         owner: None,
+        people: None,
     });
     let mut page = an_artist_page();
     page.kind = crate::library::PageKind::Album;

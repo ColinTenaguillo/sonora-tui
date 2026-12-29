@@ -21,6 +21,14 @@ pub enum Target {
     /// A station of the service's own, by its id, as Apple Music keeps
     /// them: its songs, read as a radio is.
     Station(String),
+    /// An account's page, by what its service asks for it by.
+    User(String),
+    /// The accounts around one: those it follows, or those who follow it.
+    /// What a link on its page opens.
+    People {
+        account: String,
+        following: bool,
+    },
 }
 
 /// One card: a cover plus its lines of text.

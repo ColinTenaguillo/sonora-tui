@@ -589,6 +589,7 @@ fn with_artist_open() -> App {
         request: RequestId::default(),
         target: None,
         owner: None,
+        people: None,
     });
     app.update(Action::ArtistLoaded {
         request: open_request(&app),
@@ -634,6 +635,7 @@ fn with_open_playlist(app: &mut App, uuid: &str) {
         request: RequestId::default(),
         target: Some(Collection::Playlist(uuid.into())),
         owner: None,
+        people: None,
     });
     // As `open_view` leaves them: the pane's tracks are the playlist's.
     app.section_tracks = Some(Vec::new());

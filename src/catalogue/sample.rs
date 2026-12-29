@@ -9,8 +9,8 @@ use std::time::{Duration, SystemTime};
 use anyhow::{bail, Result};
 use async_trait::async_trait;
 use music::features::{
-    AccountFollows, AiMarks, Comments, EditorsPicks, FileDeletion, FixedCovers, FolderEdits,
-    NewReleases, Pins, PlaylistCovers, PlaylistFiles, PlaylistFolders, PlaylistOrder,
+    AccountFollows, AiMarks, Circles, Comments, EditorsPicks, FileDeletion, FixedCovers,
+    FolderEdits, NewReleases, Pins, PlaylistCovers, PlaylistFiles, PlaylistFolders, PlaylistOrder,
     PlaylistVisibility, Profiles, Qualities, Radio, RadioStations, ServerShares, ShelfPages,
     SkipSegments, SmartPlaylists, SongPages, Stations, TagEditing, Waveforms,
 };
@@ -74,6 +74,11 @@ pub struct Shelf {
     pub accounts: HashMap<String, music::UserDetail>,
     /// What the listener's own page is asked for by, where they have one.
     pub own_page: Option<String>,
+    /// The accounts around each account, page by page, by "{id} followers"
+    /// or "{id} following": a shelf with any makes the service one that
+    /// lists them, each opening written down in `listed` as that. The
+    /// listing of the account "cut" breaks off after its pages.
+    pub circles: HashMap<String, Vec<Vec<music::Follower>>>,
     /// The service lets the listener follow an account, each change
     /// written down in `edits` as "follow account {id}" or "unfollow
     /// account {id}". It turns down the account "shut", and one that is
@@ -393,6 +398,7 @@ impl Sample {
         let accounts = shelf.as_ref().is_some_and(|s| !s.accounts.is_empty());
         let own_page = shelf.as_ref().and_then(|s| s.own_page.clone());
         let follows = shelf.as_ref().is_some_and(|s| s.account_follows);
+        let circles = shelf.as_ref().is_some_and(|s| !s.circles.is_empty());
         let api = Arc::new(Sample {
             shelf,
             links: false,
@@ -422,6 +428,7 @@ impl Sample {
             .with_if::<dyn Stations>(own_stations, || api.clone())
             .with_if::<dyn Profiles>(accounts, || api.clone())
             .with_if::<dyn AccountFollows>(follows, || api.clone())
+            .with_if::<dyn Circles>(circles, || api.clone())
             .with_if::<Qualities>(levels, || Arc::new(Qualities(LEVELS)))
             .with::<dyn PlaylistVisibility>(api.clone());
         let features = match arrival {
@@ -1068,6 +1075,24 @@ impl Profiles for Sample {
     async fn user(&self, id: &str) -> Result<music::UserDetail> {
         self.write_down(|shelf| &shelf.read, format!("account {id}"))?;
         self.kept(|shelf| shelf.accounts.get(id))
+    }
+}
+
+#[async_trait]
+impl Circles for Sample {
+    async fn circle(
+        &self,
+        user_id: &str,
+        circle: music::Circle,
+    ) -> Result<music::Pages<music::Follower>> {
+        let side = match circle {
+            music::Circle::Followers => "followers",
+            music::Circle::Following => "following",
+        };
+        let listing = format!("{user_id} {side}");
+        self.write_down(|shelf| &shelf.listed, listing.clone())?;
+        let pages = self.kept(|shelf| shelf.circles.get(&listing))?;
+        Ok(paged(pages, user_id == "cut"))
     }
 }
 

@@ -585,3 +585,330 @@ fn a_follow_taken_once_the_page_was_left_shows_on_the_way_back_to_it() {
     assert!(screen.contains("12 followers"), "{screen}");
     assert!(!screen.contains("Ana Lima   following"), "{screen}");
 }
+
+/// Ana's page on a service that lists the accounts around one.
+fn ana_with_people() -> AccountPage {
+    AccountPage {
+        followers: Some(12),
+        following: Some(3),
+        lists: true,
+        ..ana()
+    }
+}
+
+/// Accounts as a list of them holds them, each opening its page.
+fn people(ids: &[&str]) -> Vec<carousel::Card> {
+    let person = |id: &&str| carousel::Card {
+        title: id.to_uppercase(),
+        round: true,
+        target: Some(carousel::Target::User((*id).into())),
+        account: Some((*id).into()),
+        ..Default::default()
+    };
+    ids.iter().map(person).collect()
+}
+
+/// A page of the list open comes, its last.
+fn listed(app: &mut App, ids: &[&str]) {
+    let request = open_request(app);
+    let cards = people(ids);
+    app.update(Action::PeopleRead {
+        request,
+        cards,
+        more: None,
+    });
+}
+
+/// The names on the list open, in its order.
+fn names(app: &App) -> Vec<String> {
+    app.open_cards.iter().map(|c| c.title.clone()).collect()
+}
+
+#[test]
+fn an_account_s_page_links_to_those_around_it_and_to_the_artist_it_also_is() {
+    let page = AccountPage {
+        artist: Some("ar-1".into()),
+        ..ana_with_people()
+    };
+    let mut app = on_her_page(page);
+    let screen = drawn(&mut app);
+    for link in ["Followers", "Following", "Go to artist", "Mixtapes album"] {
+        assert!(screen.contains(link), "{link}:\n{screen}");
+    }
+    // The links come first, the cursor on them: each opens what it names.
+    let around = |following| Collection::People {
+        account: "ana".into(),
+        following,
+    };
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(asked_for(&app), Some(around(false)));
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('l'));
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(asked_for(&app), Some(around(true)));
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('l'));
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(asked_for(&app), Some(Collection::Artist("ar-1".into())));
+}
+
+#[test]
+fn an_account_s_page_links_to_no_list_of_no_one_nor_where_its_service_lists_none() {
+    // No one follows her, and the service does not say how many she
+    // follows: neither is a page worth opening.
+    let alone = AccountPage {
+        followers: Some(0),
+        following: None,
+        ..ana_with_people()
+    };
+    let unlisted = AccountPage {
+        lists: false,
+        ..ana_with_people()
+    };
+    for page in [alone, unlisted] {
+        let mut app = on_her_page(page);
+        let screen = drawn(&mut app);
+        for link in ["Followers", "Following", "Go to artist"] {
+            assert!(!screen.contains(link), "{link}:\n{screen}");
+        }
+        // Nor is a row of nothing in the way of her shelves.
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(asked_for(&app), Some(Collection::Album("Mixtapes".into())));
+    }
+}
+
+#[test]
+fn a_page_with_no_shelf_says_so_over_the_links_it_has() {
+    let page = AccountPage {
+        rows: Vec::new(),
+        ..ana_with_people()
+    };
+    let mut app = on_her_page(page);
+    let screen = drawn(&mut app);
+    let line = |said: &str| {
+        let at = screen.lines().position(|line| line.contains(said));
+        at.unwrap_or_else(|| panic!("{said}:\n{screen}"))
+    };
+    assert!(line("Nothing public yet") < line("Followers"), "{screen}");
+    assert_eq!(line("This account shares"), line("Nothing public yet") + 1);
+    // A short pane still shows the links whole, and a row of her cards
+    // where she has some.
+    let mut app = on_her_page(ana_with_people());
+    let screen = drawn_sized(&mut app, 120, 24);
+    for said in ["Followers", "Following", "Mixtapes album"] {
+        assert!(screen.contains(said), "{said}:\n{screen}");
+    }
+}
+
+#[test]
+fn a_list_of_the_accounts_around_one_is_headed_by_whose_it_is_and_opens_each() {
+    let mut app = on_her_page(ana_with_people());
+    press(&mut app, KeyCode::Enter);
+    listed(&mut app, &["bo", "cy"]);
+    let screen = drawn(&mut app);
+    for said in ["Ana Lima — Followers", "BO", "CY"] {
+        assert!(screen.contains(said), "{said}:\n{screen}");
+    }
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(asked_for(&app), Some(Collection::User("bo".into())));
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('l'));
+    press(&mut app, KeyCode::Char('@'));
+    assert_eq!(asked_for(&app), Some(Collection::User("cy".into())));
+}
+
+#[test]
+fn a_list_with_no_one_on_it_says_so_in_sonora_s_words() {
+    let mut app = on_her_page(ana_with_people());
+    press(&mut app, KeyCode::Enter);
+    listed(&mut app, &[]);
+    let screen = drawn(&mut app);
+    assert!(screen.contains("No followers yet"), "{screen}");
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('l'));
+    press(&mut app, KeyCode::Enter);
+    // Still on its way, it says nothing of who is on it.
+    let screen = drawn(&mut app);
+    assert!(!screen.contains("Not following anyone yet"), "{screen}");
+    listed(&mut app, &[]);
+    let screen = drawn(&mut app);
+    assert!(screen.contains("Not following anyone yet"), "{screen}");
+    // `@` there is for the account the list is around, not the listener's.
+    press(&mut app, KeyCode::Char('@'));
+    assert_eq!(asked_for(&app), Some(Collection::User("ana".into())));
+}
+
+#[test]
+fn the_pages_of_a_list_add_up_each_account_once_wherever_the_list_is_kept() {
+    let mut app = on_her_page(ana_with_people());
+    press(&mut app, KeyCode::Enter);
+    let request = open_request(&app);
+    listed(&mut app, &["bo", "cy"]);
+    // A listing that shifts between two pages repeats someone.
+    listed(&mut app, &["cy", "di"]);
+    assert_eq!(names(&app), ["BO", "CY", "DI"]);
+    // Left for the page of one of them, the list takes the page it had
+    // asked for.
+    press(&mut app, KeyCode::Enter);
+    let cards = people(&["eli"]);
+    app.update(Action::PeopleRead {
+        request,
+        cards,
+        more: None,
+    });
+    // The page asked for since is still on its way.
+    let screen = drawn(&mut app);
+    assert!(screen.contains("Loading"), "{screen}");
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(names(&app), ["BO", "CY", "DI", "ELI"]);
+    // Left the other way, the list is ahead and takes its pages still.
+    press(&mut app, KeyCode::Esc);
+    let cards = people(&["flo"]);
+    app.update(Action::PeopleRead {
+        request,
+        cards,
+        more: None,
+    });
+    press(&mut app, KeyCode::Char(']'));
+    assert_eq!(names(&app), ["BO", "CY", "DI", "ELI", "FLO"]);
+    // A page for a list no longer kept is no one's.
+    let cards = people(&["gus"]);
+    app.update(Action::PeopleRead {
+        request: RequestId(u64::MAX),
+        cards,
+        more: None,
+    });
+    assert_eq!(names(&app), ["BO", "CY", "DI", "ELI", "FLO"]);
+}
+
+#[test]
+fn an_artist_listed_twice_among_the_people_around_an_account_is_kept_once() {
+    let mut app = on_her_page(ana_with_people());
+    press(&mut app, KeyCode::Enter);
+    let request = open_request(&app);
+    let artist = |name: &str| carousel::Card {
+        title: name.into(),
+        round: true,
+        target: Some(carousel::Target::Artist(name.to_lowercase())),
+        ..Default::default()
+    };
+    let pages = [
+        vec![artist("ZED"), artist("ZED")],
+        vec![artist("YAN"), artist("ZED")],
+    ];
+    for cards in pages {
+        let more = None;
+        app.update(Action::PeopleRead {
+            request,
+            cards,
+            more,
+        });
+    }
+    assert_eq!(names(&app), ["ZED", "YAN"]);
+    // What an artist goes by is no account's: `@` on one is for the
+    // account the list is around.
+    press(&mut app, KeyCode::Char('@'));
+    assert_eq!(asked_for(&app), Some(Collection::User("ana".into())));
+}
+
+#[test]
+fn a_list_left_before_its_first_page_came_is_not_asked_for_again_once_it_has_it() {
+    let mut app = on_her_page(ana_with_people());
+    press(&mut app, KeyCode::Enter);
+    let request = open_request(&app);
+    press(&mut app, KeyCode::Esc);
+    let cards = people(&["bo"]);
+    app.update(Action::PeopleRead {
+        request,
+        cards,
+        more: None,
+    });
+    press(&mut app, KeyCode::Char(']'));
+    assert_eq!(names(&app), ["BO"]);
+    assert!(open_request(&app) == request, "the list was stamped afresh");
+}
+
+#[test]
+fn the_link_to_the_artist_an_account_is_names_that_artist_to_the_keys_that_act_on_it() {
+    // A page that cannot be followed: `F` there is for the card.
+    let page = AccountPage {
+        artist: Some("ar-1".into()),
+        ..ana()
+    };
+    let mut app = on_her_page(page);
+    let named = app.selected_favourable();
+    assert!(
+        matches!(&named, Some((Favourable::Artist(id), name)) if id == "ar-1" && name == "Ana Lima"),
+        "{named:?}"
+    );
+    let heading = |app: &App| app.open.as_ref().map(|open| open.title.clone());
+    press(&mut app, KeyCode::Char('R'));
+    assert_eq!(heading(&app).as_deref(), Some("Ana Lima Radio"));
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(heading(&app).as_deref(), Some("Ana Lima"));
+}
+
+#[test]
+fn a_first_follower_makes_the_list_of_them_worth_a_link_and_the_last_one_gone_none() {
+    let page = AccountPage {
+        followers: Some(0),
+        following: None,
+        followed: Some(false),
+        lists: true,
+        ..ana()
+    };
+    let mut app = on_her_page(page);
+    assert!(!drawn(&mut app).contains("Followers"));
+    app.update(ana_followed(true, None));
+    let screen = drawn(&mut app);
+    for said in ["Followers", "1 follower"] {
+        assert!(screen.contains(said), "{said}:\n{screen}");
+    }
+    // The cursor stays on the card it was on, under the links now.
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(asked_for(&app), Some(Collection::Album("Mixtapes".into())));
+    // And the copy of the page kept meanwhile loses its link again.
+    app.update(ana_followed(false, None));
+    press(&mut app, KeyCode::Esc);
+    let screen = drawn(&mut app);
+    assert!(!screen.contains("Followers"), "{screen}");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(asked_for(&app), Some(Collection::Album("Mixtapes".into())));
+}
+
+#[test]
+fn the_cursor_stays_on_its_link_when_a_follow_builds_the_links_again() {
+    let page = AccountPage {
+        followed: Some(false),
+        ..ana_with_people()
+    };
+    let mut app = on_her_page(page);
+    press(&mut app, KeyCode::Char('l'));
+    app.update(ana_followed(true, None));
+    press(&mut app, KeyCode::Enter);
+    let following = true;
+    let account = "ana".to_owned();
+    assert_eq!(
+        asked_for(&app),
+        Some(Collection::People { account, following })
+    );
+
+    // The link it was on gone with her last follower, it is on the one
+    // left rather than past it.
+    let page = AccountPage {
+        followers: Some(1),
+        following: None,
+        followed: Some(true),
+        artist: Some("ar-1".into()),
+        ..ana_with_people()
+    };
+    let mut app = on_her_page(page);
+    press(&mut app, KeyCode::Char('l'));
+    app.update(ana_followed(false, None));
+    let screen = drawn(&mut app);
+    assert!(!screen.contains("Followers"), "{screen}");
+    assert!(screen.contains("Go to artist"), "{screen}");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(asked_for(&app), Some(Collection::Artist("ar-1".into())));
+}

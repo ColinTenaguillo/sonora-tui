@@ -253,8 +253,57 @@ async fn opened(
         }
         // Drawn from the folders already read: there is nothing to ask.
         Collection::Folder(_) => Ok(Vec::new()),
+        Collection::People { account, following } => {
+            people_of(client, (account, *following), request).await
+        }
     };
     replies.unwrap_or_else(|error| vec![failed(client, request, error)])
+}
+
+/// The first page of the accounts around `account`, those it follows or
+/// those who follow it, for the list `request` opened.
+async fn people_of(
+    client: &std::sync::Arc<crate::catalogue::Session>,
+    (account, following): (&str, bool),
+    request: RequestId,
+) -> crate::catalogue::Result<Vec<Action>> {
+    let (cards, feed) = client.people(account, following).await?;
+    Ok(vec![people_read(request, cards, feed)])
+}
+
+/// A page of a list of people as the loop is told of it: the listing
+/// goes with it while more may follow, which a page of no one ends.
+fn people_read(
+    request: RequestId,
+    cards: Vec<crate::domain::Card>,
+    feed: crate::catalogue::PeopleFeed,
+) -> Action {
+    let more = (!cards.is_empty()).then_some(feed);
+    Action::PeopleRead {
+        request,
+        cards,
+        more,
+    }
+}
+
+/// The next page of the list of people `request` opened. Why it did not
+/// come is said where the listing is this session's, as for an artist's
+/// singles, and the list then ends where it is.
+fn read_people(
+    app: &App,
+    request: RequestId,
+    feed: &crate::catalogue::PeopleFeed,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    let client = app.session.clone().filter(|session| session.lists(feed));
+    let (feed, tx) = (feed.clone(), action_tx.clone());
+    tokio::spawn(async move {
+        let (cards, failure) = feed.next().await;
+        let _ = tx.send(people_read(request, cards, feed));
+        if let (Some(client), Some(error)) = (client, failure) {
+            let _ = tx.send(refusal(&client, error));
+        }
+    });
 }
 
 /// What the loop is told of the radio built on `seed`: its tracks, and
@@ -1749,6 +1798,7 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
         Action::LoadLyrics(id) => load_lyrics(app, id, action_tx),
         Action::ReadComments(ask) => read_comments(app, ask, action_tx),
         Action::ReadSingles { request, feed } => read_singles(app, *request, feed, action_tx),
+        Action::ReadPeople { request, feed } => read_people(app, *request, feed, action_tx),
         Action::ReadListening { request, seed } => {
             read_listening(app, *request, seed, action_tx);
         }
@@ -8199,6 +8249,252 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_list_of_people_is_read_on_as_the_cursor_nears_its_end_and_says_why_it_stops() {
+        let person = |id: usize| music::Follower {
+            who: music::Contributor {
+                id: format!("p{id}"),
+                name: format!("Person {id}"),
+                avatar: None,
+            },
+            artist: None,
+        };
+        let people = |ids: std::ops::Range<usize>| ids.map(person).collect::<Vec<_>>();
+        let named = |name: &str| music::UserDetail {
+            who: music::Contributor {
+                name: name.into(),
+                ..Default::default()
+            },
+            followers: Some(17),
+            following: Some(1),
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            accounts: [
+                ("ana".to_owned(), named("Ana Lima")),
+                ("cut".to_owned(), named("Cut Short")),
+                ("lone".to_owned(), named("Lone Wolf")),
+            ]
+            .into(),
+            // Ana's second page starts on the last one of the first, as a
+            // listing that moved between the two does; the pages of "cut"
+            // fail, after the first or at once; no one follows "lone", and
+            // the service has no list of whom they follow.
+            circles: [
+                (
+                    "ana followers".to_owned(),
+                    vec![people(0..14), people(13..17)],
+                ),
+                ("cut followers".to_owned(), vec![people(0..1)]),
+                ("cut following".to_owned(), Vec::new()),
+                ("lone followers".to_owned(), Vec::new()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Playlists).await;
+        let by = |owner: &str| crate::library::Playlist {
+            uuid: owner.into(),
+            owned: false,
+            owner: Some(owner.into()),
+            ..crate::library::Playlist::sample(owner, 1)
+        };
+        looped.app.playlists = vec![by("ana"), by("cut"), by("lone")];
+        let typed = |key| Action::Key(KeyEvent::new(key, KeyModifiers::NONE));
+        let held = |looped: &Looped| looped.app.open_cards.len();
+        let more = |looped: &Looped| looped.app.open.as_ref().is_some_and(|o| o.people.is_some());
+        let asked = |looped: &Looped| -> Vec<String> {
+            let listed = looped.shelf.listed.lock().expect("listed").clone();
+            let lists = listed.into_iter().filter(|line| line.contains(" follow"));
+            lists.collect()
+        };
+
+        looped.carry_out(typed(KeyCode::Char('@'))).await;
+        looped.carry_out(typed(KeyCode::Enter)).await;
+        let drawn = screen(&mut looped);
+        for said in ["Ana Lima — Followers", "Person 0"] {
+            assert!(drawn.contains(said), "{said}:\n{drawn}");
+        }
+        // One page, until the cursor is within twelve cards of its end.
+        looped.carry_out(typed(KeyCode::Char('l'))).await;
+        looped.carry_out(Action::Tick).await;
+        assert_eq!(held(&looped), 14);
+        // Then the next, asked for once however long it takes to come.
+        looped.carry_out(typed(KeyCode::Char('l'))).await;
+        looped.send(Some(Action::Tick));
+        looped.carry_out(Action::Tick).await;
+        assert_eq!(held(&looped), 17, "the one listed twice is held once");
+        assert!(more(&looped));
+        // Read to its end, the listing is over: nothing is asked again.
+        for _ in 0..3 {
+            looped.carry_out(typed(KeyCode::Char('l'))).await;
+        }
+        looped.carry_out(Action::Tick).await;
+        assert!(!more(&looped) && held(&looped) == 17);
+        looped.carry_out(Action::Tick).await;
+        assert_eq!(asked(&looped), ["ana followers"]);
+
+        // A listing that breaks off before anyone was read opens no list:
+        // why is said over the page it was asked from.
+        looped.carry_out(typed(KeyCode::Esc)).await;
+        looped.carry_out(typed(KeyCode::Esc)).await;
+        looped.carry_out(typed(KeyCode::Char('l'))).await;
+        looped.carry_out(typed(KeyCode::Char('@'))).await;
+        looped.carry_out(typed(KeyCode::Char('l'))).await;
+        looped.carry_out_refused(typed(KeyCode::Enter)).await;
+        let drawn = screen(&mut looped);
+        for said in ["Cut Short", "17 followers", "cut off"] {
+            assert!(drawn.contains(said), "{said}:\n{drawn}");
+        }
+        // Nothing of it was shown to be short of the rest.
+        for unsaid in ["— Following", "Not following anyone yet", "no more of"] {
+            assert!(!drawn.contains(unsaid), "{unsaid}:\n{drawn}");
+        }
+
+        // No one around an account: said in Sonora's words.
+        looped.carry_out(typed(KeyCode::Esc)).await;
+        looped.carry_out(typed(KeyCode::Char('l'))).await;
+        looped.carry_out(typed(KeyCode::Char('@'))).await;
+        looped.carry_out(typed(KeyCode::Enter)).await;
+        let drawn = screen(&mut looped);
+        for said in ["Lone Wolf — Followers", "No followers yet"] {
+            assert!(drawn.contains(said), "{said}:\n{drawn}");
+        }
+        // And a list the service would not open leaves the page as well.
+        looped.carry_out(typed(KeyCode::Esc)).await;
+        looped.carry_out(typed(KeyCode::Char('l'))).await;
+        looped.carry_out_refused(typed(KeyCode::Enter)).await;
+        let drawn = screen(&mut looped);
+        for said in ["Lone Wolf", "17 followers", "no service behind it"] {
+            assert!(drawn.contains(said), "{said}:\n{drawn}");
+        }
+        assert!(!drawn.contains("— Following"), "{drawn}");
+
+        // One that breaks off further on keeps who it read and says why.
+        looped.carry_out(typed(KeyCode::Esc)).await;
+        looped.carry_out(typed(KeyCode::Char('h'))).await;
+        looped.carry_out(typed(KeyCode::Char('@'))).await;
+        looped.carry_out_refused(typed(KeyCode::Enter)).await;
+        let drawn = screen(&mut looped);
+        for said in [
+            "Cut Short — Followers",
+            "Person 0",
+            "no more of the list: cut off",
+        ] {
+            assert!(drawn.contains(said), "{said}:\n{drawn}");
+        }
+        assert!(!more(&looped));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_list_of_people_is_listed_again_by_a_new_session_and_read_on_under_a_filter() {
+        let person = |id: usize| music::Follower {
+            who: music::Contributor {
+                id: format!("p{id}"),
+                name: format!("Person {id}"),
+                avatar: None,
+            },
+            artist: None,
+        };
+        let people = |ids: std::ops::Range<usize>| ids.map(person).collect::<Vec<_>>();
+        let ana = music::UserDetail {
+            followers: Some(17),
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            accounts: [("ana".to_owned(), ana)].into(),
+            circles: [(
+                "ana followers".to_owned(),
+                vec![people(0..14), people(14..17)],
+            )]
+            .into(),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Playlists).await;
+        looped.app.playlists = vec![crate::library::Playlist {
+            uuid: "ana".into(),
+            owned: false,
+            owner: Some("ana".into()),
+            ..crate::library::Playlist::sample("ana", 1)
+        }];
+        let typed = |key| Action::Key(KeyEvent::new(key, KeyModifiers::NONE));
+        let held = |looped: &Looped| looped.app.open_cards.len();
+        let listings = |looped: &Looped| {
+            let listed = looped.shelf.listed.lock().expect("listed");
+            listed
+                .iter()
+                .filter(|line| *line == "ana followers")
+                .count()
+        };
+        looped.carry_out(typed(KeyCode::Char('@'))).await;
+        looped.carry_out(typed(KeyCode::Enter)).await;
+        assert_eq!((held(&looped), listings(&looped)), (14, 1));
+
+        // Its pages to come were the old session's to read: the list is
+        // asked of the new one, and holds each account once still.
+        looped.carry_out(Action::SessionExpired).await;
+        looped.sign_in_again().await;
+        assert_eq!((held(&looped), listings(&looped)), (14, 2));
+
+        // A filter is over the whole list, the pages not read yet too.
+        for key in ['/', '1', '6'] {
+            looped.carry_out(typed(KeyCode::Char(key))).await;
+        }
+        looped.carry_out(Action::Tick).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Person 16"), "{drawn}");
+        assert_eq!(held(&looped), 17);
+
+        // Read to its end, it is whole: another session lists it no more
+        // than it reads a grid of covers again.
+        looped.carry_out(Action::SessionExpired).await;
+        looped.sign_in_again().await;
+        assert_eq!((held(&looped), listings(&looped)), (17, 2));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_page_of_people_the_service_fails_on_is_said_by_the_session_that_listed_them() {
+        let one = vec![music::Follower::default()];
+        let pages = vec![one.clone(), one];
+        let shelf = crate::catalogue::Shelf {
+            circles: [("cut followers".to_owned(), pages)].into(),
+            ..Default::default()
+        };
+        let looped = Looped::signed_in(shelf, Section::Profiles).await;
+        let session = looped.app.session.clone().expect("a session");
+        // A session that replaced the one the list was opened in: the
+        // failure is not that session's to tell.
+        let other = App {
+            session: Some(crate::catalogue::Session::sample()),
+            ..App::default()
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let asked = crate::shell::RequestId(7);
+        for (app, told) in [(&looped.app, true), (&other, false)] {
+            let (first, feed) = session.people("cut", false).await.expect("a listing");
+            assert_eq!(first.len(), 1);
+            let mut read = async || {
+                super::read_people(app, asked, &feed, &tx);
+                let page = match rx.recv().await {
+                    Some(Action::PeopleRead {
+                        request,
+                        cards,
+                        more,
+                    }) if request == asked => (cards.len(), more.is_some()),
+                    other => panic!("{other:?}"),
+                };
+                (page, rx.try_recv().ok())
+            };
+            let (page, said) = read().await;
+            assert!(page == (1, true) && said.is_none(), "{page:?} {said:?}");
+            let (page, said) = read().await;
+            assert_eq!(page, (0, false));
+            let why = "no more of the list: cut off";
+            let said = matches!(&said, Some(Action::Error(said)) if said == why);
+            assert_eq!(said, told);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn f_on_an_account_s_page_asks_its_service_and_a_refusal_leaves_the_page_as_it_was() {
         let named = |name: &str, artist: Option<&str>| music::UserDetail {
             who: music::Contributor {
@@ -12842,6 +13138,7 @@ mod tests {
             request: crate::shell::RequestId::default(),
             target: Some(crate::shell::Collection::Playlist("mine".into())),
             owner: None,
+            people: None,
         });
         let heading = |looped: &Looped| looped.app.open.as_ref().and_then(|o| o.cover.clone());
         let card = |looped: &Looped| {

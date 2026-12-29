@@ -909,6 +909,7 @@ fn an_opened_collection_still_carries_its_tracks_onto_the_history() {
         request: Default::default(),
         target: None,
         owner: None,
+        people: None,
     });
     app.tracks = vec![sonora_tui::domain::Track {
         id: sonora_tui::domain::TrackId::from(1),
