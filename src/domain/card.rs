@@ -43,6 +43,9 @@ pub struct Card {
     /// Those of an album's artists who have a page: what `a` opens from its
     /// card. A track's card has them in its track.
     pub artists: Vec<super::Credit>,
+    /// What the page of the account behind it is asked for by, where the
+    /// service says who that is: a playlist's owner. What `@` opens.
+    pub account: Option<String>,
     /// Pinned to the top of the library, and drawn with a pin.
     pub pinned: bool,
     /// An album whose lyrics are explicit, on a card that says so: among

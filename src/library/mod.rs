@@ -4,9 +4,11 @@
 use crate::catalogue::{RailOf, ReleaseFeed};
 use crate::domain::{Credit, Track};
 
+mod account;
 pub(crate) mod outline;
 mod releases;
 mod song;
+pub use account::AccountPage;
 pub use outline::{Filed, Folder};
 pub use releases::{months_before, today, Heard, Release, Releases};
 pub use song::{Audience, CreditGroup, Day, Fan, Person, Place, SongPage, Yours};
@@ -21,6 +23,9 @@ pub struct Playlist {
     /// Who made it. TIDAL's editorial playlists have no user behind them, so
     /// the web client shows "TIDAL" there and so do we.
     pub creator: String,
+    /// What that account's page is asked for by, where the service says
+    /// who made it.
+    pub owner: Option<String>,
     pub cover: Option<String>,
     /// Whose picture the cover is, the listener's or the service's own,
     /// where the service says: only the listener's can be taken off.
@@ -47,6 +52,7 @@ impl Playlist {
             track_count,
             duration: None,
             creator: "Coco".into(),
+            owner: None,
             cover: None,
             cover_origin: music::CoverOrigin::Unknown,
             owned: true,

@@ -207,8 +207,15 @@ fn yours_stands_between_the_credits_and_the_fans_with_every_playlist_holding_the
     let selection = app.palette.selection;
     let lit = painted_in(&mut app, 120, 40, |cell| cell.bg == selection);
     assert_eq!(lit.trim(), "Night");
+    // Opened with what the library says of it: its name, and who owns it,
+    // whose page `@` opens from there.
+    app.playlists[2].owner = Some("ana".into());
     press(&mut app, KeyCode::Enter);
-    assert_eq!(app.open.as_ref().expect("a playlist").title, "Night");
+    let open = app.open.as_ref().expect("a playlist");
+    assert_eq!(
+        (open.title.as_str(), open.owner.as_deref()),
+        ("Night", Some("ana"))
+    );
 }
 
 #[test]

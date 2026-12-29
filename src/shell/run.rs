@@ -229,6 +229,11 @@ async fn opened(
                 home: Box::new(home),
             }]
         }),
+        // An account's page is one as well, under who they are.
+        Collection::User(id) => client.account_page(id).await.map(|page| {
+            let page = Box::new(page);
+            vec![Action::AccountLoaded { request, page }]
+        }),
         // A home row in full is a page of rows too, under the name the
         // service gives it.
         Collection::Shelf(id) => client.shelf_page(id).await.map(|(title, home)| {
@@ -5192,9 +5197,31 @@ mod tests {
                 if *request == asked && page.top_tracks.len() == 1
         ));
 
+        // An account's page is one where the service keeps them, under who
+        // they are.
+        let ana = music::UserDetail {
+            who: music::Contributor {
+                name: "Ana Lima".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            accounts: [("ana".to_owned(), ana)].into(),
+            ..Default::default()
+        };
+        let pages = crate::catalogue::Session::sample_with(shelf.into());
+        let account = Collection::User("ana".into());
+        assert!(matches!(
+            super::opened(&pages, &account, "", asked, false).await.as_slice(),
+            [Action::AccountLoaded { request, page }]
+                if *request == asked && page.name == "Ana Lima"
+        ));
+
         // The sample answers none of these, and each failure is said, to
         // the view that asked.
         let unanswered = [
+            account,
             Collection::Radio(crate::domain::TrackId::from(1)),
             Collection::CollectionRadio {
                 seed: music::RadioSeed::Album,
@@ -12662,6 +12689,7 @@ mod tests {
             came_from: Section::Playlists,
             request: crate::shell::RequestId::default(),
             target: Some(crate::shell::Collection::Playlist("mine".into())),
+            owner: None,
         });
         let heading = |looped: &Looped| looped.app.open.as_ref().and_then(|o| o.cover.clone());
         let card = |looped: &Looped| {

@@ -1768,7 +1768,7 @@ fn the_history_opens_over_a_page_and_from_its_newest_song_each_time() {
 }
 
 /// A page of rows headed `headings`, an album card in each.
-fn rows_of(headings: &[&str]) -> Box<crate::browse::Home> {
+pub(super) fn rows_of(headings: &[&str]) -> Box<crate::browse::Home> {
     let row = |heading: &&str| {
         let mut card = carousel::Card::new(format!("{heading} album"), "Someone");
         card.target = Some(carousel::Target::Album((*heading).into()));
@@ -2073,6 +2073,7 @@ fn an_empty_home_is_built_from_the_collection_as_it_loads() {
         track_count: 3,
         duration: None,
         creator: "me".into(),
+        owner: None,
         cover: None,
         cover_origin: music::CoverOrigin::Unknown,
         owned: false,

@@ -49,6 +49,10 @@ pub struct HomeState {
     /// than a section of its own. Explore's own list has none: it is named
     /// by the nav entry that is highlighted.
     pub heading: Option<String>,
+    /// Whose page this is, when it is an account's: who they are is drawn
+    /// over the rows, in place of a heading. Its own `rows` are empty, as
+    /// its shelves are the rows of this page.
+    pub account: Option<crate::library::AccountPage>,
     pub rows: Vec<Row>,
     /// Which row has the selection.
     pub row: usize,
@@ -374,11 +378,136 @@ fn step_within_links(row: &mut Row, down: bool, width: u16) -> bool {
     across.is_some()
 }
 
-/// Rows above the first row: two for a page's own heading, as the renderer
+/// Rows above the first row: two for a page's own heading, or as many as
+/// an account's head takes in a pane `width` by `height`, as the renderer
 /// draws it. Counted from the page itself, so the keys and the scrollbar
 /// cannot assume a header the page has not got.
-fn header_height_of(state: &HomeState) -> u16 {
-    2 * u16::from(state.heading.is_some())
+fn header_height_of(state: &HomeState, width: u16, height: u16) -> u16 {
+    head_of(state, width, height).height
+}
+
+/// How many lines of what an account wrote its page draws: Sonora folds it
+/// to three.
+const ABOUT_LINES: u16 = 3;
+
+/// Where the head of a page goes in a pane `width` by `height`.
+///
+/// Worked out once, without drawing, so the keys count the rows under it
+/// the way the renderer draws them.
+struct Head {
+    /// The rows and columns of an account's picture, where the pane has
+    /// room for one.
+    portrait: Option<(u16, u16)>,
+    /// The column its text starts at, past the picture.
+    text: u16,
+    /// The lines drawn of what the account wrote.
+    about: u16,
+    /// With the blank under it.
+    height: u16,
+}
+
+fn head_of(state: &HomeState, width: u16, height: u16) -> Head {
+    let Some(who) = state.account.as_ref() else {
+        return Head {
+            portrait: None,
+            text: 0,
+            about: 0,
+            height: 2 * u16::from(state.heading.is_some()),
+        };
+    };
+    let rows = carousel::COVER_HEIGHT;
+    let cols = carousel::square_width(rows);
+    // What the head leaves whole under it: a row of cards, as the shelves
+    // are what the page was opened for, or the two lines a page with none
+    // says. In a short pane the picture gives way to it, then what the
+    // account wrote, a line at a time.
+    let under = match state.rows.is_empty() {
+        true => 2,
+        false => row_height(crate::browse::RowKind::Carousel),
+    };
+    let room = height > rows + under && cols + 2 < width;
+    let portrait = room.then_some((rows, cols));
+    let text = portrait.map_or(0, |(_, cols)| cols + 2);
+    let named = 1 + u16::from(!facts(who).is_empty());
+    let left = height.saturating_sub(named + 1 + under);
+    let wrapped = |about: &String| super::artistview::bio_rows(about.as_str().into(), width - text);
+    let about = (who.about.as_ref().map_or(0, wrapped)).min(ABOUT_LINES.min(left));
+    let said = named + about;
+    Head {
+        portrait,
+        text,
+        about,
+        // The picture is taller than the most that is said beside it.
+        height: portrait.map_or(said, |(rows, _)| rows) + 1,
+    }
+}
+
+/// How many accounts follow this one and how many it follows, then its
+/// handle, each where the service says: Sonora's line under the name.
+fn facts(who: &crate::library::AccountPage) -> String {
+    use super::artistview::compact;
+    let followers = |n| match n {
+        1 => "1 follower".to_owned(),
+        _ => format!("{} followers", compact(n)),
+    };
+    let facts = [
+        who.followers.map(followers),
+        who.following.map(|n| format!("{} following", compact(n))),
+        who.handle.as_ref().map(|handle| format!("@{handle}")),
+    ];
+    facts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
+/// What a page with no shelf says, in Sonora's words: an account's own is
+/// waiting on its service, anyone else's shares nothing.
+fn nothing_public(own: bool) -> [&'static str; 2] {
+    let why = match own {
+        true => "What your service puts on your profile shows here.",
+        false => "This account shares no songs or playlists.",
+    };
+    ["Nothing public yet", why]
+}
+
+/// Who an account is, over its shelves: its picture where `head` has room
+/// for one, then its name, its facts and the first lines of what it wrote.
+fn render_account<F>(
+    frame: &mut Frame,
+    area: Rect,
+    palette: &Palette,
+    (who, head): (&crate::library::AccountPage, &Head),
+    draw_cover: &mut F,
+) where
+    F: FnMut(&mut Frame, Rect, &str, super::artwork::Shape) -> bool,
+{
+    use ratatui::text::Line;
+    use ratatui::widgets::{Paragraph, Wrap};
+    if let Some((rows, cols)) = head.portrait {
+        let at = Rect {
+            width: cols,
+            height: rows.min(area.height),
+            ..area
+        };
+        let (picture, name) = (who.picture.as_deref(), Some(who.name.as_str()));
+        carousel::cover_or_stand_in(frame, at, palette, picture, true, name, draw_cover);
+    }
+    let facts = Some(facts(who)).filter(|facts| !facts.is_empty());
+    let mut said = vec![Line::styled(who.name.clone(), palette.title())];
+    said.extend(facts.map(|facts| Line::styled(facts, palette.faded())));
+    let beside = Rect {
+        x: area.x + head.text,
+        width: area.width - head.text,
+        ..area
+    };
+    let under = said.len() as u16;
+    frame.render_widget(Paragraph::new(said), beside);
+    if let Some(about) = who.about.as_deref().filter(|_| under < area.height) {
+        let at = Rect {
+            y: area.y + under,
+            height: head.about.min(area.height - under),
+            ..beside
+        };
+        frame.render_widget(Paragraph::new(about).wrap(Wrap { trim: true }), at);
+    }
 }
 
 /// How many of `rows` the renderer will draw in `height`, at `width`.
@@ -387,7 +516,7 @@ fn header_height_of(state: &HomeState) -> u16 {
 /// shorter than a carousel and wraps on a narrow pane, so dividing by one
 /// row height put the selection on rows that were never drawn.
 pub fn visible_rows_of(height: u16, width: u16, state: &HomeState) -> usize {
-    let body = height.saturating_sub(header_height_of(state));
+    let body = height.saturating_sub(header_height_of(state, width, height));
     // The last row may be cut off by the pane's edge and still counts —
     // it is drawn, so the keys must be able to reach it.
     visible_and_cut(body, width, state).0
@@ -431,7 +560,7 @@ fn visible_and_cut(body: u16, width: u16, state: &HomeState) -> (usize, bool) {
 /// the web client does.
 pub fn rows_to_land_in(height: u16, width: u16, state: &HomeState) -> usize {
     super::cursor::landable(visible_and_cut(
-        height.saturating_sub(header_height_of(state)),
+        height.saturating_sub(header_height_of(state, width, height)),
         width,
         state,
     ))
@@ -439,9 +568,11 @@ pub fn rows_to_land_in(height: u16, width: u16, state: &HomeState) -> usize {
 
 /// The rows above a page's block of links once it is scrolled to the top,
 /// as one taller than the pane is; none with the selection on another row.
-pub fn above_links(state: &HomeState) -> Option<u16> {
+/// In a pane `height` by `width`, which is what says how tall the page's
+/// head is.
+pub fn above_links(height: u16, width: u16, state: &HomeState) -> Option<u16> {
     let links = state.current_row()?.kind == crate::browse::RowKind::Links;
-    links.then(|| header_height_of(state) + carousel::HEADING_ROWS)
+    links.then(|| header_height_of(state, width, height) + carousel::HEADING_ROWS)
 }
 
 pub fn render<F>(
@@ -470,7 +601,23 @@ pub fn render<F>(
     // the user pressed enter on. Without it the rows arrived under
     // whatever the nav still highlighted, and a genre page read as though
     // Explore itself had changed.
-    if let Some(heading) = state.heading.as_deref() {
+    let head = head_of(state, area.width, area.height);
+    if let Some(who) = state.account.as_ref() {
+        let under = Rect {
+            height: (head.height - 1).min(area.height),
+            ..area
+        };
+        render_account(frame, under, palette, (who, &head), &mut draw_cover);
+        if state.rows.is_empty() && head.height < area.height {
+            let said = nothing_public(who.own).map(ratatui::text::Line::from);
+            let at = Rect {
+                y: area.y + head.height,
+                height: area.height - head.height,
+                ..area
+            };
+            frame.render_widget(ratatui::widgets::Paragraph::new(said.to_vec()), at);
+        }
+    } else if let Some(heading) = state.heading.as_deref() {
         frame.render_widget(
             ratatui::widgets::Paragraph::new(ratatui::text::Line::styled(
                 heading.to_string(),
@@ -483,8 +630,8 @@ pub fn render<F>(
                 height: 1,
             },
         );
-        y += 2;
     }
+    y += head.height;
 
     // Each row is a heading plus its items, laid out as the module asked.
     //
@@ -569,7 +716,7 @@ pub fn render<F>(
 
     // Beside the rows, below the heading: it does not scroll, so a bar
     // spanning it measures the wrong thing.
-    let header = header_height_of(state);
+    let header = head.height;
     super::scrollbar::render(
         frame,
         Rect {
@@ -1162,6 +1309,191 @@ mod tests {
         }
     }
 
+    /// An account's page of `rows` shelves: a name, a line of facts and
+    /// one of what they wrote.
+    fn account_s_page(rows: usize) -> HomeState {
+        let who = crate::library::AccountPage {
+            name: "Ana Lima".into(),
+            handle: Some("ana.l".into()),
+            about: Some("Sets from the cellar.".into()),
+            ..Default::default()
+        };
+        HomeState {
+            account: Some(who),
+            ..home_with_rows(rows)
+        }
+    }
+
+    /// The line `said` is drawn on, in a pane 80 columns by `height`.
+    fn line_of(page: &HomeState, height: u16, said: &str) -> Option<u16> {
+        let buf = crate::shell::geometry::draw(80, height, |f, area, p| {
+            render(f, area, p, page, true, &carousel::nobody, |_, _, _, _| {
+                false
+            })
+        });
+        crate::shell::geometry::find(&buf, said).map(|found| found.row)
+    }
+
+    #[test]
+    fn the_rows_under_an_account_s_head_are_counted_from_where_they_are_drawn() {
+        // Counted under a heading of two lines, the cursor would go to rows
+        // the head pushes out of the pane.
+        let page = account_s_page(3);
+        let full = row_height(crate::browse::RowKind::Carousel);
+        let portrait = carousel::COVER_HEIGHT + 1;
+        // Room for the picture: two rows whole under it, and not in a line
+        // less.
+        let tall = portrait + full + 1 + full;
+        assert_eq!(rows_to_land_in(tall, 80, &page), 2);
+        assert_eq!(rows_to_land_in(tall - 1, 80, &page), 1);
+        assert_eq!(line_of(&page, tall, "Row 0"), Some(portrait));
+        // The tallest pane without it: the head is its three lines and a
+        // blank, over one row whole and the top of the next.
+        let short = portrait + full - 1;
+        assert_eq!(line_of(&page, short, "Row 0"), Some(4));
+        assert_eq!(visible_rows_of(short, 80, &page), 2);
+        assert_eq!(rows_to_land_in(short, 80, &page), 1);
+        assert_eq!(line_of(&page, short + 1, "Row 0"), Some(portrait));
+        // The picture is asked for round, at the pane's corner, and only
+        // where it is drawn. Too narrow a pane for a letter beside it, the
+        // scrollbar's column apart, has none whatever its height.
+        let picture = "https://pictures.test/ana.jpg";
+        let cols = carousel::square_width(carousel::COVER_HEIGHT);
+        let asked = |width: u16, height: u16| {
+            let mut page = account_s_page(3);
+            page.account.as_mut().expect("an account").picture = Some(picture.into());
+            let mut asked = Vec::new();
+            let buf = crate::shell::geometry::draw(width, height, |f, area, p| {
+                render(
+                    f,
+                    area,
+                    p,
+                    &page,
+                    true,
+                    &carousel::nobody,
+                    |_, at, url, shape| {
+                        asked.push((at, url.to_owned(), shape));
+                        true
+                    },
+                )
+            });
+            let name = crate::shell::geometry::find(&buf, "Ana Lima");
+            (asked, name.map(|name| (name.row, name.start)))
+        };
+        let at = Rect::new(0, 0, cols, carousel::COVER_HEIGHT);
+        let round = super::super::artwork::Shape::Round;
+        let beside = Some((0, cols + 2));
+        assert_eq!(
+            asked(80, tall),
+            (vec![(at, picture.to_owned(), round)], beside)
+        );
+        assert_eq!(asked(80, short), (Vec::new(), Some((0, 0))));
+        assert_eq!(asked(cols + 2 + 1, tall), (Vec::new(), Some((0, 0))));
+        // A block of links under the head is counted from there too.
+        let mut links = account_s_page(1);
+        links.rows[0].kind = crate::browse::RowKind::Links;
+        for height in [short, tall] {
+            let drawn = line_of(&links, height, "Card");
+            assert_eq!(above_links(height, 80, &links), drawn, "{height}");
+        }
+    }
+
+    #[test]
+    fn in_a_short_pane_what_an_account_wrote_gives_way_to_a_whole_row_of_cards() {
+        // The head does not scroll: three lines of it over a row of cards
+        // cut at the names under its covers would leave them unread.
+        let full = row_height(crate::browse::RowKind::Carousel);
+        let mut page = account_s_page(2);
+        let words: Vec<String> = (0..80).map(|i| format!("word{i}")).collect();
+        page.account.as_mut().expect("an account").about = Some(words.join(" "));
+        // The name, the facts and a blank are three rows before a word of
+        // it: each line of pane less takes one of its lines.
+        for (lines, row) in [(3, 6), (2, 5), (1, 4), (0, 3)] {
+            let height = 3 + lines + full;
+            assert_eq!(line_of(&page, height, "Row 0"), Some(row), "{lines}");
+            assert_eq!(rows_to_land_in(height, 80, &page), 1, "{lines}");
+            let written = line_of(&page, height, "word0").is_some();
+            assert_eq!(written, lines > 0, "{lines}");
+        }
+        // Shorter still, the name and the facts stay.
+        assert_eq!(line_of(&page, full, "Row 0"), Some(3));
+        // Without a line of facts there is one more for it.
+        page.account.as_mut().expect("an account").handle = None;
+        assert_eq!(line_of(&page, 2 + 3 + full, "Row 0"), Some(5));
+        assert_eq!(line_of(&page, 2 + 2 + full, "Row 0"), Some(4));
+    }
+
+    #[test]
+    fn an_account_s_page_with_no_shelf_keeps_its_picture_over_the_two_lines_it_says() {
+        // Nothing else wants the room a row of cards would.
+        let page = account_s_page(0);
+        let portrait = carousel::COVER_HEIGHT;
+        let name_at = |height: u16| {
+            let buf = crate::shell::geometry::draw(80, height, |f, area, p| {
+                render(f, area, p, &page, true, &carousel::nobody, |_, _, _, _| {
+                    false
+                })
+            });
+            crate::shell::geometry::find(&buf, "Ana Lima").map(|name| name.start)
+        };
+        let tall = portrait + 1 + 2;
+        assert_eq!(name_at(tall), Some(carousel::square_width(portrait) + 2));
+        assert_eq!(
+            line_of(&page, tall, "Nothing public yet"),
+            Some(portrait + 1)
+        );
+        assert_eq!(
+            line_of(&page, tall, "This account shares"),
+            Some(portrait + 2)
+        );
+        // A line shorter, the picture goes and the words keep their place
+        // under the name, the facts and what the account wrote.
+        assert_eq!(name_at(tall - 1), Some(0));
+        assert_eq!(line_of(&page, tall - 1, "Nothing public yet"), Some(4));
+        assert_eq!(line_of(&page, tall - 1, "This account shares"), Some(5));
+    }
+
+    #[test]
+    fn an_account_s_head_says_what_its_service_says_of_it_and_three_lines_of_what_it_wrote() {
+        let short = carousel::COVER_HEIGHT + row_height(crate::browse::RowKind::Carousel);
+        let said = |page: &HomeState| {
+            let buf = crate::shell::geometry::draw(80, short, |f, area, p| {
+                render(f, area, p, page, true, &carousel::nobody, |_, _, _, _| {
+                    false
+                })
+            });
+            crate::shell::geometry::text(&buf)
+        };
+        // Nothing but a name: the rows start under it and a blank.
+        let mut page = account_s_page(1);
+        let who = page.account.as_mut().expect("an account");
+        (who.handle, who.about) = (None, None);
+        assert_eq!(line_of(&page, short, "Row 0"), Some(2));
+        // One follower is not "1 followers", and none is said as none.
+        let who = page.account.as_mut().expect("an account");
+        (who.followers, who.following) = (Some(1), Some(0));
+        assert!(said(&page).contains("1 follower · 0 following  "));
+        let who = page.account.as_mut().expect("an account");
+        (who.followers, who.handle) = (Some(3_701), Some("ana.l".into()));
+        assert!(said(&page).contains("3.7K followers · 0 following · @ana.l"));
+        assert_eq!(line_of(&page, short, "Row 0"), Some(3));
+        // What they wrote, folded to three lines however long it is.
+        let words: Vec<String> = (0..80).map(|i| format!("word{i}")).collect();
+        let who = page.account.as_mut().expect("an account");
+        who.about = Some(words.join(" "));
+        let text = said(&page);
+        // Its third line starts at the twenty-fourth word, its fourth is
+        // not drawn.
+        assert!(text.contains("word0 word1") && text.contains("word30"));
+        assert!(!text.contains("word40"), "{text}");
+        assert_eq!(line_of(&page, short, "Row 0"), Some(6), "{text}");
+        // A page of rows that is no account's keeps its heading of two.
+        let mut genre = home_with_rows(1);
+        genre.heading = Some("Pop".into());
+        assert_eq!(line_of(&genre, short, "Pop"), Some(0));
+        assert_eq!(line_of(&genre, short, "Row 0"), Some(2));
+    }
+
     #[test]
     fn page_links_are_pills_wrapped_rather_than_empty_covers() {
         // Explore's genres carry no artwork: their `imageId` is a name like
@@ -1676,7 +2008,7 @@ mod tests {
         let full = row_height(crate::browse::RowKind::Carousel);
 
         // Room for one whole row and one line of the next: its heading.
-        let height = header_height_of(&home) + full + 1 + 1;
+        let height = header_height_of(&home, 60, 0) + full + 1 + 1;
         let buf = crate::shell::geometry::draw(60, height, move |f, area, p| {
             render(f, area, p, &home, false, &carousel::nobody, |_, _, _, _| {
                 false
@@ -1730,7 +2062,7 @@ mod tests {
     #[test]
     fn links_are_counted_from_where_they_are_drawn() {
         let mut home = home_with_rows(1);
-        assert_eq!(above_links(&home), None, "a row of covers");
+        assert_eq!(above_links(24, 80, &home), None, "a row of covers");
         home.rows[0].kind = crate::browse::RowKind::Links;
         for heading in [None, Some("Moods".to_string())] {
             home.heading = heading;
@@ -1740,11 +2072,20 @@ mod tests {
                 })
             });
             let link = crate::shell::geometry::find(&buf, "Card").expect("drawn");
-            assert_eq!(above_links(&home), Some(link.row), "{:?}", home.heading);
+            assert_eq!(
+                above_links(24, 80, &home),
+                Some(link.row),
+                "{:?}",
+                home.heading
+            );
         }
         home.rows.extend(home_with_rows(1).rows);
         home.row = 1;
-        assert_eq!(above_links(&home), None, "on the row of covers under them");
+        assert_eq!(
+            above_links(24, 80, &home),
+            None,
+            "on the row of covers under them"
+        );
     }
 
     #[test]
@@ -1810,6 +2151,7 @@ mod tests {
     fn sample() -> HomeState {
         HomeState {
             heading: None,
+            account: None,
             rows: vec![
                 Row {
                     more: None,

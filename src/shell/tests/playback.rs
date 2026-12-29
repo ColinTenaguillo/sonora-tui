@@ -33,6 +33,7 @@ fn no_view_paints_under_the_now_playing_bar() {
                     track_count: 10,
                     duration: None,
                     creator: "TIDAL".into(),
+                    owner: None,
                     cover: None,
                     cover_origin: music::CoverOrigin::Unknown,
                     owned: false,
@@ -88,6 +89,7 @@ fn no_view_paints_under_the_now_playing_bar() {
             came_from: sidebar::Section::Profiles,
             request: RequestId::default(),
             target: None,
+            owner: None,
         });
         let request = open_request(&app);
         app.update(Action::ArtistLoaded {

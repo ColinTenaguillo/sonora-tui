@@ -132,6 +132,7 @@ fn star_keeps_the_list_of_all_an_artists_songs_to_the_favourites_among_them() {
         came_from: sidebar::Section::Profiles,
         request: app.next_request(),
         target: Some(Collection::ArtistTracks("7".into())),
+        owner: None,
     });
     app.update(Action::CollectionLoaded {
         request: open_request(&app),
