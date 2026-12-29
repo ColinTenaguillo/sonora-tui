@@ -12041,9 +12041,24 @@ impl App {
 
     /// Keep the list on screen to its favourites, or show all of it
     /// again. The cursor stays on its track, or within the rows left
-    /// where that one goes.
+    /// where that one goes. Where every track of the list is a favourite
+    /// already, whatever `/` shows of them, the key turns nothing on and
+    /// says so, as Sonora leaves the filter out of its menu: on, it would
+    /// say the list is kept to them and drop none.
     fn favourites_only_key(&mut self) -> Option<Action> {
         if !self.sieves_favourites() {
+            return None;
+        }
+        let hearts = &self.favourites.tracks;
+        let (tracks, on) = match self.artist.page.as_ref() {
+            Some(page) => (&page.top_tracks, self.artist.tracks.favourites_only),
+            None => (&self.tracks, self.tracklist.favourites_only),
+        };
+        if !on && tracks.iter().all(|t| hearts.contains(&t.id)) {
+            // Of a list still to be read there is nothing to say.
+            if !tracks.is_empty() {
+                self.say("every track here is a favourite already");
+            }
             return None;
         }
         match self.artist.page.as_ref() {
