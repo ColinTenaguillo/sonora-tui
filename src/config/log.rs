@@ -16,7 +16,8 @@ use tracing_subscriber::EnvFilter;
 const DEFAULT_FILTER: &str = "sonora_tui=info,music=warn,storage=warn,webview=warn,rodio=warn,\
     engine=warn,sound=warn,soloist=warn,spotify=warn,spotiffi=warn,tidal=warn,apple=warn,\
     deezer=warn,soundcloud=warn,youtube=warn,jellyfin=warn,plex=warn,subsonic=warn,local=warn,\
-    logic=warn,scrobble=warn,lyrics=warn,lyric_sources=warn,artwork=warn,widevine=warn";
+    logic=warn,scrobble=warn,lyrics=warn,lyric_sources=warn,artwork=warn,widevine=warn,\
+    rooms=warn";
 
 /// The log's name, in the cache folder.
 pub const FILE: &str = "sonora-tui.log";

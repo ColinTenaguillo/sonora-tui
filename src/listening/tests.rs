@@ -24,9 +24,9 @@ fn here(id: &str, at: u64, ahead: &[&str]) -> Here {
     }
 }
 
-/// A reply as the server writes it.
+/// A reply as the server writes it and the link passes it on.
 fn reply(json: serde_json::Value) -> Heard {
-    Heard::Reply(Box::new(serde_json::from_value(json).expect("a reply")))
+    Heard::said(serde_json::from_value(json).expect("a reply"))
 }
 
 /// The `seq`th state `by` shared, as the server passes it on.
@@ -1425,6 +1425,99 @@ fn a_cover_only_this_app_can_fetch_is_not_shared() {
         })
         .collect();
     assert_eq!(covers, [None]);
+}
+
+#[test]
+fn a_cover_no_other_app_would_take_is_not_shared() {
+    // What the session is told the cover of what plays here is.
+    let told = |cover: &str, id: &str| {
+        let mut now = here("a", 0, &[]);
+        let playing = now.track.as_mut().expect("a track");
+        playing.id = serde_json::from_value(id.into()).expect("an id");
+        playing.cover = Some(cover.into());
+        let (_listening, mut sent) = joined(false, None, &now);
+        let state = std::iter::from_fn(|| sent.try_recv().ok()).find_map(|request| match request {
+            Request::State { state, .. } => Some(state),
+            _ => None,
+        });
+        let track = state.expect("a state").track.expect("a track");
+        track.cover.as_deref().map(str::to_owned)
+    };
+    // A file here, and a host of this network, which is another one there.
+    let long = format!("https://covers.example/{}", "a".repeat(2048));
+    for kept in [
+        "file:///home/me/Music/a.jpg",
+        "http://192.168.1.1/a.jpg",
+        "https://localhost/a.jpg",
+        "http://covers.example/a.jpg",
+        long.as_str(),
+    ] {
+        assert_eq!(told(kept, "a"), None, "{kept}");
+    }
+    let public = "https://covers.example/a.jpg";
+    assert_eq!(told(public, "a").as_deref(), Some(public));
+    // A station's logo is its own, whatever the service of the account
+    // does with its covers: one whose address holds a key stays here.
+    let station = "station:http://ice1.somafm.com/live";
+    assert_eq!(told(public, station).as_deref(), Some(public));
+    let keyed = "https://covers.example/logo.png?token=1";
+    assert_eq!(told(keyed, station), None);
+    assert_eq!(told(keyed, "a").as_deref(), Some(keyed), "a song's");
+}
+
+#[test]
+fn a_song_is_never_played_from_further_in_than_any_song_runs() {
+    // A state the server took at the start of time, of a song that names
+    // no length to hold the count to. Paused, it has not moved since.
+    let cases = [
+        (true, music::LONGEST_TRACK),
+        (false, Duration::from_secs(7)),
+    ];
+    for (playing, reached) in cases {
+        let mut taken = state("a", "deezer", playing, 7_000);
+        taken["at"] = 0.into();
+        taken["track"]["duration"] = serde_json::json!({"secs": 0, "nanos": 0});
+        let (mut listening, _sent) = joined(false, Some(taken), &here("x", 0, &[]));
+        let from: Vec<_> = (listening.orders().into_iter())
+            .filter_map(|order| match order {
+                Order::Play { at, .. } => Some(at),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(from, [reached], "playing: {playing}");
+    }
+}
+
+#[test]
+fn a_song_to_come_that_names_nothing_is_not_queued_here() {
+    let mut playing = state("a", "deezer", true, 0);
+    let nameless = serde_json::json!({"name": "x", "provider": "deezer"});
+    playing["upcoming"] = serde_json::json!([nameless, carried("b", "deezer")]);
+    playing["queued"] = serde_json::json!([1]);
+    let (mut listening, _sent) = joined(false, Some(playing), &here("x", 0, &[]));
+    let queued: Vec<_> = (listening.orders().into_iter())
+        .filter_map(|order| match order {
+            Order::Play { upcoming, .. } => Some(upcoming),
+            _ => None,
+        })
+        .flatten()
+        .map(|(track, by_hand)| (track.name, by_hand))
+        .collect();
+    assert_eq!(queued, [("Song b".to_owned(), true)]);
+}
+
+#[test]
+fn a_clock_reading_no_clock_gives_is_counted_without_a_fault() {
+    let now = here("a", 0, &[]);
+    let (mut listening, _sent) = joined(false, None, &now);
+    listening.heard(pong(10, 0), &now);
+    for (t, server) in [(0, i64::MAX as u64), (link::now(), u64::MAX)] {
+        let absurd = serde_json::json!({"type": "pong", "t": t, "now": server});
+        listening.heard(reply(absurd), &now);
+    }
+    // The last took no time at all, so it is the one trusted: a clock that
+    // far ahead reads as ahead, and not as one behind.
+    assert!(listening.server_now() > link::now());
 }
 
 #[test]

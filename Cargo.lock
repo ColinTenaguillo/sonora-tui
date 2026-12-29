@@ -4358,6 +4358,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "rooms"
+version = "0.55.1"
+source = "git+https://github.com/sonorahq/sonora-core?rev=ad1bc91c4de6e159dd2fd2fbc5faf226b9d7759b#ad1bc91c4de6e159dd2fd2fbc5faf226b9d7759b"
+dependencies = [
+ "anyhow",
+ "futures",
+ "log",
+ "logic",
+ "music",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
 name = "roxmltree"
 version = "0.21.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5010,6 +5027,7 @@ dependencies = [
  "reqwest 0.12.28",
  "reqwest 0.13.5",
  "rodio",
+ "rooms",
  "rustls",
  "scrobble",
  "serde",

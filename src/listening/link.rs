@@ -8,11 +8,12 @@ use anyhow::{ensure, Result};
 use futures::{SinkExt as _, StreamExt as _};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio_tungstenite::tungstenite::handshake::{client::generate_key, derive_accept_key};
-use tokio_tungstenite::tungstenite::{protocol::Role, Error as WsError, Message};
+use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::WebSocketStream;
 
 use super::server::over_http;
-use super::wire::{Reply, Request};
+use super::wire::{held, Reply, Request};
 
 /// How often the server's clock is asked for. It also keeps the connection from going idle,
 /// which the server hangs up on after a minute.
@@ -23,6 +24,9 @@ const BURST: u32 = 10;
 const BURST_GAP: Duration = Duration::from_millis(150);
 /// How long connecting may take before it counts as out of reach.
 const CONNECT: Duration = Duration::from_secs(10);
+/// The largest message taken from the server, far above a state with a
+/// full queue: sonora's own limit.
+const LARGEST_REPLY: usize = 4 * 1024 * 1024;
 
 /// What the link hears.
 #[derive(Clone, Debug)]
@@ -30,6 +34,14 @@ pub enum Heard {
     Reply(Box<Reply>),
     /// The connection could not be made or dropped. Nothing more comes after it.
     Lost,
+}
+
+impl Heard {
+    /// What the server said, as the link passes it on: held to what this
+    /// app takes of a reply.
+    pub fn said(reply: Reply) -> Self {
+        Self::Reply(Box::new(held(reply)))
+    }
 }
 
 /// An open link. Dropping it closes the socket once the requests already sent are written.
@@ -116,7 +128,11 @@ async fn connect(url: &str) -> Result<WebSocketStream<reqwest::Upgraded>> {
         "the server did not take the WebSocket"
     );
     let socket = answer.upgrade().await?;
-    Ok(WebSocketStream::from_raw_socket(socket, Role::Client, None).await)
+    // A frame is read whole before the message it is of is measured.
+    let limits = WebSocketConfig::default()
+        .max_message_size(Some(LARGEST_REPLY))
+        .max_frame_size(Some(LARGEST_REPLY));
+    Ok(WebSocketStream::from_raw_socket(socket, Role::Client, Some(limits)).await)
 }
 
 async fn run(
@@ -182,17 +198,27 @@ async fn reached(url: &str) -> Option<WebSocketStream<reqwest::Upgraded>> {
     }
 }
 
-/// Passes on what the server said, and answers whether the link goes on.
-/// What cannot be read is passed over.
+/// Passes on what the server said, held to sizes this app can draw and
+/// count with, and answers whether the link goes on. What cannot be read
+/// is passed over.
 fn hear(message: Option<Result<Message, WsError>>, heard: &UnboundedSender<Heard>) -> bool {
     match message {
         Some(Ok(Message::Text(text))) => match serde_json::from_str(&text) {
             Ok(reply) => {
-                heard.send(Heard::Reply(Box::new(reply))).ok();
+                heard.send(Heard::said(reply)).ok();
             }
-            Err(error) => tracing::warn!("listening: unreadable reply: {error}"),
+            // Not the error itself, which quotes what the server wrote.
+            Err(error) => {
+                let (kind, at) = (error.classify(), error.column());
+                tracing::warn!("listening: unreadable reply: {kind:?} at column {at}");
+            }
         },
-        Some(Ok(Message::Close(_)) | Err(_)) | None => {
+        Some(Err(error)) => {
+            tracing::warn!("listening: the link to the server broke: {error}");
+            heard.send(Heard::Lost).ok();
+            return false;
+        }
+        Some(Ok(Message::Close(_))) | None => {
             heard.send(Heard::Lost).ok();
             return false;
         }
@@ -215,9 +241,11 @@ mod tests {
     use super::*;
     use tokio::net::TcpListener;
 
-    /// A server on this machine which answers the first request with
-    /// `answer` and hangs up, and what it was asked.
-    async fn server(answer: &'static str) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+    /// A server on this machine which answers the first requests with
+    /// `answers` and hangs up, and what it was asked.
+    async fn server(
+        answers: Vec<impl Into<Message> + Send + 'static>,
+    ) -> (String, tokio::task::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
         let url = format!("ws://{}/ws", listener.local_addr().expect("an address"));
         let heard = tokio::spawn(async move {
@@ -232,10 +260,13 @@ mod tests {
                     _ => break,
                 }
             }
-            for text in ["not a reply", answer] {
-                socket.send(Message::Text(text.into())).await.expect("sent");
+            // A client that hung up first hears no more.
+            for answer in answers {
+                if socket.send(answer.into()).await.is_err() {
+                    break;
+                }
             }
-            socket.close(None).await.expect("closed");
+            socket.close(None).await.ok();
             asked
         });
         (url, heard)
@@ -243,7 +274,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_link_asks_hears_and_says_when_the_server_hangs_up() {
-        let (url, asked) = server(r#"{"type":"pong","t":1,"now":2}"#).await;
+        let pong = r#"{"type":"pong","t":1,"now":2}"#;
+        let (url, asked) = server(vec!["not a reply", pong]).await;
         let (link, mut heard) = Link::open(url, Request::Leave);
         link.send(Request::Kick { member: "m".into() });
         // What could not be read is passed over.
@@ -259,6 +291,176 @@ mod tests {
         assert!(asked
             .iter()
             .any(|a| a.starts_with(r#"{"type":"ping","t":"#)));
+    }
+
+    #[tokio::test]
+    async fn what_another_listener_wrote_in_a_reply_is_held_to_a_size_before_it_is_heard() {
+        // The server passes a member's names and songs on unread. All of it
+        // here is still a message the link takes.
+        let long = "n".repeat(2_000);
+        // Longer than an id or an address is.
+        let endless = "i".repeat(3_000);
+        let track = |id: &str| {
+            serde_json::json!({
+                "id": id, "name": long, "provider": long, "album_id": endless,
+                "cover": format!("https://pictures.example/{endless}"),
+                "artist_refs": [{"name": "x", "id": endless}, {"name": "y", "id": "ar-2"}],
+                "duration": {"secs": u64::MAX, "nanos": 0},
+                "isrc": long, "work": long, "genres": [long],
+                "added_by": {"id": "x", "name": "x", "avatar": "https://pictures.example/x.jpg"},
+            })
+        };
+        let mut queue: Vec<_> = (0..150).map(|n| track(&n.to_string())).collect();
+        queue[1] = track(&endless);
+        let said = serde_json::json!({
+            "type": "joined", "code": long, "provider": long, "you": "me",
+            "needs": [long],
+            "members": [{
+                "id": "me", "name": long, "host": true, "provider": long,
+                "image": "https://pictures.example/me.jpg",
+            }],
+            "state": {
+                "track": track("a"), "upcoming": queue, "queued": [0, 0, 149],
+                "playing": true, "position": u64::MAX,
+            },
+        });
+        let (url, _asked) = server(vec![said.to_string()]).await;
+        let (_link, mut heard) = Link::open(url, Request::Leave);
+        let Some(Heard::Reply(reply)) = heard.recv().await else {
+            panic!("a reply");
+        };
+        let Reply::Joined {
+            code,
+            provider,
+            needs,
+            members,
+            state,
+            ..
+        } = *reply
+        else {
+            panic!("the reply to joining");
+        };
+        let state = state.expect("what plays");
+        let playing = state.track.as_ref().expect("a song");
+        let names = [
+            Some(&code),
+            Some(&provider),
+            needs.first(),
+            Some(&members[0].name),
+            members[0].provider.as_ref(),
+            Some(&playing.name),
+            playing.provider.as_ref(),
+        ];
+        let drawn = |name: &Option<&String>| name.is_some_and(|name| name.len() < long.len());
+        assert!(names.iter().all(drawn), "every name is one to draw");
+        assert_eq!(members[0].image, None, "a picture this app has no use for");
+        let last = state.upcoming.last().expect("songs to come");
+        assert!(last.name.len() < long.len(), "those to come as well");
+
+        // A song is read as an app tells of one: the rest is not taken.
+        assert!(playing.duration <= music::LONGEST_TRACK);
+        let meta = &playing.meta;
+        assert!(meta.added_by.is_none() && meta.work.is_none() && playing.genres.is_empty());
+        // What names nothing at that length is taken off.
+        assert_eq!(playing.id, Some(music::TrackId::Provider("a".into())));
+        assert_eq!(state.upcoming[1].id, None, "an id");
+        assert_eq!(playing.album_id, None, "an album");
+        assert_eq!(playing.cover, None, "a cover");
+        let credited: Vec<_> = playing.artist_refs.iter().map(|a| a.id.clone()).collect();
+        assert_eq!(credited, [None, Some(music::ItemId::provider("ar-2"))]);
+        assert_eq!(meta.isrc, None, "no code of a recording");
+
+        assert_eq!(state.upcoming.len(), super::super::UPCOMING);
+        assert_eq!(state.queued, [0], "the marks of the songs kept, once each");
+        let at = Duration::from_millis(state.position);
+        assert!(at <= music::LONGEST_TRACK, "{at:?}");
+    }
+
+    #[tokio::test]
+    async fn what_a_reply_may_open_is_left_for_the_session_to_tell() {
+        // The server echoes the listener's own station and cover in every
+        // state, and the link cannot tell them from another member's:
+        // nothing is dropped or noted as another's here.
+        let station = "http://heard-whole.example/live";
+        let cover = "https://heard-whole.example/a.jpg";
+        // One this app fetches from nobody.
+        let private = "http://192.168.1.2/a.jpg";
+        let track = |id: String, cover| serde_json::json!({"id": id, "name": "a", "cover": cover});
+        let said = serde_json::json!({
+            "type": "state", "by": "me", "seq": 1,
+            "state": {
+                "track": track(format!("station:{station}"), cover),
+                "upcoming": [track("local:/home/me/a.flac".into(), private)],
+                "playing": true, "position": 0,
+            },
+        });
+        let (url, _asked) = server(vec![said.to_string()]).await;
+        let (_link, mut heard) = Link::open(url, Request::Leave);
+        let Some(Heard::Reply(reply)) = heard.recv().await else {
+            panic!("a reply");
+        };
+        let Reply::State { state, .. } = *reply else {
+            panic!("a state");
+        };
+        let playing = state.track.expect("the station");
+        assert_eq!(playing.cover.as_deref(), Some(cover), "with its cover");
+        assert_eq!(state.upcoming.len(), 1, "the file a member named");
+        assert_eq!(state.upcoming[0].cover.as_deref(), Some(private));
+        assert!(!music::stations::is_shared(station));
+        assert!(!music::picture::is_distrusted(cover));
+    }
+
+    #[test]
+    fn a_reply_that_cannot_be_read_is_said_in_the_log_without_what_it_wrote() {
+        use crate::config::log;
+        let (heard, mut hears) = mpsc::unbounded_channel();
+        let file = log::tests::Sink::default();
+        let said = r#"{"type":"written by the server"}"#;
+        tracing::subscriber::with_default(log::to(file.clone()), || {
+            let goes_on = hear(Some(Ok(Message::Text(said.into()))), &heard);
+            assert!(goes_on, "what cannot be read is passed over");
+        });
+        let written = file.text();
+        assert!(written.contains("unreadable reply"), "{written}");
+        assert!(!written.contains("written by the server"), "{written}");
+        assert!(hears.try_recv().is_err(), "nothing is heard");
+    }
+
+    #[tokio::test]
+    async fn a_message_larger_than_any_state_ends_the_link_whatever_frames_bring_it() {
+        use tokio_tungstenite::tungstenite::protocol::frame::coding::{Data, OpCode};
+        use tokio_tungstenite::tungstenite::protocol::frame::Frame;
+        // Each frame is one the link takes; the message they make is not.
+        let half = || "x".repeat(LARGEST_REPLY / 2 + 1);
+        let pong = r#"{"type":"pong","t":1,"now":2}"#;
+        let said = vec![
+            Message::Frame(Frame::message(half(), OpCode::Data(Data::Text), false)),
+            Message::Frame(Frame::message(half(), OpCode::Data(Data::Continue), true)),
+            Message::Text(pong.into()),
+        ];
+        let (url, _asked) = server(said).await;
+        let (_link, mut heard) = Link::open(url, Request::Leave);
+        let first = heard.recv().await;
+        assert!(matches!(first, Some(Heard::Lost)), "{first:?}");
+    }
+
+    #[tokio::test]
+    async fn a_frame_larger_than_any_state_ends_the_link_before_it_is_read() {
+        use tokio::io::AsyncWriteExt as _;
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+        let url = format!("ws://{}/ws", listener.local_addr().expect("an address"));
+        let (_link, mut heard) = Link::open(url, Request::Leave);
+        let (stream, _) = listener.accept().await.expect("a client");
+        let mut socket = tokio_tungstenite::accept_async(stream)
+            .await
+            .expect("a WebSocket");
+        // What opens a frame of text and says how long it is, and none of
+        // the text: a link that waited for it would hear nothing.
+        let length = (LARGEST_REPLY as u64 + 1).to_be_bytes();
+        let opening = [&[0x81, 127][..], &length].concat();
+        socket.get_mut().write_all(&opening).await.expect("sent");
+        let first = tokio::time::timeout(Duration::from_secs(5), heard.recv()).await;
+        assert!(matches!(first, Ok(Some(Heard::Lost))), "{first:?}");
     }
 
     #[tokio::test]

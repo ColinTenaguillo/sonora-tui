@@ -27,6 +27,7 @@ pub use wire::{Capability, Member};
 
 use link::Link;
 use matches::{Foreign, Localised, Matches};
+use rooms::room::outgoing;
 use wire::{Carried, Reason, Reply, Request, Shared, VERSION};
 
 /// How many digits a session code has.
@@ -704,7 +705,7 @@ impl Listening {
         };
         let playing = shared.track.as_ref().filter(|carried| plays(carried));
         // A song may be over here before the host moves the session on.
-        let ahead = || shared.moved_to(shared.upcoming.iter().position(plays)?);
+        let ahead = || wire::moved_to(shared, shared.upcoming.iter().position(plays)?);
         let Some(state) = playing.map(|_| shared.clone()).or_else(ahead) else {
             return;
         };
@@ -1152,7 +1153,11 @@ impl Listening {
         let Some(session) = self.room.as_ref().map(|room| room.provider.clone()) else {
             return;
         };
-        let Some(next) = self.shared.as_ref().and_then(|shared| shared.moved_to(0)) else {
+        let Some(next) = self
+            .shared
+            .as_ref()
+            .and_then(|shared| wire::moved_to(shared, 0))
+        else {
             return self.share_here(here);
         };
         let mut state = Shared {
@@ -1250,12 +1255,14 @@ impl Listening {
         }
     }
 
+    /// Never further in than any song runs: the server says when it took
+    /// the state, and a song may name no length to hold the count to.
     fn unclamped(&self, state: &Shared) -> Duration {
-        let mut at = state.position;
-        if state.playing {
-            at += self.server_now().saturating_sub(state.at);
-        }
-        Duration::from_millis(at)
+        let since = match state.playing {
+            true => self.server_now().saturating_sub(state.at),
+            false => 0,
+        };
+        music::length(Duration::from_millis(state.position.saturating_add(since)))
     }
 
     /// Whether `state`'s track would have played out by now.
@@ -1273,7 +1280,10 @@ impl Listening {
     fn sample(&mut self, t: u64, now: u64) {
         let here = link::now();
         let trip = here.saturating_sub(t);
-        let offset = now as i64 + (trip / 2) as i64 - here as i64;
+        // A server can name any time: counted wide, then held to what an
+        // offset can be.
+        let offset = i128::from(now) + i128::from(trip / 2) - i128::from(here);
+        let offset = offset.clamp(i64::MIN.into(), i64::MAX.into()) as i64;
         self.clock.push_back((trip, offset));
         if self.clock.len() > SAMPLES {
             self.clock.pop_front();
@@ -1331,7 +1341,7 @@ impl Listening {
         let plays = |next: &Carried| self.matches.here_id(next, session, here.provider).is_some();
         let ahead = (0..shared.upcoming.len())
             .filter(|n| same(track, &shared.upcoming[*n]))
-            .filter_map(|n| shared.moved_to(n))
+            .filter_map(|n| wire::moved_to(shared, n))
             .filter(|state| sent.is_empty() || state.upcoming.iter().any(plays));
         // Back before the session's song, which plays again on the way, so
         // less of what follows it is shared where the list goes on.
@@ -1516,30 +1526,6 @@ pub fn picked(address: &str) -> bool {
 /// them.
 fn shareable(track: &Track) -> bool {
     track.id.as_ref().is_some_and(|id| !private(id))
-}
-
-/// What the session is told of `track`: what lets the others find and show
-/// it. The cover goes only when anyone can fetch it.
-fn outgoing(track: &Track, public_art: bool) -> Track {
-    Track {
-        id: track.id.clone(),
-        name: track.name.clone(),
-        playable: track.playable,
-        artists: track.artists.clone(),
-        artist_refs: track.artist_refs.clone(),
-        album: track.album.clone(),
-        album_artist: track.album_artist.clone(),
-        album_id: track.album_id.clone(),
-        cover: track.cover.clone().filter(|_| public_art),
-        duration: track.duration,
-        explicit: track.explicit,
-        meta: music::TrackMeta {
-            isrc: track.meta.isrc.clone(),
-            ..music::TrackMeta::default()
-        }
-        .into(),
-        ..Track::default()
-    }
 }
 
 /// `state` with only the covers this app may fetch on another member's word:

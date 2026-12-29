@@ -13716,7 +13716,7 @@ mod tests {
         async fn hears(&mut self, server: &SessionServer, said: serde_json::Value) {
             use crate::listening::{wire::Reply, Heard};
             let reply = serde_json::from_value::<Reply>(said.clone()).expect("a reply");
-            let awaited = format!("{reply:?}");
+            let awaited = format!("{:?}", crate::listening::wire::held(reply));
             server.say(said);
             let came = |action: &Action| {
                 matches!(action, Action::SessionHeard { heard: Heard::Reply(reply), .. }
@@ -14073,7 +14073,7 @@ mod tests {
             looped.app.update(Action::SessionReady);
             // An answer that was already here changes nothing.
             let answer = serde_json::from_value(answer).expect("a reply");
-            let heard = crate::listening::Heard::Reply(answer);
+            let heard = crate::listening::Heard::said(answer);
             looped.app.update(Action::SessionHeard { link, heard });
             looped.carry_out(Action::Tick).await;
             let shown = looped.screen();
@@ -14226,7 +14226,7 @@ mod tests {
         let joined = serde_json::from_value(session_joined(false, Some(state)));
         let heard = Action::SessionHeard {
             link: looped.app.session_link,
-            heard: crate::listening::Heard::Reply(joined.expect("a reply")),
+            heard: crate::listening::Heard::said(joined.expect("a reply")),
         };
         // Looked for on the one, still out as the other is signed in to.
         super::settle(
@@ -14849,7 +14849,7 @@ mod tests {
         let reply = serde_json::from_value(said).expect("a reply");
         Action::SessionHeard {
             link: 0,
-            heard: crate::listening::Heard::Reply(reply),
+            heard: crate::listening::Heard::said(reply),
         }
     }
 
@@ -18119,7 +18119,7 @@ mod tests {
         let channels = crate::shell::tests::channels();
         let members = r#"{"type":"members","members":[{"id":"a","name":"Jo","host":true}]}"#;
         let members = serde_json::from_str(members).expect("what the server says");
-        let heard = crate::listening::Heard::Reply(Box::new(members));
+        let heard = crate::listening::Heard::said(members);
         // Spotify names a Blend after the two who share it.
         let mut blend = crate::library::Playlist::sample("Jo + Kim", 12);
         blend.creator = "Jo".into();
