@@ -211,7 +211,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "@",
-        what: "open the page of the account that owns the playlist, of the person in a list of followers or of whoever wrote the comment picked, or your own where nothing names another",
+        what: "open the page of an account: who owns the playlist, someone in a list of followers, who wrote the comment picked, liked the song or is its fan; else your own",
     },
     Binding {
         keys: "y",

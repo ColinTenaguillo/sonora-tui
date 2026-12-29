@@ -185,7 +185,7 @@ fn yours_stands_between_the_credits_and_the_fans_with_every_playlist_holding_the
     let fan = crate::library::Fan {
         name: "Ada".into(),
         plays: 4,
-        verified: false,
+        ..Default::default()
     };
     app.song.audience.top_fans = vec![fan];
     let screen = drawn_in(&mut app, 120, 40);
@@ -751,7 +751,11 @@ fn heard(app: &mut App, audience: Audience) {
 #[test]
 fn how_listeners_took_to_the_song_is_said_under_its_name_once_read_for_that_page() {
     let mut app = on_its_page();
-    let names = |likers: &[&str]| likers.iter().map(|name| (*name).to_owned()).collect();
+    let liker = |name: &&str| crate::library::Liker {
+        name: (*name).into(),
+        account: None,
+    };
+    let names = |likers: &[&str]| likers.iter().map(liker).collect();
     let audience = Audience {
         likes: Some(2_700),
         reposts: Some(1),
@@ -773,7 +777,9 @@ fn how_listeners_took_to_the_song_is_said_under_its_name_once_read_for_that_page
     // Said quietly.
     let dim = app.palette.dim;
     let quiet = painted(&mut app, |cell| cell.fg == dim);
-    assert!(quiet.contains("2.7K likes") && quiet.contains("Liked by Ana"));
+    assert!(quiet.contains("2.7K likes"), "{quiet}");
+    // Word by word: the blanks between them take no colour.
+    assert!(quiet.contains("LikedbyAna,Benand3moreyoufollow"), "{quiet}");
     // Fewer who liked it are all named, and a count the service keeps
     // no tally of is not said.
     for (likers, said) in [
@@ -835,6 +841,7 @@ fn the_song_s_fans_are_ranked_under_its_credits_each_board_under_what_it_ranks()
         name: name.into(),
         plays,
         verified: name.starts_with("Zed"),
+        account: None,
     };
     let audience = Audience {
         top_fans: vec![fan("Zed", 1_200), fan("Yan", 1)],
@@ -930,7 +937,7 @@ fn the_fans_between_the_last_credit_and_the_songs_like_it_are_passed_over_on_one
         let fan = |n| Fan {
             name: format!("{name} {n}."),
             plays: 4,
-            verified: false,
+            ..Default::default()
         };
         (1..=10).map(fan).collect()
     };
@@ -1980,7 +1987,7 @@ fn names_two_columns_a_letter_keep_the_plays_in_their_column() {
     let fan = |name: &str| Fan {
         name: name.into(),
         plays: 4,
-        verified: false,
+        ..Default::default()
     };
     app.song.audience.top_fans = vec![fan("Ada"), fan("夜に駆ける")];
     let buffer = buffer_in(&mut app, 120, 40);
@@ -2340,4 +2347,181 @@ fn at_on_a_comment_of_the_page_opens_the_page_of_whoever_wrote_it() {
     down(&mut app, 1);
     press(&mut app, KeyCode::Char('@'));
     assert_eq!(asked(&app), Some(Collection::User("sam".into())));
+}
+
+/// On the page of a song that three of the people followed liked and
+/// three fans played, where some of them have a page.
+fn with_listeners_who_have_pages() -> App {
+    let mut app = on_its_page();
+    let shelf = crate::catalogue::Shelf {
+        accounts: [("ben".to_owned(), music::UserDetail::default())].into(),
+        own_page: Some("sam".into()),
+        ..Default::default()
+    };
+    app.session = Some(crate::catalogue::Session::sample_with(shelf.into()));
+    let liker = |name: &str, account: Option<&str>| crate::library::Liker {
+        name: name.into(),
+        account: account.map(str::to_owned),
+    };
+    let fan = |name: &str, account: Option<&str>| Fan {
+        name: name.into(),
+        plays: 4,
+        account: account.map(str::to_owned),
+        ..Default::default()
+    };
+    let audience = Audience {
+        likers: vec![
+            liker("Ana", None),
+            liker("Ben", Some("ben")),
+            liker("Cy", Some("cy")),
+        ],
+        top_fans: vec![fan("Zed", None), fan("Yan", Some("yan"))],
+        first_fans: vec![fan("Xi", Some("xi"))],
+        first_days: 7,
+        ..Default::default()
+    };
+    heard(&mut app, audience);
+    app
+}
+
+#[test]
+fn enter_on_someone_who_liked_the_song_or_on_one_of_its_fans_opens_their_page() {
+    use songview::Item;
+    let mut app = with_listeners_who_have_pages();
+    let (selection, accent) = (app.palette.selection, app.palette.accent);
+    let lit = |app: &mut App| painted_in(app, 120, 40, |cell| cell.bg == selection);
+    let asked = |app: &App| app.open.as_ref().and_then(|open| open.target.clone());
+    // Those with a page stand out, as a credit with an artist's does.
+    let linked = painted_in(&mut app, 120, 40, |cell| cell.fg == accent);
+    for name in ["Ben", "Yan", "Xi"] {
+        assert!(linked.contains(name), "{name} in {linked}");
+    }
+    assert!(
+        !linked.contains("Ana") && !linked.contains("Zed"),
+        "{linked}"
+    );
+    // Of the two the line names, Ana has no page; Cy is one of the "more".
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(app.song.on(), Item::Liker(1));
+    assert_eq!(lit(&mut app), "Ben");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(asked(&app), Some(Collection::User("ben".into())));
+    let request = open_request(&app);
+    let page = Box::new(crate::library::AccountPage {
+        id: "ben".into(),
+        name: "Benjamin".into(),
+        ..Default::default()
+    });
+    app.update(Action::AccountLoaded { request, page });
+    let screen = drawn_in(&mut app, 120, 40);
+    assert!(screen.contains("Benjamin"), "{screen}");
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('j'));
+    assert!(!matches!(app.song.on(), Item::Liker(_)), "no one else");
+    // Among the fans, Zed has no page; Xi is on the other board.
+    shown_on_the_way(&mut app, Item::Fan(1), (120, 40), pressing('j'));
+    assert_eq!(lit(&mut app), "Yan");
+    press(&mut app, KeyCode::Char('@'));
+    assert_eq!(asked(&app), Some(Collection::User("yan".into())));
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(app.song.on(), Item::Fan(2));
+    assert_eq!(lit(&mut app), "Xi");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(asked(&app), Some(Collection::User("xi".into())));
+}
+
+#[test]
+fn those_who_liked_the_song_are_said_in_full_on_the_lines_a_narrow_pane_takes() {
+    let mut app = with_listeners_who_have_pages();
+    let audience = &mut app.song.audience;
+    audience.likers[0].name = "Anastasia Lima-Costa".into();
+    audience.likers[1].name = "Benedict Montgomery".into();
+    let screen = drawn_in(&mut app, 70, 24);
+    // Without the scroll bar at the pane's edge.
+    let text = |line| pane(line).trim_matches([' ', '█', '║']);
+    let lines: Vec<&str> = screen.lines().map(text).collect();
+    let first = lines
+        .iter()
+        .position(|line| line.starts_with("Liked by"))
+        .expect("who liked it");
+    let said: Vec<&str> = (lines[first..].iter().copied())
+        .take_while(|line| !line.is_empty())
+        .collect();
+    let whole = "Liked by Anastasia Lima-Costa, Benedict Montgomery and one more you follow";
+    assert!(said.len() > 1, "{screen}");
+    assert_eq!(said.join(" "), whole, "{screen}");
+    // On a pane too short for it, the line of the name the cursor is on is
+    // scrolled to, under the one the sentence starts on.
+    app.song.audience.likes = Some(2_700);
+    let short = drawn_in(&mut app, 70, 12);
+    assert!(!short.contains("Benedict"), "{short}");
+    press(&mut app, KeyCode::Char('j'));
+    let short = drawn_in(&mut app, 70, 12);
+    assert!(short.contains("Benedict"), "{short}");
+    // A name wider than the pane is cut where it can be seen to be.
+    app.song.audience.likers[0].name = "Ana".repeat(30);
+    let screen = drawn_in(&mut app, 70, 24);
+    assert!(screen.contains("Ana…,"), "{screen}");
+}
+
+#[test]
+fn the_people_a_song_s_page_names_are_come_to_in_the_order_they_are_drawn() {
+    use songview::Item;
+    let mut app = with_listeners_who_have_pages();
+    app.song.like = songs_like(&["Delta"]);
+    drawn_in(&mut app, 120, 60);
+    let mut stops = vec![app.song.on()];
+    for _ in 0..20 {
+        press(&mut app, KeyCode::Char('j'));
+        if stops.last() != Some(&app.song.on()) {
+            stops.push(app.song.on());
+        }
+    }
+    assert_eq!(stops[..2], [Item::Song, Item::Liker(1)]);
+    let last = [Item::Credit(1), Item::Fan(1), Item::Fan(2), Item::Like(0)];
+    assert!(stops.ends_with(&last), "{stops:?}");
+    // Under a search the page is out of sight, and the key not for them.
+    while app.song.on() != Item::Fan(1) {
+        press(&mut app, KeyCode::Char('k'));
+    }
+    search_over(&mut app, some_results(), searchview::Tab::Tracks);
+    press(&mut app, KeyCode::Char('@'));
+    let asked = app.open.as_ref().and_then(|open| open.target.clone());
+    assert_eq!(asked, Some(Collection::User("sam".into())));
+}
+
+#[test]
+fn the_waveform_is_whole_under_the_cursor_below_a_sentence_that_takes_several_lines() {
+    let mut app = with_listeners_who_have_pages();
+    let audience = &mut app.song.audience;
+    audience.likes = Some(2_700);
+    audience.likers[0].name = "Anastasia Lima-Costa".into();
+    audience.likers[1].name = "Benedict Montgomery".into();
+    let request = open_request(&app);
+    let wave = Box::new(crate::catalogue::Waveform {
+        levels: vec![1.; 40],
+        pinned: Vec::new(),
+    });
+    app.update(Action::SongWaveform { request, wave });
+    let size = (70, 14);
+    // The rows of the pane the waveform takes, all of them full.
+    let rows = |app: &mut App| {
+        let screen = drawn_in(app, size.0, size.1);
+        let full = |line: &&str| pane(line).contains("████");
+        (screen.lines().filter(full).count(), screen)
+    };
+    let tall = drawn_in(&mut app, 70, 40);
+    let whole = tall.lines().filter(|l| pane(l).contains("████")).count();
+    assert!(whole > 1, "{tall}");
+    shown_on_the_way(&mut app, songview::Item::Wave, size, pressing('j'));
+    let (drawn, screen) = rows(&mut app);
+    assert_eq!(drawn, whole, "{screen}");
+    // Come back to from under it as well.
+    shown_on_the_way(&mut app, songview::Item::Credit(0), size, pressing('j'));
+    let screen = drawn_in(&mut app, size.0, size.1);
+    assert!(screen.contains("Miles Davis"), "{screen}");
+    shown_on_the_way(&mut app, songview::Item::Wave, size, pressing('k'));
+    let (drawn, screen) = rows(&mut app);
+    assert_eq!(drawn, whole, "{screen}");
 }

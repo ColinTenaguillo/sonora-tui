@@ -3,8 +3,10 @@
 //! narrower one beside it names who made it, and the facts few look for
 //! close the page as small print.
 //!
-//! The cursor walks the song, the songs of its album, then its credits:
-//! enter plays the first two and opens the artist page of the last. Past
+//! The cursor walks the song, the songs of its album, its credits and
+//! what else the page names, as [`Item`] lists them: enter plays a song,
+//! opens the artist page of a credit and the account page of someone who
+//! liked the song or is its fan. Past
 //! the last of them, `j` reads on down the page, and between two further
 //! apart than the pane is tall `j` and `k` read on a pane at a time.
 
@@ -26,13 +28,16 @@ use super::songwords::{self, Pressed, Run};
 use super::theme::Palette;
 use crate::catalogue::Waveform;
 use crate::domain::{Track, TrackId};
-use crate::library::{Audience, Fan, Person, SongPage, Yours};
+use crate::library::{Audience, Fan, Liker, Person, SongPage, Yours};
 
 /// What the cursor stops on, down the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Item {
     /// The song the page is about.
     Song,
+    /// One of the people followed who liked it and has a page, by their
+    /// place among them.
+    Liker(usize),
     /// How loud it is along its length, and the moment picked there.
     Wave,
     /// What shows its file in the system's file manager, where it is one
@@ -59,6 +64,8 @@ pub enum Item {
     Playlist(usize),
     /// One of the songs like the page's, by its place among them.
     Like(usize),
+    /// One of its fans who has a page, counted down the boards.
+    Fan(usize),
 }
 
 /// Whether both are of one list: two songs of the album, two playlists.
@@ -129,8 +136,9 @@ pub struct Open {
     /// Whether the next frame scrolls to the cursor: after the cursor
     /// moved, and not after a key read on past it.
     follow: bool,
-    /// The line the cursor's item was drawn on, under the heading: none for
-    /// the song and its waveform, which bring the page back to its top.
+    /// The line the cursor's item was drawn on, under the heading, the last
+    /// of the waveform's: none for the song, which brings the page back to
+    /// its top.
     drawn_at: Option<usize>,
 }
 
@@ -156,6 +164,12 @@ impl Open {
         let reads_on = described.is_some_and(|said| said.folds);
         let timed = |at: &usize| self.comments[*at].at.is_some();
         let moments = (0..self.comments.len()).filter(timed);
+        // Someone with no page is no stop: there is nothing to open.
+        let audience = &self.audience;
+        let paged = |at: &usize| audience.likers[*at].account.is_some();
+        let likers = (0..audience.likers.len().min(NAMED)).filter(paged);
+        let fans = audience.fans().enumerate();
+        let fans = fans.filter_map(|(at, fan)| fan.account.as_ref().map(|_| at));
         // Under the song's album where there is one, the songs like it
         // close the page; where not they lead it, over its credits.
         let (leading, closing) = match page.place {
@@ -163,6 +177,7 @@ impl Open {
             None => (self.like.len(), 0),
         };
         std::iter::once(Item::Song)
+            .chain(likers.map(Item::Liker))
             .chain(self.wave(page).map(|_| Item::Wave))
             .chain(self.file().map(|_| Item::Folder))
             .chain(on_album.map(Item::OnAlbum))
@@ -174,6 +189,7 @@ impl Open {
             .chain((0..shown).map(Item::Credit))
             .chain(folds.then_some(Item::Fold))
             .chain((0..self.yours.playlists.len()).map(Item::Playlist))
+            .chain(fans.map(Item::Fan))
             .chain((0..closing).map(Item::Like))
             .collect()
     }
@@ -344,11 +360,14 @@ impl Open {
 
     /// Where the page scrolls to for `line`, the cursor's, to be among the
     /// `rows` in sight: no further than it takes, and back to its top for
-    /// what stands above it.
+    /// what stands above it. The waveform, several lines tall, brings it as
+    /// near its top as shows them all.
     fn reach(&self, line: Option<usize>, rows: usize) -> usize {
-        match line {
-            Some(line) => (self.scroll.min(line)).max((line + 1).saturating_sub(rows)),
-            None => 0,
+        let Some(line) = line else { return 0 };
+        let least = (line + 1).saturating_sub(rows);
+        match self.on() {
+            Item::Wave => least,
+            _ => self.scroll.min(line).max(least),
         }
     }
 
@@ -477,6 +496,18 @@ impl Open {
         }
     }
 
+    /// What the page of the one the cursor is on is asked for by: someone
+    /// who liked the song, or one of its fans.
+    pub fn account(&self) -> Option<&str> {
+        let audience = &self.audience;
+        let theirs = match self.on() {
+            Item::Liker(at) => audience.likers.get(at)?.account.as_ref(),
+            Item::Fan(at) => audience.fans().nth(at)?.account.as_ref(),
+            _ => None,
+        };
+        theirs.map(String::as_str)
+    }
+
     /// The credit the cursor is on.
     pub fn credit(&self) -> Option<&Person> {
         let Item::Credit(at) = self.on() else {
@@ -487,6 +518,8 @@ impl Open {
     }
 }
 
+/// How many of those who liked the song its page names, as Sonora's line.
+const NAMED: usize = 2;
 /// The cover's rows beside the song's name.
 const COVER_ROWS: u16 = 6;
 /// The narrowest the leading column is drawn with another beside it.
@@ -728,8 +761,8 @@ fn body_lines(open: &Open, page: &SongPage, width: u16, clock: Clock, palette: &
     }
     let mut rail = credit_lines(page, on, credits, side, palette);
     rail.section(yours_lines(&open.yours, on, clock.now, side, palette));
-    rail.section(fan_lines(audience, side, palette));
-    let mut body = listener_lines(audience, width, palette);
+    rail.section(fan_lines(audience, on, side, palette));
+    let mut body = listener_lines(audience, on, width, palette);
     body.section(wave_lines(open, page, clock.played, width, palette));
     body.section(folder_line(open, on, palette));
     body.section(match beside {
@@ -878,7 +911,7 @@ fn counted(count: u64, one: &str) -> String {
 /// How listeners took to the song: how many liked it, reposted it and
 /// commented on it, and who of the people followed liked it. Nothing
 /// where its service counts none of it.
-fn listener_lines(audience: &Audience, width: u16, palette: &Palette) -> Column {
+fn listener_lines(audience: &Audience, on: Item, width: u16, palette: &Palette) -> Column {
     let dim = Style::default().fg(palette.dim);
     let tally: Vec<String> = [
         (audience.likes, "like"),
@@ -888,25 +921,55 @@ fn listener_lines(audience: &Audience, width: u16, palette: &Palette) -> Column 
     .into_iter()
     .filter_map(|(count, one)| Some(counted(count?, one)))
     .collect();
-    let liked_by = match audience.likers.as_slice() {
-        [] => None,
-        [first] => Some(format!("Liked by {first}")),
-        [first, second] => Some(format!("Liked by {first} and {second}")),
-        [first, second, _] => Some(format!(
-            "Liked by {first}, {second} and one more you follow"
-        )),
-        [first, second, rest @ ..] => Some(format!(
-            "Liked by {first}, {second} and {} more you follow",
-            rest.len()
-        )),
-    };
     let said = (!tally.is_empty()).then(|| tally.join(" · "));
-    let lines = [said, liked_by].into_iter().flatten();
-    Column {
-        lines: lines
-            .map(|line| Line::styled(truncate(&line, width), dim))
-            .collect(),
+    let said = said.map(|line| Line::styled(truncate(&line, width), dim));
+    let mut column = Column {
+        lines: said.into_iter().collect(),
         lit: None,
+    };
+    let liked = liked_by(&audience.likers, on, width, palette);
+    column.lit = liked.lit.map(|line| line + column.lines.len());
+    column.lines.extend(liked.lines);
+    column
+}
+
+/// Who of the people followed liked the song: the first of them by name,
+/// one with a page standing out and lit under the cursor, then how many
+/// more did. Said in full on as many lines as the column takes, as
+/// Sonora's line wraps rather than cut the count off.
+fn liked_by(likers: &[Liker], on: Item, width: u16, palette: &Palette) -> Column {
+    let dim = Style::default().fg(palette.dim);
+    let word = |word: &str| vec![Span::styled(word.to_owned(), dim)];
+    let name = |at: usize, after: &'static str| {
+        let liker = &likers[at];
+        let style = match liker.account.is_some() {
+            true => Style::default().fg(palette.accent),
+            false => dim,
+        };
+        let style = lit_or(style, on == Item::Liker(at), palette);
+        // A comma after it stays on its line.
+        let name = truncate(&liker.name, width.saturating_sub(1));
+        vec![Span::styled(name, style), Span::styled(after, dim)]
+    };
+    let mut said = vec![word("Liked"), word("by")];
+    match likers.len() {
+        0 => return Column::default(),
+        1 => said.push(name(0, "")),
+        NAMED => said.extend([name(0, ""), word("and"), name(1, "")]),
+        all => {
+            let more = match all - NAMED {
+                1 => "one".to_owned(),
+                more => more.to_string(),
+            };
+            said.extend([name(0, ","), name(1, ""), word("and"), word(&more)]);
+            said.extend(["more", "you", "follow"].map(word));
+        }
+    }
+    let lines = wrapped(said, 1, width);
+    let lit = |line: &Line| line.spans.iter().any(|span| span.style.bg.is_some());
+    Column {
+        lit: lines.iter().position(lit),
+        lines,
     }
 }
 
@@ -922,11 +985,12 @@ fn wave_lines(
         return Column::default();
     };
     let (length, picked) = (page.track.duration, open.picked(played));
-    // The cursor on it is on no line of the column: the page scrolls back
-    // to its top, which the waveform stands at.
+    let lines = songwave::lines(wave, length, played, picked, width, palette);
+    // Its last line, for the page to scroll until all of it shows.
+    let last = lines.len().checked_sub(1);
     Column {
-        lines: songwave::lines(wave, length, played, picked, width, palette),
-        lit: None,
+        lit: last.filter(|_| open.on() == Item::Wave),
+        lines,
     }
 }
 
@@ -988,7 +1052,7 @@ fn folder_line(open: &Open, on: Item, palette: &Palette) -> Column {
 
 /// Who played the song the most, of all time and in its first days out,
 /// each board under what it ranks: Sonora's fans board, both its tabs.
-fn fan_lines(audience: &Audience, width: u16, palette: &Palette) -> Column {
+fn fan_lines(audience: &Audience, on: Item, width: u16, palette: &Palette) -> Column {
     let mut column = Column::default();
     if !audience.has_fans() {
         return column;
@@ -1002,6 +1066,8 @@ fn fan_lines(audience: &Audience, width: u16, palette: &Palette) -> Column {
         ("Played it the most".to_owned(), &audience.top_fans),
         (first, &audience.first_fans),
     ];
+    // Counted down both boards, as the cursor's stops are.
+    let mut at = 0;
     for (caption, fans) in boards.into_iter().filter(|(_, fans)| !fans.is_empty()) {
         if column.lines.len() > 1 {
             column.lines.push(Line::default());
@@ -1012,17 +1078,20 @@ fn fan_lines(audience: &Audience, width: u16, palette: &Palette) -> Column {
             .split(' ')
             .map(|word| vec![Span::styled(word.to_owned(), dim)]);
         column.lines.extend(wrapped(words.collect(), 1, width));
-        let rows = fans.iter().enumerate();
-        column
-            .lines
-            .extend(rows.map(|(at, fan)| fan_line(at + 1, fan, width, palette)));
+        for (place, fan) in fans.iter().enumerate() {
+            let lit = on == Item::Fan(at);
+            column.item(fan_line(place + 1, fan, lit, width, palette), lit);
+            at += 1;
+        }
     }
     column
 }
 
 /// A fan's place on the board, their name, marked where the service
-/// vouches for the account, and how many times they played the song.
-fn fan_line(place: usize, fan: &Fan, width: u16, palette: &Palette) -> Line<'static> {
+/// vouches for the account, and how many times they played the song. The
+/// name of one with a page stands out, as a credit's does, `lit` under
+/// the cursor.
+fn fan_line(place: usize, fan: &Fan, lit: bool, width: u16, palette: &Palette) -> Line<'static> {
     let plays = counted(fan.plays, "play");
     let taken = u16::try_from(2 + 2 + 2 + plays.chars().count()).unwrap_or(u16::MAX);
     let room = width.saturating_sub(taken);
@@ -1031,12 +1100,15 @@ fn fan_line(place: usize, fan: &Fan, width: u16, palette: &Palette) -> Line<'sta
         false => truncate(&fan.name, room),
     };
     let dim = Style::default().fg(palette.dim);
+    let style = match fan.account.is_some() {
+        true => Style::default().fg(palette.accent),
+        false => Style::default().fg(palette.text),
+    };
+    let blanks = (usize::from(room) + 2).saturating_sub(wide(&name));
     Line::from(vec![
         Span::styled(format!("{place:>2}  "), dim),
-        Span::styled(
-            padded(name, usize::from(room) + 2),
-            Style::default().fg(palette.text),
-        ),
+        Span::styled(name, lit_or(style, lit, palette)),
+        Span::raw(" ".repeat(blanks)),
         Span::styled(plays, dim),
     ])
 }

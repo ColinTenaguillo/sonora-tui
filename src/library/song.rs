@@ -166,8 +166,8 @@ pub struct Audience {
     /// The record label the song names as its own, for one out on no
     /// album that names one.
     pub label: Option<String>,
-    /// The people the listener follows who liked it, by name.
-    pub likers: Vec<String>,
+    /// The people the listener follows who liked it.
+    pub likers: Vec<Liker>,
     /// Who played it the most of all, the most first.
     pub top_fans: Vec<Fan>,
     /// Who played it the most in its first `first_days` days out.
@@ -180,15 +180,30 @@ impl Audience {
     pub fn has_fans(&self) -> bool {
         !self.top_fans.is_empty() || !self.first_fans.is_empty()
     }
+
+    /// Its fans down the boards, the one of all time first.
+    pub fn fans(&self) -> impl Iterator<Item = &Fan> {
+        self.top_fans.iter().chain(&self.first_fans)
+    }
+}
+
+/// One of the people followed who liked a song.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Liker {
+    pub name: String,
+    /// What their page is asked for by, where their service keeps one.
+    pub account: Option<String>,
 }
 
 /// One of a song's fans and how many times they played it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Fan {
     pub name: String,
     pub plays: u64,
     /// The service vouches that the account is who it says.
     pub verified: bool,
+    /// What their page is asked for by, where their service keeps one.
+    pub account: Option<String>,
 }
 
 #[cfg(test)]

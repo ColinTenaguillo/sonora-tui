@@ -8316,9 +8316,13 @@ impl App {
     }
 
     /// What the page of the account behind what the pane shows is asked for
-    /// by: the owner of the playlist under the cursor, else of the one
+    /// by: whoever liked a song or is a fan of it under the cursor down its
+    /// page, the owner of the playlist under the cursor, else of the one
     /// open, else whose page it is, here or on its way.
     fn account_in_sight(&self) -> Option<String> {
+        let on_song = self.showing() == Showing::Song;
+        let listener = self.song.account().filter(|_| on_song);
+        let listener = listener.map(str::to_owned);
         let card = self.selected_card().and_then(|card| card.account);
         let open = self.in_sight(self.open.as_ref());
         let open = open.and_then(|open| match open.target.as_ref() {
@@ -8327,7 +8331,7 @@ impl App {
         });
         let page = self.in_sight(self.opened_page.as_ref());
         let whose = || Some(page?.account.as_ref()?.id.clone());
-        card.or(open).or_else(whose)
+        listener.or(card).or(open).or_else(whose)
     }
 
     /// The comment `@` is for: the one picked in the comments pane, or the
@@ -11804,7 +11808,9 @@ impl App {
     /// Enter on a song's page: the song plays, or its album from the
     /// song of it the cursor is on; what its description or a comment
     /// names opens or plays; a credit opens its artist's page where it has
-    /// one, and a playlist that holds it opens; "Show all" opens the comments, or unfolds what it stands under.
+    /// one, someone who liked the song or is its fan the page of their
+    /// account, as `@` does, and a playlist that holds it opens; "Show all"
+    /// opens the comments, or unfolds what it stands under.
     fn song_enter_key(&mut self) -> Option<Action> {
         match self.song.on() {
             songview::Item::Song | songview::Item::OnAlbum(_) | songview::Item::Like(_) => {
@@ -11826,6 +11832,7 @@ impl App {
             }
             songview::Item::Said(_) | songview::Item::Moment(_) => self.said_key(),
             songview::Item::Wave => self.wave_key(),
+            songview::Item::Liker(_) | songview::Item::Fan(_) => self.open_account(),
             songview::Item::Comments => {
                 // The pane is shut, or it would have taken the key: it
                 // opens on this song's comments.

@@ -834,6 +834,7 @@ impl Session {
             notes.map_err(|e| read("counts", e)).unwrap_or_default(),
             likers.map_err(|e| read("likers", e)).unwrap_or_default(),
             fans.map_err(|e| read("fans", e)).unwrap_or_default(),
+            self.keeps_accounts(),
         )
     }
 
@@ -4237,7 +4238,8 @@ mod tests {
         );
         assert_eq!(audience.label, None, "a blank label is none");
         assert_eq!(audience.description.as_deref(), Some("Out now."));
-        assert_eq!(audience.likers, ["Ana", "Ben"]);
+        let likers: Vec<&str> = audience.likers.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(likers, ["Ana", "Ben"]);
         let board = |fans: &[crate::library::Fan]| {
             let row = |fan: &crate::library::Fan| (fan.name.clone(), fan.plays, fan.verified);
             fans.iter().map(row).collect::<Vec<_>>()
@@ -4271,6 +4273,52 @@ mod tests {
         assert_eq!(mine, named("https://a.test", "sam"));
         assert_ne!(mine, named("https://b.test", "sam"));
         assert_ne!(mine, named("https://a.test", "ana"));
+    }
+
+    #[tokio::test]
+    async fn a_song_s_fans_and_who_liked_it_have_a_page_where_the_service_keeps_one_by_their_id() {
+        let who = |id: &str| music::Contributor {
+            id: id.into(),
+            name: id.to_uppercase(),
+            avatar: None,
+        };
+        let fan = |id: &str| music::Fan {
+            who: who(id),
+            plays: 4,
+            verified: false,
+        };
+        let shelf = |pages: bool| {
+            let page = ("sam".to_owned(), music::UserDetail::default());
+            Arc::new(super::super::Shelf {
+                likers: [("1".to_owned(), vec![who("ana"), who("")])].into(),
+                fans: [(
+                    "1".to_owned(),
+                    music::Fans {
+                        top: vec![fan(""), fan("zed")],
+                        first: vec![fan("yan")],
+                        first_days: 7,
+                    },
+                )]
+                .into(),
+                accounts: pages.then_some(page).into_iter().collect(),
+                ..Default::default()
+            })
+        };
+        let pages = |audience: &crate::library::Audience| {
+            let likers = audience.likers.iter().map(|liker| liker.account.clone());
+            let fans = audience.fans().map(|fan| fan.account.clone());
+            likers.chain(fans).collect::<Vec<_>>()
+        };
+        let id = TrackId("1".into());
+        let kept = super::Session::sample_with(shelf(true)).audience(&id).await;
+        let theirs =
+            ["ana", "", "", "zed", "yan"].map(|id| (!id.is_empty()).then(|| id.to_owned()));
+        assert_eq!(pages(&kept), theirs);
+        // Where no account has a page, a name leads nowhere.
+        let none = super::Session::sample_with(shelf(false))
+            .audience(&id)
+            .await;
+        assert_eq!(pages(&none), [None, None, None, None, None]);
     }
 
     #[tokio::test]
