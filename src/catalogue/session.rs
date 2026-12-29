@@ -609,6 +609,14 @@ impl Session {
         self.provider.location()
     }
 
+    /// The service, the server and the account signed in to, as one name:
+    /// what a queue kept between runs is of, as its ids name nothing, or
+    /// another song, on any other.
+    pub fn signed_in_as(&self) -> String {
+        let server = self.location().unwrap_or_default();
+        format!("{} {} {server}", self.slug(), self.profile.id)
+    }
+
     /// The lyrics the service keeps itself, where it has any.
     pub fn lyrics(&self) -> Option<Arc<dyn music::LyricsProvider>> {
         self.lyrics.clone()
@@ -808,13 +816,25 @@ impl Session {
 }
 
 /// What a list played from is, as the queue keeps it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Context {
     /// An album or a playlist, which a service's player is told the queue
     /// plays within.
-    Collection(music::connect::Collection),
+    Collection(#[serde(with = "KeptCollection")] music::connect::Collection),
     /// A station of the service's own, which no player plays within.
     Station(String),
+}
+
+/// How the file of the queue holds the crate's type, which has no form of
+/// its own there.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(remote = "music::connect::Collection")]
+enum KeptCollection {
+    Album(String),
+    Playlist(String),
+    Saved,
+    Radio(String),
+    CollectionRadio(music::RadioSeed, String),
 }
 
 impl Context {
@@ -3891,6 +3911,22 @@ mod tests {
         // A song the service says nothing of has none of it.
         let audience = session.audience(&TrackId("2".into())).await;
         assert_eq!(audience, crate::library::Audience::default());
+    }
+
+    #[test]
+    fn a_sign_in_is_named_by_its_server_and_its_account_as_well_as_its_service() {
+        let named = |at: &str, user: &str| {
+            let shelf = super::super::Shelf {
+                at: Some(at.into()),
+                user: user.into(),
+                ..Default::default()
+            };
+            super::Session::sample_with(Arc::new(shelf)).signed_in_as()
+        };
+        let mine = named("https://a.test", "sam");
+        assert_eq!(mine, named("https://a.test", "sam"));
+        assert_ne!(mine, named("https://b.test", "sam"));
+        assert_ne!(mine, named("https://a.test", "ana"));
     }
 
     #[tokio::test]

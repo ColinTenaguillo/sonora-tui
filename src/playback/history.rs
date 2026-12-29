@@ -10,7 +10,7 @@ use crate::domain::Track;
 
 /// A track as the file holds it.
 #[derive(serde::Serialize, serde::Deserialize)]
-struct Kept<T> {
+pub(super) struct Kept<T> {
     #[serde(flatten)]
     track: T,
     /// Another listener shared the station: it is held to public addresses
@@ -21,6 +21,30 @@ struct Kept<T> {
     /// Another listener picked the cover, which is drawn again as long.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     picked: bool,
+}
+
+impl<'a> Kept<&'a Track> {
+    pub(super) fn new(track: &'a Track) -> Self {
+        Self {
+            shared: station(track).is_some_and(|address| music::stations::is_shared(&address)),
+            picked: picked(track).is_some(),
+            track,
+        }
+    }
+}
+
+impl Kept<Track> {
+    /// The track, what another listener shared or picked of it known for
+    /// theirs in this run too.
+    pub(super) fn taken_up(self) -> Track {
+        if let Some(address) = station(&self.track).filter(|_| self.shared) {
+            music::stations::note_shared(&address);
+        }
+        if let Some(cover) = self.track.cover.as_deref().filter(|_| self.picked) {
+            crate::listening::pick(cover);
+        }
+        self.track
+    }
 }
 
 /// The address of the cover of `track` where another listener picked it.
@@ -41,15 +65,7 @@ fn station(track: &Track) -> Option<String> {
 /// it cannot be read. A history that does not load is not worth a dialog.
 pub fn load_history(path: &Path) -> Vec<Track> {
     let kept: Vec<Kept<Track>> = load(path).unwrap_or_default();
-    for kept in &kept {
-        let address = station(&kept.track).filter(|_| kept.shared);
-        address
-            .iter()
-            .for_each(|address| music::stations::note_shared(address));
-        let cover = kept.track.cover.as_deref().filter(|_| kept.picked);
-        cover.into_iter().for_each(crate::listening::pick);
-    }
-    kept.into_iter().map(|kept| kept.track).collect()
+    kept.into_iter().map(Kept::taken_up).collect()
 }
 
 /// What the file at `path` holds, where it is there and can be read.
@@ -62,12 +78,7 @@ pub(super) fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
 
 /// Write the whole history, newest first.
 pub fn save_history<'a>(path: &Path, tracks: impl Iterator<Item = &'a Track>) {
-    let kept = tracks.map(|track| Kept {
-        shared: station(track).is_some_and(|address| music::stations::is_shared(&address)),
-        picked: picked(track).is_some(),
-        track,
-    });
-    save(path, &kept.collect::<Vec<_>>());
+    save(path, &tracks.map(Kept::new).collect::<Vec<_>>());
 }
 
 /// Write `kept` to `path`, for its owner alone to read: beside the file and

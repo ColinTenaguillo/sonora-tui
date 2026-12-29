@@ -19,7 +19,10 @@ fn main() {
     let exit = code.clone();
     sonora_tui::shell::mediakeys_macos::run_with_main_loop(move || {
         if let Err(e) = app() {
-            eprintln!("{e}");
+            // Not `eprintln`, which panics: the terminal closed is one of
+            // the ways the app ends.
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stderr(), "{e}");
             exit.store(1, std::sync::atomic::Ordering::Release);
         }
     });
@@ -172,6 +175,9 @@ fn app() -> anyhow::Result<()> {
     // them otherwise.
     music::progress::cancel();
     ratatui::restore();
+    // While stderr goes to the log: it prints there as it is let go of if
+    // its terminal was closed, and panics where that is where stderr goes.
+    drop(terminal);
     // Shut down first: what the libraries print on the way out still goes
     // to the log, not under the shell prompt.
     sonora_tui::shell::close_runtime(runtime, sonora_tui::shell::LAST_WAIT);

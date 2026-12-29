@@ -77,6 +77,11 @@ pub mod paths {
         cache_dir().map(|dir| dir.join("history.json"))
     }
 
+    /// The queue and where the music was in it, beside the history.
+    pub fn queue_file() -> Option<PathBuf> {
+        cache_dir().map(|dir| dir.join("queue.json"))
+    }
+
     /// The user's own folder for files that last as long as the session,
     /// where the system keeps one: `$XDG_RUNTIME_DIR` on Linux, none on
     /// macOS and Windows.
