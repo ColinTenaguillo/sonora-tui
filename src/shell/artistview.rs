@@ -314,7 +314,7 @@ fn facts(page: &ArtistPage, width: u16) -> Vec<String> {
         1 => "1 song".to_owned(),
         _ => format!("{count} songs"),
     };
-    let length: std::time::Duration = page.top_tracks.iter().map(|t| t.duration).sum();
+    let length = crate::domain::running(&page.top_tracks);
     let facts = [
         about.map(|about| about.artist.clone()),
         about.and_then(|about| Some(about.released?.to_string())),
@@ -958,6 +958,17 @@ mod tests {
         page.picture = Some("http://x".into());
         let beside = usize::from(carousel::square_width(PORTRAIT_ROWS)) + 2;
         assert_eq!(head(&page, beside)[..said.len()], said, "beside its cover");
+    }
+
+    #[test]
+    fn an_album_whose_songs_claim_more_than_a_length_holds_is_drawn_all_the_same() {
+        let mut page = an_album();
+        for track in &mut page.top_tracks {
+            track.duration = Duration::MAX;
+        }
+        let facts = &head(&page, 0)[2];
+        let counted = "Miles Davis · Aug 17, 1959 · 2 songs · ";
+        assert!(facts.starts_with(counted), "{facts}");
     }
 
     #[test]

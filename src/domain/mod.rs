@@ -217,6 +217,14 @@ pub struct Credit {
     pub name: String,
 }
 
+/// How long `tracks` run together, stopping at what a length holds where
+/// `sum` would panic. sonora holds each length it reads to thirty days;
+/// a track kept in a file of the app's own came past that.
+pub fn running(tracks: &[Track]) -> Duration {
+    let lengths = tracks.iter().map(|track| track.duration);
+    lengths.fold(Duration::ZERO, Duration::saturating_add)
+}
+
 impl Track {
     /// `fresh` in this copy's place, as its file reads after its tags were
     /// written. When it came into the list it is in, and where it was played
