@@ -9957,6 +9957,40 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn an_artists_page_draws_an_album_once_and_every_single() {
+        use music::ReleaseType::{Album, Single};
+        let record = |name: &str, release_type| music::Album {
+            id: music::ItemId::provider(name),
+            name: name.into(),
+            release_type,
+            ..Default::default()
+        };
+        let albums = vec![
+            record("Nocturne (Deluxe)", Album),
+            record("Nocturne", Album),
+            record("Dawn (Remix)", Single),
+            record("Dawn", Single),
+        ];
+        let filled_in = music::ArtistCatalogue {
+            albums,
+            ..Default::default()
+        };
+        let mut shelf = pinned(&[]);
+        shelf.tracks.insert("ar1".into(), Vec::new());
+        shelf.discographies.insert("ar1".into(), filled_in);
+        let mut looped = Looped::signed_in(shelf, Section::Profiles).await;
+        looped.press_code(KeyCode::Enter).await;
+        let drawn = screen(&mut looped);
+        assert_eq!(drawn.matches("Nocturne").count(), 1, "{drawn}");
+        assert!(!drawn.contains("Nocturne ("), "{drawn}");
+        // Down to the row of the singles, whose names are under the fold.
+        key(&mut looped, KeyCode::Char('j')).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Dawn (Remix)"), "{drawn}");
+        assert_eq!(drawn.matches("Dawn").count(), 2, "{drawn}");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_page_of_singles_the_service_fails_on_is_said_after_the_records_read() {
         let solo = music::Album {
             id: music::ItemId::provider("Solo"),
