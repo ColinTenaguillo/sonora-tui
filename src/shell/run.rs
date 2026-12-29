@@ -1492,15 +1492,21 @@ fn log_action(app: &App, action: &Action) {
 
 /// `action` as the log has it, cut short. The log is attached to bug
 /// reports, and what writes it hides a secret in an address, not one in
-/// plain words: what is typed where a password or a key may go stays out
-/// of it, as do the cookies a sign-in window hands back, and the names of
-/// the user and of who is in a Session with them.
+/// plain words: what is typed where a password, a key or a Session's code
+/// may go stays out of it, as do the cookies a sign-in window hands back,
+/// and the names of the user and of who is in a Session with them.
 fn told(app: &App, action: &Action) -> String {
     // Any box of Settings and a station's too: an address can have a
     // password in it.
     let secret = app.setting_edit.is_some()
         || app.station_form.is_some()
         || (app.session.is_none() && app.login.under_way());
+    // Whoever has the code of a Session can join it.
+    let joining = app
+        .session_box
+        .as_ref()
+        .is_some_and(|open| open.code.is_some());
+    let secret = secret || joining;
     let whole = format!("{action:?}");
     let told = match action {
         Action::Key(key) if secret && matches!(key.code, KeyCode::Char(_)) => "Key(\u{2022})",
@@ -18047,6 +18053,7 @@ mod tests {
     fn what_is_typed_into_a_secret_box_is_not_in_the_debug_log() {
         use crate::shell::form::{Form, STATION};
         use crate::shell::login::{Field, LoginState, Secret};
+        use crate::shell::sessionview::SessionBox;
         use crate::shell::settings::{Edit, Setting};
         let signing_in = |login| App {
             login,
@@ -18082,7 +18089,15 @@ mod tests {
             station_form: Some(Form::new(None, "A new station".into(), &STATION, draft)),
             ..signed_in()
         };
+        let mut joining = SessionBox::new(&Default::default());
+        joining.code = Some(String::new());
+        let session = App {
+            session_box: Some(joining),
+            ..signed_in()
+        };
         let boxes = [
+            // Whoever has a Session's code can join it.
+            ("session", session),
             ("password", signing_in(password)),
             ("cookies", signing_in(cookies)),
             ("user", signing_in(user)),
@@ -18098,6 +18113,15 @@ mod tests {
                 assert!(!log.contains(typed), "{name}: {log}");
             }
         }
+        // The rows of the Session box take no code: a run is replayed from
+        // the keys pressed on them.
+        let mut rows = App {
+            session_box: Some(SessionBox::new(&Default::default())),
+            ..signed_in()
+        };
+        let down = Action::Key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+        let log = logged(&mut rows, [down]);
+        assert!(log.contains("Char('j')"), "{log}");
     }
 
     #[test]
