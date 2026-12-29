@@ -479,7 +479,7 @@ fn render_account<F>(
 ) where
     F: FnMut(&mut Frame, Rect, &str, super::artwork::Shape) -> bool,
 {
-    use ratatui::text::Line;
+    use ratatui::text::{Line, Span};
     use ratatui::widgets::{Paragraph, Wrap};
     if let Some((rows, cols)) = head.portrait {
         let at = Rect {
@@ -490,14 +490,26 @@ fn render_account<F>(
         let (picture, name) = (who.picture.as_deref(), Some(who.name.as_str()));
         carousel::cover_or_stand_in(frame, at, palette, picture, true, name, draw_cover);
     }
-    let facts = Some(facts(who)).filter(|facts| !facts.is_empty());
-    let mut said = vec![Line::styled(who.name.clone(), palette.title())];
-    said.extend(facts.map(|facts| Line::styled(facts, palette.faded())));
     let beside = Rect {
         x: area.x + head.text,
         width: area.width - head.text,
         ..area
     };
+    let facts = Some(facts(who)).filter(|facts| !facts.is_empty());
+    // Beside the name, as an artist's page says it: what `F` changes
+    // there. Nothing where the key is for the card under the cursor, and
+    // a long name gives way to it.
+    let follows = who.followed.map(|followed| match followed {
+        true => "   following",
+        false => "   not following",
+    });
+    let room = beside
+        .width
+        .saturating_sub(follows.map_or(0, |said| said.len() as u16));
+    let name = Span::styled(carousel::truncate(&who.name, room), palette.title());
+    let follows = follows.map(|said| Span::styled(said, palette.faded()));
+    let mut said = vec![Line::from_iter([name].into_iter().chain(follows))];
+    said.extend(facts.map(|facts| Line::styled(facts, palette.faded())));
     let under = said.len() as u16;
     frame.render_widget(Paragraph::new(said), beside);
     if let Some(about) = who.about.as_deref().filter(|_| under < area.height) {

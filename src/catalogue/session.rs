@@ -12,10 +12,10 @@ use std::time::{Duration, SystemTime};
 
 use logic::station::Next;
 use music::features::{
-    AiMarks, CollectionRadio, Comments, EditorsPicks, FileDeletion, FolderEdits, NewReleases, Pins,
-    PlaylistCovers, PlaylistFiles, PlaylistFolders, PlaylistOrder, PlaylistVisibility, Profiles,
-    Radio, RadioStations, ServerShares, ShelfPages, SkipSegments, SmartPlaylists, SongPages,
-    Stations, TagEditing, Waveforms,
+    AccountFollows, AiMarks, CollectionRadio, Comments, EditorsPicks, FileDeletion, FolderEdits,
+    NewReleases, Pins, PlaylistCovers, PlaylistFiles, PlaylistFolders, PlaylistOrder,
+    PlaylistVisibility, Profiles, Radio, RadioStations, ServerShares, ShelfPages, SkipSegments,
+    SmartPlaylists, SongPages, Stations, TagEditing, Waveforms,
 };
 use music::{GenreItem, GenreSection, MusicApi, ProviderSession, ReleaseType};
 
@@ -1008,6 +1008,7 @@ pub const NO_PLAYLIST_COVERS: &str = "this service keeps no playlist covers";
 pub const NO_RELEASES: &str = "this service lists no new releases";
 /// What opening an account's page says on a service that keeps none.
 pub const NO_ACCOUNTS: &str = "this service keeps no account pages";
+pub const NO_ACCOUNT_FOLLOWS: &str = "this service takes no follow of an account";
 pub const NO_PINS: &str = "this service pins nothing";
 pub const NO_FOLDER_EDITS: &str = "this service keeps no playlist folders";
 const NO_PICKS: &str = "this service keeps no page of editors' picks";
@@ -3480,6 +3481,13 @@ impl Session {
         own.filter(|_| self.keeps_accounts())
     }
 
+    /// Follows the account `id`, or stops following it.
+    pub async fn set_account_followed(&self, id: &str, followed: bool) -> Result<()> {
+        let follows = self.feature::<dyn AccountFollows>(NO_ACCOUNT_FOLLOWS)?;
+        let done = follows.set_user_followed(id, followed).await;
+        done.map_err(error)
+    }
+
     /// The page of the account `id`: who it is and the shelves it shows,
     /// named as Sonora names them.
     pub async fn account_page(&self, id: &str) -> Result<AccountPage> {
@@ -3504,6 +3512,8 @@ impl Session {
             about: about.filter(|about| !about.is_empty()).map(str::to_owned),
             followers: user.followers,
             following: user.following,
+            followed: (user.followed).filter(|_| self.features.has::<dyn AccountFollows>()),
+            artist: user.artist.map(|artist| artist.to_string()),
             own: self.profile.page.as_deref() == Some(id),
             rows: self.page_of(shelves).await.rows,
         })
@@ -7405,6 +7415,52 @@ mod tests {
         let listed = |owner_id| card(GenreItem::Playlist(of(owner_id))).account;
         assert_eq!(listed("ana").as_deref(), Some("ana"));
         assert_eq!(listed(""), None);
+    }
+
+    #[tokio::test]
+    async fn an_account_is_followed_where_its_service_says_whether_it_is_and_takes_the_change() {
+        let band = music::UserDetail {
+            followed: Some(false),
+            artist: Some(music::ItemId::provider("ar-1")),
+            ..an_account()
+        };
+        let accounts: HashMap<String, music::UserDetail> =
+            [("ana".into(), band), ("sam".into(), an_account())].into();
+        let takes = Arc::new(crate::catalogue::Shelf {
+            accounts: accounts.clone(),
+            account_follows: true,
+            ..Default::default()
+        });
+        let session = Session::sample_with(Arc::clone(&takes));
+        let page = session.account_page("ana").await.expect("a page");
+        assert_eq!(
+            (page.followed, page.artist.as_deref()),
+            (Some(false), Some("ar-1"))
+        );
+        // One the service says nothing of following, as the listener's own.
+        let own = session.account_page("sam").await.expect("a page");
+        assert_eq!((own.followed, own.artist), (None, None));
+
+        let follow = session.set_account_followed("ana", true).await;
+        let let_go = session.set_account_followed("ana", false).await;
+        assert!(follow.is_ok() && let_go.is_ok(), "{follow:?} {let_go:?}");
+        let asked = takes.edits.lock().expect("edits").clone();
+        assert_eq!(asked, ["follow account ana", "unfollow account ana"]);
+
+        // A service that only shows its accounts: none can be followed,
+        // whatever it says of them.
+        let shows = Arc::new(crate::catalogue::Shelf {
+            accounts,
+            ..Default::default()
+        });
+        let session = Session::sample_with(Arc::clone(&shows));
+        let page = session.account_page("ana").await.expect("a page");
+        assert_eq!(page.followed, None);
+        let refused = session.set_account_followed("ana", true).await;
+        assert!(
+            matches!(&refused, Err(Error::Other(why)) if why == NO_ACCOUNT_FOLLOWS),
+            "{refused:?}"
+        );
     }
 
     #[test]
