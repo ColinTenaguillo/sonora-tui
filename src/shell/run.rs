@@ -15554,6 +15554,29 @@ mod tests {
         assert_eq!(asked(&looped), 3, "as the queue runs out");
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn autoplay_turned_off_takes_the_song_it_found_back_from_the_engine_and_the_music_ends() {
+        let mut looped = running_low(&["3"]).await;
+        at(&mut looped, 1).await;
+        looped.press('n').await;
+        looped.started().await;
+        looped.all_fetched().await;
+        let lined_up = looped.line_up();
+        assert_eq!(lined_up.last().map(String::as_str), Some("preload 3"));
+        keys(&mut looped, &[KeyCode::Char('Q'), KeyCode::Char('i')]).await;
+        assert_eq!(looped.line_up(), ["unline"]);
+        key(&mut looped, KeyCode::Esc).await;
+        // Song 2 is the last one now: nothing follows it.
+        let ended = crate::playback::PlaybackEvent::Finished(None);
+        looped.carry_out(Action::Playback(ended)).await;
+        let told = told(&looped);
+        let started = |told: &String| told.starts_with("play") || told.starts_with("load");
+        assert!(!told.iter().any(started), "{told:?}");
+        assert!(looped.bar().contains("Song 2"), "{}", looped.bar());
+        let songs = ["Song 1", "Song 2", "Song 3"];
+        assert_eq!(queue_drawn(&mut looped, &songs).await, ["Song 1", "Song 2"]);
+    }
+
     /// A video of 200 s on a service that marks sections in it, playing.
     async fn marked_video(sponsorblock: bool) -> Looped {
         let section = |start, end, recording| music::SkipSegment {

@@ -558,7 +558,10 @@ apart the way the services' own clients keep them:
   as soon as there is something real to play, so a radio picked twenty
   minutes ago never resurfaces. On by default; `autoplay = false` under
   `[playback]` in the config, or `i` in the queue view, stops the music at
-  the end of the queue.
+  the end of the queue. Turned off while you listen, with `i` or in
+  Settings, it takes the tracks it found out of what is still to come, as
+  Sonora does: the music stops after the last track you asked for, or
+  after the one playing where autoplay found it.
 
 The queue is there again at the next start, as Sonora's is: with its
 shuffle and repeat, on the track it was left on, paused where the music
