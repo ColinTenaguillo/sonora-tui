@@ -730,7 +730,8 @@ pub(super) fn square_cols(rows: u16, cell: ratatui_image::FontSize) -> u16 {
 /// How many covers are on their way at once: about a page of them, which
 /// still comes in one go. A server, or another member of a Session, can name
 /// new ones for every frame, each worth a connection and up to
-/// [`crate::config::LARGEST_PICTURE`] of memory.
+/// [`crate::config::LARGEST_PICTURE`] of memory. A file's is read later, in
+/// its turn at decoding.
 const AT_ONCE: usize = 32;
 
 impl Artwork {
@@ -865,7 +866,7 @@ impl Artwork {
 }
 
 /// How long a cover may take to come, as a server can send one slowly for
-/// ever: enough for the largest that is read, at two megabits a second.
+/// ever: as long as sonora gives one.
 const COVER_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The picture at `url`, as it came: an address, asked for at a size worth
@@ -874,9 +875,29 @@ pub async fn cover_bytes(url: &str) -> Option<Vec<u8>> {
     match url.strip_prefix("file://") {
         // The local provider's covers: the file beside the album, or the
         // tag's picture written out to the cache.
-        Some(path) => tokio::fs::read(path).await.ok(),
+        Some(path) => cover_file(path).await,
         None => crate::config::picture(&sized(url), COVER_WAIT).await,
     }
+}
+
+/// The most that is read of a cover's file: what the decoder takes of a
+/// picture, so none it would have drawn is turned away.
+const LARGEST_FILE: u64 = 512 * 1024 * 1024;
+
+/// The file at `path`, read off the runtime's own threads.
+async fn cover_file(path: &str) -> Option<Vec<u8>> {
+    let path = path.to_owned();
+    let read = move || file_within(&path, LARGEST_FILE);
+    tokio::task::spawn_blocking(read).await.ok()?
+}
+
+/// The file at `path`, unless it holds more than `most` bytes: the file
+/// beside an album is whatever its folder holds. A device or a pipe, which
+/// says no length and may have no end, is not opened.
+fn file_within(path: &str, most: u64) -> Option<Vec<u8>> {
+    let told = std::fs::metadata(path).ok()?;
+    let fits = told.is_file() && told.len() <= most;
+    fits.then(|| std::fs::read(path).ok()).flatten()
 }
 
 /// Turns at decoding a cover. Few of them, as a small file can hold a picture
@@ -893,9 +914,18 @@ async fn fetch_and_decode(
     whole: Size,
     cut: Option<Size>,
 ) -> Option<Ready> {
+    // A file is read in its turn, as it can weigh what decoding it takes:
+    // a page of them, read whole while they wait, would be held at once.
+    let early = match url.starts_with("file://") {
+        true => Some(DECODING.acquire().await),
+        false => None,
+    };
     let bytes = cover_bytes(url).await?;
     let picker = picker.clone();
-    let turn = DECODING.acquire().await;
+    let turn = match early {
+        Some(turn) => turn,
+        None => DECODING.acquire().await,
+    };
 
     // Decoding is CPU-bound and would stall the runtime's worker otherwise.
     tokio::task::spawn_blocking(move || {
@@ -1047,6 +1077,33 @@ mod tests {
         assert_eq!(sides, [(1500, 1500), (1280, 1280)]);
     }
 
+    #[test]
+    fn a_cover_file_larger_than_any_picture_drawn_is_not_read() {
+        let dir = std::env::temp_dir().join(format!("sonora-tui-heavy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cover.jpg");
+        std::fs::write(&path, [7; 1000]).unwrap();
+        let path = path.to_str().expect("a path");
+        let read = |most| file_within(path, most).map(|bytes| bytes.len());
+        let read = [1000, 999].map(read);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(read, [Some(1000), None]);
+        // A device says no length, and some never end: none is opened.
+        #[cfg(unix)]
+        assert_eq!(file_within("/dev/null", 1000), None);
+    }
+
+    #[tokio::test]
+    async fn a_cover_file_is_read_as_it_is() {
+        let dir = std::env::temp_dir().join(format!("sonora-tui-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cover.jpg");
+        std::fs::write(&path, [7; 1000]).unwrap();
+        let read = cover_bytes(&format!("file://{}", path.display())).await;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(read, Some(vec![7; 1000]));
+    }
+
     /// Whether a frame shows the cover at `url`, asked for if it is not here.
     fn shown(art: &mut Artwork, url: &str) -> bool {
         let mut shown = false;
@@ -1170,6 +1227,48 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_cover_file_is_read_in_its_turn_and_not_held_while_it_waits() {
+        let path = std::env::temp_dir().join(format!("sonora-tui-held-{}.png", std::process::id()));
+        image::RgbImage::new(8, 8).save(&path).unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut art = Artwork::with_picker(Picker::halfblocks(), tx);
+        let turns = DECODING.acquire_many(4).await;
+        assert!(!shown(&mut art, &format!("file://{}", path.display())));
+        let minute = std::time::Duration::from_secs(60);
+        let early = tokio::time::timeout(minute, rx.recv()).await;
+        assert!(early.is_err(), "answered with every turn taken");
+        // Gone before its turn: nothing of it was read meanwhile.
+        std::fs::remove_file(&path).unwrap();
+        drop(turns);
+        let answer = rx.recv().await.expect("an answer");
+        assert!(answer.decoded.is_none());
+    }
+
+    #[tokio::test]
+    async fn covers_still_on_their_way_take_no_turn_from_one_that_is_here() {
+        // Takes each request and never answers it.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let slow = format!("http://{}", server.local_addr().expect("its address"));
+        music::picture::trust(&slow);
+        let path = std::env::temp_dir().join(format!("sonora-tui-free-{}.png", std::process::id()));
+        image::RgbImage::new(8, 8).save(&path).unwrap();
+        let file = format!("file://{}", path.display());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut art = Artwork::with_picker(Picker::halfblocks(), tx);
+        // As many as there are turns.
+        for n in 0..4 {
+            assert!(!shown(&mut art, &format!("{slow}/{n}")));
+        }
+        assert!(!shown(&mut art, &file));
+        let soon = std::time::Duration::from_secs(10);
+        let answer = tokio::time::timeout(soon, rx.recv()).await;
+        let _ = std::fs::remove_file(&path);
+        let answer = answer.expect("decoded meanwhile").expect("an answer");
+        assert_eq!(answer.url, file);
+        assert!(answer.decoded.is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_cover_waits_for_its_turn_to_be_decoded() {
         let path = std::env::temp_dir().join(format!("sonora-tui-turn-{}.png", std::process::id()));
         image::RgbImage::new(8, 8).save(&path).unwrap();
@@ -1180,9 +1279,9 @@ mod tests {
         let minute = std::time::Duration::from_secs(60);
         let early = tokio::time::timeout(minute, rx.recv()).await;
         drop(turns);
-        let _ = std::fs::remove_file(&path);
         assert!(early.is_err(), "decoded with every turn taken");
         let answer = rx.recv().await.expect("an answer");
+        let _ = std::fs::remove_file(&path);
         assert!(answer.decoded.is_some());
     }
 
