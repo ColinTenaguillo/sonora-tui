@@ -68,8 +68,9 @@ impl Sorting {
 }
 
 /// The list a sort is kept for, under the names Sonora keeps them by: each
-/// playlist its own, one for every album, one for every artist's page and
-/// one for the library's songs.
+/// playlist its own, one for every album, one for every artist's page, one
+/// for every artist's list of all their songs and one for the library's
+/// songs.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 #[serde(into = "String", try_from = "String")]
 pub enum SortKey {
@@ -77,6 +78,7 @@ pub enum SortKey {
     Playlist(String),
     Album,
     Artist,
+    ArtistSongs,
     Songs,
 }
 
@@ -86,6 +88,7 @@ impl From<SortKey> for String {
             SortKey::Playlist(id) => format!("playlist:{id}"),
             SortKey::Album => "album".into(),
             SortKey::Artist => "artist".into(),
+            SortKey::ArtistSongs => "artist-songs".into(),
             SortKey::Songs => "songs".into(),
         }
     }
@@ -98,6 +101,7 @@ impl TryFrom<String> for SortKey {
         match name.as_str() {
             "album" => Ok(SortKey::Album),
             "artist" => Ok(SortKey::Artist),
+            "artist-songs" => Ok(SortKey::ArtistSongs),
             "songs" => Ok(SortKey::Songs),
             _ => name
                 .strip_prefix("playlist:")
@@ -151,10 +155,12 @@ mod tests {
             SortKey::Playlist("7c1f".into()),
             SortKey::Album,
             SortKey::Artist,
+            SortKey::ArtistSongs,
             SortKey::Songs,
         ];
         let names = keys.clone().map(String::from);
-        assert_eq!(names, ["playlist:7c1f", "album", "artist", "songs"]);
+        let kept_as = ["playlist:7c1f", "album", "artist", "artist-songs", "songs"];
+        assert_eq!(names, kept_as);
         assert_eq!(
             names.map(|name| SortKey::try_from(name).ok()),
             keys.map(Some)

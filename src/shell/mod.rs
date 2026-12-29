@@ -1850,8 +1850,8 @@ pub enum Collection {
     Album(String),
     /// An artist's own page: their top tracks, albums and similar artists.
     Artist(String),
-    /// An artist's songs, the popular first: what "See all" opens over the
-    /// ten top tracks their page shows.
+    /// Every song of an artist, the newest record first: what "See all"
+    /// opens over the ten top tracks their page shows.
     ArtistTracks(String),
     /// A station built on a track: what `R` opens, and what autoplay
     /// appends when the queue runs out.
@@ -8246,11 +8246,10 @@ impl App {
         let section = self.artist.lit()?;
         let heading = format!("{} — {}", page.name, section.heading(page.kind));
         if section == artistview::Section::Tracks {
-            if !artistview::tracks_cut(page.kind) {
+            if !page.more_tracks {
                 return None;
             }
-            // Headed for what comes back: their top tracks whole on TIDAL,
-            // and elsewhere the rest of their songs after the popular ones.
+            // Headed for what comes back: every song of theirs.
             let heading = format!("{} — Tracks", page.name);
             let target = Some(Collection::ArtistTracks(page.id.clone()));
             let identity = self
@@ -12106,9 +12105,9 @@ impl App {
     }
 
     /// Whether the list on screen is one Sonora offers "Favorites only"
-    /// on: an album's, a playlist's, or Tracks where they are every song
-    /// of the library. Where they are its favourites, the filter would
-    /// drop none.
+    /// on: an album's, a playlist's, every song of an artist, or Tracks
+    /// where they are every song of the library. Where they are its
+    /// favourites, the filter would drop none.
     fn sieves_favourites(&self) -> bool {
         match self.showing() {
             Showing::Artist => {
@@ -12118,7 +12117,8 @@ impl App {
             }
             Showing::Tracks => {
                 let target = self.open.as_ref().and_then(|o| o.target.as_ref());
-                matches!(target, Some(Collection::Playlist(_)))
+                use Collection::{ArtistTracks, Playlist};
+                matches!(target, Some(Playlist(_) | ArtistTracks(_)))
             }
             Showing::Section(sidebar::Section::Tracks) => {
                 self.session.as_ref().is_some_and(|s| s.whole())
@@ -12200,14 +12200,16 @@ impl App {
     }
 
     /// The list the main track list's sort is kept for, Sonora's: each
-    /// playlist its own, Tracks its own. None for one Sonora keeps none
-    /// for, a station or an artist's songs. An album is a page.
+    /// playlist its own, Tracks its own, and one for every artist's list
+    /// of all their songs. None for one Sonora keeps none for, a station.
+    /// An album is a page.
     fn list_kept_as(&self) -> Option<SortKey> {
         let Some(open) = self.open.as_ref() else {
             return (self.sidebar.section() == sidebar::Section::Tracks).then_some(SortKey::Songs);
         };
         match open.target.as_ref()? {
             Collection::Playlist(id) => Some(SortKey::Playlist(id.clone())),
+            Collection::ArtistTracks(_) => Some(SortKey::ArtistSongs),
             _ => None,
         }
     }

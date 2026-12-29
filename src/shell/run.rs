@@ -5130,10 +5130,11 @@ mod tests {
             titles(Collection::ArtistTracks("8847".into())).await,
             ["Track 3"]
         );
-        // Asked of the service as the artist's, not as a playlist's, which
-        // the sample keeps under the same ids.
+        // Asked of the service as every song of the artist, not as a
+        // playlist's, which the sample keeps under the same ids; and the
+        // stars, for the favourites by the artist to be among them.
         let listed = shelf.listed.lock().expect("listed").clone();
-        assert_eq!(listed, ["the artist's tracks"]);
+        assert_eq!(listed, ["every song of the artist", "the stars"]);
 
         // A track opens the album or the artist it names, once fetched.
         let opens = |target| {

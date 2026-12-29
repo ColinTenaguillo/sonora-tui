@@ -276,6 +276,10 @@ pub struct ArtistPage {
     /// as [`prose`] leaves them.
     pub bio: Option<Prose>,
     pub top_tracks: Vec<Track>,
+    /// Whether the artist has more songs than `top_tracks` lists, as far
+    /// as their service and their records tell: what "See all" then opens.
+    /// Never on an album's page, which lists all of its own.
+    pub more_tracks: bool,
     pub albums: Vec<Album>,
     /// EPs and singles, which the web client shows as its own row under the
     /// albums. On an album's page, the album's other versions.

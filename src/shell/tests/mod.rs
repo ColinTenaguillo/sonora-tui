@@ -530,6 +530,7 @@ fn an_artist_page() -> crate::library::ArtistPage {
         name: "Daft Punk".into(),
         picture: None,
         top_tracks: some_tracks(&["One More Time", "Aerodynamic"]),
+        more_tracks: true,
         albums: (0..3)
             .map(|i| crate::library::Album {
                 id: (i).to_string(),
