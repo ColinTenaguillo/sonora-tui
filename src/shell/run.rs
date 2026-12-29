@@ -19886,6 +19886,76 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn enter_on_who_liked_a_song_or_on_a_fan_of_it_opens_the_page_their_service_keeps() {
+        use crate::shell::songview::Item;
+        let who = |id: &str, name: &str| music::Contributor {
+            id: id.into(),
+            name: name.into(),
+            avatar: None,
+        };
+        let song = music::Track {
+            id: Some("a".into()),
+            name: "Song a".into(),
+            playable: true,
+            ..Default::default()
+        };
+        let page = |name: &str| music::UserDetail {
+            who: who("", name),
+            ..Default::default()
+        };
+        let zed = music::Fan {
+            who: who("zed", "Zed"),
+            plays: 4,
+            verified: false,
+        };
+        let shelf = |pages: bool| crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            all_tracks: Some(vec![song.clone()]),
+            likers: [("a".to_owned(), vec![who("ana", "Ana")])].into(),
+            fans: [(
+                "a".to_owned(),
+                music::Fans {
+                    top: vec![zed.clone()],
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            accounts: match pages {
+                true => ["ana", "zed"]
+                    .map(|id| (id.to_owned(), page(&format!("The page of {id}"))))
+                    .into(),
+                false => Default::default(),
+            },
+            ..Default::default()
+        };
+        let typed = |key| Action::Key(KeyEvent::new(key, KeyModifiers::NONE));
+        let mut looped = Looped::signed_in(shelf(true), Section::Tracks).await;
+        looped.press('w').await;
+        for (on, said) in [
+            (Item::Liker(0), "The page of ana"),
+            (Item::Fan(0), "The page of zed"),
+        ] {
+            looped.carry_out(typed(KeyCode::Char('j'))).await;
+            assert_eq!(looped.app.song.on(), on);
+            looped.carry_out(typed(KeyCode::Enter)).await;
+            let drawn = screen(&mut looped);
+            assert!(drawn.contains(said), "{drawn}");
+            looped.press_code(KeyCode::Esc).await;
+        }
+        // Where the service keeps no page for anyone, both are named and
+        // neither is a stop of the cursor.
+        let mut looped = Looped::signed_in(shelf(false), Section::Tracks).await;
+        looped.press('w').await;
+        let drawn = screen(&mut looped);
+        assert!(
+            drawn.contains("Liked by Ana") && drawn.contains("Zed"),
+            "{drawn}"
+        );
+        looped.carry_out(typed(KeyCode::Char('j'))).await;
+        assert_eq!(looped.app.song.on(), Item::Song);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn at_typed_to_sign_in_again_under_the_comments_is_a_letter_of_what_is_typed() {
         let mut said = comment("Ana", "Hi");
         said.author.id = "ana".into();

@@ -11,7 +11,7 @@ mod song;
 pub use account::AccountPage;
 pub use outline::{Filed, Folder};
 pub use releases::{months_before, today, Heard, Release, Releases};
-pub use song::{Audience, CreditGroup, Day, Fan, Person, Place, SongPage, Yours};
+pub use song::{Audience, CreditGroup, Day, Fan, Liker, Person, Place, SongPage, Yours};
 
 #[derive(Debug, Clone)]
 pub struct Playlist {
