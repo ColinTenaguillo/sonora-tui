@@ -240,10 +240,33 @@ const WORDED_FIRST: bool = true;
 /// every answer would wait for good on a server that never gives one.
 const SOURCE_WAIT: Duration = Duration::from_secs(15);
 
+/// A source that answers by `until` or counts as one that did not, however
+/// many times it is asked.
+struct InTime {
+    source: Arc<dyn music::LyricsProvider>,
+    until: tokio::time::Instant,
+}
+
+#[async_trait::async_trait]
+impl music::LyricsProvider for InTime {
+    fn name(&self) -> &'static str {
+        self.source.name()
+    }
+
+    async fn search(&self, query: &music::LyricsQuery) -> anyhow::Result<Vec<music::LyricsHit>> {
+        let answer = tokio::time::timeout_at(self.until, self.source.search(query)).await;
+        answer.unwrap_or_else(|_| Err(anyhow::anyhow!("nothing in time")))
+    }
+}
+
 /// Ask `asked` at once and keep the best answer, by Sonora's ranking as a
 /// fresh install sets it: a sheet timed word by word over one timed by line, over a
 /// plain one; of one kind, the source earlier in its order; then a close
 /// match over a loose one.
+///
+/// The asking is sonora's `gather`: a source with nothing under the names
+/// as they are is asked once more by the title without its version and the
+/// first artist alone, which is how most list a song.
 ///
 /// As in Sonora, the first synced sheet in goes to `show` at once and
 /// stays while the other sources answer; the best is given as soon as no
@@ -262,32 +285,25 @@ async fn search_in(
 ) -> Found {
     let order = SONORA_ORDER.map(String::from);
     let mut pending: Vec<&'static str> = asked.iter().map(|p| p.name()).collect();
-    let mut answers: futures::stream::FuturesUnordered<_> = asked
-        .iter()
-        .map(|p| async {
-            let answer = tokio::time::timeout(SOURCE_WAIT, p.search(&query)).await;
-            let answer = answer.unwrap_or_else(|_| Err(anyhow::anyhow!("nothing in time")));
-            (p.name(), answer)
-        })
-        .collect();
+    let until = tokio::time::Instant::now() + SOURCE_WAIT;
+    let in_time = |source| Arc::new(InTime { source, until }) as Arc<dyn music::LyricsProvider>;
+    let asked: Vec<_> = asked.into_iter().map(in_time).collect();
+    let sources = asked.len();
+    let (heard, mut answers) = tokio::sync::mpsc::unbounded_channel();
+    // A task of its own: it gives the sources up once `answers` is let go.
+    let asking = tokio::spawn(logic::lyrics::gather(asked, query.clone(), heard));
     let on_air = query.track.is_none();
     // Every writing system is romanised, whichever the listener reads: the
     // pane picks theirs as it draws, so a setting changed shows on a sheet
     // already found.
     let mut romanizer = Romanizer::new(Scripts::ALL);
-    let (mut hits, mut unanswered, mut shown) = (Vec::new(), false, false);
+    let (mut hits, mut shown) = (Vec::new(), false);
     let mut displayed: Option<music::LyricsHit> = None;
-    while let Some((name, answer)) = futures::StreamExt::next(&mut answers).await {
-        if let Some(at) = pending.iter().position(|p| *p == name) {
+    while let Some((name, found)) = answers.recv().await {
+        if let Some(at) = pending.iter().position(|p| Some(*p) == name) {
             pending.swap_remove(at);
         }
-        match answer {
-            Ok(found) => hits.extend(found),
-            Err(error) => {
-                unanswered = true;
-                tracing::info!("lyrics: {name} answered with {error:#}");
-            }
-        }
+        hits.extend(found);
         if on_air {
             continue;
         }
@@ -307,6 +323,10 @@ async fn search_in(
         let plain = logic::lyrics::unsynced(&query, hits.clone(), &order, &mut romanizer);
         displayed = plain.into_iter().next();
     }
+    // Those that answered, which a source that failed or took too long is
+    // not among.
+    let answered = asking.await.ok().and_then(Result::ok);
+    let unanswered = answered.is_none_or(|answered| answered.len() < sources);
     settled(&query, &hits, displayed, unanswered)
 }
 
@@ -1263,6 +1283,81 @@ mod tests {
         let mut pane = Pane::default();
         pane.found.insert(track.id.clone(), found);
         drawn(&mut pane, Some(track), Duration::ZERO)
+    }
+
+    /// A source that lists a song by its name and its first artist alone,
+    /// each answer `after` a while, and what it was asked by.
+    struct Bare {
+        sheet: music::LyricsHit,
+        after: Duration,
+        asked: std::sync::Mutex<Vec<(String, String)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl music::LyricsProvider for Bare {
+        fn name(&self) -> &'static str {
+            "LrcLib"
+        }
+
+        async fn search(
+            &self,
+            query: &music::LyricsQuery,
+        ) -> anyhow::Result<Vec<music::LyricsHit>> {
+            let by = (query.title.clone(), query.artist.clone());
+            let listed = by == ("Song".to_owned(), "Someone".to_owned());
+            self.asked.lock().unwrap().push(by);
+            tokio::time::sleep(self.after).await;
+            Ok(listed.then(|| self.sheet.clone()).into_iter().collect())
+        }
+    }
+
+    /// What a search of a `Bare` source ends on for a track of these
+    /// names, and what the source was asked by.
+    fn asked_bare(title: &str, artist: &str, after: Duration) -> (Found, Vec<(String, String)>) {
+        let sample = |title, artist| Track::sample(title, artist, Duration::from_secs(30));
+        let asked = query(&sample(title, artist), "own", "own");
+        // Listed as the source has it, not as the track is named.
+        let listed = query(&sample("Song", "Someone"), "own", "own");
+        let source = Arc::new(Bare {
+            sheet: lyrics::catalog::hit("LrcLib", &listed, sheet()),
+            after,
+            asked: Default::default(),
+        });
+        let found = ends_on(
+            asked,
+            vec![source.clone() as Arc<dyn music::LyricsProvider>],
+        );
+        let by = source.asked.lock().unwrap().clone();
+        (found, by)
+    }
+
+    const VERSION: (&str, &str) = ("Song (feat. Other) - Live", "Someone, Other");
+
+    #[test]
+    fn a_source_with_nothing_under_a_title_with_its_version_is_asked_again_by_the_song_alone() {
+        let asked_by = |(title, artist)| asked_bare(title, artist, Duration::ZERO);
+        let named = |(title, artist): (&str, &str)| (title.to_owned(), artist.to_owned());
+
+        let (found, by) = asked_by(VERSION);
+        assert!(matches!(found, Found::Sheet { .. }), "{found:?}");
+        assert_eq!(by, [named(VERSION), named(("Song", "Someone"))]);
+
+        // One that answers by the names as they are is asked once, and so
+        // is one with nothing under names that are bare already.
+        assert_eq!(asked_by(("Song", "Someone")).1.len(), 1);
+        let (found, by) = asked_by(("Other", "Someone"));
+        assert!(matches!(found, Found::Nothing), "{found:?}");
+        assert_eq!(by.len(), 1);
+    }
+
+    #[test]
+    fn a_source_asked_again_has_what_is_left_of_its_time_for_the_second_answer() {
+        let ends = |after| asked_bare(VERSION.0, VERSION.1, Duration::from_secs(after)).0;
+        let found = ends(7);
+        assert!(matches!(found, Found::Sheet { .. }), "{found:?}");
+        // Each answer in time, and the two of them over it.
+        let found = ends(10);
+        assert!(matches!(found, Found::Unanswered), "{found:?}");
     }
 
     #[test]

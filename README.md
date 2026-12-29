@@ -674,7 +674,9 @@ way: timed word by word over timed by line over plain, then the source Sonora
 prefers, then a close match over a loose one. The first synced sheet found
 shows at once, and the best takes its place as soon as no source still
 answering could beat it, or once all have; one that takes more than fifteen
-seconds is left out. A track that carries its ISRC, from the service or from a
+seconds is left out. A source with nothing under a title that carries its
+version, or under several artists, is asked once more by the song's name and
+its first artist alone. A track that carries its ISRC, from the service or from a
 file's tags, is asked by it at lrc.red and Unison as well: a sheet listed there
 under another name, a translated title for one, is still its own. The song a
 radio station says it plays, when it names its artist too, gets its words as a
