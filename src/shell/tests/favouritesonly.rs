@@ -22,6 +22,17 @@ fn heart(app: &mut App, id: u64, favourite: bool) {
     app.update(Action::FavouriteChanged { id, favourite });
 }
 
+/// `*` where every track is a favourite, which the key does nothing on:
+/// track `id` is none for as long as it is pressed. The cursor stays on its
+/// track, a row further down where that one comes back above it. The heart
+/// given back here outlasts a listing that leaves `id` out for a while: one
+/// that follows must name it.
+fn star_over(app: &mut App, id: u64) {
+    heart(app, id, false);
+    press(app, KeyCode::Char('*'));
+    heart(app, id, true);
+}
+
 /// A playlist open on the three tracks, Beta and Gamma favourites.
 fn a_playlist() -> App {
     let mut app = signed_in(sidebar::Section::Playlists);
@@ -108,6 +119,52 @@ fn star_keeps_a_playlist_to_its_favourites_and_says_so_until_it_is_pressed_again
 }
 
 #[test]
+fn star_does_nothing_and_says_so_where_every_track_is_a_favourite_already() {
+    // As Sonora leaves "Favorites only" out of its menu there.
+    let mut every_song = on_a_whole_library();
+    listing(&mut every_song, tracks(), &[2, 3]);
+    for mut app in [a_playlist(), a_page(PageKind::Album), every_song] {
+        heart(&mut app, 1, true);
+        press(&mut app, KeyCode::Char('*'));
+        let screen = drawn(&mut app);
+        assert!(!screen.contains(MARK), "{screen}");
+        let said = "every track here is a favourite already";
+        assert!(screen.contains(said), "{screen}");
+
+        // One that is on is still turned off, whatever the list holds.
+        heart(&mut app, 1, false);
+        press(&mut app, KeyCode::Char('*'));
+        heart(&mut app, 1, true);
+        assert!(drawn(&mut app).contains(MARK));
+        press(&mut app, KeyCode::Char('*'));
+        let screen = drawn(&mut app);
+        assert!(!screen.contains(MARK), "{screen}");
+        assert_eq!(listed(&screen), ["Alpha", "Beta", "Gamma"]);
+    }
+}
+
+#[test]
+fn star_counts_every_track_of_the_list_whatever_the_filter_shows_of_them() {
+    // Gamma alone shows, a favourite; Alpha, behind the filter, is none.
+    let mut app = a_playlist();
+    for c in "/gamma".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('*'));
+    let screen = drawn(&mut app);
+    assert_eq!(listed(&screen), ["Gamma"], "{screen}");
+    assert!(screen.contains(MARK), "{screen}");
+
+    // A library still to be read: nothing to keep, and nothing to say.
+    let mut app = on_a_whole_library();
+    press(&mut app, KeyCode::Char('*'));
+    let screen = drawn(&mut app);
+    assert!(!screen.contains(MARK), "{screen}");
+    assert_eq!(app.status, None);
+}
+
+#[test]
 fn the_cursor_stays_on_its_track_when_the_favourites_alone_are_kept_or_in_the_list_when_it_goes() {
     let mut app = a_playlist();
     press(&mut app, KeyCode::Char('j'));
@@ -179,7 +236,10 @@ fn a_heart_given_or_taken_off_above_the_cursor_leaves_it_on_its_track() {
             // And goes from above Beta.
             let mut app = open();
             change(&mut app, way, true);
-            starred(&mut app);
+            // Gamma, whose heart no way changes: one given or taken here
+            // outlasts what another device says of it.
+            star_over(&mut app, 3);
+            press(&mut app, KeyCode::Char('j'));
             change(&mut app, way, false);
             let row = highlighted(&mut app);
             assert!(row.starts_with("1 Beta"), "{list:?}, {way}: {row}");
@@ -205,7 +265,7 @@ fn hearts_changed_leave_the_cursor_on_the_very_row_or_on_the_next_one_left() {
     // The third of five goes, with the first: on another device, and on a
     // page opened from Tracks.
     let third = |app: &mut App| {
-        press(app, KeyCode::Char('*'));
+        star_over(app, 5);
         press(app, KeyCode::Char('j'));
         press(app, KeyCode::Char('j'));
     };
@@ -426,7 +486,7 @@ fn an_album_walked(rows: usize) -> App {
 #[test]
 fn an_album_kept_to_its_favourites_stays_drawn_as_they_go_from_its_end() {
     let mut app = an_album_walked(0);
-    press(&mut app, KeyCode::Char('*'));
+    star_over(&mut app, 14);
     for _ in 0..13 {
         press(&mut app, KeyCode::Char('j'));
     }
@@ -462,7 +522,7 @@ fn a_list_kept_to_its_favourites_stays_drawn_as_they_go_from_its_end() {
     for id in 1..=20 {
         heart(&mut app, id, true);
     }
-    press(&mut app, KeyCode::Char('*'));
+    star_over(&mut app, 20);
     drawn(&mut app);
     for _ in 0..19 {
         press(&mut app, KeyCode::Char('j'));
@@ -551,8 +611,8 @@ fn a_list_kept_to_its_favourites_keeps_its_row_until_the_next_session_has_read_t
     // They go with the session that expired, and every row with them.
     let mut app = a_page(PageKind::Album);
     heart(&mut app, 1, true);
-    press(&mut app, KeyCode::Char('*'));
-    press(&mut app, KeyCode::Char('j'));
+    star_over(&mut app, 1);
+    assert_eq!(lit(&app).as_deref(), Some("Beta"));
     next_session(&mut app);
     assert!(drawn(&mut app).contains("No favourites here"));
     // One given meanwhile to a song of another album.
@@ -564,8 +624,8 @@ fn a_list_kept_to_its_favourites_keeps_its_row_until_the_next_session_has_read_t
     // Tracks, under a page opened from Beta, whose heart is gone by then.
     let mut app = on_a_whole_library();
     listing(&mut app, tracks(), &[1, 2, 3]);
-    press(&mut app, KeyCode::Char('*'));
-    press(&mut app, KeyCode::Char('j'));
+    star_over(&mut app, 1);
+    assert_eq!(lit(&app).as_deref(), Some("Beta"));
     press(&mut app, KeyCode::Char('w'));
     next_session(&mut app);
     listing(&mut app, tracks(), &[1, 3]);
@@ -600,7 +660,7 @@ fn a_list_gone_back_to_draws_its_cursor_s_row_though_it_was_scrolled_past_what_i
     for id in 1..=20 {
         heart(&mut app, id, true);
     }
-    press(&mut app, KeyCode::Char('*'));
+    star_over(&mut app, 20);
     drawn(&mut app);
     for _ in 0..19 {
         press(&mut app, KeyCode::Char('j'));
