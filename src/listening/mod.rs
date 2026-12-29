@@ -27,7 +27,7 @@ pub use wire::{Capability, Member};
 
 use link::Link;
 use matches::{Foreign, Localised, Matches};
-use rooms::room::outgoing;
+use rooms::room::{outgoing, tag};
 use wire::{Carried, Reason, Reply, Request, Shared, VERSION};
 
 /// How many digits a session code has.
@@ -394,7 +394,8 @@ impl Listening {
             true => "Session ended",
             false => "You left the Session",
         };
-        tracing::info!("listening {}: {said}", room.code);
+        // The end of the code alone: whoever reads the log cannot join.
+        tracing::info!("listening {}: {said}", tag(&room.code));
         if let Some(link) = self.link.take() {
             link.send(Request::Leave);
             self.closing = link.close();
@@ -438,7 +439,8 @@ impl Listening {
                 state,
             } => {
                 tracing::info!(
-                    "listening {code}: in a session of {} on {provider}",
+                    "listening {}: in a session of {} on {provider}",
+                    tag(&code),
                     members.len()
                 );
                 let needs = asked_for(&needs);

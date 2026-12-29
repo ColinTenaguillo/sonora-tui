@@ -1489,6 +1489,28 @@ fn a_song_is_never_played_from_further_in_than_any_song_runs() {
 }
 
 #[test]
+fn the_log_names_a_session_by_the_end_of_its_code_alone() {
+    use crate::config::log::tests::{at_debug, Sink};
+    let file = Sink::default();
+    // Every level a listener can ask the log for.
+    tracing::subscriber::with_default(at_debug(file.clone()), || {
+        let (mut listening, _sent) = joined(false, None, &here("a", 0, &[]));
+        listening.leave();
+    });
+    // Joining and leaving are both said, of a Session nobody who reads the
+    // log can join. A line's time can hold any six digits.
+    let written = file.text();
+    let said = |line| str::split_once(line, "sonora_tui").map(|(_, said)| said);
+    let said: Vec<&str> = written.lines().filter_map(said).collect();
+    let named = said.iter().filter(|said| said.contains("listening 56: "));
+    assert_eq!(named.count(), 2, "{written}");
+    assert!(
+        !said.iter().any(|said| said.contains("123456")),
+        "{written}"
+    );
+}
+
+#[test]
 fn a_song_to_come_that_names_nothing_is_not_queued_here() {
     let mut playing = state("a", "deezer", true, 0);
     let nameless = serde_json::json!({"name": "x", "provider": "deezer"});
