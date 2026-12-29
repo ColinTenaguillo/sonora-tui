@@ -32,7 +32,7 @@ pub struct Open {
     /// taller than a terminal, so it scrolls.
     pub scroll: usize,
     /// Whether the blurb is open. TIDAL's run to a page of prose, so the
-    /// header shows the first paragraph and `b` opens the rest.
+    /// header shows the first lines of it and `b` opens its paragraphs.
     pub bio_open: bool,
     /// Lines of the open bio scrolled off the top.
     pub bio_scroll: u16,
@@ -424,7 +424,8 @@ fn bare_header(page: &ArtistPage, open: Option<u16>, width: u16, height: u16) ->
     let bio = open.or_else(|| {
         // Under a name alone: an album has its artist and year there.
         let bio = page.bio.as_deref().filter(|_| said == 1)?;
-        Some(bio_rows(bio, width).min(rows.saturating_sub(2))).filter(|lines| *lines > 0)
+        let lines = bio_rows(&blurb(bio, false), width);
+        Some(lines.min(rows.saturating_sub(2))).filter(|lines| *lines > 0)
     });
     Header {
         portrait: None,
@@ -439,15 +440,30 @@ fn bare_header(page: &ArtistPage, open: Option<u16>, width: u16, height: u16) ->
 pub fn bio_overflow(page: &ArtistPage, width: u16, height: u16) -> u16 {
     // Beside the scrollbar's column, as `layout` and the renderer count.
     let width = super::scrollbar::content_width(width);
-    bio_cut(page, &header_layout(page, true, width, height))
+    bio_cut(page, &header_layout(page, true, width, height), true)
 }
 
-/// How many wrapped lines of the blurb lie past those `header` draws.
-fn bio_cut(page: &ArtistPage, header: &Header) -> u16 {
+/// How many wrapped lines of the blurb, `open` or shut, lie past those
+/// `header` draws.
+fn bio_cut(page: &ArtistPage, header: &Header, open: bool) -> u16 {
     match (header.text, header.bio, page.bio.as_deref()) {
-        (Some((_, width)), Some(lines), Some(bio)) => bio_rows(bio, width).saturating_sub(lines),
+        (Some((_, width)), Some(lines), Some(bio)) => {
+            bio_rows(&blurb(bio, open), width).saturating_sub(lines)
+        }
         _ => 0,
     }
+}
+
+/// The blurb as the header draws it: its paragraphs once `open`, and shut
+/// one running text, as in Sonora, so that its line breaks take none of the
+/// few lines there are for it. Its lines are joined as they are: the spaces
+/// that hold two words together stay.
+fn blurb(bio: &str, open: bool) -> std::borrow::Cow<'_, str> {
+    if open {
+        return bio.into();
+    }
+    let lines = bio.lines().filter(|line| !line.is_empty());
+    lines.collect::<Vec<_>>().join(" ").into()
 }
 
 /// How many lines the blurb wraps to in `width` columns. Counted as they
@@ -548,7 +564,7 @@ where
     );
     if let (Some(lines), Some(bio)) = (header.bio, page.bio.as_deref()) {
         frame.render_widget(
-            Paragraph::new(bio)
+            Paragraph::new(blurb(bio, bio_open))
                 .style(palette.subtitle())
                 .wrap(ratatui::widgets::Wrap { trim: true })
                 .scroll((if bio_open { bio_scroll } else { 0 }, 0)),
@@ -561,7 +577,7 @@ where
         );
         // Only worth offering when there is more than what is drawn: a short
         // blurb that already fits points at a key that would change nothing.
-        if bio_cut(page, &header) > 0 {
+        if bio_cut(page, &header, bio_open) > 0 {
             let hint = if bio_open {
                 "  {j}/{k} to scroll, {b} to close"
             } else {
@@ -1653,15 +1669,36 @@ mod tests {
     }
 
     #[test]
-    fn a_blurb_cut_by_its_line_breaks_or_wide_letters_says_there_is_more() {
-        // None has as many letters as the six lines beside the portrait have
-        // columns: a break ends a line short, and a Japanese letter takes
-        // two columns. The last is one line longer than what is shown.
-        for bio in [short_lines(10), Some("あ".repeat(400)), short_lines(7)] {
+    fn a_blurb_cut_by_its_wide_letters_says_there_is_more() {
+        // It has fewer letters than the six lines beside the portrait have
+        // columns: a Japanese letter takes two.
+        let mut p = full_page();
+        p.bio = Some("あ".repeat(400));
+        let text = geometry::text(&draw_page(&p, 44));
+        assert!(text.contains("b for more"), "{text}");
+    }
+
+    #[test]
+    fn a_shut_blurb_keeps_the_spaces_that_hold_two_words_on_a_line() {
+        // As French writes a number or a colon: a plain space in their
+        // place would let the line end between them.
+        let mut p = full_page();
+        p.bio = Some("Sold 10\u{a0}000 copies.\nParis\u{a0}: 1997.".into());
+        let text = geometry::text(&draw_page(&p, 44));
+        let said = "Sold 10\u{a0}000 copies. Paris\u{a0}: 1997.";
+        assert!(text.contains(said), "{text}");
+    }
+
+    #[test]
+    fn a_shut_blurb_runs_on_so_its_line_breaks_take_none_of_the_lines_beside_the_portrait() {
+        // Ten short lines and two paragraphs would each fill the six rows
+        // with a few words; all of either is said in one.
+        for bio in [short_lines(10), Some("line 0\n\nline 1".into())] {
             let mut p = full_page();
             p.bio = bio;
             let text = geometry::text(&draw_page(&p, 44));
-            assert!(text.contains("b for more"), "{text}");
+            assert!(text.contains("line 0 line 1"), "{text}");
+            assert!(!text.contains("b for more"), "{text}");
         }
     }
 
@@ -1678,24 +1715,23 @@ mod tests {
         // Such a page said nothing of it.
         let mut p = full_page();
         p.picture = None;
-        p.bio = short_lines(60);
+        p.bio = short_lines(200);
         let text = geometry::text(&draw_page(&p, 44));
-        assert!(text.contains("line 5"), "{text}");
-        assert!(!text.contains("line 6"), "{text}");
-        assert!(text.contains("b for more"), "{text}");
+        let rows = |text: &str| -> Vec<String> {
+            let rows = text.lines().map(|row| row.trim_end_matches(['█', ' ']));
+            rows.map(str::to_owned).collect()
+        };
+        let drawn = rows(&text);
+        assert!(drawn[2].starts_with("line 0 line 1 "), "{text}");
+        assert!(drawn[7].starts_with("line "), "six rows of it\n{text}");
+        assert!(drawn[8].contains("b for more"), "{text}");
+        assert!(!text.contains("line 199"), "{text}");
         // A short one takes the rows it needs, and the first section follows.
         p.bio = short_lines(2);
         let text = geometry::text(&draw_page(&p, 44));
-        let rows: Vec<_> = text
-            .lines()
-            .map(|row| row.trim_end_matches(['█', ' ']))
-            .collect();
-        assert_eq!(
-            rows[..5],
-            ["Daft Punk", "", "line 0", "line 1", ""],
-            "{text}"
-        );
-        assert!(rows[5].starts_with("Top Tracks"), "{text}");
+        let drawn = rows(&text);
+        assert_eq!(drawn[..4], ["Daft Punk", "", "line 0 line 1", ""], "{text}");
+        assert!(drawn[4].starts_with("Top Tracks"), "{text}");
         assert!(!text.contains("b for more"), "{text}");
         // On a short pane the songs come first.
         assert_eq!(header_layout(&p, false, 80, 12).bio, None);

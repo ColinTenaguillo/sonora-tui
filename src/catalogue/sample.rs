@@ -88,6 +88,8 @@ pub struct Shelf {
     /// The portrait of each artist that has one, by id; none at all, and
     /// asking for them fails.
     pub portraits: HashMap<String, String>,
+    /// What the service wrote about each artist it wrote about, by id.
+    pub biographies: HashMap<String, String>,
     /// What the account played on any device, a page for each cursor asked
     /// with, the newest for none. The cursor "down" fails, and so does
     /// every page of a shelf that holds one for it.
@@ -633,6 +635,7 @@ impl MusicApi for Sample {
         self.write_down(|shelf| &shelf.read, format!("artist {id}"))?;
         Ok(Artist {
             cover_large: self.kept(|shelf| shelf.portraits.get(id)).ok(),
+            biography: self.kept(|shelf| shelf.biographies.get(id)).ok(),
             top_tracks: self.tracks_under(id)?,
             albums: (self.kept(|shelf| shelf.overviews.get(id))).unwrap_or_default(),
             ..Default::default()

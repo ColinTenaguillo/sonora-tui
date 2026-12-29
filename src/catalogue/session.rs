@@ -1759,7 +1759,7 @@ fn page(id: &str, a: music::Artist) -> ArtistPage {
         name: a.name,
         fans: a.followers.or(a.monthly_listeners),
         picture: a.cover_large,
-        bio: a.biography,
+        bio: a.biography.as_deref().and_then(crate::library::prose),
         top_tracks: a
             .top_tracks
             .into_iter()
@@ -6751,6 +6751,23 @@ mod tests {
         ]);
         assert_eq!(home.rows.len(), 1);
         assert_eq!(home.rows[0].kind, RowKind::Links);
+    }
+
+    #[test]
+    fn an_artists_biography_is_kept_as_its_paragraphs_a_blank_line_apart() {
+        let read = |written: &str| {
+            let artist = music::Artist {
+                biography: Some(written.into()),
+                ..Default::default()
+            };
+            page("ar-1", artist).bio
+        };
+        // With no blank line every line is a paragraph, as in Sonora.
+        assert_eq!(read("One.\r\nTwo.\n").as_deref(), Some("One.\n\nTwo."));
+        // With some, they divide it and the breaks between them stay.
+        let listed = read("One.\n \n\nBooking:\nme@example.com");
+        assert_eq!(listed.as_deref(), Some("One.\n\nBooking:\nme@example.com"));
+        assert_eq!(read(" \n"), None, "no words, no biography");
     }
 
     #[test]
