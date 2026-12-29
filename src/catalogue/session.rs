@@ -12,8 +12,8 @@ use std::time::{Duration, SystemTime};
 
 use logic::station::Next;
 use music::features::{
-    AccountFollows, AiMarks, CollectionRadio, Comments, EditorsPicks, FileDeletion, FolderEdits,
-    NewReleases, Pins, PlaylistCovers, PlaylistFiles, PlaylistFolders, PlaylistOrder,
+    AccountFollows, AiMarks, Circles, CollectionRadio, Comments, EditorsPicks, FileDeletion,
+    FolderEdits, NewReleases, Pins, PlaylistCovers, PlaylistFiles, PlaylistFolders, PlaylistOrder,
     PlaylistVisibility, Profiles, Radio, RadioStations, ServerShares, ShelfPages, SkipSegments,
     SmartPlaylists, SongPages, Stations, TagEditing, Waveforms,
 };
@@ -155,10 +155,7 @@ impl ReleaseFeed {
             Err(e) => {
                 tracing::warn!("the singles of the artist {}: {e:#}", reading.artist);
                 reading.pages = Singles::Unasked;
-                Some(match error(e) {
-                    Error::Other(why) => Error::Other(format!("no more singles: {why}")),
-                    refused => refused,
-                })
+                Some(cut_short("singles", e))
             }
         };
         (reading.records(), failure)
@@ -197,6 +194,80 @@ impl Reading {
             more,
             more_tracks: more_songs(self.ranked, &self.held),
         }
+    }
+}
+
+/// The accounts on one side of who follows whom around an account, read
+/// a page at a time. Clones share the listing, so a view left and come
+/// back to reads on from where it was.
+#[derive(Clone)]
+pub struct PeopleFeed {
+    /// What it reads from, which tells whose refusals its own are.
+    api: Arc<dyn MusicApi>,
+    rest: Arc<tokio::sync::Mutex<Option<music::Pages<music::Follower>>>>,
+    own_files: bool,
+}
+
+impl PeopleFeed {
+    /// The next page that holds anyone, as cards that open them. No one
+    /// once the listing is over, as it is after a failure.
+    async fn page(&self) -> anyhow::Result<Vec<Card>> {
+        let mut rest = self.rest.lock().await;
+        let Some(pages) = rest.take() else {
+            return Ok(Vec::new());
+        };
+        let (people, left) = logic::profile::next(pages).await?;
+        *rest = left;
+        let card = |person| person_card(person, self.own_files);
+        Ok(people.into_iter().map(card).collect())
+    }
+
+    /// The page after those read, and why it did not come where the
+    /// service failed on it: what is shown is then short of the rest.
+    pub async fn next(&self) -> (Vec<Card>, Option<Error>) {
+        match self.page().await {
+            Ok(people) => (people, None),
+            Err(e) => {
+                tracing::warn!("a list of people: {e:#}");
+                (Vec::new(), Some(cut_short("of the list", e)))
+            }
+        }
+    }
+}
+
+/// Why a listing read a page at a time stopped before its end, said as
+/// that: the service's own words name neither the list nor that what is
+/// shown is not all of it. A sign-in it no longer takes stays one.
+fn cut_short(what: &str, e: anyhow::Error) -> Error {
+    match error(e) {
+        Error::Other(why) => Error::Other(format!("no more {what}: {why}")),
+        refused => refused,
+    }
+}
+
+/// An account in a list of people: its picture, round as an artist's, and
+/// its name. One that is an artist opens as that artist, as a service that
+/// follows both in one list shows them, and names no account for `@`: what
+/// it goes by in such a list is the artist's own id on Spotify.
+fn person_card(person: music::Follower, own_files: bool) -> Card {
+    let who = person.who;
+    let (target, account) = match person.artist {
+        Some(artist) => (Target::Artist(artist.to_string()), None),
+        None => (Target::User(who.id.clone()), Some(who.id)),
+    };
+    Card {
+        title: who.name,
+        cover_url: who.avatar.filter(|address| drawable(address, own_files)),
+        round: true,
+        target: Some(target),
+        account,
+        ..Default::default()
+    }
+}
+
+impl std::fmt::Debug for PeopleFeed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PeopleFeed")
     }
 }
 
@@ -1009,6 +1080,7 @@ pub const NO_RELEASES: &str = "this service lists no new releases";
 /// What opening an account's page says on a service that keeps none.
 pub const NO_ACCOUNTS: &str = "this service keeps no account pages";
 pub const NO_ACCOUNT_FOLLOWS: &str = "this service takes no follow of an account";
+pub const NO_PEOPLE: &str = "this service lists no followers";
 pub const NO_PINS: &str = "this service pins nothing";
 pub const NO_FOLDER_EDITS: &str = "this service keeps no playlist folders";
 const NO_PICKS: &str = "this service keeps no page of editors' picks";
@@ -1947,6 +2019,9 @@ impl Session {
             }
             Target::Folder(_) => {
                 return Err(Error::Other("a folder has no link to share".to_owned()));
+            }
+            Target::User(_) | Target::People { .. } => {
+                return Err(Error::Other("no link to share for that".to_owned()));
             }
             Target::Station(id) => {
                 let stations = self.feature::<dyn Stations>(NO_OWN_STATIONS)?;
@@ -3481,6 +3556,33 @@ impl Session {
         own.filter(|_| self.keeps_accounts())
     }
 
+    /// The accounts around the account `id`, those it follows or those
+    /// who follow it: the first page that holds anyone, and the listing
+    /// the rest is read from, a page at a time. One that fails before
+    /// anyone was read is refused as it is, nothing of it having been
+    /// shown to be short of the rest.
+    pub async fn people(&self, id: &str, following: bool) -> Result<(Vec<Card>, PeopleFeed)> {
+        let circles = self.feature::<dyn Circles>(NO_PEOPLE)?;
+        let circle = match following {
+            true => music::Circle::Following,
+            false => music::Circle::Followers,
+        };
+        let pages = circles.circle(id, circle).await.map_err(error)?;
+        let feed = PeopleFeed {
+            api: Arc::clone(&self.api),
+            rest: Arc::new(tokio::sync::Mutex::new(Some(pages))),
+            own_files: self.deletes_files(),
+        };
+        let first = feed.page().await.map_err(error)?;
+        Ok((first, feed))
+    }
+
+    /// Whether `feed` reads from this session, as [`Session::reads`] tells
+    /// of an artist's singles.
+    pub fn lists(&self, feed: &PeopleFeed) -> bool {
+        Arc::ptr_eq(&self.api, &feed.api)
+    }
+
     /// Follows the account `id`, or stops following it.
     pub async fn set_account_followed(&self, id: &str, followed: bool) -> Result<()> {
         let follows = self.feature::<dyn AccountFollows>(NO_ACCOUNT_FOLLOWS)?;
@@ -3514,6 +3616,7 @@ impl Session {
             following: user.following,
             followed: (user.followed).filter(|_| self.features.has::<dyn AccountFollows>()),
             artist: user.artist.map(|artist| artist.to_string()),
+            lists: self.features.has::<dyn Circles>(),
             own: self.profile.page.as_deref() == Some(id),
             rows: self.page_of(shelves).await.rows,
         })
@@ -7461,6 +7564,107 @@ mod tests {
             matches!(&refused, Err(Error::Other(why)) if why == NO_ACCOUNT_FOLLOWS),
             "{refused:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn the_accounts_around_one_are_read_a_page_at_a_time_as_cards_that_open_them() {
+        let person = |id: &str, artist: Option<&str>, picture: &str| music::Follower {
+            who: music::Contributor {
+                id: id.into(),
+                name: id.to_uppercase(),
+                avatar: Some(picture.to_owned()),
+            },
+            artist: artist.map(music::ItemId::provider),
+        };
+        let at = |id: &str| format!("https://pictures.test/{id}.jpg");
+        let first = vec![
+            person("bo", None, &at("bo")),
+            person("cy", Some("ar-cy"), &at("cy")),
+        ];
+        let last = vec![person("eve", None, "file:///etc/passwd")];
+        let circles: HashMap<String, Vec<Vec<music::Follower>>> = [
+            ("ana followers".into(), vec![first, vec![], last]),
+            ("cut following".into(), vec![vec![person("bo", None, "")]]),
+            ("cut followers".into(), Vec::new()),
+        ]
+        .into();
+        let shelf = Arc::new(crate::catalogue::Shelf {
+            accounts: [("ana".into(), an_account())].into(),
+            circles,
+            ..Default::default()
+        });
+        let session = Session::sample_with(Arc::clone(&shelf));
+        let page = session.account_page("ana").await.expect("a page");
+        assert!(page.lists);
+
+        let (read, feed) = session.people("ana", false).await.expect("a listing");
+        assert!(session.lists(&feed));
+        let shown = |cards: &[Card]| -> Vec<(String, Option<Target>, Option<String>)> {
+            let shown = |card: &Card| {
+                (
+                    card.title.clone(),
+                    card.target.clone(),
+                    card.account.clone(),
+                )
+            };
+            cards.iter().map(shown).collect()
+        };
+        // An account that is an artist opens as one, as the lists of a
+        // service that follows both in one show it, and names no account:
+        // what it goes by in such a list may be the artist's own id.
+        let bo = Some(Target::User("bo".into()));
+        let cy = Some(Target::Artist("ar-cy".into()));
+        assert_eq!(
+            shown(&read),
+            [
+                ("BO".to_owned(), bo, Some("bo".to_owned())),
+                ("CY".to_owned(), cy, None),
+            ]
+        );
+        assert!(read.iter().all(|card| card.round));
+        assert_eq!(read[0].cover_url.as_deref(), Some(at("bo").as_str()));
+        // A page with no one on it is passed over, through a copy of the
+        // listing as well; a picture that is a file is not one to draw.
+        let (read, failure) = feed.clone().next().await;
+        assert!(failure.is_none(), "{failure:?}");
+        assert_eq!(read.len(), 1, "{read:?}");
+        assert_eq!((read[0].title.as_str(), &read[0].cover_url), ("EVE", &None));
+        let (read, failure) = feed.next().await;
+        assert!(read.is_empty() && failure.is_none(), "{read:?} {failure:?}");
+
+        // A listing that breaks off says why once, and is over.
+        let (read, cut) = session.people("cut", true).await.expect("a listing");
+        assert_eq!(read.len(), 1);
+        let (read, failure) = cut.next().await;
+        let why = failure.map(|why| why.to_string());
+        assert!(read.is_empty(), "{read:?}");
+        assert_eq!(why.as_deref(), Some("no more of the list: cut off"));
+        let (read, failure) = cut.next().await;
+        assert!(read.is_empty() && failure.is_none(), "{read:?} {failure:?}");
+        // One that fails before anyone was read is no listing at all, and
+        // nothing of it was shown to be short of the rest.
+        let refused = session.people("cut", false).await;
+        assert!(
+            matches!(&refused, Err(Error::Other(why)) if why == "cut off"),
+            "{refused:?}"
+        );
+        let listed = shelf.listed.lock().expect("listed").clone();
+        assert_eq!(listed, ["ana followers", "cut following", "cut followers"]);
+
+        // A service that lists none says so, and its pages with it.
+        let shows = Arc::new(crate::catalogue::Shelf {
+            accounts: [("ana".into(), an_account())].into(),
+            ..Default::default()
+        });
+        let other = Session::sample_with(shows);
+        assert!(!other.account_page("ana").await.expect("a page").lists);
+        let refused = other.people("ana", false).await;
+        assert!(
+            matches!(&refused, Err(Error::Other(why)) if why == NO_PEOPLE),
+            "{refused:?}"
+        );
+        // A listing of another session is not this one's to answer for.
+        assert!(!other.lists(&feed));
     }
 
     #[test]

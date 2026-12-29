@@ -15,9 +15,11 @@ fn liked_in(
         carousel::Target::Album(id) => albums.contains(id),
         carousel::Target::Playlist(uuid) => playlists.contains(uuid),
         carousel::Target::Track(track) => tracks.contains(&track.id),
-        carousel::Target::Page(_) | carousel::Target::Folder(_) | carousel::Target::Station(_) => {
-            false
-        }
+        carousel::Target::Page(_)
+        | carousel::Target::Folder(_)
+        | carousel::Target::Station(_)
+        | carousel::Target::User(_)
+        | carousel::Target::People { .. } => false,
     }
 }
 
@@ -528,7 +530,11 @@ fn draw_empty_grid(
         _ if any => vec!["No matches".into()],
         Some(Some(_)) => vec!["This folder is empty".into()],
         Some(None) => vec!["This folder is no longer in your library".into()],
-        None => empty_notice(app, section, app.readings.get(&section)),
+        None => match app.open_people() {
+            Some(false) => vec!["No followers yet".into()],
+            Some(true) => vec!["Not following anyone yet".into()],
+            None => empty_notice(app, section, app.readings.get(&section)),
+        },
     };
     let top = match app.grid_shape(section) {
         // Under the names of its columns, which are drawn all the same.

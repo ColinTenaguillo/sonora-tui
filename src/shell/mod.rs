@@ -671,6 +671,19 @@ pub enum Action {
         request: RequestId,
         feed: crate::catalogue::ReleaseFeed,
     },
+    /// Read the next page of the accounts around one, for the list of
+    /// them `request` opened.
+    ReadPeople {
+        request: RequestId,
+        feed: crate::catalogue::PeopleFeed,
+    },
+    /// A page of those accounts, and the listing where more may follow:
+    /// none after the last, or after a page that failed.
+    PeopleRead {
+        request: RequestId,
+        cards: Vec<carousel::Card>,
+        more: Option<crate::catalogue::PeopleFeed>,
+    },
     /// The albums, EPs and singles of that artist with the page read
     /// among them.
     SinglesRead {
@@ -1711,7 +1724,8 @@ impl Favourable {
             | Collection::Song(_)
             | Collection::Folder(_)
             | Collection::Station(_)
-            | Collection::User(_) => None,
+            | Collection::User(_)
+            | Collection::People { .. } => None,
         }
     }
 }
@@ -1902,6 +1916,12 @@ pub enum Collection {
     /// An account's page, by what its service asks for it by: a page of
     /// rows under who they are. What `@` opens.
     User(String),
+    /// The accounts around one, those it follows or those who follow it:
+    /// a grid of them, read a page at a time.
+    People {
+        account: String,
+        following: bool,
+    },
 }
 
 /// How near the last of an artist's singles held the cursor comes before
@@ -2062,7 +2082,6 @@ fn track_ids(tracks: &[crate::domain::Track]) -> Vec<String> {
 /// Its title and byline are carried here rather than looked up again: the
 /// card the user pressed enter on already had them, and a second lookup
 /// could disagree with what they just saw.
-
 #[derive(Debug, Clone)]
 pub struct OpenCollection {
     pub title: String,
@@ -2086,12 +2105,30 @@ pub struct OpenCollection {
     /// loop fetches the target of any open it has not fetched yet, and
     /// the reply carries it back.
     pub request: RequestId,
+    /// What a list of people reads on from, until its last page is in.
+    pub people: Option<People>,
 }
 
 impl OpenCollection {
     fn is_playlist(&self, uuid: &str) -> bool {
         matches!(&self.target, Some(Collection::Playlist(id)) if id == uuid)
     }
+}
+
+/// A view found by the request that opened it: what it is, the cards it
+/// holds and whether it still waits for them.
+type OpenedCards<'a> = (
+    &'a mut OpenCollection,
+    &'a mut Vec<carousel::Card>,
+    &'a mut bool,
+);
+
+/// The listing a list of people is read from while more of it may
+/// follow, and whether its next page is on its way: one at a time.
+#[derive(Debug, Clone)]
+pub struct People {
+    feed: crate::catalogue::PeopleFeed,
+    reading: bool,
 }
 
 /// What a level's track list was.
@@ -2865,9 +2902,21 @@ impl App {
     }
 
     /// Whether what is open over the section is drawn as a grid: a row of
-    /// covers opened whole, or a folder, which is one even while empty.
+    /// covers opened whole, or a folder or a list of people, which are one
+    /// even while empty, the list once its first page is in.
     fn opened_grid(&self) -> bool {
-        self.open.is_some() && (!self.open_cards.is_empty() || self.open_folder().is_some())
+        let listed = self.open_people().is_some() && !self.awaiting;
+        let empty_one = self.open_folder().is_some() || listed;
+        self.open.is_some() && (!self.open_cards.is_empty() || empty_one)
+    }
+
+    /// Which side of an account the list of people open in the pane is:
+    /// those it follows, or those who follow it.
+    pub fn open_people(&self) -> Option<bool> {
+        match self.open.as_ref()?.target.as_ref()? {
+            Collection::People { following, .. } => Some(*following),
+            _ => None,
+        }
     }
 
     /// The folder open in the pane, by its id.
@@ -2885,16 +2934,17 @@ impl App {
     }
 
     /// What heads the view open over the section: its title, but for a
-    /// folder, the folders around it and its own name, as "Moods / Calm".
+    /// folder, the folders around it and its own name, as "Moods / Calm",
+    /// and for a list of people, whose it is first.
     /// A folder gone from the library keeps the name it was opened under.
     fn opened_heading(&self) -> String {
-        let title = self
-            .open
-            .as_ref()
-            .map(|o| o.title.clone())
-            .unwrap_or_default();
+        let (title, whose) = match self.open.as_ref() {
+            Some(open) => (open.title.clone(), open.subtitle.as_str()),
+            None => Default::default(),
+        };
         match self.open_folder() {
             Some(id) if self.folder_path(id).is_some() => self.folder_label(id),
+            None if self.open_people().is_some() => format!("{whose} — {title}"),
             _ => title,
         }
     }
@@ -3112,6 +3162,10 @@ impl App {
             carousel::Target::Track(_) => None,
             carousel::Target::Folder(id) => Some(Collection::Folder(id)),
             carousel::Target::Station(id) => Some(Collection::Station(id)),
+            carousel::Target::User(id) => Some(Collection::User(id)),
+            carousel::Target::People { account, following } => {
+                Some(Collection::People { account, following })
+            }
         }
     }
 
@@ -3205,7 +3259,7 @@ impl App {
         let target = self.selected_collection();
         let card = self.selected_card()?;
         Some(OpenCollection {
-            title: card.title,
+            title: name_of(&card),
             subtitle: card.subtitle,
             detail: card.detail,
             cover: card.cover_url,
@@ -3214,6 +3268,7 @@ impl App {
             request: RequestId::default(),
             target,
             owner: card.account,
+            people: None,
         })
     }
 
@@ -4372,9 +4427,13 @@ impl App {
 
     /// The view open is asked for again on the session just opened: its
     /// tracks went with the one that expired, or its fetch was what that one
-    /// was refused. A page, cards or a folder already drawn stay as they are.
+    /// was refused. A page, cards or a folder already drawn stay as they are,
+    /// but for a list of people with pages still to come: they were the
+    /// session before's to read, so it is listed again, each account once.
     fn read_open_again(&mut self) {
+        let partial = self.open.as_ref().is_some_and(|o| o.people.is_some());
         let drawn = self.artist.page.is_some() || self.song.page.is_some() || self.opened_grid();
+        let drawn = drawn && !partial;
         let request = self.next_request();
         if let Some(open) = self.open.as_mut().filter(|o| !drawn && o.target.is_some()) {
             open.request = request;
@@ -4760,7 +4819,7 @@ impl App {
         }
         if let Some(card) = self.selected_card() {
             if let Some(what) = self.selected_collection().and_then(Favourable::of) {
-                return Some((what, card.title));
+                return Some((what, name_of(&card)));
             }
         }
         // The view itself: an album opened from a card, its tracks on
@@ -5348,6 +5407,7 @@ impl App {
             request: RequestId::default(),
             target: None,
             owner: None,
+            people: None,
         })
     }
 
@@ -5376,6 +5436,7 @@ impl App {
             request: RequestId::default(),
             target: Some(station),
             owner: None,
+            people: None,
         })
     }
 
@@ -5654,6 +5715,7 @@ impl App {
             | Action::CollectionLoaded { .. }
             | Action::ArtistLoaded { .. }
             | Action::SinglesRead { .. }
+            | Action::PeopleRead { .. }
             | Action::AlbumRailRead { .. }
             | Action::PageLoaded { .. }
             | Action::AccountLoaded { .. }
@@ -5859,6 +5921,7 @@ impl App {
             | Action::LoadLyrics(_)
             | Action::ReadComments(_)
             | Action::ReadSingles { .. }
+            | Action::ReadPeople { .. }
             | Action::ReadListening { .. }
             | Action::StartFrom(_)
             | Action::LoadSkips(_)
@@ -5900,6 +5963,7 @@ impl App {
                     .or_else(|| self.let_go())
                     .or_else(|| self.sleep_due())
                     .or_else(|| self.read_on())
+                    .or_else(|| self.more_people())
                     .or_else(|| self.look_ahead(now))
             }
             Action::LargerCovers { of, urls } => {
@@ -6092,6 +6156,11 @@ impl App {
             }
             Action::ArtistLoaded { request, page } => self.on_artist_loaded(request, *page),
             Action::SinglesRead { request, records } => self.on_singles_read(request, records),
+            Action::PeopleRead {
+                request,
+                cards,
+                more,
+            } => self.on_people_read(request, cards, more),
             Action::AlbumRailRead { request, rail } => self.on_album_rail(request, rail),
             Action::PageLoaded {
                 request,
@@ -7590,6 +7659,66 @@ impl App {
         self.read_on()
     }
 
+    /// The view `request` opened, the cards it holds and whether it still
+    /// waits for them: the one on screen, or one kept the way back or
+    /// forward.
+    fn opened_cards(&mut self, request: RequestId) -> Option<OpenedCards<'_>> {
+        let held = self.back.iter_mut().chain(&mut self.forward);
+        let held = held.map(|l| (l.open.as_mut(), &mut l.open_cards, &mut l.awaiting));
+        let up = (self.open.as_mut(), &mut self.open_cards, &mut self.awaiting);
+        let mut views = std::iter::once(up).chain(held);
+        views.find_map(|(open, cards, awaiting)| {
+            let open = open.filter(|open| open.request == request)?;
+            Some((open, cards, awaiting))
+        })
+    }
+
+    /// A page of the accounts around one let into the list `request`
+    /// opened, wherever it is kept, each account once: a listing that
+    /// shifts between two pages repeats someone.
+    fn on_people_read(
+        &mut self,
+        request: RequestId,
+        cards: Vec<carousel::Card>,
+        more: Option<crate::catalogue::PeopleFeed>,
+    ) -> Option<Action> {
+        let (open, held, awaiting) = self.opened_cards(request)?;
+        // Kept the way back or forward, it has its page too: coming back
+        // to it asks for nothing again.
+        *awaiting = false;
+        let reading = false;
+        open.people = more.map(|feed| People { feed, reading });
+        for card in cards {
+            // By what it opens: an artist among them names no account.
+            if !held.iter().any(|kept| kept.target == card.target) {
+                held.push(card);
+            }
+        }
+        // A page that leaves the cursor near the last card: the next one
+        // at once.
+        self.more_people()
+    }
+
+    /// The next page of the list of people on screen, asked for as the
+    /// cursor comes within [`READ_ON`] cards of the last one shown, unless
+    /// one is on its way or none is left: Sonora's list reads on as its
+    /// last rows come into sight. Under a filter those shown are the ones
+    /// it keeps, as for an artist's singles, so that it is over the whole
+    /// list and not the pages read so far.
+    fn more_people(&mut self) -> Option<Action> {
+        let held = self.kept_items(self.sidebar.section()).len();
+        let at = self.open_grid.selected;
+        let open = self.open.as_mut()?;
+        let request = open.request;
+        let people = open.people.as_mut().filter(|people| !people.reading)?;
+        if at + READ_ON < held {
+            return None;
+        }
+        people.reading = true;
+        let feed = people.feed.clone();
+        Some(Action::ReadPeople { request, feed })
+    }
+
     /// What the service lists under an album's songs let into the page
     /// `request` opened, on screen or held in the views back and forward.
     /// One for a view since closed is for no page.
@@ -8134,13 +8263,23 @@ impl App {
         who.followed.map(|_| who)
     }
 
-    /// Every copy of an account's page that is held: the one up, and
-    /// those the way back and forward keep.
-    fn account_pages(&mut self) -> impl Iterator<Item = &mut crate::library::AccountPage> {
+    /// A follow taken, or let go, on every copy held of the pages of the
+    /// accounts `theirs` picks: the one up, and those the way back and
+    /// forward keep. Each counts it once, and has its links built again
+    /// from what it then says.
+    fn mark_followed(
+        &mut self,
+        theirs: impl Fn(&crate::library::AccountPage) -> bool,
+        followed: bool,
+    ) {
         let kept = self.back.iter_mut().chain(&mut self.forward);
         let kept = kept.filter_map(|level| level.opened_page.as_mut());
-        let pages = kept.chain(self.opened_page.as_mut());
-        pages.filter_map(|page| page.account.as_mut())
+        for page in kept.chain(self.opened_page.as_mut()) {
+            if let Some(who) = page.account.as_mut().filter(|who| theirs(who)) {
+                who.follow(followed);
+                relink(page);
+            }
+        }
     }
 
     /// The service's answer to the follow of an account, or to the end of
@@ -8164,8 +8303,7 @@ impl App {
             let again = self.next_request();
             self.open.iter_mut().for_each(|open| open.request = again);
         }
-        let theirs = self.account_pages().filter(|who| who.id == id);
-        theirs.for_each(|who| who.follow(followed));
+        self.mark_followed(|who| who.id == id, followed);
         let Some(artist) = artist else {
             self.say(match followed {
                 true => format!("Following {name}"),
@@ -8383,9 +8521,7 @@ impl App {
         self.readings.remove(&sidebar::Section::Releases);
         // The account that artist also is says so too, where a page of it
         // is held: one follow for both.
-        let also = |who: &&mut crate::library::AccountPage| who.artist.as_deref() == Some(id);
-        let theirs = self.account_pages().filter(also);
-        theirs.for_each(|who| who.follow(following));
+        self.mark_followed(|who| who.artist.as_deref() == Some(id), following);
         // The count on the page on screen moves with it, rather than
         // waiting for the page to be opened again.
         if let Some(page) = self.artist.page.as_mut().filter(|p| p.id == *id) {
@@ -9954,7 +10090,7 @@ impl App {
     fn play_collection_radio(&mut self) -> Option<Action> {
         let station = self.selected_collection_radio()?;
         let card = self.selected_card()?;
-        let title = format!("{} Radio", card.title);
+        let title = format!("{} Radio", name_of(&card));
         let identity = self.heading_with_cover(station, title, card.cover_url, card.round);
         self.open_view(identity, Vec::new());
         None
@@ -13504,14 +13640,107 @@ fn home_rows(rows: Vec<crate::browse::HomeRow>) -> Vec<home::Row> {
         .collect()
 }
 
-/// An account's page as the rows view draws it: its shelves, under who the
-/// account is.
+/// An account's page as the rows view draws it, under who the account is:
+/// its links, where it has any, then its shelves.
 fn account_page(mut page: crate::library::AccountPage) -> home::HomeState {
+    let links = links_row(&page);
+    let shelves = std::mem::take(&mut page.rows);
     home::HomeState {
-        rows: home_rows(std::mem::take(&mut page.rows)),
+        rows: home_rows(links.into_iter().chain(shelves).collect()),
         account: Some(page),
         ..Default::default()
     }
+}
+
+/// The row of links an account's page starts with, where it has any.
+fn links_row(who: &crate::library::AccountPage) -> Option<crate::browse::HomeRow> {
+    let links = crate::browse::HomeRow {
+        heading: "Profile".into(),
+        kind: crate::browse::RowKind::Links,
+        cards: account_links(who),
+        more: None,
+        own_played: false,
+        stations: false,
+    };
+    Some(links).filter(|links| !links.cards.is_empty())
+}
+
+/// The links of an account's page built again from what it says now, as
+/// Sonora's follow its counts: a first follower makes the list of them
+/// worth a link, and the last one gone leaves none. The cursor stays on
+/// the row it was on.
+fn relink(page: &mut home::HomeState) {
+    let Some(who) = page.account.as_ref() else {
+        return;
+    };
+    let links = home_rows(links_row(who).into_iter().collect()).pop();
+    let linked = |row: &home::Row| row.kind == crate::browse::RowKind::Links;
+    let had = page.rows.first().is_some_and(linked);
+    let old = had.then(|| page.rows.remove(0));
+    match (old, links) {
+        (Some(old), Some(mut links)) => {
+            links.state = old.state;
+            let last = links.cards.len().saturating_sub(1);
+            links.state.selected = links.state.selected.min(last);
+            page.rows.insert(0, links);
+        }
+        (Some(_), None) => {
+            page.row = page.row.saturating_sub(1);
+            page.scroll = page.scroll.saturating_sub(1);
+        }
+        (None, Some(links)) => {
+            // On a page with no shelf, the links are where the cursor is.
+            page.row += usize::from(!page.rows.is_empty());
+            page.scroll += usize::from(page.scroll > 0);
+            page.rows.insert(0, links);
+        }
+        (None, None) => {}
+    }
+}
+
+/// What a card is called by the keys that act on what it opens: its
+/// title, but for a link that says where it leads, as "Go to artist"
+/// does, the name of the artist it leads to, the one it credits. An
+/// album's card credits its artists too, and is still called by its title.
+fn name_of(card: &carousel::Card) -> String {
+    let leads = matches!(card.target, Some(carousel::Target::Artist(_)));
+    let led_to = card.artists.first().filter(|_| leads);
+    led_to.map_or_else(|| card.title.clone(), |artist| artist.name.clone())
+}
+
+/// What an account's page links to, as Sonora's does: those who follow it
+/// and those it follows, each where its service lists them and counts
+/// some, a list of no one being no page worth opening, and the artist it
+/// also is.
+fn account_links(who: &crate::library::AccountPage) -> Vec<carousel::Card> {
+    let link = |title: &str, target| carousel::Card {
+        title: title.into(),
+        // Whose it is: what heads the list it opens.
+        subtitle: who.name.clone(),
+        target: Some(target),
+        account: Some(who.id.clone()),
+        ..Default::default()
+    };
+    let around = |following| carousel::Target::People {
+        account: who.id.clone(),
+        following,
+    };
+    let listed = |count: Option<u64>| who.lists && count.is_some_and(|count| count > 0);
+    // Named to the keys that act on a card by who the artist is, the
+    // link's own words being where it leads.
+    let artist = who.artist.clone().map(|id| carousel::Card {
+        artists: vec![crate::domain::Credit {
+            id: id.clone(),
+            name: who.name.clone(),
+        }],
+        ..link("Go to artist", carousel::Target::Artist(id))
+    });
+    let links = [
+        listed(who.followers).then(|| link("Followers", around(false))),
+        listed(who.following).then(|| link("Following", around(true))),
+        artist,
+    ];
+    links.into_iter().flatten().collect()
 }
 
 /// What a wait for a track's album is headed by: the album, or the track

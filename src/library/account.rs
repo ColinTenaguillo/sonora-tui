@@ -26,6 +26,8 @@ pub struct AccountPage {
     /// The artist the account also is, where it puts out music: following
     /// the one is following the other.
     pub artist: Option<String>,
+    /// Its service lists who follows it and whom it follows.
+    pub lists: bool,
     /// The listener's own, which says what an empty one is waiting for.
     pub own: bool,
     /// Its shelves, in its service's order.

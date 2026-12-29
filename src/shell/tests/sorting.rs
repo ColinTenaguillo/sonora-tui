@@ -328,6 +328,7 @@ fn a_station_keeps_no_sort() {
         request: app.next_request(),
         target: Some(Collection::Radio(crate::domain::TrackId::from(1))),
         owner: None,
+        people: None,
     });
     app.update(Action::CollectionLoaded {
         request: open_request(&app),
@@ -353,6 +354,7 @@ fn an_artists_songs_keep_one_sort_for_every_artist() {
         request: app.next_request(),
         target: Some(Collection::ArtistTracks("7".into())),
         owner: None,
+        people: None,
     });
     app.update(Action::CollectionLoaded {
         request: open_request(&app),

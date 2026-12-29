@@ -90,6 +90,7 @@ fn no_view_paints_under_the_now_playing_bar() {
             request: RequestId::default(),
             target: None,
             owner: None,
+            people: None,
         });
         let request = open_request(&app);
         app.update(Action::ArtistLoaded {

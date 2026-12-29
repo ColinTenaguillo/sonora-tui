@@ -402,6 +402,9 @@ struct Head {
     text: u16,
     /// The lines drawn of what the account wrote.
     about: u16,
+    /// The lines at its foot that say a page with no shelf has none, with
+    /// the blank under them.
+    vacant: u16,
     /// With the blank under it.
     height: u16,
 }
@@ -412,19 +415,24 @@ fn head_of(state: &HomeState, width: u16, height: u16) -> Head {
             portrait: None,
             text: 0,
             about: 0,
+            vacant: 0,
             height: 2 * u16::from(state.heading.is_some()),
         };
     };
     let rows = carousel::COVER_HEIGHT;
     let cols = carousel::square_width(rows);
-    // What the head leaves whole under it: a row of cards, as the shelves
-    // are what the page was opened for, or the two lines a page with none
-    // says. In a short pane the picture gives way to it, then what the
-    // account wrote, a line at a time.
-    let under = match state.rows.is_empty() {
-        true => 2,
-        false => row_height(crate::browse::RowKind::Carousel),
-    };
+    // What the head leaves whole under it: the links to those around the
+    // account, where the page starts with them, and a row of cards, as the
+    // shelves are what the page was opened for, or the two lines a page
+    // with none says. In a short pane the picture gives way to it, then
+    // what the account wrote, a line at a time.
+    let cards = crate::browse::RowKind::Carousel;
+    let shelves = state.rows.iter().any(|row| row.kind == cards);
+    let links = state.rows.first().filter(|row| row.kind != cards);
+    let links = links.map_or(0, |row| row_height_of(row, width) + 1);
+    let under = links + if shelves { row_height(cards) } else { 2 };
+    // Those two lines stand over the links, a blank between.
+    let vacant = if shelves { 0 } else { 3 };
     let room = height > rows + under && cols + 2 < width;
     let portrait = room.then_some((rows, cols));
     let text = portrait.map_or(0, |(_, cols)| cols + 2);
@@ -437,8 +445,9 @@ fn head_of(state: &HomeState, width: u16, height: u16) -> Head {
         portrait,
         text,
         about,
+        vacant,
         // The picture is taller than the most that is said beside it.
-        height: portrait.map_or(said, |(rows, _)| rows) + 1,
+        height: portrait.map_or(said, |(rows, _)| rows) + 1 + vacant,
     }
 }
 
@@ -615,18 +624,19 @@ pub fn render<F>(
     // Explore itself had changed.
     let head = head_of(state, area.width, area.height);
     if let Some(who) = state.account.as_ref() {
+        let said = head.height - head.vacant;
         let under = Rect {
-            height: (head.height - 1).min(area.height),
+            height: (said - 1).min(area.height),
             ..area
         };
         render_account(frame, under, palette, (who, &head), &mut draw_cover);
-        if state.rows.is_empty() && head.height < area.height {
-            let said = nothing_public(who.own).map(ratatui::text::Line::from);
+        if head.vacant > 0 && said < area.height {
             let at = Rect {
-                y: area.y + head.height,
-                height: area.height - head.height,
+                y: area.y + said,
+                height: (head.vacant - 1).min(area.height - said),
                 ..area
             };
+            let said = nothing_public(who.own).map(ratatui::text::Line::from);
             frame.render_widget(ratatui::widgets::Paragraph::new(said.to_vec()), at);
         }
     } else if let Some(heading) = state.heading.as_deref() {
