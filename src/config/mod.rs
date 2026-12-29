@@ -543,9 +543,9 @@ pub fn http() -> reqwest::Client {
     builder.build().unwrap_or_default()
 }
 
-/// The most that is read of a picture: the scan of a cover can weigh tens
-/// of megabytes.
-pub(crate) const LARGEST_PICTURE: usize = 64 * 1024 * 1024;
+/// The most that is read of a picture, which is what sonora reads of one:
+/// the scan of a cover can weigh tens of megabytes.
+pub(crate) const LARGEST_PICTURE: usize = 32 * 1024 * 1024;
 
 /// The picture at `url`, as it came, or nothing when it cannot be had in
 /// `wait`, is larger than [`LARGEST_PICTURE`] or is not where a picture may
@@ -1492,17 +1492,17 @@ pub(crate) mod tests {
             read.map(|picture| picture.len())
         };
         assert_eq!(read("Content-Length: 1000", &[7; 1000]).await, Some(1000));
-        // 64 MiB of zeros as brotli packs them, then its end, or one more.
-        let zeros: &[u8] =
+        // 32 MiB of zeros as brotli packs them, sonora's own limit whatever
+        // is written here, and one byte more.
+        let most: &[u8] =
+            b"\xcf\xff\xff\x7f\xf8\x27\x00\xe2\xb1\x40\x20\xf7\xfe\x3f\xff\xff\xff\xf1\x4f\
+            \x00\xc4\x61\x01\x80\xee\xfd\x3f";
+        let one_more: &[u8] =
             b"\xcf\xff\xff\x7f\xf8\x27\x00\xe2\xb1\x40\x20\xf7\xfe\x9f\xff\xff\xff\xf0\x4f\
-            \x00\xc4\x61\x01\x80\xee\xfd\x3f\xff\xff\xff\xe1\x9f\x00\x88\xc3\x22\x00\xdd\xfb\x7f\
-            \xfe\xff\xff\xc3\x3f\x01\x10\x87\x05\x00\xba\xf7\xff";
-        let end: &[u8] = b"\x03";
-        let one_more: &[u8] = b"\x00\x00\x08\x00\x03";
-        for (rest, found) in [(end, Some(LARGEST_PICTURE)), (one_more, None)] {
-            let packed = [zeros, rest].concat();
+            \x00\xc4\x61\x01\x80\xee\xfd\x3f\x00\x00\x02\x00\x03";
+        for (packed, found) in [(most, Some(32 * 1024 * 1024)), (one_more, None)] {
             let headers = format!("Content-Encoding: br\r\nContent-Length: {}", packed.len());
-            assert_eq!(read(&headers, &packed).await, found);
+            assert_eq!(read(&headers, packed).await, found);
         }
     }
 
