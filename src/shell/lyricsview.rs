@@ -158,7 +158,8 @@ pub fn query(track: &Track, provider: &'static str, kind: &'static str) -> music
         artist: track.artist.clone(),
         album: (!track.album.is_empty()).then(|| track.album.clone()),
         duration: track.duration,
-        isrc: None,
+        // A source may list the recording under another name.
+        isrc: track.isrc.as_deref().and_then(music::Isrc::read),
         track: Some(music::TrackKey {
             provider,
             kind,
@@ -1545,6 +1546,31 @@ mod tests {
         let q = query(&track, "plex-2", "plex");
         assert_eq!(q.track.as_ref().map(|k| k.provider), Some("plex-2"));
         assert_eq!(q.id_for("plex"), Some(track.id.as_str()));
+    }
+
+    #[test]
+    fn a_sheet_listed_under_the_tracks_isrc_is_its_own_whatever_the_song_is_called_there() {
+        let mut track = Track::sample("Song", "Someone", Duration::from_secs(100));
+        let renamed = |code: &str| music::LyricsHit {
+            title: "歌".into(),
+            artist: "誰か".into(),
+            isrc: music::Isrc::read(code),
+            ..lyrics::catalog::hit("LrcLib", &query(&track, "own", "own"), sheet())
+        };
+        let (same, other) = (renamed("USRC12100001"), renamed("USRC12100002"));
+        let ask = |track: &Track, hit: &music::LyricsHit| {
+            let source = Arc::new(Answers(hit.clone()));
+            ends_on(query(track, "own", "own"), vec![source])
+        };
+        assert!(matches!(ask(&track, &same), Found::Nothing), "no code");
+
+        // As a file's tags or a service may write it.
+        track.isrc = Some("us-rc1-21-00001".into());
+        assert!(matches!(ask(&track, &same), Found::Sheet { .. }));
+        assert!(matches!(ask(&track, &other), Found::Nothing));
+
+        track.isrc = Some("no code".into());
+        assert_eq!(query(&track, "own", "own").isrc, None);
     }
 
     /// An open pane on `lyrics`, and the track they are of.
