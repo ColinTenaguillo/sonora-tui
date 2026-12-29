@@ -793,6 +793,31 @@ fn why_a_page_is_empty_is_never_drawn_over_the_player_bar() {
 }
 
 #[test]
+fn tracks_that_claim_more_than_a_length_holds_are_counted_up_to_it_in_a_banner() {
+    let mut app = signed_in(sidebar::Section::Playlists);
+    app.playlists = vec![owned_playlist("u1", "Road", false)];
+    with_open_playlist(&mut app, "u1");
+    let request = open_request(&app);
+    let endless = |title: &str| crate::domain::Track {
+        id: crate::domain::TrackId(format!("local:/music/{title}.flac")),
+        ..crate::domain::Track::sample(title, "Band", Duration::MAX)
+    };
+    let tracks = vec![endless("A"), endless("B"), endless("C")];
+    app.update(Action::CollectionLoaded { request, tracks });
+    assert_eq!(app.playlists[0].duration, Some(Duration::MAX));
+    let screen = drawn(&mut app);
+    assert!(screen.contains("3 tracks  ("), "{screen}");
+
+    // Counted again as one is taken out of the list on screen.
+    app.update(Action::FileDeleted {
+        id: app.tracks[0].id.clone(),
+        title: "A".into(),
+    });
+    let screen = drawn(&mut app);
+    assert!(screen.contains("2 tracks  ("), "{screen}");
+}
+
+#[test]
 fn an_opened_playlist_gives_the_list_its_length_and_a_reload_keeps_it() {
     // No service lists a playlist's length the same way, so it is added up
     // from the tracks once they are here -- and the list's TIME column has

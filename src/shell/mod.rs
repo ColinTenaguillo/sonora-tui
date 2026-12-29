@@ -7266,7 +7266,7 @@ impl App {
                 // no second request and works for a playlist as
                 // well as an album.
                 let tracks = self.not_taken_out(open, tracks);
-                let total: std::time::Duration = tracks.iter().map(|t| t.duration).sum();
+                let total = crate::domain::running(&tracks);
                 let detail = carousel::collection_detail(tracks.len() as u32, Some(total));
                 self.take_tracks_read_again(tracks, None);
                 if let Some(open) = self.open.as_mut() {
@@ -13353,7 +13353,7 @@ fn suspended_for(
 /// What an album's or a playlist's banner says of `tracks`: how many,
 /// and how long they last together.
 fn tally(tracks: &[crate::domain::Track]) -> String {
-    let total: std::time::Duration = tracks.iter().map(|t| t.duration).sum();
+    let total = crate::domain::running(tracks);
     carousel::collection_detail(tracks.len() as u32, Some(total))
 }
 
