@@ -9934,6 +9934,29 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn an_artists_biography_runs_on_in_the_header_and_b_opens_its_paragraphs_apart() {
+        let mut shelf = pinned(&[]);
+        shelf.tracks.insert("ar1".into(), Vec::new());
+        let written = "Formed in Paris.\r\nTwo albums later, a tour.\n";
+        shelf.biographies.insert("ar1".into(), written.into());
+        let mut looped = Looped::signed_in(shelf, Section::Profiles).await;
+        looped.press_code(KeyCode::Enter).await;
+        let drawn = screen(&mut looped);
+        let running = "Formed in Paris. Two albums later, a tour.";
+        assert!(drawn.contains(running), "{drawn}");
+
+        key(&mut looped, KeyCode::Char('b')).await;
+        let drawn = screen(&mut looped);
+        let rows: Vec<&str> = drawn.lines().collect();
+        let first = rows.iter().position(|row| row.contains("Formed in Paris."));
+        let first = first.unwrap_or_else(|| panic!("no first paragraph\n{drawn}"));
+        let second = rows
+            .iter()
+            .position(|row| row.contains("Two albums later, a tour."));
+        assert_eq!(second, Some(first + 2), "a blank row between them\n{drawn}");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_page_of_singles_the_service_fails_on_is_said_after_the_records_read() {
         let solo = music::Album {
             id: music::ItemId::provider("Solo"),

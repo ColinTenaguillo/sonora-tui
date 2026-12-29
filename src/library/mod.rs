@@ -136,6 +136,23 @@ pub struct AlbumRail {
     pub artists: Vec<Artist>,
 }
 
+/// What a service `wrote` about an artist as its paragraphs, a blank line
+/// apart, divided as Sonora divides it: by the blank lines it has, the
+/// single breaks between them kept, and with none every line is a
+/// paragraph. `None` where it wrote no words.
+pub fn prose(wrote: &str) -> Option<String> {
+    let lines: Vec<&str> = wrote.trim().lines().map(str::trim).collect();
+    let paragraphs: Vec<String> = match lines.contains(&"") {
+        true => {
+            let blocks = lines.split(|line| line.is_empty());
+            let kept = blocks.filter(|block| !block.is_empty());
+            kept.map(|block| block.join("\n")).collect()
+        }
+        false => lines.into_iter().map(str::to_owned).collect(),
+    };
+    Some(paragraphs.join("\n\n")).filter(|prose| !prose.is_empty())
+}
+
 /// Everything an artist's page shows -- or an album's, see [`PageKind`].
 #[derive(Debug, Default, Clone)]
 pub struct ArtistPage {
@@ -153,7 +170,8 @@ pub struct ArtistPage {
     pub picture: Option<String>,
     /// The artist's own blurb, when TIDAL has one. Editorial rather than
     /// generated, so plenty of artists have none — Prince has six thousand
-    /// words and Kaaris nothing at all.
+    /// words and Kaaris nothing at all. Its paragraphs a blank line apart,
+    /// as [`prose`] leaves them.
     pub bio: Option<String>,
     pub top_tracks: Vec<Track>,
     pub albums: Vec<Album>,
