@@ -1741,13 +1741,22 @@ fn rows(sections: Vec<GenreSection>) -> Home {
 const TOP_TRACKS: usize = 10;
 
 /// An artist's records as the two rows of their page: the albums, and the
-/// EPs and singles among the first `settled` of the records.
+/// EPs and singles among the first `settled` of the records. An album or
+/// an EP put out more than once is there once, as its plainest version,
+/// whose page leads to the others, as in Sonora. Every single is, a remix
+/// too: not every service names one on the page of its song. A page still
+/// to come brings singles alone, which stand for no album or EP, so none
+/// of these leaves the row it is in; a version whose plainest one is past
+/// `settled` waits for it, as in Sonora's list of every release.
 fn two_rows(records: &[music::Album], settled: usize) -> (Vec<Album>, Vec<Album>) {
+    let repeats = music::editions::repeats(records);
     let short = |a: &&music::Album| matches!(a.release_type, ReleaseType::Single | ReleaseType::Ep);
+    let once =
+        |a: &&music::Album| a.release_type == ReleaseType::Single || !repeats.contains(&a.id);
     let row = |records: Vec<&music::Album>| records.into_iter().cloned().map(album).collect();
-    let albums = records.iter().filter(|a| !short(a)).collect();
-    let singles = records.iter().take(settled).filter(short).collect();
-    (row(albums), row(singles))
+    let albums = records.iter().filter(|a| !short(a)).filter(once).collect();
+    let singles = records.iter().take(settled).filter(short);
+    (row(albums), row(singles.filter(once).collect()))
 }
 
 /// The page an artist or an album is shown on, from what the service said.
@@ -3041,7 +3050,8 @@ impl Session {
         let records = artist.albums.clone();
         let mut page = page(id, artist);
         page.releases = Some(ReleaseFeed::of(Arc::clone(&self.api), id, records));
-        page.appears_on = more.appears_on.into_iter().map(album).collect();
+        let appears_on = music::editions::distinct(more.appears_on);
+        page.appears_on = appears_on.into_iter().map(album).collect();
         page.playlists = more.playlists.into_iter().map(playlist).collect();
         // The service tells whose files they are, not the id, which is text
         // here and a server's to write.
@@ -6973,6 +6983,56 @@ mod tests {
             assert_eq!(ids(&page.top_tracks), ["first"], "{id}");
             assert!(page.playlists.is_empty(), "{id}");
         }
+    }
+
+    #[tokio::test]
+    async fn an_artists_page_lists_an_album_once_as_its_plainest_version_and_every_single() {
+        use music::ReleaseType::{Album, Ep, Single};
+        let record = |name: &str, release_type| music::Album {
+            id: music::ItemId::provider(name),
+            name: name.into(),
+            release_type,
+            ..Default::default()
+        };
+        let filled_in = music::ArtistCatalogue {
+            albums: vec![
+                record("So What (Remix)", Single),
+                record("So What", Single),
+                record("Kind of Blue (Deluxe Edition)", Album),
+                record("Kind of Blue", Album),
+                record("Blue Haze", Ep),
+            ],
+            appears_on: vec![
+                record("Somethin' Else (Remastered)", Album),
+                record("Somethin' Else", Album),
+            ],
+            ..Default::default()
+        };
+        let later = vec![vec![record("Blue Haze (Remastered)", Ep)]];
+        let session = Session::sample_with(Arc::new(crate::catalogue::Shelf {
+            tracks: [("miles".into(), vec![a_track("first")])].into(),
+            discographies: [("miles".into(), filled_in)].into(),
+            singles: [("miles".into(), later)].into(),
+            ..Default::default()
+        }));
+        let titles = |records: &[crate::library::Album]| -> Vec<String> {
+            records.iter().map(|record| record.title.clone()).collect()
+        };
+        let page = session.artist_page("miles").await.expect("a page");
+        assert_eq!(titles(&page.albums), ["Kind of Blue"]);
+        // A remix has its single alone to be found on: not every service
+        // names it on the page of the song.
+        let singles = ["So What (Remix)", "So What", "Blue Haze"];
+        assert_eq!(titles(&page.singles), singles);
+        assert_eq!(titles(&page.appears_on), ["Somethin' Else"]);
+        // A version that a later page of the singles brings is left out
+        // like the others.
+        let feed = page.releases.expect("the rest of the records");
+        feed.next().await;
+        let (read, _) = feed.next().await;
+        assert!(!read.more, "every page is read");
+        assert_eq!(titles(&read.albums), ["Kind of Blue"]);
+        assert_eq!(titles(&read.singles), singles);
     }
 
     /// A record of the kind `release_type`, put out on `date`.

@@ -60,6 +60,9 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
   the day it came out, how many songs it has and how long they run, its
   copyright or label, then its songs, its other versions, an explicit one
   marked `E`, and the albums and artists like it
+- An artist's page lists an album or an EP once, as its plainest version, as
+  Sonora does: a deluxe edition or a remaster is among the other versions on
+  that album's page. Every single is listed, a remix too
 - A long album, artist or playlist keeps the screen for its songs: scrolled
   past the first ones, its header is down to three rows, a small cover, the
   name and the filter box, and is back whole near the top, the songs staying
