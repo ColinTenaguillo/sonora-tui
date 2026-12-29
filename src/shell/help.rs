@@ -203,7 +203,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "F",
-        what: "favourite the artist, album, mix or someone else's playlist, or take it out",
+        what: "favourite the artist, album, mix or someone else's playlist, or take it out; on an account's page, follow that account or stop",
     },
     Binding {
         keys: "!",
@@ -598,6 +598,7 @@ mod tests {
             ("Favorite album", "F"),
             ("pin playlist", "!"),
             ("account page", "@"),
+            ("follow account", "F"),
             ("share", "y"),
             ("share", "Y"),
             ("skip", "n p"),

@@ -323,3 +323,265 @@ fn an_account_s_picture_stands_beside_who_they_are_only_over_a_whole_row_of_card
         assert_eq!(place(&tall, said).1, moved.1, "{said}:\n{tall}");
     }
 }
+
+/// Ana's page where the listener may follow her and does not yet, a song
+/// first on it: nothing `F` is for anywhere else.
+fn ana_to_follow() -> AccountPage {
+    let mut page = AccountPage {
+        followers: Some(12),
+        followed: Some(false),
+        ..ana()
+    };
+    let song = Box::new(some_tracks(&["One"]).remove(0));
+    page.rows[0].cards[0].target = Some(carousel::Target::Track(song));
+    page
+}
+
+/// On `page`, Ana's, opened from her playlist in the library.
+fn on_her_page(page: AccountPage) -> App {
+    let mut app = where_accounts_have_pages(sidebar::Section::Playlists, Some("sam"));
+    app.playlists = vec![by_ana()];
+    press(&mut app, KeyCode::Char('@'));
+    arrive(&mut app, page);
+    app
+}
+
+/// The word that Ana's service took a follow of her, or the end of one,
+/// and of the artist she also is.
+fn ana_followed(followed: bool, artist: Option<&str>) -> Action {
+    Action::AccountFollowed {
+        id: "ana".into(),
+        name: "Ana Lima".into(),
+        artist: artist.map(str::to_owned),
+        followed,
+        refused: None,
+    }
+}
+
+#[test]
+fn f_on_the_page_of_an_account_follows_it_and_the_page_says_so_once_its_service_took_it() {
+    let mut app = on_her_page(ana_to_follow());
+    let screen = drawn(&mut app);
+    assert!(screen.contains("12 followers"), "{screen}");
+    assert!(!screen.contains("Ana Lima   following"), "{screen}");
+    // The page is what the key is for, as on an artist's, whatever the
+    // cursor is on.
+    let asked = key(&mut app, KeyCode::Char('F'));
+    assert!(matches!(asked, Some(Action::ToggleFollow)), "{asked:?}");
+    let whom = app.account_to_follow().map(|who| who.id.as_str());
+    assert_eq!(whom, Some("ana"));
+
+    app.update(ana_followed(true, None));
+    let screen = drawn(&mut app);
+    for said in ["Ana Lima   following", "13 followers", "Following Ana Lima"] {
+        assert!(screen.contains(said), "{said}:\n{screen}");
+    }
+    // Said twice, as for two presses before the first answer: counted once.
+    app.update(ana_followed(true, None));
+    let screen = drawn(&mut app);
+    assert!(screen.contains("13 followers"), "{screen}");
+
+    app.update(ana_followed(false, None));
+    let screen = drawn(&mut app);
+    for said in ["12 followers", "Unfollowed Ana Lima"] {
+        assert!(screen.contains(said), "{said}:\n{screen}");
+    }
+    assert!(!screen.contains("Ana Lima   following"), "{screen}");
+}
+
+#[test]
+fn f_on_a_page_that_cannot_be_followed_is_for_the_card_under_the_cursor() {
+    // The listener's own, or anyone's where the service takes no follow
+    // of an account: the record under the cursor, as on any page of rows.
+    let mut app = on_ana_s_page();
+    assert!(app.account_to_follow().is_none());
+    let asked = key(&mut app, KeyCode::Char('F'));
+    assert!(matches!(asked, Some(Action::ToggleFollow)), "{asked:?}");
+    let lit = app.selected_favourable().map(|(what, _)| what);
+    assert_eq!(lit, Some(Favourable::Album("Mixtapes".into())));
+    // And a page under a search is not what the key is for.
+    let mut app = on_her_page(ana_to_follow());
+    search_over(&mut app, some_results(), searchview::Tab::Tracks);
+    assert!(app.account_to_follow().is_none());
+}
+
+#[test]
+fn an_account_that_is_also_an_artist_is_followed_as_that_artist_too() {
+    let mut app = on_her_page(ana_to_follow());
+    let band = Favourable::Artist("ar-1".into());
+    app.update(ana_followed(true, Some("ar-1")));
+    assert!(app.is_favourite(&band));
+    app.update(ana_followed(false, Some("ar-1")));
+    assert!(!app.is_favourite(&band));
+}
+
+#[test]
+fn a_follow_of_one_account_changes_no_other_s_page() {
+    let mut app = on_her_page(ana_to_follow());
+    app.update(Action::AccountFollowed {
+        id: "bo".into(),
+        name: "Bo".into(),
+        artist: None,
+        followed: true,
+        refused: None,
+    });
+    let screen = drawn(&mut app);
+    assert!(screen.contains("12 followers"), "{screen}");
+    assert!(!screen.contains("Ana Lima   following"), "{screen}");
+}
+
+#[test]
+fn a_second_f_asks_nothing_until_the_service_answered_the_first() {
+    let mut app = on_her_page(ana_to_follow());
+    let asks = |app: &mut App| matches!(key(app, KeyCode::Char('F')), Some(Action::ToggleFollow));
+    assert!(asks(&mut app));
+    // A second would say the same again, or overtake the first.
+    assert!(!asks(&mut app));
+    let screen = drawn(&mut app);
+    let waiting = "Ana Lima: its change of follow is still on its way";
+    assert!(screen.contains(waiting), "{screen}");
+    // Her answer ends the wait for her, and for no one else.
+    app.follows_asked.push("bo".into());
+    app.update(ana_followed(true, None));
+    assert_eq!(app.follows_asked, ["bo"]);
+    assert!(asks(&mut app));
+
+    // Turned down, it is said, the page is as it was and the key asks again.
+    app.update(Action::AccountFollowed {
+        id: "ana".into(),
+        name: "Ana Lima".into(),
+        artist: Some("ar-1".into()),
+        followed: false,
+        refused: Some("the service refused ana".into()),
+    });
+    let screen = drawn(&mut app);
+    for said in ["Ana Lima   following", "13 followers", "refused ana"] {
+        assert!(screen.contains(said), "{said}:\n{screen}");
+    }
+    assert!(!app.is_favourite(&Favourable::Artist("ar-1".into())));
+    assert!(asks(&mut app));
+
+    // What the last session was asked is not what the next one waits for.
+    let again = crate::catalogue::Session::sample_with(Default::default());
+    app.update(Action::SessionOpened(again));
+    assert!(app.follows_asked.is_empty());
+}
+
+#[test]
+fn a_page_that_can_be_followed_says_so_where_it_is_not_and_one_that_cannot_says_nothing() {
+    let mut app = on_her_page(ana_to_follow());
+    let screen = drawn(&mut app);
+    assert!(screen.contains("Ana Lima   not following"), "{screen}");
+    // Her own, or on a service that takes no follow: `F` is for the card.
+    let mut app = on_ana_s_page();
+    let screen = drawn(&mut app);
+    let named = screen.lines().find(|line| line.contains("Ana Lima"));
+    let named = named.unwrap_or_else(|| panic!("{screen}"));
+    assert!(named.trim_end().ends_with("Ana Lima"), "{screen}");
+}
+
+#[test]
+fn the_word_that_an_account_is_followed_stays_beside_a_name_too_long_for_its_line() {
+    let page = AccountPage {
+        name: "Ana ".repeat(40),
+        followed: Some(true),
+        ..ana()
+    };
+    let mut app = on_her_page(page);
+    let screen = drawn_sized(&mut app, 80, 30);
+    let named = screen.lines().find(|line| line.contains("Ana Ana"));
+    let named = named.unwrap_or_else(|| panic!("{screen}"));
+    assert!(named.trim_end().ends_with("…   following"), "{screen}");
+}
+
+#[test]
+fn following_the_artist_an_account_also_is_says_so_on_the_account_s_page() {
+    // As from that artist's own page, opened from the account's: one
+    // follow for both on the services that say an account is an artist.
+    let page = AccountPage {
+        artist: Some("ar-1".into()),
+        ..ana_to_follow()
+    };
+    let mut app = on_her_page(page);
+    let artist = |following| Action::FollowChanged {
+        what: Favourable::Artist("ar-1".into()),
+        name: "Ana Lima".into(),
+        following,
+    };
+    app.update(artist(true));
+    let screen = drawn(&mut app);
+    for said in ["Ana Lima   following", "13 followers"] {
+        assert!(screen.contains(said), "{said}:\n{screen}");
+    }
+    app.update(artist(false));
+    let screen = drawn(&mut app);
+    for said in ["Ana Lima   not following", "12 followers"] {
+        assert!(screen.contains(said), "{said}:\n{screen}");
+    }
+    // Another artist is not her.
+    app.update(Action::FollowChanged {
+        what: Favourable::Artist("ar-2".into()),
+        name: "Bo".into(),
+        following: true,
+    });
+    let screen = drawn(&mut app);
+    assert!(screen.contains("12 followers"), "{screen}");
+}
+
+#[test]
+fn a_page_asked_for_before_the_follow_was_taken_is_asked_for_again() {
+    // It set out before the service took the follow and may say what was.
+    let mut app = on_her_page(ana_to_follow());
+    press(&mut app, KeyCode::Char('F'));
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('@'));
+    let early = open_request(&app);
+    app.update(ana_followed(true, None));
+    assert_ne!(open_request(&app), early);
+    // The one that set out first is late, and what it says is not drawn.
+    let page = Box::new(ana_to_follow());
+    app.update(Action::AccountLoaded {
+        request: early,
+        page,
+    });
+    let screen = drawn(&mut app);
+    assert!(!screen.contains("not following"), "{screen}");
+    // A view waiting for anyone else is left to wait.
+    press(&mut app, KeyCode::Esc);
+    open_it(&mut app);
+    press(&mut app, KeyCode::Char('@'));
+    let hers = open_request(&app);
+    app.update(Action::AccountFollowed {
+        id: "bo".into(),
+        name: "Bo".into(),
+        artist: None,
+        followed: true,
+        refused: None,
+    });
+    assert_eq!(open_request(&app), hers);
+}
+
+#[test]
+fn a_follow_taken_once_the_page_was_left_shows_on_the_way_back_to_it() {
+    // A record of hers first, to go into.
+    let page = AccountPage {
+        followers: Some(12),
+        followed: Some(false),
+        ..ana()
+    };
+    let mut app = on_her_page(page);
+    press(&mut app, KeyCode::Enter);
+    app.update(ana_followed(true, None));
+    press(&mut app, KeyCode::Esc);
+    let screen = drawn(&mut app);
+    for said in ["Ana Lima   following", "13 followers"] {
+        assert!(screen.contains(said), "{said}:\n{screen}");
+    }
+    // Left the other way, it is ahead: let go, and said so once forward.
+    press(&mut app, KeyCode::Esc);
+    app.update(ana_followed(false, None));
+    press(&mut app, KeyCode::Char(']'));
+    let screen = drawn(&mut app);
+    assert!(screen.contains("12 followers"), "{screen}");
+    assert!(!screen.contains("Ana Lima   following"), "{screen}");
+}

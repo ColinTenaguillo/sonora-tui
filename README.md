@@ -338,7 +338,10 @@ they wrote) over what they share, in rows named as Sonora names them:
 their playlists and, by service, their uploads, their top, recent or
 liked songs, albums and artists. A page with nothing on it says so. Where
 the service keeps no such pages, as a folder of files, the status line
-says that.
+says that. On Spotify, Deezer, YouTube Music, SoundCloud and TIDAL, `F` on
+someone else's page follows them, or stops: the page says `following` or
+`not following` beside their name, and an account that is an artist too
+is followed as that artist.
 
 ### Subsonic
 
@@ -491,7 +494,7 @@ Press `?` in the app for the full list.
 | `u` | Put back what `x` took out of the queue or a playlist, while the status line still says so; otherwise read the nav entry on screen again: the home page, Explore or Editors' picks for what the service recommends now, New releases for what came out since, a list for what was added, followed or pinned on another device (a folder of music is read at each start, not by `u`) |
 | `Space` | Pause / resume |
 | `A` | Favourite the track, or take it out again |
-| `F` | Favourite the artist, album, playlist or mix under the cursor, or the one whose view is open; again to take it out. A playlist of your own stays in the library until `D` deletes it |
+| `F` | Favourite the artist, album, playlist or mix under the cursor, or the one whose view is open; again to take it out. A playlist of your own stays in the library until `D` deletes it. On the page of an account you can follow, follow that account, or stop |
 | `!` | Spotify, Apple Music: pin the artist, album or playlist under the cursor, or the one whose view is open, to the top of its list; again to unpin it |
 | `@` | Open the page of the account that owns the playlist under the cursor, or the one whose view is open; your own where nothing names another |
 | `y` | Copy a link to the selected track, album, playlist or artist; a Navidrome server makes a share for it. It is shown in the status bar, and sent to the clipboard through the terminal (OSC 52), which most pass on; in tmux, with `set -g set-clipboard on` |

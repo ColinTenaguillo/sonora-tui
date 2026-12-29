@@ -9,10 +9,10 @@ use std::time::{Duration, SystemTime};
 use anyhow::{bail, Result};
 use async_trait::async_trait;
 use music::features::{
-    AiMarks, Comments, EditorsPicks, FileDeletion, FixedCovers, FolderEdits, NewReleases, Pins,
-    PlaylistCovers, PlaylistFiles, PlaylistFolders, PlaylistOrder, PlaylistVisibility, Profiles,
-    Qualities, Radio, RadioStations, ServerShares, ShelfPages, SkipSegments, SmartPlaylists,
-    SongPages, Stations, TagEditing, Waveforms,
+    AccountFollows, AiMarks, Comments, EditorsPicks, FileDeletion, FixedCovers, FolderEdits,
+    NewReleases, Pins, PlaylistCovers, PlaylistFiles, PlaylistFolders, PlaylistOrder,
+    PlaylistVisibility, Profiles, Qualities, Radio, RadioStations, ServerShares, ShelfPages,
+    SkipSegments, SmartPlaylists, SongPages, Stations, TagEditing, Waveforms,
 };
 use music::{
     Album, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, Catalog, Features, InputSource,
@@ -74,6 +74,12 @@ pub struct Shelf {
     pub accounts: HashMap<String, music::UserDetail>,
     /// What the listener's own page is asked for by, where they have one.
     pub own_page: Option<String>,
+    /// The service lets the listener follow an account, each change
+    /// written down in `edits` as "follow account {id}" or "unfollow
+    /// account {id}". It turns down the account "shut", and one that is
+    /// an artist too is followed as that artist, as on the services where
+    /// the two are one.
+    pub account_follows: bool,
     /// Every track the service holds, where its library is all of it, as
     /// on a server or a folder of files: a shelf with these makes the
     /// session one of those.
@@ -386,6 +392,7 @@ impl Sample {
         let user = shelf.as_ref().map(|s| s.user.clone());
         let accounts = shelf.as_ref().is_some_and(|s| !s.accounts.is_empty());
         let own_page = shelf.as_ref().and_then(|s| s.own_page.clone());
+        let follows = shelf.as_ref().is_some_and(|s| s.account_follows);
         let api = Arc::new(Sample {
             shelf,
             links: false,
@@ -414,6 +421,7 @@ impl Sample {
             .with_if::<dyn SongPages>(pages, || api.clone())
             .with_if::<dyn Stations>(own_stations, || api.clone())
             .with_if::<dyn Profiles>(accounts, || api.clone())
+            .with_if::<dyn AccountFollows>(follows, || api.clone())
             .with_if::<Qualities>(levels, || Arc::new(Qualities(LEVELS)))
             .with::<dyn PlaylistVisibility>(api.clone());
         let features = match arrival {
@@ -507,6 +515,19 @@ impl Sample {
             return Err(music::SignInFailure(music::SignInProblem::Credentials).into());
         }
         Ok(())
+    }
+
+    /// The artist `id` among those followed from now on, or no longer.
+    fn keep_artist(&self, id: &str, saved: bool) {
+        if let Some(Ok(mut held)) = self.shelf.as_ref().map(|s| s.saved_artists.lock()) {
+            held.retain(|artist| artist.id.as_str() != id);
+            if saved {
+                held.push(SavedArtist {
+                    id: music::ItemId::provider(id),
+                    ..Default::default()
+                });
+            }
+        }
     }
 
     fn note(&self, edit: String) -> Result<()> {
@@ -855,15 +876,7 @@ impl MusicApi for Sample {
         }
     }
     async fn set_artist_saved(&self, id: &str, saved: bool) -> Result<()> {
-        if let Some(Ok(mut held)) = self.shelf.as_ref().map(|s| s.saved_artists.lock()) {
-            held.retain(|artist| artist.id.as_str() != id);
-            if saved {
-                held.push(SavedArtist {
-                    id: music::ItemId::provider(id),
-                    ..Default::default()
-                });
-            }
-        }
+        self.keep_artist(id, saved);
         self.note(format!("{id} followed: {saved}"))
     }
     async fn album(&self, id: &str) -> Result<AlbumDetail> {
@@ -1055,6 +1068,22 @@ impl Profiles for Sample {
     async fn user(&self, id: &str) -> Result<music::UserDetail> {
         self.write_down(|shelf| &shelf.read, format!("account {id}"))?;
         self.kept(|shelf| shelf.accounts.get(id))
+    }
+}
+
+#[async_trait]
+impl AccountFollows for Sample {
+    async fn set_user_followed(&self, user_id: &str, followed: bool) -> Result<()> {
+        let change = if followed { "follow" } else { "unfollow" };
+        self.note(format!("{change} account {user_id}"))?;
+        if user_id == "shut" {
+            bail!("the service refused shut");
+        }
+        let account = self.shelf.as_ref().and_then(|s| s.accounts.get(user_id));
+        if let Some(artist) = account.and_then(|account| account.artist.as_ref()) {
+            self.keep_artist(artist.as_str(), followed);
+        }
+        Ok(())
     }
 }
 

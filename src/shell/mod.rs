@@ -650,6 +650,16 @@ pub enum Action {
         request: RequestId,
         page: Box<crate::library::AccountPage>,
     },
+    /// The service's answer to the follow of the account `id`, or to the
+    /// end of it: why it took neither, where it did not. `artist` is the
+    /// artist that account also is.
+    AccountFollowed {
+        id: String,
+        name: String,
+        artist: Option<String>,
+        followed: bool,
+        refused: Option<String>,
+    },
     /// An artist's page. Boxed: three sections of items.
     ArtistLoaded {
         request: RequestId,
@@ -2670,6 +2680,10 @@ pub struct App {
     /// A write to the folders is with the service: one at a time, as in
     /// Sonora, since each is made against the folders as they stand.
     pub folders_writing: bool,
+    /// The accounts a follow, or the end of one, is with the service for:
+    /// one at a time for each, as in Sonora, so that a second press cannot
+    /// overtake the first and leave the service on the other answer.
+    pub follows_asked: Vec<String>,
     pub albums: Vec<crate::library::Album>,
     pub artists: Vec<crate::library::Artist>,
     /// How far the reading of what each section shows has got.
@@ -4305,6 +4319,7 @@ impl App {
         });
         self.gathering = None;
         self.folders_writing = false;
+        self.follows_asked.clear();
         if let Some(listen) = &mut self.listen {
             listen.go_on_in(&session);
         }
@@ -5731,6 +5746,7 @@ impl App {
             }
             a @ (Action::EditFolders(..) | Action::FoldersEdited { .. }) => self.on_folder_write(a),
             a @ (Action::FollowChanged { .. }
+            | Action::AccountFollowed { .. }
             | Action::RadioNamed { .. }
             | Action::Edit(..)
             | Action::RemoveFromPlaylist { .. }
@@ -6698,6 +6714,13 @@ impl App {
                 name,
                 following,
             } => self.on_follow_changed(what, name, following),
+            Action::AccountFollowed {
+                id,
+                name,
+                artist,
+                followed,
+                refused,
+            } => self.on_account_followed((id, name), artist, followed, refused),
             Action::RadioNamed { seed, playlist } => {
                 self.favourites.radios.insert(seed, playlist);
                 None
@@ -8075,6 +8098,17 @@ impl App {
     /// Whose a playlist is, only the library's list says, so none comes out
     /// before that list is in.
     fn favour_selected(&mut self) -> Option<Action> {
+        // The page of an account that can be followed is what the key is
+        // for there, as an artist's is, whatever the cursor is on.
+        if let Some(who) = self.account_to_follow() {
+            let (id, name) = (who.id.clone(), who.name.clone());
+            if self.follows_asked.contains(&id) {
+                self.say(format!("{name}: its change of follow is still on its way"));
+                return None;
+            }
+            self.follows_asked.push(id);
+            return Some(Action::ToggleFollow);
+        }
         let (what, name) = self.selected_favourable()?;
         let Favourable::Playlist(uuid) = &what else {
             return Some(Action::ToggleFollow);
@@ -8090,6 +8124,56 @@ impl App {
             return None;
         }
         Some(Action::ToggleFollow)
+    }
+
+    /// The account whose page is in sight, where the listener may follow
+    /// it: what `F` is for there, whatever the cursor is on, as on an
+    /// artist's page.
+    pub fn account_to_follow(&self) -> Option<&crate::library::AccountPage> {
+        let who = self.in_sight(self.opened_page.as_ref())?.account.as_ref()?;
+        who.followed.map(|_| who)
+    }
+
+    /// Every copy of an account's page that is held: the one up, and
+    /// those the way back and forward keep.
+    fn account_pages(&mut self) -> impl Iterator<Item = &mut crate::library::AccountPage> {
+        let kept = self.back.iter_mut().chain(&mut self.forward);
+        let kept = kept.filter_map(|level| level.opened_page.as_mut());
+        let pages = kept.chain(self.opened_page.as_mut());
+        pages.filter_map(|page| page.account.as_mut())
+    }
+
+    /// The service's answer to the follow of an account, or to the end of
+    /// one. Taken, each copy of its page says so and the artist it also is
+    /// is followed with it; turned down, why is said and nothing changes.
+    fn on_account_followed(
+        &mut self,
+        (id, name): (String, String),
+        artist: Option<String>,
+        followed: bool,
+        refused: Option<String>,
+    ) -> Option<Action> {
+        self.follows_asked.retain(|asked| *asked != id);
+        if let Some(why) = refused {
+            return self.on_error(why);
+        }
+        // A page of theirs still on its way set out before the service
+        // took this and may say what was: it is asked for again.
+        let waited = Some(Collection::User(id.clone()));
+        if self.open.as_ref().is_some_and(|open| open.target == waited) {
+            let again = self.next_request();
+            self.open.iter_mut().for_each(|open| open.request = again);
+        }
+        let theirs = self.account_pages().filter(|who| who.id == id);
+        theirs.for_each(|who| who.follow(followed));
+        let Some(artist) = artist else {
+            self.say(match followed {
+                true => format!("Following {name}"),
+                false => format!("Unfollowed {name}"),
+            });
+            return None;
+        };
+        self.on_follow_changed(Favourable::Artist(artist), name, followed)
     }
 
     /// What the page of the account behind what the pane shows is asked for
@@ -8297,6 +8381,11 @@ impl App {
         self.keep_lit(|app| app.releases = Default::default());
         self.releases_waiting = false;
         self.readings.remove(&sidebar::Section::Releases);
+        // The account that artist also is says so too, where a page of it
+        // is held: one follow for both.
+        let also = |who: &&mut crate::library::AccountPage| who.artist.as_deref() == Some(id);
+        let theirs = self.account_pages().filter(also);
+        theirs.for_each(|who| who.follow(following));
         // The count on the page on screen moves with it, rather than
         // waiting for the page to be opened again.
         if let Some(page) = self.artist.page.as_mut().filter(|p| p.id == *id) {

@@ -2272,6 +2272,9 @@ fn jump_in_queue(app: &mut App, at: usize, cmd_tx: &std::sync::mpsc::Sender<crat
 }
 
 fn toggle_follow(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
+    if let (Some(session), Some(who)) = (&app.session, app.account_to_follow()) {
+        return follow_account(session, who, action_tx);
+    }
     if let (Some(session), Some((what, name))) = (&app.session, app.selected_favourable()) {
         let client = std::sync::Arc::clone(session);
         let tx = action_tx.clone();
@@ -2290,6 +2293,42 @@ fn toggle_follow(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Actio
             reload_followed(&client, &tx, what).await;
         });
     }
+}
+
+/// The account whose page is up followed, or let go where it is followed.
+/// The artists followed are read again once the service took it: the one
+/// the account also is was followed or let go by the same word, and a
+/// service may file any account's page among them.
+fn follow_account(
+    session: &std::sync::Arc<crate::catalogue::Session>,
+    who: &crate::library::AccountPage,
+    action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
+) {
+    let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
+    let (id, name, artist) = (who.id.clone(), who.name.clone(), who.artist.clone());
+    let followed = who.followed != Some(true);
+    tokio::spawn(async move {
+        let refused = match client.set_account_followed(&id, followed).await {
+            Err(crate::catalogue::Error::Unauthorized) => {
+                let _ = tx.send(from_session(&client, Action::AskRefused));
+                return;
+            }
+            answer => answer.err().map(|e| e.to_string()),
+        };
+        let taken = refused.is_none();
+        let changed = Action::AccountFollowed {
+            id,
+            name,
+            artist,
+            followed,
+            refused,
+        };
+        let _ = tx.send(from_session(&client, changed));
+        if taken {
+            load_artists(std::sync::Arc::clone(&client), tx.clone()).await;
+            load_favourite_ids(client, tx).await;
+        }
+    });
 }
 
 /// The section that lists these is read again, so it shows the change
@@ -8157,6 +8196,119 @@ mod tests {
             }
         }
         assert!(still_signed_in.is_empty(), "after {still_signed_in:#?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn f_on_an_account_s_page_asks_its_service_and_a_refusal_leaves_the_page_as_it_was() {
+        let named = |name: &str, artist: Option<&str>| music::UserDetail {
+            who: music::Contributor {
+                name: name.into(),
+                ..Default::default()
+            },
+            followers: Some(12),
+            followed: Some(false),
+            artist: artist.map(music::ItemId::provider),
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            accounts: [
+                ("ana".to_owned(), named("Ana Lima", Some("ar-1"))),
+                ("bo".to_owned(), named("Bo Diaz", None)),
+                ("shut".to_owned(), named("Shut Door", None)),
+            ]
+            .into(),
+            account_follows: true,
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Playlists).await;
+        let by = |owner: &str| crate::library::Playlist {
+            uuid: owner.into(),
+            owned: false,
+            owner: Some(owner.into()),
+            ..crate::library::Playlist::sample(owner, 1)
+        };
+        looped.app.playlists = vec![by("ana"), by("bo"), by("shut")];
+        let typed = |key| Action::Key(KeyEvent::new(key, KeyModifiers::NONE));
+        let edits = |looped: &Looped| looped.shelf.edits.lock().expect("edits").clone();
+        let band = crate::catalogue::Favourable::Artist("ar-1".into());
+
+        looped.carry_out(typed(KeyCode::Char('@'))).await;
+        // Twice before the service answers, as a key held: asked once.
+        looped.send(Some(typed(KeyCode::Char('F'))));
+        looped.carry_out(typed(KeyCode::Char('F'))).await;
+        assert_eq!(edits(&looped), ["follow account ana"]);
+        let drawn = screen(&mut looped);
+        for said in ["Ana Lima   following", "13 followers", "Following Ana Lima"] {
+            assert!(drawn.contains(said), "{said}:\n{drawn}");
+        }
+        // The artist she also is, among those followed as the service
+        // lists them now.
+        assert!(looped.app.is_favourite(&band));
+        let listed = |looped: &Looped| looped.app.artists.iter().any(|a| a.id == "ar-1");
+        assert!(listed(&looped), "{:?}", looped.app.artists);
+
+        looped.carry_out(typed(KeyCode::Char('F'))).await;
+        assert_eq!(edits(&looped).len(), 2, "{:?}", edits(&looped));
+        assert_eq!(edits(&looped)[1], "unfollow account ana");
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("12 followers"), "{drawn}");
+        assert!(!drawn.contains("Ana Lima   following"), "{drawn}");
+        assert!(!looped.app.is_favourite(&band) && !listed(&looped));
+
+        // One that is no artist as far as its page says: the service may
+        // still file it among the artists followed, so they are read again.
+        let late = music::SavedArtist {
+            id: music::ItemId::provider("late"),
+            ..Default::default()
+        };
+        looped
+            .shelf
+            .saved_artists
+            .lock()
+            .expect("artists")
+            .push(late);
+        looped.carry_out(typed(KeyCode::Esc)).await;
+        looped.carry_out(typed(KeyCode::Char('l'))).await;
+        looped.carry_out(typed(KeyCode::Char('@'))).await;
+        looped.carry_out(typed(KeyCode::Char('F'))).await;
+        assert_eq!(edits(&looped)[2], "follow account bo");
+        let read_again = looped.app.artists.iter().any(|a| a.id == "late");
+        assert!(read_again, "{:?}", looped.app.artists);
+        let late = crate::catalogue::Favourable::Artist("late".into());
+        assert!(looped.app.is_favourite(&late), "its heart is read too");
+
+        // One the service turns down: said, the page as it was, and the
+        // key asks again. Nothing changed, so nothing is read again, whose
+        // own failure would be said over why.
+        let unseen = music::SavedArtist {
+            id: music::ItemId::provider("unseen"),
+            ..Default::default()
+        };
+        looped
+            .shelf
+            .saved_artists
+            .lock()
+            .expect("artists")
+            .push(unseen);
+        looped.carry_out(typed(KeyCode::Esc)).await;
+        looped.carry_out(typed(KeyCode::Char('l'))).await;
+        looped.carry_out(typed(KeyCode::Char('@'))).await;
+        looped.carry_out_refused(typed(KeyCode::Char('F'))).await;
+        assert_eq!(edits(&looped)[3], "follow account shut");
+        let drawn = screen(&mut looped);
+        for said in ["Shut Door   not following", "12 followers", "refused shut"] {
+            assert!(drawn.contains(said), "{said}:\n{drawn}");
+        }
+        looped.carry_out_refused(typed(KeyCode::Char('F'))).await;
+        assert_eq!(edits(&looped).len(), 5, "{:?}", edits(&looped));
+        let read_again = looped.app.artists.iter().any(|a| a.id == "unseen");
+        assert!(!read_again, "{:?}", looped.app.artists);
+
+        // A session the service no longer takes is told as one.
+        looped.shelf.expired.store(true, Ordering::Relaxed);
+        looped.carry_out_refused(typed(KeyCode::Char('F'))).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("your session expired"), "{drawn}");
     }
 
     #[tokio::test(start_paused = true)]
