@@ -645,6 +645,11 @@ pub enum Action {
         title: String,
         home: Box<crate::browse::Home>,
     },
+    /// An account's page, as `@` asked for it.
+    AccountLoaded {
+        request: RequestId,
+        page: Box<crate::library::AccountPage>,
+    },
     /// An artist's page. Boxed: three sections of items.
     ArtistLoaded {
         request: RequestId,
@@ -1695,7 +1700,8 @@ impl Favourable {
             | Collection::TrackArtist(_)
             | Collection::Song(_)
             | Collection::Folder(_)
-            | Collection::Station(_) => None,
+            | Collection::Station(_)
+            | Collection::User(_) => None,
         }
     }
 }
@@ -1883,6 +1889,9 @@ pub enum Collection {
     /// A station of the service's own, by its id: its songs, read as a
     /// radio is.
     Station(String),
+    /// An account's page, by what its service asks for it by: a page of
+    /// rows under who they are. What `@` opens.
+    User(String),
 }
 
 /// How near the last of an artist's singles held the cursor comes before
@@ -2060,6 +2069,9 @@ pub struct OpenCollection {
     /// What was opened, when the view knows: an album, a playlist, a mix
     /// or an artist. What `F` favourites while the view is up.
     pub target: Option<Collection>,
+    /// What the page of the account behind it is asked for by, where the
+    /// card it was opened from named one: a playlist's owner.
+    pub owner: Option<String>,
     /// The request this view waits on. Stamped as the view opens; the
     /// loop fetches the target of any open it has not fetched yet, and
     /// the reply carries it back.
@@ -3187,6 +3199,7 @@ impl App {
             came_from: self.sidebar.section(),
             request: RequestId::default(),
             target,
+            owner: card.account,
         })
     }
 
@@ -4659,7 +4672,11 @@ impl App {
         let links = || grid::links(&self.kept_items(self.sidebar.section())).is_some();
         match self.showing() {
             Showing::Cards if links() => Some(grid::header_rows_with(grid::Chrome::Full)),
-            _ if self.on_home() => home::above_links(self.rows_on_screen()),
+            _ if self.on_home() => home::above_links(
+                self.last_main_height,
+                scrollbar::content_width(self.last_main_width),
+                self.rows_on_screen(),
+            ),
             _ => None,
         }
     }
@@ -5298,7 +5315,10 @@ impl App {
         // album, a title track as both.
         let open = self.in_sight(self.open.as_ref());
         let page = self.in_sight(self.artist.page.as_ref());
+        let whose = self.in_sight(self.opened_page.as_ref());
+        let whose = whose.and_then(|page| Some(&page.account.as_ref()?.id));
         open.and_then(|open| open.target.as_ref()) == Some(target)
+            || matches!(target, Collection::User(id) if whose == Some(id))
             || page.is_some_and(|page| page_shows(page, target, title))
     }
 
@@ -5312,6 +5332,7 @@ impl App {
             came_from: self.sidebar.section(),
             request: RequestId::default(),
             target: None,
+            owner: None,
         })
     }
 
@@ -5339,6 +5360,7 @@ impl App {
             came_from: self.sidebar.section(),
             request: RequestId::default(),
             target: Some(station),
+            owner: None,
         })
     }
 
@@ -5619,6 +5641,7 @@ impl App {
             | Action::SinglesRead { .. }
             | Action::AlbumRailRead { .. }
             | Action::PageLoaded { .. }
+            | Action::AccountLoaded { .. }
             | Action::OpenTarget { .. }
             | Action::ArtistsCredited { .. }
             | Action::OpenFailed { .. }
@@ -6058,7 +6081,17 @@ impl App {
                 request,
                 title,
                 home,
-            } => self.on_page_loaded(request, title, home.rows),
+            } => {
+                let page = home::HomeState {
+                    heading: Some(title),
+                    rows: home_rows(home.rows),
+                    ..Default::default()
+                };
+                self.on_page_loaded(request, page)
+            }
+            Action::AccountLoaded { request, page } => {
+                self.on_page_loaded(request, account_page(*page))
+            }
             Action::LyricsLoaded { id, found } => {
                 let playing = self.now_playing.track.as_ref();
                 let on_screen = playing.is_some_and(|t| lyricsview::key(t) == id);
@@ -7687,19 +7720,16 @@ impl App {
             })
     }
 
-    fn on_page_loaded(
-        &mut self,
-        request: RequestId,
-        title: String,
-        rows: Vec<crate::browse::HomeRow>,
-    ) -> Option<Action> {
+    fn on_page_loaded(&mut self, request: RequestId, page: home::HomeState) -> Option<Action> {
         // Same rule as any other reply.
         if self
             .open
             .as_ref()
             .is_none_or(|open| open.request != request)
         {
-            tracing::info!("dropping the page {title:?}, no longer open");
+            let whose = page.account.as_ref().map(|account| &account.name);
+            let name = whose.or(page.heading.as_ref());
+            tracing::info!("dropping the page {name:?}, no longer open");
             return None;
         }
         // The reply that was waited for: the pane stops waiting.
@@ -7711,11 +7741,7 @@ impl App {
         // a page of rows never fills: the pane went empty and
         // opening a genre looked like it did nothing at all.
         self.open = None;
-        self.opened_page = Some(home::HomeState {
-            heading: Some(title),
-            rows: home_rows(rows),
-            ..Default::default()
-        });
+        self.opened_page = Some(page);
         None
     }
 
@@ -8064,6 +8090,53 @@ impl App {
             return None;
         }
         Some(Action::ToggleFollow)
+    }
+
+    /// What the page of the account behind what the pane shows is asked for
+    /// by: the owner of the playlist under the cursor, else of the one
+    /// open, else whose page it is, here or on its way.
+    fn account_in_sight(&self) -> Option<String> {
+        let card = self.selected_card().and_then(|card| card.account);
+        let open = self.in_sight(self.open.as_ref());
+        let open = open.and_then(|open| match open.target.as_ref() {
+            Some(Collection::User(id)) => Some(id.clone()),
+            _ => open.owner.clone(),
+        });
+        let page = self.in_sight(self.opened_page.as_ref());
+        let whose = || Some(page?.account.as_ref()?.id.clone());
+        card.or(open).or_else(whose)
+    }
+
+    /// What `@` does: open the page of the account behind what is under the
+    /// cursor or open, a playlist's owner, and the listener's own where
+    /// nothing names another.
+    fn open_account(&mut self) -> Option<Action> {
+        let session = self.session.clone()?;
+        if !session.keeps_accounts() {
+            self.say(crate::catalogue::NO_ACCOUNTS);
+            return None;
+        }
+        // A playlist that does not say whose it is is not the listener's
+        // for that: only one the library says they made opens their page.
+        let open = self.in_sight(self.open.as_ref());
+        let open = open.and_then(|open| open.target.clone());
+        let in_sight = self.selected_collection().or(open);
+        let playlist = matches!(in_sight, Some(Collection::Playlist(_)));
+        let theirs = !playlist || self.playlist_in_hand().is_some_and(|p| p.owned);
+        let own = || session.own_account().filter(|_| theirs).map(str::to_owned);
+        let Some(id) = self.account_in_sight().or_else(own) else {
+            self.say(match playlist {
+                true => "this playlist does not say whose it is",
+                false => "nothing here names an account",
+            });
+            return None;
+        };
+        let target = Collection::User(id);
+        if !self.already_showing(&target, "") {
+            // Headed as Sonora heads the page, until it says who it is.
+            self.open_for(Some(target), false, "Profile".into(), String::new(), None);
+        }
+        None
     }
 
     /// What `!` does: pin the playlist, album or artist under the cursor,
@@ -9606,6 +9679,9 @@ impl App {
         let list = self.playlists.iter().find(|p| p.uuid == uuid)?.clone();
         let target = Some(Collection::Playlist(list.uuid));
         self.open_for(target, false, list.title, list.creator, list.cover);
+        if let Some(open) = self.open.as_mut() {
+            open.owner = list.owner;
+        }
         None
     }
 
@@ -10995,6 +11071,8 @@ impl App {
         match code {
             // Those of a page are for its artist, whose biography it is.
             KeyCode::Char('F' | '!' | 'b') => self.lyrics.open || self.comments.open,
+            // The card it would read is out of sight.
+            KeyCode::Char('@') => true,
             KeyCode::Char(
                 'A' | 'a' | 'c' | 'w' | 'e' | 'E' | 'R' | 'P' | 'y' | 'Y' | 'd' | 'T',
             ) => self.song_in_pane().is_none(),
@@ -11290,7 +11368,9 @@ impl App {
             KeyCode::Esc | KeyCode::Char('[' | '/') => self.on_back_key(code),
             KeyCode::Char('e' | 'E' | 'c' | 'a' | 'R' | 'w') => self.on_track_key(code),
             KeyCode::Char('h' | 'l') | KeyCode::Left | KeyCode::Right => self.on_sideways_key(code),
-            KeyCode::Char('b' | 'O' | 'I' | '*' | 'x' | 'u' | 'F' | '!' | 't' | '.' | ',')
+            KeyCode::Char(
+                'b' | 'O' | 'I' | '*' | 'x' | 'u' | 'F' | '!' | '@' | 't' | '.' | ',',
+            )
             | KeyCode::Tab => self.on_view_key(code),
             KeyCode::Char('<') | KeyCode::Char('>') => self.move_track(code == KeyCode::Char('>')),
             KeyCode::Char('q') => Some(Action::Quit),
@@ -12053,6 +12133,7 @@ impl App {
             // under the cursor. Not `A` itself: on an artist's page that
             // key still means the top track selected.
             KeyCode::Char('F') | KeyCode::Char('!') => self.on_favourable_key(code),
+            KeyCode::Char('@') => self.open_account(),
             // Tab keeps working in search too, since it is what the web
             // client's own tab strip responds to.
             KeyCode::Char('t') | KeyCode::Tab if self.on_search() => Some(Action::NextSearchTab),
@@ -13332,6 +13413,16 @@ fn home_rows(rows: Vec<crate::browse::HomeRow>) -> Vec<home::Row> {
             more: row.more,
         })
         .collect()
+}
+
+/// An account's page as the rows view draws it: its shelves, under who the
+/// account is.
+fn account_page(mut page: crate::library::AccountPage) -> home::HomeState {
+    home::HomeState {
+        rows: home_rows(std::mem::take(&mut page.rows)),
+        account: Some(page),
+        ..Default::default()
+    }
 }
 
 /// What a wait for a track's album is headed by: the album, or the track

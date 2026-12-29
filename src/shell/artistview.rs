@@ -342,7 +342,7 @@ fn runtime(length: std::time::Duration) -> String {
 
 /// A count the way the web writes it: 3701 as "3.7K", 1.2M past a million,
 /// and under a thousand as it is.
-fn compact(n: u64) -> String {
+pub(super) fn compact(n: u64) -> String {
     match n {
         0..=999 => n.to_string(),
         1_000..=999_999 => format!("{:.1}K", n as f64 / 1_000.0),
@@ -488,7 +488,7 @@ fn slanted(bio: &crate::library::Prose) -> Vec<Line<'_>> {
 /// How many lines the blurb wraps to in `width` columns. Counted as they
 /// are drawn: a line break ends one short, and a Japanese letter takes two
 /// columns.
-fn bio_rows(said: Text<'_>, width: u16) -> u16 {
+pub(super) fn bio_rows(said: Text<'_>, width: u16) -> u16 {
     let lines = Paragraph::new(said)
         .wrap(ratatui::widgets::Wrap { trim: true })
         .line_count(width);

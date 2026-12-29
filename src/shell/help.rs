@@ -210,6 +210,10 @@ const BINDINGS: &[Binding] = &[
         what: "on Spotify and Apple Music: pin the artist, album or playlist to the top of its list, or unpin it",
     },
     Binding {
+        keys: "@",
+        what: "open the page of the account that owns the playlist, or your own where nothing names another",
+    },
+    Binding {
         keys: "y",
         what: "copy a link to share the selected track, album, playlist or artist",
     },
@@ -593,6 +597,7 @@ mod tests {
             ("favorite track", "A"),
             ("Favorite album", "F"),
             ("pin playlist", "!"),
+            ("account page", "@"),
             ("share", "y"),
             ("share", "Y"),
             ("skip", "n p"),

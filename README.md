@@ -329,6 +329,17 @@ shows first here until the next reading. The status line says when the
 service turned the pin away, as Apple Music does past six pins or for
 what is not in the library.
 
+`@` opens the page of an account: the owner of the playlist under the
+cursor or of the one open, and your own where nothing names another; a
+playlist that does not say whose it is opens none, unless it is yours. It
+says who they are (their picture in a pane tall enough for it, how many
+follow them and they follow, their handle and the first lines of what
+they wrote) over what they share, in rows named as Sonora names them:
+their playlists and, by service, their uploads, their top, recent or
+liked songs, albums and artists. A page with nothing on it says so. Where
+the service keeps no such pages, as a folder of files, the status line
+says that.
+
 ### Subsonic
 
 Navidrome, Gonic, Airsonic — anything that speaks the Subsonic API. The
@@ -482,6 +493,7 @@ Press `?` in the app for the full list.
 | `A` | Favourite the track, or take it out again |
 | `F` | Favourite the artist, album, playlist or mix under the cursor, or the one whose view is open; again to take it out. A playlist of your own stays in the library until `D` deletes it |
 | `!` | Spotify, Apple Music: pin the artist, album or playlist under the cursor, or the one whose view is open, to the top of its list; again to unpin it |
+| `@` | Open the page of the account that owns the playlist under the cursor, or the one whose view is open; your own where nothing names another |
 | `y` | Copy a link to the selected track, album, playlist or artist; a Navidrome server makes a share for it. It is shown in the status bar, and sent to the clipboard through the terminal (OSC 52), which most pass on; in tmux, with `set -g set-clipboard on` |
 | `Y` | Copy a link to the selected track, album or artist that opens on any service, through [sono.rs](https://sono.rs), as Sonora's does. A song whose ISRC the service gives has its link at once; for anything else sono.rs is sent its link on a public service, or its title and artist where it is in files, on a server of yours or in the history, which may come from another service |
 | `P` | Add the selected track, the tracks picked with `v` (each once), or every track of the album or playlist card under the cursor, to one of your playlists or one shared with you (Spotify, Apple Music, Jellyfin say which those are) — a list with covers and sizes, `/` to search it — or to a new one named on the spot. A smart playlist, whose tracks the server chooses, is not offered |
@@ -535,7 +547,7 @@ The names are `down`, `up`, `left`, `right`, `sidebar_next`,
 `share_anywhere`, `queue_next`,
 `queue_previous`, `seek_forward`, `seek_back`, `shuffle`, `repeat`, `queue`,
 `history`, `queue_track_next`, `queue_track_last`, `autoplay`, `pick`,
-`undo`, `favourite_collection`, `pin`, `add_to_playlist`, `remove`,
+`undo`, `favourite_collection`, `pin`, `account`, `add_to_playlist`, `remove`,
 `move_up`, `move_down`, `new_playlist`, `rename`, `delete`,
 `move_to_folder`, `visibility`, `import_playlist`, `export_playlist`,
 `playlist_cover`, `new_smart_playlist`, `playlist_rules`, `delete_file`,

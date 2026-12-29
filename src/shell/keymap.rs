@@ -225,6 +225,7 @@ pub const ACTIONS: &[(&str, char)] = &[
     ("undo", 'u'),
     ("favourite_collection", 'F'),
     ("pin", '!'),
+    ("account", '@'),
     ("add_to_playlist", 'P'),
     ("remove", 'x'),
     ("move_up", '<'),

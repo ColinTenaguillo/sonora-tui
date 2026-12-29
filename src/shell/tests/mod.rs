@@ -1,5 +1,6 @@
 use super::*;
 
+mod account;
 mod artist;
 mod collections;
 mod compacthead;
@@ -417,6 +418,7 @@ fn some_results() -> crate::search::Results {
                 track_count: 10,
                 duration: None,
                 creator: "TIDAL".into(),
+                owner: None,
                 cover: None,
                 cover_origin: music::CoverOrigin::Unknown,
                 owned: false,
@@ -586,6 +588,7 @@ fn with_artist_open() -> App {
         came_from: sidebar::Section::Profiles,
         request: RequestId::default(),
         target: None,
+        owner: None,
     });
     app.update(Action::ArtistLoaded {
         request: open_request(&app),
@@ -630,6 +633,7 @@ fn with_open_playlist(app: &mut App, uuid: &str) {
         came_from: sidebar::Section::Playlists,
         request: RequestId::default(),
         target: Some(Collection::Playlist(uuid.into())),
+        owner: None,
     });
     // As `open_view` leaves them: the pane's tracks are the playlist's.
     app.section_tracks = Some(Vec::new());

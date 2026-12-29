@@ -13,9 +13,9 @@ use std::time::{Duration, SystemTime};
 use logic::station::Next;
 use music::features::{
     AiMarks, CollectionRadio, Comments, EditorsPicks, FileDeletion, FolderEdits, NewReleases, Pins,
-    PlaylistCovers, PlaylistFiles, PlaylistFolders, PlaylistOrder, PlaylistVisibility, Radio,
-    RadioStations, ServerShares, ShelfPages, SkipSegments, SmartPlaylists, SongPages, Stations,
-    TagEditing, Waveforms,
+    PlaylistCovers, PlaylistFiles, PlaylistFolders, PlaylistOrder, PlaylistVisibility, Profiles,
+    Radio, RadioStations, ServerShares, ShelfPages, SkipSegments, SmartPlaylists, SongPages,
+    Stations, TagEditing, Waveforms,
 };
 use music::{GenreItem, GenreSection, MusicApi, ProviderSession, ReleaseType};
 
@@ -27,8 +27,8 @@ use crate::domain::{Card, Target};
 use crate::domain::{Credit, Track, TrackId};
 use crate::library::outline::Entry;
 use crate::library::{
-    Album, AlbumRail, Artist, ArtistPage, Day, FavouriteIds, Filed, Folder, Heard, PageKind,
-    Playlist, Release, SongPage,
+    AccountPage, Album, AlbumRail, Artist, ArtistPage, Day, FavouriteIds, Filed, Folder, Heard,
+    PageKind, Playlist, Release, SongPage,
 };
 use crate::search::Results;
 
@@ -1006,6 +1006,8 @@ const NO_STATIONS: &str = "this service keeps no radio stations";
 pub const NO_SMART_PLAYLISTS: &str = "this service fills no playlist from rules";
 pub const NO_PLAYLIST_COVERS: &str = "this service keeps no playlist covers";
 pub const NO_RELEASES: &str = "this service lists no new releases";
+/// What opening an account's page says on a service that keeps none.
+pub const NO_ACCOUNTS: &str = "this service keeps no account pages";
 pub const NO_PINS: &str = "this service pins nothing";
 pub const NO_FOLDER_EDITS: &str = "this service keeps no playlist folders";
 const NO_PICKS: &str = "this service keeps no page of editors' picks";
@@ -1359,6 +1361,7 @@ fn playlist(p: music::Playlist) -> Playlist {
         track_count: p.track_count,
         duration: None,
         creator: p.owner,
+        owner: Some(p.owner_id).filter(|id| !id.is_empty()),
         cover: p.cover,
         cover_origin: p.cover_origin,
         owned: p.owned,
@@ -1645,6 +1648,29 @@ fn heading(title: String) -> String {
 }
 
 /// A shelf item as a card: what the home page and a genre page draw.
+/// What Sonora heads a shelf of an account's page with. Every kind by
+/// name: one the pinned crates add stops the build here, where going by
+/// Sonora's key for it would draw the key over the shelf.
+fn shelf_name(kind: music::UserShelfKind) -> &'static str {
+    use music::UserShelfKind::*;
+    match kind {
+        Uploads => "Uploads",
+        TopTracks => "Top songs",
+        RecentTracks => "Recently played songs",
+        LikedTracks => "Liked songs",
+        Reposts => "Reposts",
+        Playlists => "Playlists",
+        SavedPlaylists => "Saved playlists",
+        TopPlaylists => "Top playlists",
+        Albums => "Albums",
+        TopAlbums => "Top albums",
+        RecentAlbums => "Recently played albums",
+        TopArtists => "Top artists",
+        RecentArtists => "Recently played artists",
+        Artists => "Artists",
+    }
+}
+
 fn card(item: GenreItem) -> Card {
     match item {
         GenreItem::Track(t) => {
@@ -1691,6 +1717,7 @@ fn card(item: GenreItem) -> Card {
             tracks: p.track_count,
             cover_url: p.cover,
             target: Some(Target::Playlist(p.id.to_string())),
+            account: Some(p.owner_id).filter(|id| !id.is_empty()),
             ..Card::default()
         },
         GenreItem::Genre(g) => Card {
@@ -3438,6 +3465,48 @@ impl Session {
             }
         }
         home
+    }
+
+    /// Whether the service keeps a page for its accounts: without one, a
+    /// name it shows, as a playlist's owner, opens nothing.
+    pub fn keeps_accounts(&self) -> bool {
+        self.features.has::<dyn Profiles>()
+    }
+
+    /// What the listener's own page is asked for by: none for a guest, nor
+    /// where the service keeps no pages.
+    pub fn own_account(&self) -> Option<&str> {
+        let own = self.profile.page.as_deref();
+        own.filter(|_| self.keeps_accounts())
+    }
+
+    /// The page of the account `id`: who it is and the shelves it shows,
+    /// named as Sonora names them.
+    pub async fn account_page(&self, id: &str) -> Result<AccountPage> {
+        let profiles = self.feature::<dyn Profiles>(NO_ACCOUNTS)?;
+        let user = profiles.user(id).await.map_err(error)?;
+        let shelf = |shelf: music::UserShelf| GenreSection {
+            title: shelf_name(shelf.kind).to_owned(),
+            items: shelf.items,
+            more: None,
+        };
+        let shelves = music::GenreDetail {
+            sections: user.shelves.into_iter().map(shelf).collect(),
+            ..Default::default()
+        };
+        let own_files = self.deletes_files();
+        let about = user.about.as_deref().map(str::trim);
+        Ok(AccountPage {
+            id: id.to_owned(),
+            name: user.who.name,
+            handle: user.handle,
+            picture: (user.who.avatar).filter(|address| drawable(address, own_files)),
+            about: about.filter(|about| !about.is_empty()).map(str::to_owned),
+            followers: user.followers,
+            following: user.following,
+            own: self.profile.page.as_deref() == Some(id),
+            rows: self.page_of(shelves).await.rows,
+        })
     }
 
     /// Explore: sonora's genres, which on TIDAL carry the moods and decades
@@ -7207,6 +7276,159 @@ mod tests {
         // list.
         let songs = session.artist_tracks("ar-9").await;
         assert!(songs.is_err(), "{songs:?}");
+    }
+
+    /// An account's page as a service answers with it: two shelves, and
+    /// what the account wrote with blanks around it.
+    fn an_account() -> music::UserDetail {
+        use music::{UserShelf, UserShelfKind};
+        let list = music::Playlist {
+            id: music::ItemId::provider("pl-1"),
+            name: "Cellar".into(),
+            owner: "Ana Lima".into(),
+            owner_id: "ana".into(),
+            ..Default::default()
+        };
+        music::UserDetail {
+            who: music::Contributor {
+                id: "ana".into(),
+                name: "Ana Lima".into(),
+                avatar: Some("https://pictures.test/ana.jpg".into()),
+            },
+            handle: Some("ana.l".into()),
+            about: Some("  Sets from the cellar.\n".into()),
+            followers: Some(1234),
+            following: Some(87),
+            shelves: vec![
+                UserShelf {
+                    kind: UserShelfKind::TopTracks,
+                    items: vec![GenreItem::Track(a_track("t-1"))],
+                },
+                UserShelf {
+                    kind: UserShelfKind::Playlists,
+                    items: vec![GenreItem::Playlist(list)],
+                },
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn an_accounts_page_is_who_it_is_and_the_shelves_it_shows_named_as_sonora_names_them() {
+        let silent = music::UserDetail {
+            who: music::Contributor {
+                avatar: Some("file:///etc/passwd".into()),
+                ..Default::default()
+            },
+            about: Some(" \n ".into()),
+            ..Default::default()
+        };
+        let shelf = Arc::new(crate::catalogue::Shelf {
+            accounts: [
+                ("ana".into(), an_account()),
+                ("mute".into(), silent.clone()),
+                ("sam".into(), silent),
+            ]
+            .into(),
+            own_page: Some("sam".into()),
+            ..Default::default()
+        });
+        let session = Session::sample_with(Arc::clone(&shelf));
+        assert!(session.keeps_accounts());
+        assert_eq!(session.own_account(), Some("sam"));
+
+        let page = session.account_page("ana").await.expect("a page");
+        assert_eq!((page.id.as_str(), page.name.as_str()), ("ana", "Ana Lima"));
+        assert_eq!(page.handle.as_deref(), Some("ana.l"));
+        assert_eq!(
+            page.picture.as_deref(),
+            Some("https://pictures.test/ana.jpg")
+        );
+        assert_eq!(page.about.as_deref(), Some("Sets from the cellar."));
+        assert_eq!((page.followers, page.following), (Some(1234), Some(87)));
+        let shelves = |page: &AccountPage| -> Vec<(String, Vec<String>)> {
+            let titles = |row: &HomeRow| row.cards.iter().map(|c| c.title.clone()).collect();
+            let rows = page.rows.iter();
+            rows.map(|row| (row.heading.clone(), titles(row))).collect()
+        };
+        let named = |heading: &str, card: &str| (heading.to_owned(), vec![card.to_owned()]);
+        assert_eq!(
+            shelves(&page),
+            [named("Top songs", "So What"), named("Playlists", "Cellar")]
+        );
+        let read = shelf.read.lock().expect("what was read").clone();
+        assert_eq!(read, ["account ana"]);
+        // A playlist's card names who owns it, which is what its owner's
+        // page is asked for by; a song's names no one.
+        let behind = |row: &HomeRow| row.cards[0].account.clone();
+        let behind: Vec<_> = page.rows.iter().map(behind).collect();
+        assert_eq!(behind, [None, Some("ana".to_owned())]);
+        // The listener's own is told from anyone else's.
+        let own = session.account_page("sam").await.expect("their own");
+        assert!(own.own && !page.own);
+
+        // Nothing written is no text to draw, a picture said to be a file of
+        // this disk is none where the service is not the listener's own
+        // files, and an account the service does not know is a failure said.
+        let mute = session.account_page("mute").await.expect("a page");
+        assert_eq!((mute.about, mute.rows.len()), (None, 0));
+        // Known by what it was asked for by, which is what a card names:
+        // the service's own id for it may be another, or none.
+        assert_eq!((mute.picture, mute.id.as_str()), (None, "mute"));
+        let unknown = session.account_page("nobody").await;
+        assert!(unknown.is_err(), "{unknown:?}");
+
+        // A service that keeps no pages has none for the listener either,
+        // whatever its sign-in names.
+        let own_only = crate::catalogue::Shelf {
+            own_page: Some("sam".into()),
+            ..Default::default()
+        };
+        let session = Session::sample_with(Arc::new(own_only));
+        assert!(!session.keeps_accounts());
+        assert_eq!(session.own_account(), None);
+        let refused = session.account_page("ana").await;
+        assert!(
+            matches!(&refused, Err(Error::Other(why)) if why == NO_ACCOUNTS),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_playlist_names_its_owner_where_the_service_says_who_it_is() {
+        let of = |owner_id: &str| music::Playlist {
+            owner_id: owner_id.into(),
+            ..Default::default()
+        };
+        assert_eq!(playlist(of("ana")).owner.as_deref(), Some("ana"));
+        assert_eq!(playlist(of("")).owner, None);
+        let listed = |owner_id| card(GenreItem::Playlist(of(owner_id))).account;
+        assert_eq!(listed("ana").as_deref(), Some("ana"));
+        assert_eq!(listed(""), None);
+    }
+
+    #[test]
+    fn each_shelf_of_an_accounts_page_has_sonora_s_name() {
+        use music::UserShelfKind::*;
+        let names = [
+            (Uploads, "Uploads"),
+            (TopTracks, "Top songs"),
+            (RecentTracks, "Recently played songs"),
+            (LikedTracks, "Liked songs"),
+            (Reposts, "Reposts"),
+            (Playlists, "Playlists"),
+            (SavedPlaylists, "Saved playlists"),
+            (TopPlaylists, "Top playlists"),
+            (Albums, "Albums"),
+            (TopAlbums, "Top albums"),
+            (RecentAlbums, "Recently played albums"),
+            (TopArtists, "Top artists"),
+            (RecentArtists, "Recently played artists"),
+            (Artists, "Artists"),
+        ];
+        for (kind, name) in names {
+            assert_eq!(super::shelf_name(kind), name, "{kind:?}");
+        }
     }
 
     #[tokio::test]

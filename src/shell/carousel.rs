@@ -158,6 +158,7 @@ pub fn playlist_card(p: &crate::library::Playlist) -> Card {
         tracks: p.track_count,
         cover_url: p.cover.clone(),
         target: Some(Target::Playlist(p.uuid.clone())),
+        account: p.owner.clone(),
         ..Default::default()
     }
 }
@@ -1562,6 +1563,7 @@ mod tests {
             track_count: 5,
             duration: Some(std::time::Duration::from_secs(41 * 60 + 1)),
             creator: "Someone".into(),
+            owner: None,
             cover: None,
             cover_origin: music::CoverOrigin::Unknown,
             owned: false,

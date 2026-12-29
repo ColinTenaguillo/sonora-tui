@@ -235,10 +235,11 @@ fn draw_main(
         Showing::Tracks => draw_section(frame, app, sidebar::Section::Tracks, area),
         Showing::Cards => draw_section(frame, app, sidebar::Section::Albums, area),
         // A page of rows is drawn by the home renderer, on whichever state
-        // holds it.
+        // holds it and whichever section it was opened from: an account's
+        // page opens from a list of playlists as well.
         Showing::Rows => {
             let section = app.sidebar.section();
-            draw_section(frame, app, section, area);
+            draw_rows(frame, app, section, area);
         }
         Showing::Section(section) => draw_section(frame, app, section, area),
     }
@@ -392,7 +393,10 @@ fn draw_section(
 /// this service, a reading refused, the reply still on its way, or nothing
 /// in it. None when it has rows to draw.
 fn rows_notice(app: &App, section: sidebar::Section) -> Option<Vec<String>> {
-    if !app.rows_on_screen().rows.is_empty() {
+    let page = app.rows_on_screen();
+    // An account's page has who they are to draw, and its own words for
+    // nothing under them.
+    if !page.rows.is_empty() || page.account.is_some() {
         return None;
     }
     let reading = app.readings.get(&section);

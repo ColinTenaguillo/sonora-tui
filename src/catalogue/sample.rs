@@ -10,9 +10,9 @@ use anyhow::{bail, Result};
 use async_trait::async_trait;
 use music::features::{
     AiMarks, Comments, EditorsPicks, FileDeletion, FixedCovers, FolderEdits, NewReleases, Pins,
-    PlaylistCovers, PlaylistFiles, PlaylistFolders, PlaylistOrder, PlaylistVisibility, Qualities,
-    Radio, RadioStations, ServerShares, ShelfPages, SkipSegments, SmartPlaylists, SongPages,
-    Stations, TagEditing, Waveforms,
+    PlaylistCovers, PlaylistFiles, PlaylistFolders, PlaylistOrder, PlaylistVisibility, Profiles,
+    Qualities, Radio, RadioStations, ServerShares, ShelfPages, SkipSegments, SmartPlaylists,
+    SongPages, Stations, TagEditing, Waveforms,
 };
 use music::{
     Album, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, Catalog, Features, InputSource,
@@ -68,6 +68,12 @@ pub struct Shelf {
     pub expired: std::sync::atomic::AtomicBool,
     /// Who signs in to it, where a test has more than one account there.
     pub user: String,
+    /// The pages of the accounts the service keeps one for, by what each
+    /// is asked for by: a shelf with any makes the service one that keeps
+    /// account pages, each read written down in `read` as "account {id}".
+    pub accounts: HashMap<String, music::UserDetail>,
+    /// What the listener's own page is asked for by, where they have one.
+    pub own_page: Option<String>,
     /// Every track the service holds, where its library is all of it, as
     /// on a server or a folder of files: a shelf with these makes the
     /// session one of those.
@@ -378,6 +384,8 @@ impl Sample {
         let arrival = shelf.as_ref().and_then(|s| s.arrival);
         let own_stations = shelf.as_ref().is_some_and(|s| s.own_stations);
         let user = shelf.as_ref().map(|s| s.user.clone());
+        let accounts = shelf.as_ref().is_some_and(|s| !s.accounts.is_empty());
+        let own_page = shelf.as_ref().and_then(|s| s.own_page.clone());
         let api = Arc::new(Sample {
             shelf,
             links: false,
@@ -405,6 +413,7 @@ impl Sample {
             .with_if::<dyn Waveforms>(waves, || api.clone())
             .with_if::<dyn SongPages>(pages, || api.clone())
             .with_if::<dyn Stations>(own_stations, || api.clone())
+            .with_if::<dyn Profiles>(accounts, || api.clone())
             .with_if::<Qualities>(levels, || Arc::new(Qualities(LEVELS)))
             .with::<dyn PlaylistVisibility>(api.clone());
         let features = match arrival {
@@ -416,7 +425,7 @@ impl Sample {
         ProviderSession {
             profile: UserProfile {
                 id: user.unwrap_or_default(),
-                page: None,
+                page: own_page,
                 display_name: "Sam".into(),
                 avatar: Some("https://pictures.test/sam.jpg".into()),
             },
@@ -1038,6 +1047,14 @@ impl Sample {
         let shelf = self.shelf.as_ref();
         let more = shelf.is_some_and(|s| s.tracks.contains_key(&stretch(n + 1)));
         Ok((tracks, more.then(|| (n + 1).to_string())))
+    }
+}
+
+#[async_trait]
+impl Profiles for Sample {
+    async fn user(&self, id: &str) -> Result<music::UserDetail> {
+        self.write_down(|shelf| &shelf.read, format!("account {id}"))?;
+        self.kept(|shelf| shelf.accounts.get(id))
     }
 }
 
