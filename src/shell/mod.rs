@@ -12972,6 +12972,19 @@ impl App {
         None
     }
 
+    /// `fresh`, a track as its file reads after its tags were written, as
+    /// the copy playing takes it: with the length that one has. Where the
+    /// file states none it is the one the stream gave, and a scan only
+    /// guesses at it; Sonora keeps it so.
+    pub fn as_playing(&self, fresh: &crate::domain::Track) -> crate::domain::Track {
+        let playing = self.now_playing.track.as_ref();
+        let playing = playing.filter(|track| track.id == fresh.id);
+        crate::domain::Track {
+            duration: playing.map_or(fresh.duration, |track| track.duration),
+            ..fresh.clone()
+        }
+    }
+
     /// Tags written into a file: the track reads as it now does wherever it
     /// is held, and the session that read the folder again replaces this
     /// one, without the engine, so the music goes on. The sections are read
@@ -12999,7 +13012,10 @@ impl App {
         let lit = self.lit();
         retag(&mut self.tracks);
         self.find_again(lit);
-        retag(self.now_playing.track.as_mut_slice());
+        let playing = self.as_playing(fresh);
+        let held = self.now_playing.track.iter_mut();
+        held.filter(|t| t.id == playing.id)
+            .for_each(|t| t.retag(&playing));
         for (_, song) in self.songs() {
             song.each_list(&mut |tracks| retag(tracks));
         }

@@ -2803,7 +2803,7 @@ fn look_up_again(
     fresh: &crate::domain::Track,
     action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
-    let query = lyricsview::query(fresh, session.slug(), session.kind());
+    let query = lyricsview::query(&app.as_playing(fresh), session.slug(), session.kind());
     let asked = app.lyrics_ask(&fresh.id);
     if asked.is_some_and(|(asked, _)| asked.asks_same(&query) && asked.isrc == query.isrc) {
         return;
@@ -16480,6 +16480,45 @@ mod tests {
 
         // The search by the old title cannot answer last.
         assert!(given_up(search).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tags_written_leave_the_track_playing_the_length_its_stream_gave() {
+        // Its file states none, and a scan of it guesses: 2:50 this time.
+        let (mut looped, files, search) = looking_up(0).await;
+        let length = Duration::from_secs(200);
+        let guessed = crate::domain::Track {
+            duration: Duration::from_secs(170),
+            ..files[0].clone()
+        };
+        let stream = crate::playback::PlaybackEvent::Length {
+            id: None,
+            duration: length,
+        };
+        looped.app.update(Action::Playback(stream));
+        looped.app.update(Action::ToggleLyrics);
+        looped.app.update(Action::LyricsLoaded {
+            id: files[0].id.clone(),
+            found: crate::shell::lyricsview::Found::Nothing,
+        });
+        looped.send(Some(Action::TagsWritten {
+            session: looped.app.session.clone().expect("signed in"),
+            track: Box::new(guessed),
+            albums: Vec::new(),
+        }));
+        let playing = looped.app.now_playing.track.as_ref();
+        assert_eq!(playing.map(|track| track.duration), Some(length));
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("3:20"), "{drawn}");
+
+        // Its lyrics were asked by that length: a guess is no new question.
+        let asked = looped.rx.try_recv();
+        assert!(!matches!(asked, Ok(Action::LoadLyrics(_))), "{asked:?}");
+        assert!(drawn.contains("No lyrics found for this track."), "{drawn}");
+        // Another file's length is its own.
+        let other = looped.app.as_playing(&files[1]);
+        assert_eq!(other.duration, files[1].duration);
+        search.abort();
     }
 
     #[tokio::test(start_paused = true)]
