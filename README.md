@@ -559,6 +559,11 @@ apart the way the services' own clients keep them:
   `[playback]` in the config, or `i` in the queue view, stops the music at
   the end of the queue.
 
+The queue is there again at the next start, as Sonora's is: with its
+shuffle and repeat, on the track it was left on, paused where the music
+was. `Space` goes on from there. It comes back on the service, the server and
+the account it was made on, unless something is queued already or a Sonora Session is on.
+
 `x` in the queue takes a track out, played or still to come, and `u` puts
 back what it took, each where it was, while the status line still says so,
 as the Undo on Sonora's toast does. A queue changed meanwhile, by autoplay,
@@ -1005,6 +1010,7 @@ What does not go through it:
 | How the views were left: list or covers (`v`), each list's sort (`O`, `I`), the tag form's Keep file date | `state.json` alongside the config | same | same |
 | How often each song was played, for its page | `plays.json` alongside the config | same | same |
 | What has been played here (`H`) | `~/.cache/sonora-tui/history.json`, mode `0600` | `~/Library/Caches/sonora-tui/history.json`, mode `0600` | `%LOCALAPPDATA%\sonora-tui\cache\history.json`, under your profile's own access rules |
+| The queue, and where the music was in it, for the next start | `~/.cache/sonora-tui/queue.json`, mode `0600` | `~/Library/Caches/sonora-tui/queue.json`, mode `0600` | `%LOCALAPPDATA%\sonora-tui\cache\queue.json`, under your profile's own access rules |
 | Local-files index, Widevine module | under the cache directory | same | same |
 | Log | `~/.cache/sonora-tui/sonora-tui.log`, mode `0600` | `~/Library/Caches/sonora-tui/sonora-tui.log`, mode `0600` | `%LOCALAPPDATA%\sonora-tui\cache\sonora-tui.log`, under your profile's own access rules |
 

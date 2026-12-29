@@ -2612,6 +2612,14 @@ pub struct App {
     /// Where the history is kept between runs. Set by `run` alone, so a
     /// test that plays a track writes nothing to the user's cache.
     pub history_file: Option<std::path::PathBuf>,
+    /// The same for the queue, and where the music was in it.
+    pub queue_file: Option<std::path::PathBuf>,
+    /// The entry of the queue the last run left the music on, by its uid,
+    /// and how far along: play goes on from there.
+    pub left_at: Option<(String, std::time::Duration)>,
+    /// Whether the track being loaded goes on from there: the last run
+    /// counted that play.
+    pub goes_on: bool,
     /// The cursor of the page after what is held of the account's plays,
     /// until that page lands.
     pub plays_next: Option<String>,
@@ -3547,6 +3555,7 @@ impl App {
     /// window size, shuffle and repeat, the history, the equaliser, the
     /// outputs, Discord and the scrobblers.
     fn leave_service(&mut self) {
+        self.keep_queue();
         for task in self.login_task.iter().chain(&self.cdm_task) {
             task.abort();
         }
@@ -3570,6 +3579,7 @@ impl App {
             last_main_height: kept.last_main_height,
             queue: kept.queue.emptied(),
             history_file: kept.history_file,
+            queue_file: kept.queue_file,
             subsonic_kept_at: kept.subsonic_kept_at,
             plays: kept.plays,
             equalizer: kept.equalizer,
@@ -5928,6 +5938,7 @@ impl App {
                 self.settle_account(&session);
                 self.forget_account();
                 self.session_opened(session);
+                self.take_up_queue();
                 Some(Action::SessionReady)
             }
             a @ (Action::SessionExpired
@@ -8242,6 +8253,54 @@ impl App {
         if let Some(path) = &self.history_file {
             crate::playback::save_history(path, self.queue.played_here());
         }
+    }
+
+    /// Writes the queue and where the music is in it to its file, where it
+    /// keeps one. Signed out, the queue may be one never taken up: the file
+    /// is left as it is.
+    pub(super) fn keep_queue(&self) {
+        let (Some(path), Some(session)) = (&self.queue_file, &self.session) else {
+            return;
+        };
+        // A station has no place to come back to: it is tuned in to afresh.
+        let at = match self.plays_station() {
+            true => std::time::Duration::ZERO,
+            false => self.along(),
+        };
+        self.queue.save(path, &session.signed_in_as(), at);
+    }
+
+    /// The queue the last run left on this service, its track in the bar
+    /// where the music was, paused with nothing loaded, as Sonora comes
+    /// back. Not over what is queued here already, nor in a Sonora Session,
+    /// which says what plays.
+    fn take_up_queue(&mut self) {
+        let free = self.queue.is_empty() && self.now_playing.track.is_none();
+        if !free || self.listening.active() {
+            return;
+        }
+        let (Some(path), Some(session)) = (&self.queue_file, &self.session) else {
+            return;
+        };
+        let Some(at) = self.queue.restore(path, &session.signed_in_as()) else {
+            return;
+        };
+        self.forget_moved_covers();
+        let row = self.queue.position();
+        self.queue_list.selected = row;
+        self.left_at = self.queue.uid_at(row).map(|uid| (uid, at));
+        self.now_playing.track = self.queue.current().cloned();
+        self.now_playing.place(at);
+        self.unloaded = true;
+    }
+
+    /// Where along the queue's track play starts: where the last run left
+    /// it, until something is loaded, and else its top.
+    pub(super) fn starts_at(&self) -> std::time::Duration {
+        let on = self.queue.uid_at(self.queue.position());
+        let left = self.left_at.as_ref();
+        let left = left.filter(|(uid, _)| Some(uid) == on.as_ref());
+        left.map_or(std::time::Duration::ZERO, |(_, at)| *at)
     }
 
     /// The history, over whatever is shown, and what the service lists of

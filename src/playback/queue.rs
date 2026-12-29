@@ -9,17 +9,19 @@
 //! alternative, shuffling the list in place, loses the original order, so
 //! turning shuffle off afterwards cannot put it back.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use logic::smart::{self, Mixed, Supply};
 use music::connect::{self, Collection, QueuedTrack};
 
+use super::history::{self, Kept};
 use crate::catalogue::Context;
 use crate::domain::{Track, TrackId};
 use crate::listening::UPCOMING;
 
 /// What happens at the end of the queue.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Repeat {
     /// Stop at the end.
     #[default]
@@ -131,7 +133,7 @@ pub enum Wanted {
 /// cannot: starting a new album has to replace the album you were on
 /// without throwing away the track you queued by hand, and it has to drop
 /// the radio the last album trailed rather than resurrecting it later.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Source {
     /// Asked for by name -- "play this next". Survives a change of context,
     /// because the user meant this track rather than this album.
@@ -279,6 +281,51 @@ pub struct Queue {
     /// The entry playing as a draw failed: no other is tried before the
     /// next one plays.
     missed: Option<u64>,
+}
+
+/// The queue as its file holds it between two runs.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Saved<T> {
+    /// The sign-in its tracks are of, as `Session::signed_in_as` names it.
+    of: String,
+    /// How far along the track it is on the music was.
+    position: std::time::Duration,
+    list: Vec<SavedEntry<T>>,
+    at: usize,
+    order: Vec<usize>,
+    shuffled: bool,
+    smart: bool,
+    repeat: Repeat,
+    origin: Option<Context>,
+    /// Whether the entry it is on had started.
+    started: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedEntry<T> {
+    #[serde(flatten)]
+    kept: Kept<T>,
+    source: Source,
+    heard: bool,
+    recommended: bool,
+    /// One of the entries that are all of `origin`.
+    whole: bool,
+}
+
+impl<T> Saved<T> {
+    /// Whether every place in it is one: a file edited by hand may say
+    /// anything.
+    fn holds_together(&self) -> bool {
+        let mut rows = self.order.clone();
+        rows.sort_unstable();
+        rows.into_iter().eq(0..self.list.len()) && self.at < self.list.len()
+    }
+}
+
+/// Which sign-in the queue in a file is of.
+#[derive(serde::Deserialize)]
+struct SavedFor {
+    of: String,
 }
 
 /// How many played tracks to remember.
@@ -1010,6 +1057,79 @@ impl Queue {
     pub fn restore_history(&mut self, played: impl IntoIterator<Item = Track>) {
         self.history.extend(played);
         self.history.truncate(HISTORY);
+    }
+
+    /// Writes the queue of the sign-in `of` to `path`, the track it is on
+    /// `position` along. An empty one leaves no file, so the one emptied
+    /// does not come back, but not at the cost of another sign-in's.
+    pub fn save(&self, path: &Path, of: &str, position: std::time::Duration) {
+        if self.list.is_empty() {
+            let kept: Option<SavedFor> = history::load(path);
+            if kept.is_some_and(|kept| kept.of == of) {
+                if let Err(e) = std::fs::remove_file(path) {
+                    tracing::warn!("could not remove {}: {e}", path.display());
+                }
+            }
+            return;
+        }
+        let whole: std::collections::HashSet<u64> = self.whole.iter().copied().collect();
+        let list = self.list.iter().map(|entry| SavedEntry {
+            kept: Kept::new(&entry.track),
+            source: entry.source,
+            heard: entry.heard,
+            recommended: entry.recommended,
+            whole: whole.contains(&entry.uid),
+        });
+        let playing = self.playing().map(|entry| entry.uid);
+        let saved = Saved {
+            of: of.to_owned(),
+            position,
+            list: list.collect(),
+            at: self.at,
+            order: self.order.clone(),
+            shuffled: self.shuffled,
+            smart: self.smart,
+            repeat: self.repeat,
+            origin: self.origin.clone(),
+            started: playing.is_some() && playing == self.started,
+        };
+        history::save(path, &saved);
+    }
+
+    /// Takes up the queue the last run left at `path`, where it is one of
+    /// the same sign-in, with its shuffle and repeat, and says how far along its
+    /// track that one was.
+    pub fn restore(&mut self, path: &Path, of: &str) -> Option<std::time::Duration> {
+        let kept: SavedFor = history::load(path)?;
+        if kept.of != of {
+            return None;
+        }
+        let saved: Saved<Track> = history::load(path)?;
+        if !saved.holds_together() {
+            tracing::warn!("ignoring the queue {} holds", path.display());
+            return None;
+        }
+        self.whole.clear();
+        self.list.clear();
+        for kept in saved.list {
+            let entry = Entry {
+                heard: kept.heard,
+                recommended: kept.recommended,
+                ..Entry::new(kept.kept.taken_up(), kept.source)
+            };
+            if kept.whole {
+                self.whole.push(entry.uid);
+            }
+            self.list.push(entry);
+        }
+        (self.at, self.order) = (saved.at, saved.order);
+        (self.shuffled, self.smart) = (saved.shuffled, saved.smart);
+        (self.repeat, self.origin) = (saved.repeat, saved.origin);
+        let playing = self.playing().map(|entry| entry.uid);
+        self.started = playing.filter(|_| saved.started);
+        self.forget_dead_ends();
+        self.forget_recommendations();
+        Some(saved.position)
     }
 
     /// What outlives the service its tracks came from: shuffle and repeat,
@@ -3665,5 +3785,64 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_queue_saved_comes_back_as_it_was_and_one_that_makes_no_sense_does_not() {
+        let file = format!("queue-{}-unit.json", std::process::id());
+        let file = std::env::temp_dir().join(file);
+        let song = |n: u64| Track {
+            id: TrackId::from(n),
+            ..Track::sample(&format!("Song {n}"), "Band", Duration::from_secs(60))
+        };
+        let mut queue = Queue::default();
+        let origin = Origin {
+            from: Context::Collection(Collection::Playlist("road".into())),
+            whole: true,
+        };
+        queue.start_context((0..5).map(song).collect(), 1, Some(origin));
+        queue.set_smart(true);
+        queue.set_shuffled(true, &mut |n| n - 1);
+        queue.repeat = Repeat::All;
+        queue.play_next(song(8));
+        queue.remember(&song(1));
+        queue.append_autoplay(vec![song(9)]);
+        queue.list[2].recommended = true;
+        let at = Duration::from_millis(12_345);
+        queue.save(&file, "tidal", at);
+
+        let mut back = Queue::default();
+        assert_eq!(back.restore(&file, "tidal"), Some(at));
+        assert_eq!(back.entries(), queue.entries());
+        assert_eq!(
+            (back.position(), back.repeat),
+            (queue.position(), Repeat::All)
+        );
+        assert!(back.shuffled() && back.smart() && back.mixes());
+        assert_eq!(back.origin, queue.origin);
+        assert_eq!(back.whole.len(), 5);
+        assert_eq!(back.started.is_some(), queue.started.is_some());
+        let flags =
+            |q: &Queue| -> Vec<_> { q.list.iter().map(|e| (e.heard, e.recommended)).collect() };
+        assert_eq!(flags(&back), flags(&queue));
+        // Shuffle turned off gives the list's own order back.
+        back.set_shuffled(false, &mut |n| n - 1);
+        queue.set_shuffled(false, &mut |n| n - 1);
+        assert_eq!(back.ids(), queue.ids());
+
+        // One queued with nothing playing has yet to start.
+        let mut waiting = Queue::default();
+        waiting.play_last(song(1));
+        waiting.save(&file, "tidal", at);
+        back.restore(&file, "tidal");
+        assert_eq!((back.len(), back.started), (1, None));
+
+        let text = std::fs::read_to_string(&file).unwrap();
+        for (was, broken) in [("\"at\":", "\"at\":9"), ("\"order\":[", "\"order\":[7,")] {
+            assert!(text.contains(was));
+            std::fs::write(&file, text.replacen(was, broken, 1)).unwrap();
+            assert_eq!(Queue::default().restore(&file, "tidal"), None, "{broken}");
+        }
+        let _ = std::fs::remove_file(&file);
     }
 }

@@ -420,7 +420,8 @@ fn start_track(
     track: Option<crate::domain::Track>,
     cmd_tx: &std::sync::mpsc::Sender<crate::playback::Cmd>,
 ) {
-    start_track_from(app, track, Duration::ZERO, cmd_tx);
+    let from = app.starts_at();
+    start_track_from(app, track, from, cmd_tx);
 }
 
 /// `start_track`, from `from` along the track rather than from its top.
@@ -498,6 +499,10 @@ fn load_track(
     // Discord's clock starts again with it, even for a track played again.
     app.presence_shown = None;
     app.retuned = false;
+    // Kept as each track starts as well as on the way out, which a crash or
+    // a power cut has none of.
+    app.goes_on = app.left_at.take().is_some_and(|(_, at)| at == from) && !from.is_zero();
+    app.keep_queue();
 }
 
 /// The track chosen started, which one the service refuses never does: one
@@ -506,6 +511,9 @@ fn count_play(app: &mut App) {
     let service = app.session.as_ref().map(|session| session.slug());
     let track = app.now_playing.track.as_ref().map(|track| &track.id);
     let song = track.filter(|id| !crate::catalogue::Session::is_station(id));
+    if app.goes_on {
+        return;
+    }
     if let Some((service, song)) = service.zip(song) {
         let now = crate::catalogue::unix_now();
         app.plays.count(service, song, now);
@@ -819,6 +827,38 @@ fn watch(
     }
 }
 
+/// Quit as `q` does once the system ends the app, its terminal closed or
+/// the machine shut down: what is kept on the way out is kept then too.
+async fn quit_when_told(tx: tokio::sync::mpsc::UnboundedSender<Action>) {
+    #[cfg(unix)]
+    let told = async {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut closed = signal(SignalKind::hangup())?;
+        let mut ended = signal(SignalKind::terminate())?;
+        tokio::select! {
+            _ = closed.recv() => {}
+            _ = ended.recv() => {}
+        }
+        std::io::Result::Ok(())
+    };
+    #[cfg(windows)]
+    let told = async {
+        use tokio::signal::windows::{ctrl_close, ctrl_shutdown};
+        let (mut closed, mut ended) = (ctrl_close()?, ctrl_shutdown()?);
+        tokio::select! {
+            _ = closed.recv() => {}
+            _ = ended.recv() => {}
+        }
+        std::io::Result::Ok(())
+    };
+    match told.await {
+        Ok(()) => {
+            let _ = tx.send(Action::Quit);
+        }
+        Err(e) => tracing::warn!("not told when the terminal closes: {e}"),
+    }
+}
+
 /// The clients in `now` that show the app or are among `had`.
 fn shows(now: &[(String, bool)], had: &[String]) -> Vec<String> {
     now.iter()
@@ -1019,6 +1059,7 @@ pub async fn run(
     app.apply_equalizer();
     choose_output(&config.audio);
     restore_history(&mut app);
+    app.queue_file = crate::config::paths::queue_file();
     restore_plays(&mut app);
     restore_state(&mut app, &config);
     // Kept whether or not an account is linked yet: one linked later from
@@ -1063,6 +1104,7 @@ pub async fn run(
 
     let pictures = picker.protocol_type() != ratatui_image::picker::ProtocolType::Halfblocks;
     watch_attaches(pictures, action_tx.clone());
+    tokio::spawn(quit_when_told(action_tx.clone()));
     let art_rx = attach_artwork(&mut app, picker);
 
     // The level from the config file, so a session starts where the last
@@ -3781,6 +3823,7 @@ fn spawn_write(write: impl std::future::Future<Output = ()> + Send + 'static) {
 }
 
 async fn shut_down(app: &mut App, let_go: impl FnOnce()) {
+    app.keep_queue();
     if let Some(presence) = &app.presence {
         let _ = presence.send(crate::presence::Presence::Off);
     }
@@ -5720,6 +5763,246 @@ mod tests {
         let listed = looped.app.queue.history().count();
         assert_eq!(listed - 1, last, "one in, one out");
         assert_eq!(looped.app.history_list.selected, last);
+    }
+
+    /// Three songs playing from Tracks, the queue kept in the file `name`.
+    async fn keeping_its_queue(name: &str) -> (Looped, std::path::PathBuf) {
+        let mut looped = playing(&["1", "2", "3"]).await;
+        let file = format!("queue-{}-{name}.json", std::process::id());
+        let file = std::env::temp_dir().join(file);
+        let _ = std::fs::remove_file(&file);
+        looped.app.queue_file = Some(file.clone());
+        (looped, file)
+    }
+
+    /// The app started again on the queue kept in `file`, signed in to the
+    /// same service.
+    async fn started_again(file: &std::path::Path) -> Looped {
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            ..Default::default()
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
+        let session = looped.app.session.take().expect("a session");
+        looped.app.queue_file = Some(file.to_owned());
+        looped.carry_out(Action::SessionOpened(session)).await;
+        looped
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_app_comes_back_on_the_song_it_was_closed_on_and_space_goes_on_from_there() {
+        let (mut looped, file) = keeping_its_queue("back").await;
+        looped.press('n').await;
+        looped.app.starting = None;
+        looped.app.now_playing.place(Duration::from_secs(42));
+        super::shut_down(&mut looped.app, || ()).await;
+
+        let mut again = started_again(&file).await;
+        let drawn = screen(&mut again);
+        assert!(
+            drawn.contains("Song 2") && drawn.contains("0:42"),
+            "{drawn}"
+        );
+        assert!(!again.app.now_playing.playing, "nothing plays by itself");
+        assert_eq!(again.app.queue_list.selected, 1);
+        assert_eq!(again.played(), [""; 0]);
+        again.press(' ').await;
+        assert_eq!(again.played(), ["play 2 at 42s"]);
+        again.press('n').await;
+        assert_eq!(again.played(), ["play 3"]);
+        again.press('p').await;
+        assert_eq!(again.played(), ["play 2"], "once, and from its top after");
+        // Another song chosen first starts at its top.
+        looped.app.keep_queue();
+        let mut again = started_again(&file).await;
+        again.press('n').await;
+        assert_eq!(again.played(), ["play 3"]);
+        // Closed with no way out, it comes back on the song that started.
+        let mut again = started_again(&file).await;
+        assert!(screen(&mut again).contains("Song 3"));
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_queue_kept_comes_back_over_nothing_playing_and_to_its_own_service_alone() {
+        let (mut looped, file) = keeping_its_queue("own").await;
+        looped.press('n').await;
+        // Signed out, what the file holds stays.
+        looped.app.session = None;
+        looped.app.queue = Default::default();
+        super::shut_down(&mut looped.app, || ()).await;
+        let mut again = started_again(&file).await;
+        assert!(screen(&mut again).contains("Song 2"));
+        // Signed in again while it plays, the song goes on.
+        again.press('n').await;
+        let session = again.app.session.clone().expect("a session");
+        again.carry_out(Action::SessionOpened(session)).await;
+        let on = again.app.now_playing.track.as_ref().map(|t| &*t.title);
+        assert_eq!((on, again.app.unloaded), (Some("Song 3"), false));
+        // Left for another service, it is there on the way back.
+        again.app.starting = None;
+        again.app.now_playing.place(Duration::from_secs(30));
+        again.app.leave_service();
+        assert!(again.app.queue.is_empty());
+        assert_eq!(again.app.queue_file.as_deref(), Some(&*file));
+        let mut again = started_again(&file).await;
+        let drawn = screen(&mut again);
+        assert!(
+            drawn.contains("Song 3") && drawn.contains("0:30"),
+            "{drawn}"
+        );
+        // Emptied, it does not come back.
+        again.app.queue = Default::default();
+        super::shut_down(&mut again.app, || ()).await;
+        assert!(!file.exists());
+        // One of another service is neither taken up nor removed.
+        let theirs = crate::playback::Queue::new(again_tracks(), 0);
+        theirs.save(&file, "other", Duration::ZERO);
+        let mut again = started_again(&file).await;
+        assert!(again.app.queue.is_empty());
+        super::shut_down(&mut again.app, || ()).await;
+        assert!(file.exists());
+        // Nor is one of another server, or of another account on this one.
+        let here = again
+            .app
+            .session
+            .as_ref()
+            .expect("a session")
+            .signed_in_as();
+        for other in [here.replace("sample", "elsewhere"), format!("{here}2")] {
+            theirs.save(&file, &other, Duration::ZERO);
+            let again = started_again(&file).await;
+            assert!(again.app.queue.is_empty(), "{other}");
+        }
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_gone_on_with_after_a_restart_is_no_new_play_and_starts_over_next_time() {
+        let (mut looped, file) = keeping_its_queue("over").await;
+        looped.app.starting = None;
+        looped.app.now_playing.place(Duration::from_secs(42));
+        looped.app.keep_queue();
+        let mut again = started_again(&file).await;
+        let plays = |looped: &Looped| {
+            let played = looped.app.plays.of("sample", &"1".into());
+            played.map(|(count, _)| count)
+        };
+        let started = || {
+            Action::Playback(crate::playback::PlaybackEvent::Started {
+                id: Some("1".into()),
+                bit_depth: None,
+                sample_rate: 44_100,
+                delivered: crate::domain::Quality::High,
+            })
+        };
+        // Gone on with as a Sonora Session does, without the play key.
+        super::resume_for_session(&mut again.app, &again.out.cmd_tx);
+        assert_eq!(again.played(), ["play 1 at 42s"]);
+        again.carry_out(started()).await;
+        assert_eq!(plays(&again), None);
+        again.press('n').await;
+        again.press('p').await;
+        assert_eq!(again.played(), ["play 2", "play 1"]);
+        again.carry_out(started()).await;
+        assert_eq!(plays(&again), Some(1));
+        // One that waited at its top is heard for the first time.
+        looped.app.now_playing.place(Duration::ZERO);
+        looped.app.keep_queue();
+        let mut again = started_again(&file).await;
+        again.press(' ').await;
+        again.carry_out(started()).await;
+        assert_eq!(plays(&again), Some(1));
+        let _ = std::fs::remove_file(&file);
+    }
+
+    /// What a queue made on the tests' own service is kept as.
+    fn here() -> String {
+        crate::catalogue::Session::sample().signed_in_as()
+    }
+
+    fn again_tracks() -> Vec<crate::domain::Track> {
+        vec![crate::domain::Track::sample(
+            "Theirs",
+            "Band",
+            Duration::from_secs(60),
+        )]
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_radio_station_comes_back_to_be_tuned_in_to_afresh() {
+        let (mut looped, file) = keeping_its_queue("station").await;
+        let mut station = again_tracks().remove(0);
+        station.id = crate::domain::TrackId("station:http://radio.example.org/live".into());
+        assert!(crate::catalogue::Session::is_station(&station.id));
+        looped.app.queue = crate::playback::Queue::new(vec![station.clone()], 0);
+        looped.app.now_playing.track = Some(station);
+        looped.app.starting = None;
+        looped.app.now_playing.place(Duration::from_secs(600));
+        super::shut_down(&mut looped.app, || ()).await;
+        let again = started_again(&file).await;
+        assert_eq!(again.app.queue.len(), 1);
+        assert_eq!(again.app.now_playing.position, Duration::ZERO);
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_queue_comes_back_without_the_covers_of_a_server_address_left_since() {
+        let (mut looped, file) = keeping_its_queue("covers").await;
+        let cover = "https://old.example.org/rest/getCoverArt?u=me&id=1";
+        for track in looped.app.queue.copies() {
+            track.cover = Some(cover.into());
+        }
+        looped.app.keep_queue();
+        let shelf = crate::catalogue::Shelf {
+            saved_tracks: Some(Vec::new()),
+            ..Default::default()
+        };
+        let mut again = Looped::signed_in(shelf, Section::Tracks).await;
+        let session = again.app.session.take().expect("a session");
+        again.app.config.subsonic.server = "https://new.example.org".into();
+        again.app.queue_file = Some(file.clone());
+        again.carry_out(Action::SessionOpened(session)).await;
+        let bar = again.app.now_playing.track.clone().expect("in the bar");
+        assert_eq!(bar.cover, None);
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[tokio::test]
+    async fn a_sonora_session_says_what_plays_and_not_the_queue_kept() {
+        let file = std::env::temp_dir().join(format!("queue-{}-room.json", std::process::id()));
+        crate::playback::Queue::new(again_tracks(), 0).save(&file, &here(), Duration::ZERO);
+        let mut server = SessionServer::start().await;
+        let mut looped = beside_soloist(false).await;
+        looped.app.config.sessions.server = server.url.clone();
+        looped.key(KeyCode::Char('U')).await;
+        looped.key(KeyCode::Enter).await;
+        looped.hears(&server, session_joined(true, None)).await;
+        let _ = server.asked(2).await;
+        assert!(looped.app.queue.is_empty() && looped.app.now_playing.track.is_none());
+        looped.app.queue_file = Some(file.clone());
+        let session = looped.app.session.clone().expect("a session");
+        looped.app.update(Action::SessionOpened(session));
+        assert!(looped.app.queue.is_empty());
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn the_app_quits_as_on_q_once_its_terminal_closes() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let watch = tokio::spawn(super::quit_when_told(tx));
+        // In before the signal, which would end the tests without it.
+        let _own = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup());
+        tokio::task::yield_now().await;
+        let pid = std::process::id().to_string();
+        let sent = std::process::Command::new("kill")
+            .args(["-HUP", &pid])
+            .status();
+        assert!(sent.expect("kill").success());
+        let told = rx.recv().await;
+        assert!(matches!(told, Some(Action::Quit)), "{told:?}");
+        watch.await.expect("over");
     }
 
     #[tokio::test(start_paused = true)]
