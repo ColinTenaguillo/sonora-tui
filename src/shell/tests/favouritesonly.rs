@@ -1,6 +1,7 @@
 //! `*` keeps a list of tracks to its favourites where Sonora offers
-//! "Favorites only": a playlist, an album, and Tracks on a library that
-//! lists every song rather than the favourites alone.
+//! "Favorites only": a playlist, an album, every song of an artist, and
+//! Tracks on a library that lists every song rather than the favourites
+//! alone.
 
 use super::playback::highlighted;
 use super::*;
@@ -116,6 +117,31 @@ fn star_keeps_a_playlist_to_its_favourites_and_says_so_until_it_is_pressed_again
     let screen = drawn(&mut app);
     assert_eq!(listed(&screen), ["Alpha", "Beta", "Gamma"]);
     assert!(!screen.contains(MARK), "{screen}");
+}
+
+#[test]
+fn star_keeps_the_list_of_all_an_artists_songs_to_the_favourites_among_them() {
+    // As Sonora's page of an artist's songs has "Favorites only".
+    let mut app = signed_in(sidebar::Section::Profiles);
+    app.open = Some(OpenCollection {
+        title: "Daft Punk — Tracks".into(),
+        subtitle: String::new(),
+        detail: String::new(),
+        cover: None,
+        round_cover: false,
+        came_from: sidebar::Section::Profiles,
+        request: app.next_request(),
+        target: Some(Collection::ArtistTracks("7".into())),
+    });
+    app.update(Action::CollectionLoaded {
+        request: open_request(&app),
+        tracks: tracks(),
+    });
+    heart(&mut app, 2, true);
+    press(&mut app, KeyCode::Char('*'));
+    let screen = drawn(&mut app);
+    assert_eq!(listed(&screen), ["Beta"], "{screen}");
+    assert!(screen.contains(MARK), "{screen}");
 }
 
 #[test]

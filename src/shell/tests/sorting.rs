@@ -339,6 +339,29 @@ fn a_station_keeps_no_sort() {
 }
 
 #[test]
+fn an_artists_songs_keep_one_sort_for_every_artist() {
+    // As Sonora keeps the order of its page of an artist's songs.
+    let mut app = signed_in(sidebar::Section::Profiles);
+    app.open = Some(OpenCollection {
+        title: "Daft Punk — Tracks".into(),
+        subtitle: String::new(),
+        detail: String::new(),
+        cover: None,
+        round_cover: false,
+        came_from: sidebar::Section::Profiles,
+        request: app.next_request(),
+        target: Some(Collection::ArtistTracks("7".into())),
+    });
+    app.update(Action::CollectionLoaded {
+        request: open_request(&app),
+        tracks: some_tracks(&["Beta", "Gamma", "Alpha"]),
+    });
+    drawn_at(&mut app, 140);
+    act(&mut app, KeyCode::Char('O'));
+    assert_eq!(app.state.sort_of(&SortKey::ArtistSongs), Some(&by_title()));
+}
+
+#[test]
 fn the_sort_is_written_to_the_state_file_as_it_is_made() {
     // Held in memory alone, it was gone at the next start.
     let path = std::env::temp_dir().join(format!("sorting-{}.json", std::process::id()));

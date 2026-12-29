@@ -658,6 +658,10 @@ impl MusicApi for Sample {
         self.listed("the artist's tracks");
         self.tracks_under(id)
     }
+    async fn all_artist_tracks(&self, id: &str) -> Result<Vec<Track>> {
+        self.listed("every song of the artist");
+        self.tracks_under(id)
+    }
     async fn artist_profile(&self, _id: &str) -> Result<ArtistProfile> {
         nothing!()
     }

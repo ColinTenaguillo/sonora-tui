@@ -101,6 +101,7 @@ fn no_view_paints_under_the_now_playing_bar() {
                 about: None,
                 rail: None,
                 top_tracks: some_tracks(&["One", "Two", "Three"]),
+                more_tracks: true,
                 albums: (0..4)
                     .map(|i| crate::library::Album {
                         id: (i).to_string(),

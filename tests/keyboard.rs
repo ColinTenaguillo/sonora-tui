@@ -81,6 +81,7 @@ fn an_artist() -> sonora_tui::library::ArtistPage {
     // returns.
     sonora_tui::library::ArtistPage {
         name: "Daft Punk".into(),
+        more_tracks: true,
         albums: (0..12).map(|i| album(i, &format!("Album {i}"))).collect(),
         singles: (0..12)
             .map(|i| album(20 + i, &format!("Single {i}")))

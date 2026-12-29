@@ -69,6 +69,7 @@ impl Open {
         if !records.more {
             page.releases = None;
         }
+        page.more_tracks = records.more_tracks;
         stay_on(
             &mut self.rows[Section::Albums.index()],
             &albums,
@@ -219,13 +220,6 @@ impl Section {
     pub fn index(self) -> usize {
         Self::ALL.iter().position(|s| *s == self).unwrap_or(0)
     }
-}
-
-/// Whether the tracks a page of this kind shows are a cut of more, which
-/// "See all" then opens: an artist's page keeps the first ten of their top
-/// tracks, and an album's has all of its own.
-pub fn tracks_cut(kind: PageKind) -> bool {
-    kind == PageKind::Artist
 }
 
 /// The artist's picture, name and blurb, as the web client stacks them.
@@ -824,7 +818,7 @@ fn render_tracks_top(frame: &mut Frame, area: Rect, palette: &Palette, view: &Vi
         palette,
         Section::Tracks.heading(view.page.kind),
         view.section == Section::Tracks,
-        tracks_cut(view.page.kind),
+        view.page.more_tracks,
         false,
     );
     // The box the Tracks view filters with, a blank under the heading, so
@@ -1144,6 +1138,7 @@ mod tests {
                     Track::sample(&format!("Track {i}"), "Daft Punk", Duration::from_secs(200))
                 })
                 .collect(),
+            more_tracks: true,
             albums: (0..3).map(|i| album(i, &format!("Album {i}"))).collect(),
             singles: (0..3)
                 .map(|i| album(10 + i, &format!("Single {i}")))
@@ -1191,6 +1186,7 @@ mod tests {
             albums: named(&["b", "a"]),
             singles: named(&["new", "newer", "x", "y", "z"]),
             more: true,
+            more_tracks: false,
         });
         // On the same cards, as far from the left of the pane as before.
         let at = |open: &Open, row: usize| (open.rows[row].selected, open.rows[row].offset);
@@ -1201,6 +1197,7 @@ mod tests {
             albums: named(&["b", "a"]),
             singles: named(&["newer"]),
             more: true,
+            more_tracks: false,
         });
         assert_eq!(at(&open, singles), (0, 0));
         assert_eq!(at(&open, albums), (0, 0));

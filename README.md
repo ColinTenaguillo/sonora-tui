@@ -62,7 +62,10 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
   marked `E`, and the albums and artists like it
 - An artist's page lists an album or an EP once, as its plainest version, as
   Sonora does: a deluxe edition or a remaster is among the other versions on
-  that album's page. Every single is listed, a remix too
+  that album's page. Every single is listed, a remix too. **See all** over
+  their top tracks lists every song of theirs once, the newest record first,
+  with your favourites by them among them, as Sonora's page of an artist's
+  songs does; it is offered where they have more songs than the page lists
 - A long album, artist or playlist keeps the screen for its songs: scrolled
   past the first ones, its header is down to three rows, a small cover, the
   name and the filter box, and is back whole near the top, the songs staying
@@ -463,8 +466,8 @@ Press `?` in the app for the full list.
 | `Shift-Tab` | On the sign-in screen, from the password of a Subsonic or Jellyfin server back to the user, then to the server's address |
 | `]` | Forward again, through views and sections |
 | `/` | Filter the current view: case and accents ignored, words in any order, letters in order will do ("kdl" finds Kendrick Lamar, below exact hits) |
-| `O` / `I` | Sort a track list by the next of the columns it draws — title, artist, album, date added (newest first, as in Sonora), plays, time, then back to its own order — or reverse the sort. Where a service dates none of a list's songs, as Navidrome its playlists and Apple Music and YouTube Music their songs, date added follows the order the songs were added in, said beside TITLE. Reversed, it stays reversed as you move on. Each playlist, every album, Tracks and an artist's page open in the sort they were left in, as in Sonora, the next start too. Works on top of `/`, and on an album's page `/` shows in the Tracks heading |
-| `*` | Keep a playlist's or an album's tracks to your favourites, as Sonora's "Favorites only" does, and `*` again to show them all; the column headers say so while it is on. On Tracks too where the library lists every song — a server, a folder of files — rather than your favourites alone. Where every track of the list is a favourite already the key turns nothing on and says so, as Sonora leaves the filter out there. A track taken out of the favourites meanwhile leaves the list at once. Works on top of `/` and under the sort |
+| `O` / `I` | Sort a track list by the next of the columns it draws — title, artist, album, date added (newest first, as in Sonora), plays, time, then back to its own order — or reverse the sort. Where a service dates none of a list's songs, as Navidrome its playlists and Apple Music and YouTube Music their songs, date added follows the order the songs were added in, said beside TITLE. Reversed, it stays reversed as you move on. Each playlist, every album, Tracks, an artist's page and the list of all an artist's songs open in the sort they were left in, as in Sonora, the next start too. Works on top of `/`, and on an album's page `/` shows in the Tracks heading |
+| `*` | Keep a playlist's, an album's or an artist's tracks (all of them, under See all) to your favourites, as Sonora's "Favorites only" does, and `*` again to show them all; the column headers say so while it is on. On Tracks too where the library lists every song — a server, a folder of files — rather than your favourites alone. Where every track of the list is a favourite already the key turns nothing on and says so, as Sonora leaves the filter out there. A track taken out of the favourites meanwhile leaves the list at once. Works on top of `/` and under the sort |
 | `s` | Search the catalogue |
 | `o` | See all of a row (on Apple Music, read whole from the service where the row has more), or of a section of an artist's page; on the home page's own Recently played, the history |
 | `b` | Open an artist's biography |

@@ -78,6 +78,8 @@ struct Reading {
     pages: Singles,
     /// Every record read so far: the albums, the EPs and the singles.
     held: Vec<music::Album>,
+    /// How many songs the service ranked as the artist's top ones.
+    ranked: usize,
     reach: logic::discography::Reach,
 }
 
@@ -109,14 +111,23 @@ pub struct Discography {
     pub albums: Vec<Album>,
     pub singles: Vec<Album>,
     pub more: bool,
+    /// Whether the artist has more songs than their page lists, as far as
+    /// the records read so far tell.
+    pub more_tracks: bool,
 }
 
 impl ReleaseFeed {
-    fn of(api: Arc<dyn MusicApi>, artist: &str, held: Vec<music::Album>) -> Self {
+    /// Every record read so far, as the service dated them.
+    async fn records(&self) -> Vec<music::Album> {
+        self.reading.lock().await.held.clone()
+    }
+
+    fn of(api: Arc<dyn MusicApi>, artist: &str, held: Vec<music::Album>, ranked: usize) -> Self {
         let reading = Reading {
             artist: artist.to_owned(),
             pages: Singles::Unasked,
             held,
+            ranked,
             reach: Default::default(),
         };
         Self {
@@ -184,6 +195,7 @@ impl Reading {
             albums,
             singles,
             more,
+            more_tracks: more_songs(self.ranked, &self.held),
         }
     }
 }
@@ -255,6 +267,13 @@ pub struct Session {
     /// What the service lists under an album's songs, held as long as a
     /// page read ahead: an album opened again asks nothing.
     rails: Held<AlbumRail>,
+    /// Every song of an artist as their service listed them, held as long
+    /// too: some services answer a request for each album.
+    songs: Held<Vec<music::Track>>,
+    /// The records of the artists whose pages were opened last, the newest
+    /// first, as those pages go on reading them: they date the favourites
+    /// among an artist's songs without their page being read again.
+    feeds: std::sync::Mutex<Vec<(String, ReleaseFeed)>>,
     /// The day each favourite was liked, as the service told it when its
     /// favourites were read, or as it was liked here.
     liked: std::sync::Mutex<HashMap<TrackId, Day>>,
@@ -279,6 +298,9 @@ pub struct Session {
 struct Saved {
     songs: tokio::sync::Mutex<Option<Vec<music::Track>>>,
     albums: tokio::sync::Mutex<Option<Vec<music::Album>>>,
+    /// Whether a song was liked or unliked here since the songs were read.
+    /// Said without waiting for a reading under way, which holds its list.
+    hearted: std::sync::atomic::AtomicBool,
 }
 
 /// What `read` gives, kept in `kept` for the mix.
@@ -306,7 +328,7 @@ async fn kept_or_read<T: Clone>(
         Ok(read) => kept.insert(read).clone(),
         Err(why) => {
             let why = music::redact(&format!("{why:#}")).into_owned();
-            tracing::warn!("home: the library cannot be read for a mix: {why}");
+            tracing::warn!("the library cannot be read: {why}");
             Vec::new()
         }
     }
@@ -373,6 +395,8 @@ impl Session {
             pages_ahead: Default::default(),
             playlists_ahead: Default::default(),
             rails: Default::default(),
+            songs: Default::default(),
+            feeds: Default::default(),
             liked: Default::default(),
             memberships: Default::default(),
             saved: Default::default(),
@@ -1735,6 +1759,11 @@ fn rows(sections: Vec<GenreSection>) -> Home {
     }
 }
 
+/// How many artists' records are kept once their pages were opened: as
+/// many pages back as the list of an artist's songs still finds the
+/// records that date their favourites.
+const FEEDS: usize = 32;
+
 /// How many of an artist's top tracks the page shows. A service answers
 /// with up to a hundred; the web clients show a handful, and a page of
 /// them is a list, not a page.
@@ -1759,10 +1788,21 @@ fn two_rows(records: &[music::Album], settled: usize) -> (Vec<Album>, Vec<Album>
     (row(albums), row(singles.filter(once).collect()))
 }
 
+/// Whether an artist has more songs than the top ones their page lists,
+/// of the `ranked` their service answered with, as far as their `records`
+/// tell: as Sonora offers its page of every song, more are ranked than
+/// listed, or the records hold more than are ranked. One that does not say
+/// how many songs it has may hold any number.
+fn more_songs(ranked: usize, records: &[music::Album]) -> bool {
+    let released: usize = records.iter().map(|a| a.track_count as usize).sum();
+    ranked > TOP_TRACKS || released > ranked || records.iter().any(|a| a.track_count == 0)
+}
+
 /// The page an artist or an album is shown on, from what the service said.
 fn page(id: &str, a: music::Artist) -> ArtistPage {
     let (albums, singles) = two_rows(&a.albums, a.albums.len());
     ArtistPage {
+        more_tracks: more_songs(a.top_tracks.len(), &a.albums),
         kind: PageKind::Artist,
         id: id.to_owned(),
         name: a.name,
@@ -2854,6 +2894,8 @@ impl Session {
 
     pub async fn set_track_favourite(&self, id: &TrackId, on: bool) -> Result<()> {
         self.api.set_track_saved(&id.0, on).await.map_err(error)?;
+        let hearted = &self.saved.hearted;
+        hearted.store(true, std::sync::atomic::Ordering::SeqCst);
         // Unliked, it loses its day: liked again elsewhere it has another,
         // which not every service tells.
         self.liked().remove(id);
@@ -2938,12 +2980,61 @@ impl Session {
         changed
     }
 
-    /// An artist's songs, the popular first, where their page keeps ten of
-    /// their top tracks. TIDAL gives its ranking of every one; other
-    /// services follow their popular songs with the rest of the catalogue.
+    /// Every song of an artist once, the newest record first and each
+    /// record in its own order, as Sonora's page of an artist's songs
+    /// lists them: what "See all" opens over the top tracks of their
+    /// page. The service answers with all of them or fails.
+    ///
+    /// The listener's favourites by the artist are among them as they
+    /// were favourited, a copy from another record in place of the one
+    /// listed: the list narrowed to the favourites then holds every one.
     pub async fn artist_tracks(&self, id: &str) -> Result<Vec<Track>> {
-        let tracks = self.api.artist_tracks(id).await.map_err(error)?;
-        Ok(self.on_disk(self.tracks(tracks)))
+        let peek = Peek::Artist(id.to_owned());
+        let read = async { self.api.all_artist_tracks(id).await.map_err(error) };
+        // Songs that cannot be read are said at once, the stars left there.
+        let stars = async { Ok(self.stars().await) };
+        let (songs, saved) = tokio::try_join!(self.songs.kept(&peek, read), stars)?;
+        let theirs = |track: &&music::Track| {
+            let mut credited = track.artist_refs.iter().filter_map(|by| by.id.as_ref());
+            credited.any(|by| by.as_str() == id)
+        };
+        let records = self.records_of(id).await;
+        let mut songs = music::with_favorites(songs, saved.iter().filter(theirs), &records);
+        // A favourite on none of their records comes with the day it was
+        // liked, which this list has no column for, as Sonora's has none.
+        songs.iter_mut().for_each(|song| song.added_at = None);
+        Ok(self.on_disk(self.tracks(songs)))
+    }
+
+    /// The saved songs as last read, read again once a heart was set or
+    /// taken off here since: a song liked a moment ago is a favourite by
+    /// its artist too.
+    async fn stars(&self) -> Vec<music::Track> {
+        {
+            use std::sync::atomic::Ordering::SeqCst;
+            let mut kept = self.saved.songs.lock().await;
+            if self.saved.hearted.swap(false, SeqCst) {
+                kept.take();
+            }
+        }
+        kept_or_read(&self.saved.songs, self.api.saved_tracks()).await
+    }
+
+    /// The artist's records as their page last opened reads them, the
+    /// singles it read since among them: they date the favourites a
+    /// service lists without the day they came out. None where that page
+    /// was opened too long ago, and those favourites then go by the song
+    /// they stand for, or close the list.
+    async fn records_of(&self, artist: &str) -> Vec<music::Album> {
+        let feed = {
+            let feeds = self.feeds();
+            let theirs = feeds.iter().find(|(of, _)| of == artist);
+            theirs.map(|(_, feed)| feed.clone())
+        };
+        match feed {
+            Some(feed) => feed.records().await,
+            None => Vec::new(),
+        }
     }
 
     /// The album's tracks alone, without the rail a page of it draws.
@@ -3028,7 +3119,19 @@ impl Session {
     /// and what the artist appears on.
     pub async fn artist_page(&self, id: &str) -> Result<ArtistPage> {
         let peek = Peek::Artist(id.to_owned());
-        self.pages_ahead.open(&peek, self.read_artist(id)).await
+        let page = self.pages_ahead.open(&peek, self.read_artist(id)).await?;
+        if let Some(feed) = &page.releases {
+            let mut feeds = self.feeds();
+            feeds.retain(|(artist, _)| artist != id);
+            feeds.truncate(FEEDS - 1);
+            feeds.insert(0, (id.to_owned(), feed.clone()));
+        }
+        Ok(page)
+    }
+
+    fn feeds(&self) -> std::sync::MutexGuard<'_, Vec<(String, ReleaseFeed)>> {
+        let feeds = self.feeds.lock();
+        feeds.unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     async fn read_artist(&self, id: &str) -> Result<ArtistPage> {
@@ -3047,9 +3150,10 @@ impl Session {
         if !more.top_tracks.is_empty() {
             artist.top_tracks = more.top_tracks;
         }
-        let records = artist.albums.clone();
+        let (records, ranked) = (artist.albums.clone(), artist.top_tracks.len());
         let mut page = page(id, artist);
-        page.releases = Some(ReleaseFeed::of(Arc::clone(&self.api), id, records));
+        let feed = ReleaseFeed::of(Arc::clone(&self.api), id, records, ranked);
+        page.releases = Some(feed);
         let appears_on = music::editions::distinct(more.appears_on);
         page.appears_on = appears_on.into_iter().map(album).collect();
         page.playlists = more.playlists.into_iter().map(playlist).collect();
@@ -6983,6 +7087,180 @@ mod tests {
             assert_eq!(ids(&page.top_tracks), ["first"], "{id}");
             assert!(page.playlists.is_empty(), "{id}");
         }
+    }
+
+    #[tokio::test]
+    async fn an_artists_songs_are_every_one_with_the_favourites_by_them_among_them() {
+        let by = |artist: &str| -> Arc<[music::ArtistRef]> {
+            Arc::from([music::ArtistRef {
+                name: artist.into(),
+                id: Some(music::ItemId::provider(artist)),
+                ..Default::default()
+            }])
+        };
+        let song = |id: &str, name: &str, album: &str, artist: &str| music::Track {
+            name: name.into(),
+            album_id: Some(music::ItemId::provider(album)),
+            artist_refs: by(artist),
+            release_date: music::ReleaseDate::parse("1959-08-17"),
+            ..a_track(id)
+        };
+        let dated = |name: &str, date: &str| music::Album {
+            id: music::ItemId::provider(name),
+            name: name.into(),
+            release_date: music::ReleaseDate::parse(date),
+            ..Default::default()
+        };
+        let theirs = vec![
+            song("album-copy", "Blue in Green", "al-1", "ar-1"),
+            song("so-what", "So What", "al-1", "ar-1"),
+        ];
+        // Favourites as a service lists them, without the day they came
+        // out and with the one they were liked on.
+        let liked = |id: &str, name: &str, album: &str, artist: &str| music::Track {
+            release_date: None,
+            added_at: Some(1_616_247_907),
+            ..song(id, name, album, artist)
+        };
+        let others = (1..FEEDS).map(|n| (format!("other-{n}"), Vec::new()));
+        let mut tracks: HashMap<_, _> = others.collect();
+        tracks.extend([("ar-1".to_owned(), theirs), ("ar-2".to_owned(), Vec::new())]);
+        let shelf = Arc::new(crate::catalogue::Shelf {
+            tracks,
+            overviews: [
+                (
+                    "ar-1".to_owned(),
+                    vec![dated("al-1", "1959-08-17"), dated("single-1", "1960-01-01")],
+                ),
+                // What another artist's page says of a record is not theirs.
+                ("ar-2".to_owned(), vec![dated("single-1", "1970-01-01")]),
+            ]
+            .into(),
+            saved_tracks: Some(vec![
+                liked("single-copy", "Blue in Green", "single-1", "ar-1"),
+                liked("elsewhere", "Footprints", "al-9", "ar-2"),
+                liked("live", "Milestones", "al-live", "ar-1"),
+            ]),
+            ..Default::default()
+        });
+        let session = Session::sample_with(Arc::clone(&shelf));
+        let ids = |tracks: &[Track]| -> Vec<String> {
+            tracks.iter().map(|track| track.id.0.clone()).collect()
+        };
+        let count = |written: &std::sync::Mutex<Vec<String>>, line: &str| {
+            let written = written.lock().expect("what was written down");
+            written.iter().filter(|l| *l == line).count()
+        };
+        let asked = |listing: &str| count(&shelf.listed, listing);
+        // The copy they favourited stands for the one listed, so the list
+        // narrowed to the favourites holds it, and one on none of their
+        // records closes the list. Another artist's favourite is not among
+        // theirs. Their page is not read for the list, and another's that
+        // was opened dates nothing of theirs.
+        session.artist_page("ar-2").await.expect("another's page");
+        let songs = session.artist_tracks("ar-1").await.expect("their songs");
+        assert_eq!(ids(&songs), ["so-what", "single-copy", "live"]);
+        assert_eq!(count(&shelf.read, "artist ar-1"), 0, "their page is left");
+        // No row tells the day it was liked: the list has no column for it.
+        assert!(songs.iter().all(|song| song.added.is_none()), "{songs:?}");
+        assert_eq!(asked("every song of the artist"), 1);
+        assert_eq!(asked("the artist's tracks"), 0, "not the popular ones");
+
+        // Their page once opened, its records date the favourite: of a
+        // newer one than the album, it goes first. Every song is the read
+        // held for the minute, and the stars are as last read.
+        session.artist_page("ar-1").await.expect("their page");
+        let songs = session.artist_tracks("ar-1").await.expect("their songs");
+        assert_eq!(ids(&songs), ["single-copy", "so-what", "live"]);
+        assert_eq!(count(&shelf.read, "artist ar-1"), 1, "read as it opened");
+        assert_eq!(asked("every song of the artist"), 1, "held for the minute");
+        assert_eq!(asked("the stars"), 1, "as last read");
+
+        // A heart set here since, the stars are read again.
+        let hearted = TrackId("so-what".into());
+        let heart = session.set_track_favourite(&hearted, true);
+        heart.await.expect("a heart");
+        session.artist_tracks("ar-1").await.expect("their songs");
+        assert_eq!(asked("the stars"), 2, "read again after a heart");
+        session.artist_tracks("ar-1").await.expect("their songs");
+        assert_eq!(asked("the stars"), 2, "and kept from then on");
+
+        // Their records are kept while fewer than `FEEDS` other pages were
+        // opened since theirs, one opened again and again being one page.
+        for _ in 0..FEEDS {
+            session.artist_page("ar-2").await.expect("another's page");
+        }
+        for n in 2..FEEDS {
+            let other = session.artist_page(&format!("other-{n}")).await;
+            other.expect("another's page");
+        }
+        let songs = session.artist_tracks("ar-1").await.expect("their songs");
+        assert_eq!(ids(&songs), ["single-copy", "so-what", "live"], "dated yet");
+        session
+            .artist_page("other-1")
+            .await
+            .expect("another's page");
+        let songs = session.artist_tracks("ar-1").await.expect("their songs");
+        assert_eq!(ids(&songs), ["so-what", "single-copy", "live"], "let go");
+
+        // Songs the service cannot list are a failure said, not an empty
+        // list.
+        let songs = session.artist_tracks("ar-9").await;
+        assert!(songs.is_err(), "{songs:?}");
+    }
+
+    #[tokio::test]
+    async fn an_artist_has_more_songs_once_the_singles_read_hold_more_than_are_ranked() {
+        // As a service lists a musician with songs put out one by one and
+        // no album: ten ranked, the singles a page at a time.
+        let single = |n: usize| music::Album {
+            track_count: 1,
+            ..dated(&format!("Single {n}"), ReleaseType::Single, "2020-01-01")
+        };
+        let ranked = (0..TOP_TRACKS).map(|n| a_track(&format!("t-{n}")));
+        let pages = vec![
+            (0..TOP_TRACKS).map(single).collect(),
+            vec![single(TOP_TRACKS)],
+        ];
+        let shelf = Arc::new(crate::catalogue::Shelf {
+            tracks: [("loose".into(), ranked.collect())].into(),
+            singles: [("loose".into(), pages)].into(),
+            ..Default::default()
+        });
+        let session = Session::sample_with(shelf);
+        let page = session.artist_page("loose").await.expect("a page");
+        assert!(!page.more_tracks, "every song known of is on the page");
+        let feed = page.releases.expect("the rest of the records");
+        // As many singles as songs ranked may be those very songs.
+        let (first, _) = feed.next().await;
+        assert!(!first.more_tracks);
+        let (second, _) = feed.next().await;
+        assert!(second.more_tracks, "one single more than songs ranked");
+    }
+
+    #[test]
+    fn an_artists_page_says_whether_they_have_more_songs_than_it_lists() {
+        let sized = |tracks: u32| music::Album {
+            id: music::ItemId::provider(format!("al-{tracks}")),
+            track_count: tracks,
+            ..Default::default()
+        };
+        let more = |popular: usize, records: &[u32]| {
+            let artist = music::Artist {
+                top_tracks: (0..popular).map(|n| a_track(&n.to_string())).collect(),
+                albums: records.iter().map(|tracks| sized(*tracks)).collect(),
+                ..Default::default()
+            };
+            page("ar-1", artist).more_tracks
+        };
+        assert!(more(TOP_TRACKS + 1, &[]), "more ranked than the page shows");
+        assert!(!more(TOP_TRACKS, &[]), "every one ranked is shown");
+        assert!(more(3, &[2, 2]), "their records hold more than are ranked");
+        assert!(!more(3, &[2, 1]), "and no more");
+        // A record that does not say how many songs it has may hold any
+        // number.
+        assert!(more(3, &[0]));
+        assert!(!more(0, &[]), "nothing at all");
     }
 
     #[tokio::test]

@@ -269,6 +269,51 @@ fn an_artists_page_is_drawn_over_the_view_behind_it() {
 }
 
 #[test]
+fn see_all_over_an_artists_tracks_opens_every_song_of_theirs_where_there_are_more() {
+    let heading = |app: &mut App| {
+        let shown = drawn(app);
+        let row = shown.lines().find(|row| row.contains("Top Tracks"));
+        row.unwrap_or_else(|| panic!("no heading\n{shown}"))
+            .to_owned()
+    };
+    let mut app = with_artist_open();
+    assert!(heading(&mut app).contains("See all"));
+    app.update(Action::SeeAll);
+    let open = app.open.as_ref().expect("their songs");
+    let theirs = Collection::ArtistTracks(an_artist_page().id);
+    assert_eq!(open.target, Some(theirs));
+    assert_eq!(open.title, "Daft Punk — Tracks");
+
+    // Every song of theirs is on the page: nothing is behind the heading,
+    // and nothing opens.
+    let mut app = with_artist_open();
+    app.update(Action::ArtistLoaded {
+        request: open_request(&app),
+        page: Box::new(crate::library::ArtistPage {
+            more_tracks: false,
+            ..an_artist_page()
+        }),
+    });
+    assert!(!heading(&mut app).contains("See all"));
+    app.update(Action::SeeAll);
+    assert_eq!(app.open.as_ref().expect("their page").target, None);
+    assert!(app.artist.page.is_some(), "their page is still up");
+
+    // A page of their singles read since can bring more songs than the
+    // page lists: the heading then leads to them.
+    let request = open_request(&app);
+    let page = an_artist_page();
+    let records = crate::catalogue::Discography {
+        albums: page.albums,
+        singles: page.singles,
+        more: false,
+        more_tracks: true,
+    };
+    app.update(Action::SinglesRead { request, records });
+    assert!(heading(&mut app).contains("See all"));
+}
+
+#[test]
 fn a_similar_artist_opens_their_own_page() {
     let mut app = with_artist_open();
     app.artist.section = artistview::Section::Similar.index();
@@ -579,6 +624,7 @@ async fn a_grid_of_singles_reads_on_from_the_cards_its_filter_keeps() {
         albums: vec![album("Brought"), album("Long player")],
         singles: Vec::new(),
         more: true,
+        more_tracks: false,
     };
     app.update(Action::SinglesRead { request, records });
     assert_eq!(app.open_cards.len(), 30);
@@ -608,6 +654,7 @@ async fn a_grid_of_singles_stays_on_its_card_when_a_page_goes_above_it() {
         albums: page.albums,
         singles: [vec![newer], page.singles].concat(),
         more: true,
+        more_tracks: false,
     };
     app.update(Action::SinglesRead { request, records });
     assert_eq!(app.open_cards.len(), 31);
