@@ -8,8 +8,8 @@
 //! left.
 
 use ratatui::layout::Rect;
-use ratatui::style::Modifier;
-use ratatui::text::Line;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
@@ -423,8 +423,8 @@ fn bare_header(page: &ArtistPage, open: Option<u16>, width: u16, height: u16) ->
     let said = head_lines(page, false, (width, rows), &Palette::default()).len() as u16;
     let bio = open.or_else(|| {
         // Under a name alone: an album has its artist and year there.
-        let bio = page.bio.as_deref().filter(|_| said == 1)?;
-        let lines = bio_rows(&blurb(bio, false), width);
+        let bio = page.bio.as_ref().filter(|_| said == 1)?;
+        let lines = bio_rows(blurb(bio, false), width);
         Some(lines.min(rows.saturating_sub(2))).filter(|lines| *lines > 0)
     });
     Header {
@@ -446,9 +446,9 @@ pub fn bio_overflow(page: &ArtistPage, width: u16, height: u16) -> u16 {
 /// How many wrapped lines of the blurb, `open` or shut, lie past those
 /// `header` draws.
 fn bio_cut(page: &ArtistPage, header: &Header, open: bool) -> u16 {
-    match (header.text, header.bio, page.bio.as_deref()) {
+    match (header.text, header.bio, page.bio.as_ref()) {
         (Some((_, width)), Some(lines), Some(bio)) => {
-            bio_rows(&blurb(bio, open), width).saturating_sub(lines)
+            bio_rows(blurb(bio, open), width).saturating_sub(lines)
         }
         _ => 0,
     }
@@ -458,19 +458,44 @@ fn bio_cut(page: &ArtistPage, header: &Header, open: bool) -> u16 {
 /// one running text, as in Sonora, so that its line breaks take none of the
 /// few lines there are for it. Its lines are joined as they are: the spaces
 /// that hold two words together stay.
-fn blurb(bio: &str, open: bool) -> std::borrow::Cow<'_, str> {
+fn blurb(bio: &crate::library::Prose, open: bool) -> Text<'_> {
     if open {
-        return bio.into();
+        return slanted(bio).into();
     }
-    let lines = bio.lines().filter(|line| !line.is_empty());
+    let lines = bio.text().lines().filter(|line| !line.is_empty());
     lines.collect::<Vec<_>>().join(" ").into()
+}
+
+/// The blurb's lines, with what its service set in italics slanted: the
+/// titles in one of Apple's.
+fn slanted(bio: &crate::library::Prose) -> Vec<Line<'_>> {
+    let (text, italic) = (bio.text(), Style::new().add_modifier(Modifier::ITALIC));
+    let (mut next, mut ahead) = (0, bio.slanted());
+    let lines = text.split('\n').map(|line| {
+        let (start, end) = (next, next + line.len());
+        next = end + 1;
+        // They come in order: one that ends before this line is behind for
+        // good, and a long text is not searched again at each line.
+        let behind = ahead.iter().take_while(|stretch| stretch.end <= start);
+        ahead = &ahead[behind.count()..];
+        let (mut spans, mut drawn) = (Vec::new(), start);
+        for stretch in ahead.iter().take_while(|stretch| stretch.start < end) {
+            let (from, to) = (stretch.start.max(drawn), stretch.end.min(end));
+            spans.push(Span::raw(&text[drawn..from]));
+            spans.push(Span::styled(&text[from..to], italic));
+            drawn = to;
+        }
+        spans.push(Span::raw(&text[drawn..end]));
+        Line::from(spans)
+    });
+    lines.collect()
 }
 
 /// How many lines the blurb wraps to in `width` columns. Counted as they
 /// are drawn: a line break ends one short, and a Japanese letter takes two
-/// columns. Not the blank ones after its last word.
-fn bio_rows(bio: &str, width: u16) -> u16 {
-    let lines = Paragraph::new(bio.trim_end())
+/// columns.
+fn bio_rows(said: Text<'_>, width: u16) -> u16 {
+    let lines = Paragraph::new(said)
         .wrap(ratatui::widgets::Wrap { trim: true })
         .line_count(width);
     u16::try_from(lines).unwrap_or(u16::MAX)
@@ -562,7 +587,7 @@ where
             height: rows,
         },
     );
-    if let (Some(lines), Some(bio)) = (header.bio, page.bio.as_deref()) {
+    if let (Some(lines), Some(bio)) = (header.bio, page.bio.as_ref()) {
         frame.render_widget(
             Paragraph::new(blurb(bio, bio_open))
                 .style(palette.subtitle())
@@ -1575,7 +1600,7 @@ mod tests {
         // the portrait and offers the rest.
         let long = "word ".repeat(400);
         let mut p = full_page();
-        p.bio = Some(long.clone());
+        p.bio = Some(long.clone().into());
         let tracks = tracklist::TrackListState::default();
         let g: [carousel::CarouselState; Section::ALL.len()] = Default::default();
         let favourites = std::collections::HashSet::new();
@@ -1626,7 +1651,7 @@ mod tests {
         // The hint points at a key; a blurb that already fits would have it
         // change nothing, whatever blank lines were left after it.
         let mut p = full_page();
-        p.bio = Some(format!("Two words.{}", "\n".repeat(9)));
+        p.bio = Some(format!("Two words.{}", "\n".repeat(9)).into());
         let tracks = tracklist::TrackListState::default();
         let g: [carousel::CarouselState; Section::ALL.len()] = Default::default();
         let favourites = std::collections::HashSet::new();
@@ -1663,9 +1688,9 @@ mod tests {
     }
 
     /// `n` short lines, as someone lists their dates or their links.
-    fn short_lines(n: usize) -> Option<String> {
+    fn short_lines(n: usize) -> Option<crate::library::Prose> {
         let lines: Vec<String> = (0..n).map(|i| format!("line {i}")).collect();
-        Some(lines.join("\n"))
+        Some(lines.join("\n").into())
     }
 
     #[test]
@@ -1673,9 +1698,43 @@ mod tests {
         // It has fewer letters than the six lines beside the portrait have
         // columns: a Japanese letter takes two.
         let mut p = full_page();
-        p.bio = Some("あ".repeat(400));
+        p.bio = Some("あ".repeat(400).into());
         let text = geometry::text(&draw_page(&p, 44));
         assert!(text.contains("b for more"), "{text}");
+    }
+
+    #[test]
+    fn an_open_blurb_slants_what_its_service_set_in_italics_and_a_shut_one_nothing() {
+        let slanted = |wrote: &str, head| {
+            let mut p = full_page();
+            p.bio = crate::library::prose(wrote);
+            let buf = draw_headed(&p, head, 44);
+            let slanted = |cell: &&ratatui::buffer::Cell| cell.modifier.contains(Modifier::ITALIC);
+            let cells = buf.content().iter().filter(slanted);
+            let slanted = cells.map(|cell| cell.symbol()).collect::<String>();
+            (slanted, geometry::text(&buf))
+        };
+        let wrote = "Their debut <i>Homework</i> came out.\n\nThen <i>Discovery</i>, in 2001.";
+        let (titles, text) = slanted(wrote, Head::Bio);
+        assert_eq!(titles, "HomeworkDiscovery");
+        // Each word once: the title, what leads to it and what follows.
+        for said in ["Their debut Homework came out.", "Then Discovery, in 2001."] {
+            assert!(text.contains(said), "{said}\n{text}");
+        }
+        for word in ["Their", "Homework", "Then", "2001"] {
+            assert_eq!(text.matches(word).count(), 1, "{word}\n{text}");
+        }
+        let (titles, text) = slanted(wrote, Head::Whole);
+        assert_eq!(titles, "");
+        let said = "Their debut Homework came out. Then Discovery, in 2001.";
+        assert!(text.contains(said), "{text}");
+        // Italics left open over a paragraph's end go on in the next.
+        let (words, text) = slanted("One <i>two.\n\nThree</i> four.", Head::Bio);
+        assert_eq!(words, "two.Three");
+        assert!(
+            text.contains("One two.") && text.contains("Three four."),
+            "{text}"
+        );
     }
 
     #[test]

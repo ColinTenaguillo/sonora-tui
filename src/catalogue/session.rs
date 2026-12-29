@@ -6760,7 +6760,8 @@ mod tests {
                 biography: Some(written.into()),
                 ..Default::default()
             };
-            page("ar-1", artist).bio
+            let bio = page("ar-1", artist).bio;
+            bio.map(|prose| prose.text().to_owned())
         };
         // With no blank line every line is a paragraph, as in Sonora.
         assert_eq!(read("One.\r\nTwo.\n").as_deref(), Some("One.\n\nTwo."));
@@ -6768,6 +6769,89 @@ mod tests {
         let listed = read("One.\n \n\nBooking:\nme@example.com");
         assert_eq!(listed.as_deref(), Some("One.\n\nBooking:\nme@example.com"));
         assert_eq!(read(" \n"), None, "no words, no biography");
+    }
+
+    #[test]
+    fn an_artists_biography_loses_its_markup_and_keeps_what_was_set_in_italics() {
+        let read = |written: &str| {
+            let artist = music::Artist {
+                biography: Some(written.into()),
+                ..Default::default()
+            };
+            page("ar-1", artist).bio.expect("a biography")
+        };
+        let slanted = |prose: &crate::library::Prose| -> Vec<String> {
+            let stretches = prose.slanted().iter();
+            stretches
+                .map(|s| prose.text()[s.clone()].to_owned())
+                .collect()
+        };
+        // Apple marks a title so, in either case.
+        let apple = read("Their debut <i>Homework</i> came out.\n\nThen <I>Discovery</I>.");
+        let plain = "Their debut Homework came out.\n\nThen Discovery.";
+        assert_eq!(apple.text(), plain);
+        assert_eq!(slanted(&apple), ["Homework", "Discovery"]);
+        // The link Last.fm ends a summary with, as a Subsonic server hands
+        // it over.
+        let link = "<a href=\"https://www.last.fm/music/Daft+Punk\">Read more on Last.fm</a>";
+        let lastfm = read(&format!("A duo from Paris. {link}"));
+        assert_eq!(lastfm.text(), "A duo from Paris. Read more on Last.fm");
+        assert_eq!(slanted(&lastfm), [""; 0]);
+        // What Navidrome's demo server says of Front 242: a title, no tag.
+        let title = "1991's Tyranny >For You< saw Front 242 move towards a complex sound";
+        assert_eq!(read(title).text(), title);
+        assert_eq!(read("I <3 this > that").text(), "I <3 this > that");
+        // A line that held a tag alone is a blank one, and a mark without
+        // its partner slants nothing.
+        let odd = read("One <i>two.\n<br>\nThree</i> four.\nFive.");
+        assert_eq!(odd.text(), "One two.\n\nThree four.\nFive.");
+        assert_eq!(slanted(&odd), ["two.\n\nThree"]);
+        for lone in ["A <i>lone mark.", "A lone</i> mark.", "A <i></i>lone mark."] {
+            let read = read(lone);
+            assert_eq!((read.text(), slanted(&read).len()), ("A lone mark.", 0));
+        }
+        assert_eq!(slanted(&read("One <i>two</i> three</i>.")), ["two"]);
+        // What people write between angle brackets is no tag.
+        for written in [
+            "i miss u </3\n\nmore here -> insta: @x",
+            "Booking: <me@example.com>",
+            "Site: <https://example.com>",
+        ] {
+            assert_eq!(read(written).text(), written);
+        }
+        // A tag that breaks a line breaks it here too.
+        for tag in ["br", "br/", "BR /", "p", "/p", "div", "/div", "li", "/li"] {
+            let broken = read(&format!("Formed in 1993.<{tag}>Split in 2021."));
+            assert_eq!(broken.text(), "Formed in 1993.\n\nSplit in 2021.", "{tag}");
+        }
+        // A line of italics around nothing is a blank one, wherever it is.
+        assert_eq!(
+            read("One.\n<i>\nTwo</i> three.").text(),
+            "One.\n\nTwo three."
+        );
+        assert_eq!(read("All of it.\n<i></i>").text(), "All of it.");
+        for edged in ["One.\nTwo.\n<i></i>", "<i></i>\nOne.\nTwo."] {
+            assert_eq!(read(edged).text(), "One.\n\nTwo.", "{edged:?}");
+        }
+        let empty = music::Artist {
+            biography: Some("<i> </i>".into()),
+            ..Default::default()
+        };
+        assert_eq!(page("ar-1", empty).bio, None, "no words, no biography");
+        // A tag taken out brings no other one about, and a `<` that opens
+        // none hides no tag after it.
+        assert_eq!(read("5 <<br>b and c > d").text(), "5 <\n\nb and c > d");
+        assert_eq!(slanted(&read("<<b>i>x</i>")).len(), 0);
+        assert_eq!(read("a < b > c").text(), "a < b > c");
+        let after = read("x <b and <i>c</i>");
+        assert_eq!(
+            (after.text(), slanted(&after)),
+            ("x <b and c", vec!["c".to_owned()])
+        );
+        // The marks italics are kept as while the text is divided are no
+        // letters of it.
+        let marks = read("A\u{e000}B\u{e001} c");
+        assert_eq!((marks.text(), slanted(&marks).len()), ("AB c", 0));
     }
 
     #[test]

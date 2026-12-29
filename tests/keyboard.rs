@@ -444,7 +444,7 @@ fn an_artists_page_draws_every_top_track_it_has() {
     let mut app = app();
     let mut page = an_artist();
     page.picture = Some("http://x".into());
-    page.bio = Some("word ".repeat(200));
+    page.bio = sonora_tui::library::prose(&"word ".repeat(200));
     page.top_tracks = (0..4)
         .map(|i| {
             sonora_tui::domain::Track::sample(

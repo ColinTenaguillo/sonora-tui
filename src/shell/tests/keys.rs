@@ -1485,7 +1485,7 @@ fn every_hint_names_the_key_its_action_was_moved_to() {
         let mut app = with_a_bio_to_open();
         if let Some(page) = app.artist.page.as_mut() {
             page.picture = Some("portrait".into());
-            page.bio = Some("Two words. ".repeat(800));
+            page.bio = Some("Two words. ".repeat(800).into());
         }
         app.artist.bio_open = open;
         shows(app, hint);
