@@ -132,7 +132,8 @@ fn j_and_k_scroll_an_open_bio_that_runs_past_the_pane() {
             (0..600)
                 .map(|i| format!("w{i}"))
                 .collect::<Vec<_>>()
-                .join(" "),
+                .join(" ")
+                .into(),
         );
     }
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(130, 40)).unwrap();
@@ -221,7 +222,7 @@ fn b_opens_the_bio_of_an_artist_with_no_picture_too() {
     let lines: Vec<String> = (1..=60).map(|n| format!("Line {n}.")).collect();
     let artist = app.artist.page.as_mut().unwrap();
     assert!(artist.picture.is_none());
-    artist.bio = Some(lines.join("\n"));
+    artist.bio = Some(lines.join("\n").into());
     let page = drawn(&mut app);
     press(&mut app, KeyCode::Char('b'));
     let text = drawn(&mut app);

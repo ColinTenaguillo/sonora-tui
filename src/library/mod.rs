@@ -136,21 +136,123 @@ pub struct AlbumRail {
     pub artists: Vec<Artist>,
 }
 
+/// What a service wrote about an artist, ready to draw: its words, the
+/// paragraphs a blank line apart, and the stretches of them it set in
+/// italics. Made by [`prose`] alone, so each stretch lies in the words.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Prose {
+    text: String,
+    slanted: Vec<std::ops::Range<usize>>,
+}
+
+impl Prose {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The stretches to slant, in bytes of the text and in its order.
+    pub fn slanted(&self) -> &[std::ops::Range<usize>] {
+        &self.slanted
+    }
+}
+
+#[cfg(test)]
+impl From<&str> for Prose {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+#[cfg(test)]
+impl From<String> for Prose {
+    fn from(text: String) -> Self {
+        let slanted = Vec::new();
+        Self { text, slanted }
+    }
+}
+
+/// Where italics begin and end in a text whose tags were read: two letters
+/// no service writes, taken out of what it wrote before its tags are read.
+const SLANT: [char; 2] = ['\u{e000}', '\u{e001}'];
+
 /// What a service `wrote` about an artist as its paragraphs, a blank line
 /// apart, divided as Sonora divides it: by the blank lines it has, the
 /// single breaks between them kept, and with none every line is a
-/// paragraph. `None` where it wrote no words.
-pub fn prose(wrote: &str) -> Option<String> {
-    let lines: Vec<&str> = wrote.trim().lines().map(str::trim).collect();
-    let paragraphs: Vec<String> = match lines.contains(&"") {
+/// paragraph. Its markup is dropped, as Sonora drops it: the link Last.fm
+/// ends a summary with keeps its words, and what Apple sets in italics is
+/// slanted. `None` where it wrote no words.
+pub fn prose(wrote: &str) -> Option<Prose> {
+    let marked = marked(wrote);
+    let blank = |line: &&str| {
+        line.chars()
+            .all(|c| c.is_whitespace() || SLANT.contains(&c))
+    };
+    let lines: Vec<&str> = marked.lines().map(str::trim).collect();
+    let first = lines.iter().position(|line| !blank(line))?;
+    let last = lines.iter().rposition(|line| !blank(line))?;
+    let lines = &lines[first..=last];
+    let paragraphs: Vec<String> = match lines.iter().any(blank) {
         true => {
-            let blocks = lines.split(|line| line.is_empty());
+            let blocks = lines.split(blank);
             let kept = blocks.filter(|block| !block.is_empty());
             kept.map(|block| block.join("\n")).collect()
         }
-        false => lines.into_iter().map(str::to_owned).collect(),
+        false => lines.iter().map(|line| (*line).to_owned()).collect(),
     };
-    Some(paragraphs.join("\n\n")).filter(|prose| !prose.is_empty())
+    let (mut text, mut slanted, mut from) = (String::new(), Vec::new(), None);
+    for c in paragraphs.join("\n\n").chars() {
+        match SLANT.iter().position(|mark| *mark == c) {
+            Some(0) => from = Some(text.len()),
+            Some(_) => {
+                let from = from.take().filter(|from| *from < text.len());
+                slanted.extend(from.map(|from| from..text.len()));
+            }
+            None => text.push(c),
+        }
+    }
+    Some(Prose { text, slanted })
+}
+
+/// What a service `wrote` with its tags read: italics become the two marks
+/// of [`SLANT`], a tag that ends a line a line break, and any other
+/// nothing. A `<` that opens no tag is a letter like any other.
+fn marked(wrote: &str) -> String {
+    let wrote = wrote.replace(SLANT, "");
+    let mut read = String::with_capacity(wrote.len());
+    let mut rest = wrote.as_str();
+    while let Some(at) = rest.find('<') {
+        let (before, after) = rest.split_at(at);
+        read.push_str(before);
+        let Some((name, len)) = tag(after) else {
+            read.push('<');
+            rest = &after[1..];
+            continue;
+        };
+        match name.to_ascii_lowercase().as_str() {
+            "i" => read.push(SLANT[0]),
+            "/i" => read.push(SLANT[1]),
+            "br" | "p" | "/p" | "div" | "/div" | "li" | "/li" => read.push('\n'),
+            _ => {}
+        }
+        rest = &after[len..];
+    }
+    read + rest
+}
+
+/// The tag `text` begins with: its name, after the `/` of one that closes,
+/// and how many bytes it takes. A name is a word right after the `<`, so
+/// that an address, a link or a heart someone wrote between angle brackets,
+/// or "Tyranny >For You<", is none.
+fn tag(text: &str) -> Option<(&str, usize)> {
+    let inner = text.strip_prefix('<')?;
+    let end = inner.find(['<', '>'])?;
+    let body = inner[..end].trim_end_matches('/');
+    let name = body.split_whitespace().next()?;
+    let word = name.strip_prefix('/').unwrap_or(name);
+    let named = word.starts_with(|c: char| c.is_ascii_alphabetic())
+        && word.chars().all(|c| c.is_ascii_alphanumeric());
+    let closed = inner[end..].starts_with('>');
+    (closed && named && body.starts_with(name)).then_some((name, end + 2))
 }
 
 /// Everything an artist's page shows -- or an album's, see [`PageKind`].
@@ -172,7 +274,7 @@ pub struct ArtistPage {
     /// generated, so plenty of artists have none — Prince has six thousand
     /// words and Kaaris nothing at all. Its paragraphs a blank line apart,
     /// as [`prose`] leaves them.
-    pub bio: Option<String>,
+    pub bio: Option<Prose>,
     pub top_tracks: Vec<Track>,
     pub albums: Vec<Album>,
     /// EPs and singles, which the web client shows as its own row under the
