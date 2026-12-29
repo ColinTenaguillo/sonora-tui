@@ -3475,6 +3475,11 @@ impl App {
             | settings::Setting::Quality => Some(Action::Retune(which)),
             // The output module reads it; the loop tells it.
             settings::Setting::MatchRate => Some(Action::SettingChanged(which)),
+            // Seen now, in the queue.
+            settings::Setting::Autoplay => {
+                self.autoplay_changed();
+                None
+            }
             // The icons are already swapped -- `cycle` does that, so the row
             // shows the new set as it is chosen -- and the rest of the
             // screen picks them up on the next frame. An output is picked
@@ -3484,7 +3489,6 @@ impl App {
             // Its libraries and channels are picked from the list Enter opens.
             | settings::Setting::Library
             | settings::Setting::Channel
-            | settings::Setting::Autoplay
             | settings::Setting::Explicit
             // Read at each position the engine reports.
             | settings::Setting::SponsorBlock
@@ -7894,6 +7898,7 @@ impl App {
 
     fn toggle_autoplay(&mut self) -> Option<Action> {
         self.config.playback.autoplay = !self.config.playback.autoplay;
+        self.autoplay_changed();
         if !self.save_config() {
             return None;
         }
@@ -7903,6 +7908,26 @@ impl App {
             "autoplay off"
         });
         None
+    }
+
+    /// Turned off, autoplay takes the songs it found and that are still to
+    /// come out of the queue, as Sonora's does: the music then stops at the
+    /// end of what was asked for. The song playing plays on, and turning it
+    /// on again brings nothing back before the queue nears its end.
+    fn autoplay_changed(&mut self) {
+        // A radio that named only songs queued then has some to bring once
+        // they left.
+        self.queue.forget_dead_ends();
+        if self.config.playback.autoplay {
+            return;
+        }
+        let (row, before) = (self.queue_list.selected, self.queue.len());
+        self.queue_list.selected = self.queue.leave_autoplay_out(row);
+        // As for a row taken out by hand: the covers of those that left
+        // stay up otherwise.
+        if self.queue.len() < before {
+            self.repaint = Repaint::Wipe;
+        }
     }
 
     fn fetch_track_album(&mut self, id: crate::domain::TrackId) -> Option<Action> {
@@ -7970,8 +7995,10 @@ impl App {
         self.queue.mark_answered(&seed);
         // An answer for an end the queue no longer has (a track added,
         // another album started) belongs behind nothing now; the new end
-        // is asked about in its turn.
-        if self.queue_end().is_none_or(|end| end.id != seed) {
+        // is asked about in its turn. One asked for before autoplay was
+        // turned off is wanted no more than the songs that left with it.
+        let wanted = self.config.playback.autoplay;
+        if !wanted || self.queue_end().is_none_or(|end| end.id != seed) {
             return self.next_autoplay_seed();
         }
         // Marked as autoplay, which is what it is: what TIDAL

@@ -4014,6 +4014,110 @@ fn the_open_queue_keeps_its_cursor_on_its_song_as_autoplay_takes_out_the_ones_he
 }
 
 #[test]
+fn autoplay_turned_off_takes_the_songs_it_found_and_that_are_still_to_come_out_of_the_queue() {
+    // By `i` in the queue and by the row of Settings alike. R1 was heard
+    // and R2 plays: both stay, as in Sonora.
+    for by_key in [true, false] {
+        let mut app = signed_in(sidebar::Section::Tracks);
+        app.queue = crate::playback::Queue::new(titled(&["One", "Two"]), 1);
+        app.queue.append_autoplay(titled(&["R1", "R2", "R3", "R4"]));
+        app.queue.jump_to(3);
+        if by_key {
+            press(&mut app, KeyCode::Char('Q'));
+            press(&mut app, KeyCode::Down);
+            press(&mut app, KeyCode::Down);
+            assert_eq!(highlighted(&mut app), "6 R4");
+            let _ = app.take_repaint();
+            press(&mut app, KeyCode::Char('i'));
+            // The rows that left drew their covers.
+            assert!(app.take_repaint() == Repaint::Wipe);
+        } else {
+            app.sidebar.select(sidebar::Section::Settings);
+            go_to_setting(&mut app, settings::Setting::Autoplay);
+            press(&mut app, KeyCode::Char('l'));
+            app.sidebar.select(sidebar::Section::Tracks);
+            press(&mut app, KeyCode::Char('Q'));
+        }
+        let screen = drawn(&mut app);
+        assert!(screen.contains("autoplay off"), "{screen}");
+        assert!(screen.contains("R1") && screen.contains("R2"), "{screen}");
+        let gone = !screen.contains("R3") && !screen.contains("R4");
+        assert!(gone, "by the key: {by_key}\n{screen}");
+        // The cursor that was on one of them is on the last song left.
+        assert_eq!(highlighted(&mut app), "4 R2");
+
+        // Turned on again, nothing comes back by itself.
+        if by_key {
+            press(&mut app, KeyCode::Char('i'));
+            let screen = drawn(&mut app);
+            assert!(!screen.contains("autoplay off"), "{screen}");
+            assert!(!screen.contains("R3"), "{screen}");
+        }
+    }
+}
+
+#[test]
+fn a_radio_asked_for_before_autoplay_was_turned_off_adds_nothing_and_starts_nothing() {
+    // The queue ran out with the radio of its last song still on its way.
+    let tracks = titled(&["One"]);
+    let radio = || Action::QueueRadio {
+        seed: tracks[0].id.clone(),
+        tracks: titled(&["Radio"]),
+    };
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.queue = crate::playback::Queue::new(tracks.clone(), 0);
+    app.now_playing.track = app.queue.current().cloned();
+    app.now_playing.playing = true;
+    app.update(finished());
+    let _ = app.take_repaint();
+    app.update(Action::ToggleAutoplay);
+    assert!(app.take_repaint() == Repaint::None, "no row left the queue");
+    let next = app.update(radio());
+    assert!(next.is_none(), "{next:?}");
+    press(&mut app, KeyCode::Char('Q'));
+    let screen = drawn(&mut app);
+    assert!(
+        screen.contains("One") && !screen.contains("Radio"),
+        "{screen}"
+    );
+
+    // Turned on again, the same answer is taken: nothing of the first is
+    // held against the song.
+    app.update(Action::ToggleAutoplay);
+    let next = app.update(radio());
+    assert!(matches!(next, Some(Action::PlayQueued)), "{next:?}");
+    assert!(drawn(&mut app).contains("Radio"));
+}
+
+#[test]
+fn autoplay_turned_on_again_asks_about_an_end_that_led_nowhere_while_its_songs_were_queued() {
+    // One's radio names Radio alone and Radio's names One alone: with both
+    // queued, neither leads anywhere.
+    let radio = |seed: &str, title: &str| Action::QueueRadio {
+        seed: crate::domain::TrackId(seed.into()),
+        tracks: titled(&[title]),
+    };
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.config.playback.autoplay = true;
+    app.queue = crate::playback::Queue::new(titled(&["One"]), 0);
+    app.now_playing.track = app.queue.current().cloned();
+    app.now_playing.playing = true;
+    assert_eq!(followed(&mut app, at(1)).as_deref(), Some("One"));
+    app.update(radio("One", "Radio"));
+    assert_eq!(followed(&mut app, at(2)).as_deref(), Some("Radio"));
+    app.update(radio("Radio", "One"));
+    assert_eq!(followed(&mut app, at(3)).as_deref(), Some("One"));
+    app.update(radio("One", "Radio"));
+    assert_eq!(followed(&mut app, at(4)), None);
+
+    // Radio left with autoplay, so One's radio has something to bring.
+    app.update(Action::ToggleAutoplay);
+    assert_eq!(followed(&mut app, at(5)), None, "turned off");
+    app.update(Action::ToggleAutoplay);
+    assert_eq!(followed(&mut app, at(6)).as_deref(), Some("One"));
+}
+
+#[test]
 fn the_open_queue_keeps_its_cursor_on_its_song_as_shuffle_moves_the_rows() {
     use music::connect::Command;
     let mut app = signed_in(sidebar::Section::Tracks);

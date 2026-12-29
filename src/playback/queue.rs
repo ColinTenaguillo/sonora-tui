@@ -815,7 +815,17 @@ impl Queue {
     /// track playing kept, and answer where the list's `row` now is: on
     /// its track, or on the one that took its place.
     pub fn leave_out(&mut self, ids: &std::collections::HashSet<TrackId>, row: usize) -> usize {
-        let named = |i: &&usize| self.track(**i).is_some_and(|t| ids.contains(&t.id));
+        self.take_out(|entry| ids.contains(&entry.track.id), row)
+    }
+
+    /// The same for every track autoplay found: what leaves with it once
+    /// it is turned off.
+    pub fn leave_autoplay_out(&mut self, row: usize) -> usize {
+        self.take_out(|entry| entry.source == Source::Autoplay, row)
+    }
+
+    fn take_out(&mut self, named: impl Fn(&Entry) -> bool, row: usize) -> usize {
+        let named = |i: &&usize| self.list.get(**i).is_some_and(&named);
         let gone: std::collections::HashSet<usize> =
             self.to_come().filter(named).copied().collect();
         let above = self
