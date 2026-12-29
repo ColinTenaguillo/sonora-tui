@@ -155,8 +155,10 @@ pub struct Track {
     /// AI music is matched against.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub channels: Vec<String>,
-    /// The recording's ISRC, when the service gives one: what a scrobbler
-    /// looks the listen up on MusicBrainz by before its artist and title.
+    /// The recording's ISRC, when the service or the file's tags give one,
+    /// as they write it: what a scrobbler looks the listen up on MusicBrainz
+    /// by before its artist and title, and what a lyrics source knows the
+    /// recording by under another name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isrc: Option<String>,
     /// Where it sits on its album, when the service says: a scrobbler

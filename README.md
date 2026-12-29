@@ -674,11 +674,13 @@ way: timed word by word over timed by line over plain, then the source Sonora
 prefers, then a close match over a loose one. The first synced sheet found
 shows at once, and the best takes its place as soon as no source still
 answering could beat it, or once all have; one that takes more than fifteen
-seconds is left out. The song a radio station says it plays, when it names
-its artist too, gets its words as a page to scroll, once every source has
-answered: nothing tells how far into the song the stream is. Under them, where
-they came from, linked where the source asks for it, who wrote them, and
-who submitted them to Unison.
+seconds is left out. A track that carries its ISRC, from the service or from a
+file's tags, is asked by it at lrc.red and Unison as well: a sheet listed there
+under another name, a translated title for one, is still its own. The song a
+radio station says it plays, when it names its artist too, gets its words as a
+page to scroll, once every source has answered: nothing tells how far into the
+song the stream is. Under them, where they came from, linked where the source
+asks for it, who wrote them, and who submitted them to Unison.
 
 A line in another writing system has how it is read in Latin letters under
 it, muted: a romanisation worked out on your machine, as Sonora's is.

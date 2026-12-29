@@ -2794,7 +2794,9 @@ fn retag_queue(
 /// Lets go of the lyrics found by the tags `fresh` had, and looks them up
 /// again where the pane is open on it. Those of the track playing stay
 /// where its new tags ask the same, as after a change of the year: Sonora
-/// keeps them so.
+/// keeps them so. An ISRC taken off the file asks anew all the same, where
+/// a listing that leaves one out would not: the words kept may be those of
+/// the recording a wrong one named.
 fn look_up_again(
     app: &mut App,
     session: &crate::catalogue::Session,
@@ -2803,7 +2805,7 @@ fn look_up_again(
 ) {
     let query = lyricsview::query(fresh, session.slug(), session.kind());
     let asked = app.lyrics_ask(&fresh.id);
-    if asked.is_some_and(|(asked, _)| asked.asks_same(&query)) {
+    if asked.is_some_and(|(asked, _)| asked.asks_same(&query) && asked.isrc == query.isrc) {
         return;
     }
     app.lyrics.found.remove(&fresh.id);
@@ -16431,7 +16433,7 @@ mod tests {
             title: format!("{} (live)", track.title),
             ..track.clone()
         };
-        // The title the loop looks the lyrics up by next, if it does.
+        // What the loop asks the lyrics by next, if it does.
         let looked_up = |looped: &mut Looped, written: crate::domain::Track| {
             looped.send(Some(Action::TagsWritten {
                 session: looped.app.session.clone().expect("signed in"),
@@ -16439,7 +16441,7 @@ mod tests {
                 albums: Vec::new(),
             }));
             match looped.rx.try_recv() {
-                Ok(Action::LoadLyrics(id)) => looped.app.lyrics_ask(&id).map(|(q, _)| q.title),
+                Ok(Action::LoadLyrics(id)) => looped.app.lyrics_ask(&id).map(|(q, _)| q),
                 _ => None,
             }
         };
@@ -16452,9 +16454,22 @@ mod tests {
             assert!(drawn.contains(said), "{drawn}");
         }
         let by = looked_up(&mut looped, live(&files[0]));
-        assert_eq!(by.as_deref(), Some("Song 1 (live)"));
+        assert_eq!(by.map(|q| q.title).as_deref(), Some("Song 1 (live)"));
         let drawn = screen(&mut looped);
         assert!(drawn.contains("Looking for the words…"), "{drawn}");
+
+        // A code written is a new question: a source may list the
+        // recording by it under another name.
+        let coded = crate::domain::Track {
+            isrc: Some("USRC12100001".into()),
+            ..live(&files[0])
+        };
+        let by = looked_up(&mut looped, coded.clone());
+        assert_eq!(by.and_then(|q| q.isrc), music::Isrc::read("USRC12100001"));
+        assert_eq!(looked_up(&mut looped, coded), None);
+        // And so is one taken off: the words may be those it found.
+        let by = looked_up(&mut looped, live(&files[0]));
+        assert_eq!(by.map(|q| q.isrc), Some(None));
 
         // With the pane shut, they are as it opens again.
         looped.app.update(nothing());
