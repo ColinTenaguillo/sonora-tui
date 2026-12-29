@@ -331,8 +331,10 @@ what is not in the library.
 
 `@` opens the page of an account: the owner of the playlist under the
 cursor or of the one open, the person under it in a list of followers,
-and your own where nothing names another; a
-playlist that does not say whose it is opens none, unless it is yours. It
+whoever wrote the comment picked in the comments pane, or the one left at
+the moment the cursor is on down a song's page, and your own where
+nothing names another; a playlist or a comment that does not say whose it
+is opens none, unless the playlist is yours. It
 says who they are (their picture in a pane tall enough for it, how many
 follow them and they follow, their handle and the first lines of what
 they wrote) over what they share, in rows named as Sonora names them:
@@ -501,7 +503,7 @@ Press `?` in the app for the full list.
 | `A` | Favourite the track, or take it out again |
 | `F` | Favourite the artist, album, playlist or mix under the cursor, or the one whose view is open; again to take it out. A playlist of your own stays in the library until `D` deletes it. On the page of an account you can follow, follow that account, or stop |
 | `!` | Spotify, Apple Music: pin the artist, album or playlist under the cursor, or the one whose view is open, to the top of its list; again to unpin it |
-| `@` | Open the page of the account that owns the playlist under the cursor, of the person under it in a list of followers, or the one whose view is open; your own where nothing names another |
+| `@` | Open the page of the account that owns the playlist under the cursor, of the person under it in a list of followers, of whoever wrote the comment picked, or the one whose view is open; your own where nothing names another |
 | `y` | Copy a link to the selected track, album, playlist or artist; a Navidrome server makes a share for it. It is shown in the status bar, and sent to the clipboard through the terminal (OSC 52), which most pass on; in tmux, with `set -g set-clipboard on` |
 | `Y` | Copy a link to the selected track, album or artist that opens on any service, through [sono.rs](https://sono.rs), as Sonora's does. A song whose ISRC the service gives has its link at once; for anything else sono.rs is sent its link on a public service, or its title and artist where it is in files, on a server of yours or in the history, which may come from another service |
 | `P` | Add the selected track, the tracks picked with `v` (each once), or every track of the album or playlist card under the cursor, to one of your playlists or one shared with you (Spotify, Apple Music, Jellyfin say which those are) — a list with covers and sizes, `/` to search it — or to a new one named on the spot. A smart playlist, whose tracks the server chooses, is not offered |
@@ -527,7 +529,7 @@ Press `?` in the app for the full list.
 | `r` | Repeat: off, all, one |
 | `S` | Sleep timer: 15, 30, 45, 60 minutes, end of track, off |
 | `L` | The lyrics, synced where they are — `j`/`k` to scroll, `Esc` to close. Over them, as over the comments, the keys for a track (`A`, `P`, `e`, `w`…) act on the song they are of, and those for the list behind do nothing |
-| `W` | YouTube Music, SoundCloud: what listeners wrote about the song playing — `j`/`k` to move, `l`/`h` to show and hide the replies, `m` to read a long comment in full and to cut it again, `Enter` to play from the moment a comment was left at, `Esc` to close |
+| `W` | YouTube Music, SoundCloud: what listeners wrote about the song playing — `j`/`k` to move, `l`/`h` to show and hide the replies, `m` to read a long comment in full and to cut it again, `Enter` to play from the moment a comment was left at, `@` to open the page of whoever wrote it, `Esc` to close |
 | `Z` | Zen: the playing track's cover alone over the bar; `Space`, `A`, `P` and `S` act on it there, `L` puts its lyrics beside the cover — `Z` or `Esc` to leave |
 | `B` | Put the sidebar away, the pane taking its width; again to bring it back. Kept for the next start |
 | `U` | Sonora Sessions: listen together with people on Sonora, or here. Start a Session and read its six-digit code out, or join a friend's with theirs; whatever anyone in it plays, pauses or seeks to plays the same for everyone, each on the service they are signed in to, a song of another service found on yours. A song yours lacks holds playback here until the Session moves on. The box shows who is in it; its host removes someone with `x`, and leaving ends it for everyone when you host it |
@@ -753,7 +755,9 @@ up at its foot as playback passes them, as in Sonora: the first three of
 each stretch of two seconds, three at most at once, for five seconds
 each, and a jump along the song takes them down. A pop-up shows two
 lines of what its comment says, and they keep to the lowest third of the
-pane, the newest first: on a short pane that one stands alone.
+pane, the newest first: on a short pane that one stands alone. `@` on a
+comment or a reply shuts the pane for the page of whoever wrote it, as
+their name leads there in Sonora.
 
 ## Scrobbling
 

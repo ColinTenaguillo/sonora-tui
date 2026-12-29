@@ -1208,9 +1208,10 @@ impl App {
         }
     }
 
-    /// The lyrics or the comments shut, as the search box opens in the view
-    /// under them: what was typed there was out of sight, the keys that
-    /// shut them letters of it.
+    /// The lyrics or the comments shut, as the search box or the page of
+    /// whoever wrote a comment opens in the view under them: what was typed
+    /// or asked for there was out of sight, the keys that shut them letters
+    /// of what is typed.
     fn shut_panes(&mut self) {
         if self.lyrics.open {
             self.lyrics.toggle();
@@ -8329,13 +8330,46 @@ impl App {
         card.or(open).or_else(whose)
     }
 
+    /// The comment `@` is for: the one picked in the comments pane, or the
+    /// one the cursor is on down a song's page, while that page is what
+    /// the pane shows and not under a search.
+    fn comment_in_hand(&self) -> Option<&music::Comment> {
+        if self.comments.open {
+            return self.comments.picked();
+        }
+        let on_page = self.showing() == Showing::Song;
+        self.song.comment().filter(|_| on_page)
+    }
+
+    /// Take the pane for the page of the account `id`, unless it is up
+    /// already.
+    fn open_page_of(&mut self, id: String) {
+        let target = Collection::User(id);
+        if !self.already_showing(&target, "") {
+            // Headed as Sonora heads the page, until it says who it is.
+            self.open_for(Some(target), false, "Profile".into(), String::new(), None);
+        }
+    }
+
     /// What `@` does: open the page of the account behind what is under the
-    /// cursor or open, a playlist's owner, and the listener's own where
-    /// nothing names another.
+    /// cursor or open, a playlist's owner or whoever wrote a comment, and
+    /// the listener's own where nothing names another.
     fn open_account(&mut self) -> Option<Action> {
         let session = self.session.clone()?;
         if !session.keeps_accounts() {
             self.say(crate::catalogue::NO_ACCOUNTS);
+            return None;
+        }
+        // A comment opens the page of whoever wrote it, as Sonora links
+        // their name to it; one whose author has no id opens none, and
+        // never the listener's own.
+        if let Some(author) = self.comment_in_hand().map(|c| c.author.id.clone()) {
+            if author.is_empty() {
+                self.say("this comment does not say whose it is");
+                return None;
+            }
+            self.open_page_of(author);
+            self.shut_panes();
             return None;
         }
         // A playlist that does not say whose it is is not the listener's
@@ -8353,11 +8387,7 @@ impl App {
             });
             return None;
         };
-        let target = Collection::User(id);
-        if !self.already_showing(&target, "") {
-            // Headed as Sonora heads the page, until it says who it is.
-            self.open_for(Some(target), false, "Profile".into(), String::new(), None);
-        }
+        self.open_page_of(id);
         None
     }
 
@@ -11353,6 +11383,12 @@ impl App {
             KeyCode::Char('m') => {
                 self.comments.read_more();
                 return Some(None);
+            }
+            // With none picked the key stays what it is under any pane:
+            // for nothing, what it would read being out of sight. Signed
+            // out it is a letter typed into the sign-in screen.
+            KeyCode::Char('@') if self.session.is_some() && self.comments.picked().is_some() => {
+                return Some(self.open_account());
             }
             KeyCode::Char('j') | KeyCode::Down => true,
             KeyCode::Char('k') | KeyCode::Up => false,

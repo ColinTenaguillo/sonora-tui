@@ -412,7 +412,7 @@ impl Pane {
     }
 
     /// The comment or reply picked.
-    fn picked(&self) -> Option<&music::Comment> {
+    pub fn picked(&self) -> Option<&music::Comment> {
         let State::Ready {
             comments, threads, ..
         } = &self.state

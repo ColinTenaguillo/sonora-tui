@@ -2286,3 +2286,58 @@ fn a_page_longer_than_the_pane_has_a_scrollbar_beside_what_scrolls() {
     let column = last_column(&mut app, 160, 60);
     assert!(column.iter().all(|cell| cell == " "), "{column:?}");
 }
+
+#[test]
+fn at_on_a_comment_of_the_page_opens_the_page_of_whoever_wrote_it() {
+    let mut app = on_its_page();
+    let shelf = crate::catalogue::Shelf {
+        accounts: [("fan".to_owned(), music::UserDetail::default())].into(),
+        own_page: Some("sam".into()),
+        ..Default::default()
+    };
+    app.session = Some(crate::catalogue::Session::sample_with(shelf.into()));
+    let mut comments = three_comments();
+    comments[1].author.id = "fan".into();
+    commented(&mut app, comments);
+    // The lurker's comment is the page's, on no other.
+    let on_the_song = |app: &mut App| drawn_in(app, 120, 40).contains("Lurker");
+    assert!(on_the_song(&mut app));
+    let asked = |app: &App| app.open.as_ref().and_then(|open| open.target.clone());
+    // On the fan's, left at 1:23: their page, a step from the song's.
+    down(&mut app, 4);
+    assert_eq!(app.song.on(), songview::Item::Moment(1));
+    press(&mut app, KeyCode::Char('@'));
+    assert_eq!(asked(&app), Some(Collection::User("fan".into())));
+    let request = open_request(&app);
+    let page = Box::new(crate::library::AccountPage {
+        id: "fan".into(),
+        name: "Fanny Mae".into(),
+        ..Default::default()
+    });
+    app.update(Action::AccountLoaded { request, page });
+    let screen = drawn_in(&mut app, 120, 40);
+    assert!(screen.contains("Fanny Mae"), "{screen}");
+    press(&mut app, KeyCode::Esc);
+    assert!(on_the_song(&mut app));
+    // Under a search the page is out of sight: the key is for what was
+    // found, songs that name no one.
+    search_over(&mut app, some_results(), searchview::Tab::Tracks);
+    press(&mut app, KeyCode::Char('@'));
+    assert_eq!(asked(&app), Some(Collection::User("sam".into())));
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Esc);
+    assert!(on_the_song(&mut app));
+    // The lurker goes by no id: no page, and not the listener's own.
+    down(&mut app, 1);
+    press(&mut app, KeyCode::Char('@'));
+    let screen = drawn_in(&mut app, 120, 40);
+    let unsaid = "this comment does not say whose it is";
+    assert!(
+        screen.contains(unsaid) && screen.contains("Lurker"),
+        "{screen}"
+    );
+    // Off the comments, the key is what it is anywhere.
+    down(&mut app, 1);
+    press(&mut app, KeyCode::Char('@'));
+    assert_eq!(asked(&app), Some(Collection::User("sam".into())));
+}

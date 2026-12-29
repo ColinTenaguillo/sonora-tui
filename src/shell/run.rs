@@ -19840,6 +19840,78 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn at_on_a_comment_opens_the_page_of_whoever_wrote_it_and_shuts_the_pane() {
+        let by = |id: &str, name: &str| {
+            let mut said = comment(name, "Hi");
+            said.author.id = id.to_owned();
+            said
+        };
+        let ana = music::UserDetail {
+            who: music::Contributor {
+                name: "Ana Lima".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            comments: Some(vec![vec![by("", "Ghost"), by("ana", "Ana")]]),
+            accounts: [("ana".to_owned(), ana)].into(),
+            own_page: Some("sam".into()),
+            ..Default::default()
+        };
+        let mut looped = playing_song(shelf).await;
+        let typed = |key| Action::Key(KeyEvent::new(key, KeyModifiers::NONE));
+        let read = |looped: &Looped| looped.shelf.read.lock().expect("read").clone();
+        looped.press('W').await;
+        // One who goes by no id has no page, and the key is not for the
+        // listener's own there: the pane stays as it was.
+        looped.carry_out(typed(KeyCode::Char('@'))).await;
+        let drawn = screen(&mut looped);
+        assert!(
+            drawn.contains("this comment does not say whose it is"),
+            "{drawn}"
+        );
+        assert!(!comments_pane(&mut looped).is_empty() && looped.app.open.is_none());
+        assert!(read(&looped)
+            .iter()
+            .all(|line| !line.starts_with("account")));
+
+        looped.carry_out(typed(KeyCode::Char('j'))).await;
+        looped.carry_out(typed(KeyCode::Char('@'))).await;
+        let asked = read(&looped);
+        assert_eq!(asked.last().map(String::as_str), Some("account ana"));
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Ana Lima"), "{drawn}");
+        assert!(comments_pane(&mut looped).is_empty(), "{drawn}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn at_typed_to_sign_in_again_under_the_comments_is_a_letter_of_what_is_typed() {
+        let mut said = comment("Ana", "Hi");
+        said.author.id = "ana".into();
+        let shelf = crate::catalogue::Shelf {
+            comments: Some(vec![vec![said]]),
+            accounts: [("ana".to_owned(), music::UserDetail::default())].into(),
+            ..Default::default()
+        };
+        let mut looped = playing_song(shelf).await;
+        let key = |key| KeyEvent::new(key, KeyModifiers::NONE);
+        looped.press('W').await;
+        assert!(looped.app.comments.picked().is_some());
+        looped.app.update(Action::SessionExpired);
+        looped.app.update(Action::PasteCookies(None));
+        assert!(looped.app.comments.picked().is_some());
+        looped.app.on_key(key(KeyCode::Char('@')));
+        // The pane has Enter while it is open.
+        looped.carry_out(Action::Key(key(KeyCode::Esc))).await;
+        let sent = looped.app.on_key(key(KeyCode::Enter));
+        assert!(
+            matches!(&sent, Some(Action::Answer(typed)) if typed == "@"),
+            "{sent:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn the_comments_pane_says_why_it_shows_none() {
         let said = |looped: &mut Looped| {
             let pane = comments_pane(looped);

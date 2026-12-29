@@ -469,6 +469,14 @@ impl Open {
         self.yours.playlists.get(at).map(|(uuid, _)| uuid.clone())
     }
 
+    /// The comment the cursor is on, one of the first few the page shows.
+    pub fn comment(&self) -> Option<&music::Comment> {
+        match self.on() {
+            Item::Moment(at) => self.comments.get(at),
+            _ => None,
+        }
+    }
+
     /// The credit the cursor is on.
     pub fn credit(&self) -> Option<&Person> {
         let Item::Credit(at) = self.on() else {

@@ -211,7 +211,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "@",
-        what: "open the page of the account that owns the playlist, or of the person in a list of followers, or your own where nothing names another",
+        what: "open the page of the account that owns the playlist, of the person in a list of followers or of whoever wrote the comment picked, or your own where nothing names another",
     },
     Binding {
         keys: "y",
@@ -275,7 +275,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "W",
-        what: "YouTube Music, SoundCloud: the song's comments; replies on {l} {h}, a long one in full on {m}, its moment on {enter}",
+        what: "YouTube Music, SoundCloud: the song's comments; replies on {l} {h}, a long one in full on {m}, its moment on {enter}, who wrote it on {@}",
     },
     Binding {
         keys: "Z",
