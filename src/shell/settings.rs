@@ -60,6 +60,8 @@ pub enum Setting {
     MalojaKey,
     TealfmHandle,
     TealfmPassword,
+    /// Whether a scrobbler is told of the tracks made favourites.
+    ShareFavourites(crate::config::LovedTracks),
     /// Whether the plays of the service picked go to the scrobblers.
     ScrobbleService,
     Discord,
@@ -106,7 +108,7 @@ pub enum Kind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 54] = [
+    pub const ALL: [Setting; 57] = [
         Setting::Service,
         Setting::Channel,
         Setting::Quality,
@@ -138,9 +140,12 @@ impl Setting {
         Setting::LastfmKey,
         Setting::LastfmSecret,
         Setting::LastfmLink,
+        Setting::ShareFavourites(crate::config::LovedTracks::Lastfm),
         Setting::Librefm,
+        Setting::ShareFavourites(crate::config::LovedTracks::Librefm),
         Setting::ListenbrainzToken,
         Setting::ListenbrainzServer,
+        Setting::ShareFavourites(crate::config::LovedTracks::Listenbrainz),
         Setting::MalojaUrl,
         Setting::MalojaKey,
         Setting::TealfmHandle,
@@ -187,6 +192,7 @@ impl Setting {
             | Setting::RomanizedFirst
             | Setting::Romanize(_)
             | Setting::Librefm
+            | Setting::ShareFavourites(_)
             | Setting::ScrobbleService
             | Setting::ShowPaused
             | Setting::HideDetails
@@ -242,6 +248,7 @@ impl Setting {
             | Setting::MalojaKey
             | Setting::TealfmHandle
             | Setting::TealfmPassword
+            | Setting::ShareFavourites(_)
             | Setting::ScrobbleService => "Scrobbling",
             Setting::Discord
             | Setting::DiscordName
@@ -319,6 +326,11 @@ impl Setting {
             Setting::MalojaKey => "Maloja API key",
             Setting::TealfmHandle => "teal.fm handle",
             Setting::TealfmPassword => "teal.fm app password",
+            Setting::ShareFavourites(service) => match service {
+                crate::config::LovedTracks::Lastfm => "Favourites to Last.fm",
+                crate::config::LovedTracks::Librefm => "Favourites to Libre.fm",
+                crate::config::LovedTracks::Listenbrainz => "Favourites to ListenBrainz",
+            },
             Setting::ScrobbleService => "Scrobble service plays",
             Setting::Discord => "Discord application id",
             Setting::DiscordName => "Status name",
@@ -366,7 +378,7 @@ impl Setting {
             Setting::Romanize(_) => "Romanise the lyrics written in it, while Romanised lyrics is on.",
             Setting::LastfmKey => "Not needed. One of your own, from last.fm/api/account/create, is used with its secret. {Enter} to type it.",
             Setting::LastfmSecret => "Its secret. {Enter} to type it; shown as dots.",
-            Setting::LastfmLink => "{Enter} to approve the account in the browser, with no API key or with yours above. Linked, {Enter} switches it off and on; {x} forgets Last.fm, its key too.",
+            Setting::LastfmLink => "{Enter} to approve the account in the browser, with no API key or with yours above. Linked, {Enter} switches it off and on; {x} forgets Last.fm, its key and the favourites row too.",
             Setting::Librefm => "On, the account is approved in the browser at the next link.",
             Setting::ListenbrainzToken => "The user token from listenbrainz.org/settings, or your own server's. {Enter} to type it.",
             Setting::ListenbrainzServer => "Your own server or multi-scrobbler; empty is listenbrainz.org. {Enter} to type it.",
@@ -374,6 +386,7 @@ impl Setting {
             Setting::MalojaKey => "Its API key. {Enter} to type it; shown as dots.",
             Setting::TealfmHandle => "Your Bluesky or other atproto handle, or its DID. {Enter} to type it.",
             Setting::TealfmPassword => "An app password from bsky.app/settings/app-passwords, not your own. {Enter} to type it; shown as dots.",
+            Setting::ShareFavourites(_) => "A track you favourite here from now on is loved there too, and no longer once you take it out.",
             Setting::ScrobbleService => {
                 "Off if the service scrobbles to Last.fm itself, so no listen counts twice."
             }
@@ -454,7 +467,14 @@ pub fn check_text(setting: Setting, text: &str) -> Result<(), String> {
 pub fn set_text(config: &mut crate::config::Config, setting: Setting, text: &str) {
     let text = text.trim();
     match setting {
-        _ if setting.is_scrobbling() => set_scrobble_text(&mut config.scrobble, setting, text),
+        _ if setting.is_scrobbling() => {
+            let before = config.scrobble.clone();
+            set_scrobble_text(&mut config.scrobble, setting, text);
+            let relinked = setting.scrobbler().filter(|_| config.scrobble != before);
+            if let Some(id) = relinked {
+                config.scrobble.keep_favourites_from(id);
+            }
+        }
         Setting::Discord => config.discord.application_id = text.to_owned(),
         Setting::Proxy => config.network.proxy = text.to_owned(),
         Setting::SessionServer => config.sessions.server = text.to_owned(),
@@ -737,7 +757,16 @@ pub fn cycle(config: &mut crate::config::Config, setting: Setting, forward: bool
             let on = config.lyrics.romanization.contains(system);
             config.lyrics.romanization.set(system, !on);
         }
-        Setting::Librefm => config.scrobble.librefm = !config.scrobble.librefm,
+        Setting::Librefm => {
+            config.scrobble.librefm = !config.scrobble.librefm;
+            config.scrobble.keep_favourites_from("librefm");
+        }
+        Setting::ShareFavourites(service) => {
+            let shared = &mut config.scrobble.favourites;
+            if !shared.remove(&service) {
+                shared.insert(service);
+            }
+        }
         Setting::LocalArtwork => config.discord.local_artwork = !config.discord.local_artwork,
         Setting::ShowPaused => config.discord.show_paused = !config.discord.show_paused,
         Setting::HideDetails => config.discord.hide_details = !config.discord.hide_details,
@@ -1104,6 +1133,15 @@ fn value_of(
         Setting::AppButton => on_off(config.discord.app_button),
         Setting::DiscordName => config.discord.name.label().to_string(),
         Setting::DiscordBadge => config.discord.badge.label().to_string(),
+        Setting::ShareFavourites(service) => {
+            let account = linked.iter().find(|(id, _, _)| id == service.id());
+            match (config.scrobble.favourites.contains(&service), account) {
+                (false, _) => "Off".to_string(),
+                (true, Some((_, _, true))) => "On".to_string(),
+                (true, Some((_, _, false))) => "On, account off".to_string(),
+                (true, None) => "On, not linked".to_string(),
+            }
+        }
         Setting::ScrobbleService => scrobbled_value(config, None),
         // Drawn with the icons themselves: a terminal cannot be asked what
         // font it has, so the row shows the glyphs and lets the user see.
@@ -1622,7 +1660,13 @@ mod tests {
         for setting in Setting::ALL {
             match (setting.group() == "Scrobbling", setting.scrobbler()) {
                 (true, Some(id)) => assert!(offered.contains(&id), "{setting:?} names {id}"),
-                (true, None) => assert_eq!(setting, Setting::ScrobbleService, "relinks nothing"),
+                (true, None) => assert!(
+                    matches!(
+                        setting,
+                        Setting::ScrobbleService | Setting::ShareFavourites(_)
+                    ),
+                    "{setting:?} relinks nothing"
+                ),
                 (false, Some(id)) => panic!("{setting:?} is not a scrobbling row but names {id}"),
                 (false, None) => {}
             }
@@ -1631,6 +1675,53 @@ mod tests {
         for id in offered {
             assert!(named.contains(&id), "{id} has no row in Settings");
         }
+    }
+
+    #[test]
+    fn each_favourites_row_is_off_until_stepped_and_shares_with_its_service_alone() {
+        use crate::config::LovedTracks::{Lastfm, Librefm, Listenbrainz};
+        for service in [Lastfm, Librefm, Listenbrainz] {
+            let mut config = crate::config::Config::default();
+            let row = Setting::ShareFavourites(service);
+            assert!(Setting::ALL.contains(&row), "{row:?} is in Settings");
+            let linked = |on| [(service.id().to_owned(), "me".to_owned(), on)];
+            assert_eq!(value_of(&config, row, &linked(true)), "Off");
+            cycle(&mut config, row, true);
+            assert_eq!(config.scrobble.favourites, [service].into());
+            assert_eq!(value_of(&config, row, &linked(true)), "On");
+            assert_eq!(value_of(&config, row, &linked(false)), "On, account off");
+            assert_eq!(value_of(&config, row, &[]), "On, not linked");
+            cycle(&mut config, row, true);
+            assert_eq!(value_of(&config, row, &linked(true)), "Off");
+        }
+    }
+
+    #[test]
+    fn a_scrobbling_account_changed_in_settings_is_shared_no_favourite_until_asked_again() {
+        use crate::config::LovedTracks::{Lastfm, Librefm, Listenbrainz};
+        let all = [Lastfm, Librefm, Listenbrainz];
+        let mut config = crate::config::Config::default();
+        set_text(&mut config, Setting::ListenbrainzToken, "mine");
+        config.scrobble.favourites = all.into();
+        // The same token confirmed, or another service's, changes no account.
+        set_text(&mut config, Setting::ListenbrainzToken, "mine");
+        set_text(&mut config, Setting::MalojaKey, "k");
+        assert_eq!(config.scrobble.favourites, all.into());
+
+        for (row, theirs) in [
+            (Setting::ListenbrainzToken, Listenbrainz),
+            (Setting::ListenbrainzServer, Listenbrainz),
+            (Setting::LastfmKey, Lastfm),
+            (Setting::LastfmSecret, Lastfm),
+        ] {
+            config.scrobble.favourites = all.into();
+            set_text(&mut config, row, "another");
+            let left: Vec<_> = all.into_iter().filter(|s| *s != theirs).collect();
+            assert!(config.scrobble.favourites.iter().eq(&left), "{row:?}");
+        }
+        config.scrobble.favourites = all.into();
+        cycle(&mut config, Setting::Librefm, true);
+        assert_eq!(config.scrobble.favourites, [Lastfm, Listenbrainz].into());
     }
 
     #[test]

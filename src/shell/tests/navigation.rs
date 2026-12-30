@@ -117,10 +117,7 @@ fn a_list_read_as_empty_is_read_again_where_something_of_its_kind_has_a_heart() 
         name: "It".into(),
         following: true,
     };
-    let hearted = Action::FavouriteChanged {
-        id: some_tracks(&["It"]).remove(0).id,
-        favourite: true,
-    };
+    let hearted = hearted(some_tracks(&["It"]).remove(0).id, true);
     let no_tracks = Action::TracksLoaded {
         tracks: Vec::new(),
         favourites: None,

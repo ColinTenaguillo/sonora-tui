@@ -679,6 +679,11 @@ pub struct ScrobbleConfig {
     /// local files always go.
     #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub skip_providers: std::collections::BTreeSet<ProviderKind>,
+    /// The services a track is loved on once it is made a favourite here,
+    /// and no longer once it is taken out. None unless named: scrobbling
+    /// to one does not share the favourites with it.
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub favourites: std::collections::BTreeSet<LovedTracks>,
     /// The percent of a track that has to play before it scrobbles, from
     /// 50 to 100. Unset, half. A whole number outside that range is held
     /// within it.
@@ -688,6 +693,36 @@ pub struct ScrobbleConfig {
     /// is. Unset, they do.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub four_minutes: Option<bool>,
+}
+
+impl ScrobbleConfig {
+    /// The favourites are no longer shared with the service `id`: its
+    /// account is taken out or changed, and the next may be someone else's.
+    pub fn keep_favourites_from(&mut self, id: &str) {
+        self.favourites.retain(|service| service.id() != id);
+    }
+}
+
+/// A scrobbling service that keeps the tracks its listener loves.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum LovedTracks {
+    Lastfm,
+    Librefm,
+    Listenbrainz,
+}
+
+impl LovedTracks {
+    /// The service by the id sonora's `scrobble` crate gives it.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Lastfm => "lastfm",
+            Self::Librefm => "librefm",
+            Self::Listenbrainz => "listenbrainz",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1381,6 +1416,25 @@ pub(crate) mod tests {
         let none = toml::to_string(&Config::default()).expect("written");
         assert!(
             !none.contains("skip_providers"),
+            "none is not written:\n{none}"
+        );
+    }
+
+    #[test]
+    fn the_services_sent_the_favourites_are_read_as_the_readme_writes_them() {
+        let config: Config = toml::from_str(
+            r#"
+            [scrobble]
+            favourites = ["lastfm", "librefm", "listenbrainz"]
+            "#,
+        )
+        .expect("the README's line parses");
+        use LovedTracks::{Lastfm, Librefm, Listenbrainz};
+        let all = [Lastfm, Librefm, Listenbrainz].into();
+        assert_eq!(config.scrobble.favourites, all);
+        let none = toml::to_string(&Config::default()).expect("written");
+        assert!(
+            !none.contains("favourites ="),
             "none is not written:\n{none}"
         );
     }

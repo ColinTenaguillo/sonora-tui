@@ -21,9 +21,14 @@
 //! next run, and it is capped so a service that is gone for good cannot
 //! grow one without end.
 //!
+//! A track made a favourite is loved on the services the config names for
+//! it: see [`favourites`].
+//!
 //! The service the track came from hears of it too, through the session,
 //! as Sonora tells it: a server of the listener's own keeps its play
 //! counts, recently played and now playing from what it hears.
+
+mod favourites;
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -449,9 +454,7 @@ impl Listen {
     /// one from a service the config keeps out of them; the server it came
     /// from counts it all the same.
     pub fn scrobbled(&self, config: &ScrobbleConfig) -> Option<&Play> {
-        let play = &self.play;
-        let named = !play.artist.trim().is_empty() && !play.title.trim().is_empty();
-        (named && !self.kept_out(config)).then_some(play)
+        (named(&self.play) && !self.kept_out(config)).then_some(&self.play)
     }
 
     /// Whether the listen came from a service whose plays the config keeps
@@ -461,6 +464,11 @@ impl Listen {
         let skipped = service.is_some_and(|kind| config.skip_providers.contains(&kind));
         skipped && !music::TrackId::from(self.id.as_str()).is_local()
     }
+}
+
+/// Whether `play` says who and what, without which no scrobbler files it.
+fn named(play: &Play) -> bool {
+    !play.artist.trim().is_empty() && !play.title.trim().is_empty()
 }
 
 /// A listen that ended, with how long it was heard: each service weighs
@@ -552,6 +560,9 @@ pub struct Outbox {
     refusing: HashMap<&'static str, String>,
     hearing: Hearing,
     announcing: Announcing,
+    /// The favourites changed since they were last shared.
+    loved: Vec<favourites::Change>,
+    favourites: favourites::Favourites,
 }
 
 /// What plays reaches each service one call at a time, and only while it
@@ -678,6 +689,24 @@ impl Outbox {
         }
     }
 
+    /// `track`, from `session`, was made a favourite there, or taken out,
+    /// for the loop to share. One with no artist or no title is nothing a
+    /// scrobbler can find.
+    pub fn love(&mut self, track: &Track, session: Option<Arc<Session>>, loved: bool) {
+        let track = Listen::of(track, session, SystemTime::now()).play;
+        if named(&track) {
+            self.loved.push(favourites::Change { track, loved });
+        }
+    }
+
+    /// The favourites changed go to the scrobblers `config` shares them
+    /// with, and those that wait for one it no longer does, or that is no
+    /// longer in `linked`, are given up.
+    pub fn share_favourites(&mut self, linked: &[Linked], config: &ScrobbleConfig) {
+        let changes = std::mem::take(&mut self.loved);
+        self.favourites.share(linked, &config.favourites, changes);
+    }
+
     /// What the services heard joins their queue.
     fn queue_heard(&mut self) {
         if self.heard.is_empty() {
@@ -717,6 +746,11 @@ impl Outbox {
     /// Why the service `id` refuses the listens, while it does.
     pub fn refusal_of(&self, id: &str) -> Option<&str> {
         self.refusing.get(id).map(String::as_str)
+    }
+
+    /// The favourites still to share, for the way out to wait for.
+    pub fn close_favourites(&mut self) -> impl Future<Output = ()> + Send + 'static {
+        self.favourites.close()
     }
 
     /// The queue closed, for the way out: what it holds still goes, and

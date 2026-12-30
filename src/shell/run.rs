@@ -1329,7 +1329,9 @@ async fn run_loop(
 /// service that is slow must not hold the keys. Its answer comes back as an
 /// action.
 fn send_scrobbles(app: &mut App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
-    for sending in crate::scrobble::drain(&app.scrobblers, &mut app.scrobble_outbox) {
+    let (outbox, scrobble) = (&mut app.scrobble_outbox, &app.config.scrobble);
+    outbox.share_favourites(&app.scrobblers, scrobble);
+    for sending in crate::scrobble::drain(&app.scrobblers, outbox) {
         let tx = action_tx.clone();
         tokio::spawn(async move {
             if let Some((linked, answer)) = sending.await {
@@ -3068,7 +3070,7 @@ fn reorder_playlist(
 
 fn toggle_favourite(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
     let selected = app.selected_track();
-    if let (Some(session), Some(track)) = (&app.session, selected.as_ref()) {
+    if let (Some(session), Some(track)) = (&app.session, selected) {
         let client = std::sync::Arc::clone(session);
         let (id, tx) = (track.id.clone(), action_tx.clone());
         // What it should become, decided here so the request
@@ -3076,12 +3078,12 @@ fn toggle_favourite(app: &App, action_tx: &tokio::sync::mpsc::UnboundedSender<Ac
         let wanted = !app.favourites.tracks.contains(&id);
         tokio::spawn(async move {
             match client.set_track_favourite(&id, wanted).await {
-                // The reply carries the id, so a slow one
+                // The reply carries the track, so a slow one
                 // cannot mark whatever is selected by the
                 // time it lands.
                 Ok(()) => {
                     let changed = Action::FavouriteChanged {
-                        id,
+                        track: Box::new(track),
                         favourite: wanted,
                     };
                     let _ = tx.send(from_session(&client, changed));
@@ -4005,8 +4007,11 @@ async fn shut_down(app: &mut App, let_go: impl FnOnce()) {
     // stays in the backlog file for the next run.
     app.settle_listen(app.now_playing.position, music::Cause::Listener);
     app.show_now_playing();
-    let sending = crate::scrobble::drain(&app.scrobblers, &mut app.scrobble_outbox);
-    let heard = app.scrobble_outbox.close();
+    let (outbox, scrobble) = (&mut app.scrobble_outbox, &app.config.scrobble);
+    outbox.share_favourites(&app.scrobblers, scrobble);
+    let favourites = outbox.close_favourites();
+    let sending = crate::scrobble::drain(&app.scrobblers, outbox);
+    let heard = outbox.close();
     let heard = async move {
         if let Some(heard) = heard {
             let _ = heard.await;
@@ -4014,10 +4019,15 @@ async fn shut_down(app: &mut App, let_go: impl FnOnce()) {
     };
     let listens = futures::future::join(futures::future::join_all(sending), heard);
     let listens = tokio::time::timeout(LAST_WAIT, listens);
-    // Cut short apart: a listen has its backlog file, a row taken out
-    // has only the log to say it is in the playlist still.
+    // Cut short apart: a listen has its backlog file, a favourite not
+    // shared and a row taken out have only the log to say so.
+    let favourites = tokio::time::timeout(LAST_WAIT, favourites);
     let held = tokio::time::timeout(LAST_WAIT, write_held_back(app));
-    if futures::future::join(listens, held).await.1.is_err() {
+    let (_, favourites, held) = futures::future::join3(listens, favourites, held).await;
+    if favourites.is_err() {
+        tracing::warn!("closed before every favourite was shared with the scrobblers");
+    }
+    if held.is_err() {
         tracing::warn!("closed before the service took out every track x removed");
     }
     // Of the output, last, as the music plays on until here.
@@ -10265,6 +10275,113 @@ mod tests {
             }
             assert_eq!(listed(&looped), at_sign_in);
         }
+    }
+
+    /// Lena's song under the cursor, with a Last.fm that keeps favourites
+    /// linked, and the config naming it for them or not.
+    async fn sharing_favourites(named: bool) -> (Looped, std::sync::Arc<Loved>) {
+        let mut looped = Looped::signed_in(account("Lena"), Section::Tracks).await;
+        looped.app.tracks[0].artist = "Lena".into();
+        let loved = std::sync::Arc::new(Loved::default());
+        looped.app.scrobblers = vec![crate::scrobble::Linked {
+            service: loved.clone(),
+            account: scrobbling::Account::default(),
+            enabled: true,
+        }];
+        if named {
+            let shared = &mut looped.app.config.scrobble.favourites;
+            shared.insert(crate::config::LovedTracks::Lastfm);
+        }
+        (looped, loved)
+    }
+
+    /// A Last.fm that keeps the favourites it is told of.
+    #[derive(Default)]
+    struct Loved(std::sync::Mutex<Vec<String>>);
+
+    #[async_trait::async_trait]
+    impl scrobbling::Service for Loved {
+        fn id(&self) -> &'static str {
+            "lastfm"
+        }
+
+        fn link(&self) -> scrobbling::Link {
+            scrobbling::Link::Token
+        }
+
+        async fn connect(&self, _: scrobbling::Secret) -> anyhow::Result<scrobbling::Account> {
+            Ok(scrobbling::Account::default())
+        }
+
+        async fn now_playing(
+            &self,
+            _: &scrobbling::Account,
+            _: &scrobbling::Play,
+            _: std::time::Duration,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn scrobble(
+            &self,
+            _: &scrobbling::Account,
+            _: &[scrobbling::Play],
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn favorites(&self) -> bool {
+            true
+        }
+
+        async fn favorite(
+            &self,
+            _: &scrobbling::Account,
+            play: &scrobbling::Play,
+            saved: bool,
+        ) -> anyhow::Result<()> {
+            let told = format!("{} by {}: {saved}", play.title, play.artist);
+            self.0.lock().expect("loved").push(told);
+            Ok(())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_on_a_track_shares_it_with_the_scrobblers_the_config_names_for_favourites() {
+        for named in [true, false] {
+            let (mut looped, loved) = sharing_favourites(named).await;
+            let was = looped.app.favourites.tracks.len();
+            let mut wanted = Vec::new();
+            for favourite in [was == 0, was != 0] {
+                looped.press('A').await;
+                super::send_scrobbles(&mut looped.app, &looped.out.action_tx);
+                looped.carry_out(Action::Tick).await;
+                if named {
+                    wanted.push(format!("Lena's song by Lena: {favourite}"));
+                }
+                assert_eq!(*loved.0.lock().expect("loved"), wanted, "named: {named}");
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_favourite_changed_as_the_app_quits_is_shared_on_the_way_out() {
+        let (mut looped, loved) = sharing_favourites(true).await;
+        looped.press('A').await;
+        super::shut_down(&mut looped.app, || ()).await;
+        assert_eq!(loved.0.lock().expect("loved").len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_favourite_with_no_artist_or_changed_on_an_account_since_left_is_not_shared() {
+        let (mut looped, loved) = sharing_favourites(true).await;
+        looped
+            .answered_late(account("Milo"), Action::ToggleFavourite)
+            .await;
+        looped.app.tracks[0].artist = " ".into();
+        looped.press('A').await;
+        super::shut_down(&mut looped.app, || ()).await;
+        assert!(loved.0.lock().expect("loved").is_empty());
     }
 
     #[tokio::test(start_paused = true)]

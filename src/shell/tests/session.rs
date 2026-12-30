@@ -2574,7 +2574,10 @@ fn enter_on_the_last_fm_account_links_it_with_no_api_key() {
     );
     assert!(crate::scrobble::unlinked(&app.config.scrobble, &[]).is_empty());
 
-    // `x` forgets it, in the file too, and has the account dropped.
+    // `x` forgets it, in the file too, and has the account dropped: the
+    // next one may be someone else's, so it shares no favourite with it.
+    use crate::config::LovedTracks::{Lastfm, Librefm};
+    app.config.scrobble.favourites = [Lastfm, Librefm].into();
     let asked = key(&mut app, KeyCode::Char('x'));
     assert!(
         matches!(
@@ -2584,6 +2587,7 @@ fn enter_on_the_last_fm_account_links_it_with_no_api_key() {
         "{asked:?}"
     );
     assert_eq!(app.config.scrobble.lastfm, None);
+    assert_eq!(app.config.scrobble.favourites, [Librefm].into());
     let written = std::fs::read_to_string(&path).expect("a config");
     assert!(!written.contains("lastfm"), "{written}");
     let again = key(&mut app, KeyCode::Char('x'));
