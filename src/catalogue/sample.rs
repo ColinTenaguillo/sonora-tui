@@ -291,6 +291,9 @@ pub struct Shelf {
     /// TIDAL's, which holds the first albums and leaves the EPs and the
     /// singles out.
     pub overviews: HashMap<String, Vec<Album>>,
+    /// The artists listed as similar to each, by the artist's id, each
+    /// asking written down in `listed`; for the artist "down" it fails.
+    pub similar: HashMap<String, Vec<SavedArtist>>,
     /// What each artist's page is filled in with once it is up, by the
     /// artist's id; what fills in the page of the artist "down" fails to
     /// come.
@@ -685,6 +688,13 @@ impl MusicApi for Sample {
             bail!("what fills in the page of {id} is down");
         }
         Ok((self.kept(|shelf| shelf.discographies.get(id))).unwrap_or_default())
+    }
+    async fn similar_artists(&self, id: &str) -> Result<Vec<SavedArtist>> {
+        self.write_down(|shelf| &shelf.listed, format!("similar to {id}"))?;
+        if id == "down" {
+            bail!("the artists similar to {id} are down");
+        }
+        Ok((self.kept(|shelf| shelf.similar.get(id))).unwrap_or_default())
     }
     async fn artist_releases(&self, id: &str) -> Result<Option<music::Pages<Album>>> {
         let Some(pages) = self.kept(|shelf| shelf.singles.get(id)).ok() else {

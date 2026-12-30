@@ -141,41 +141,77 @@ fn open_collection(
     let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
     let skip_ai = !app.config.playback.ai;
     tokio::spawn(async move {
-        let replies = opened(&client, &target, &title, request, skip_ai).await;
-        let album = replies.iter().find_map(|reply| match reply {
-            Action::ArtistLoaded { page, .. } => page.rail.clone(),
-            _ => None,
-        });
-        for action in replies {
-            let _ = tx.send(action);
-        }
-        // After the page, which is drawn without waiting for it.
-        let rail = match &album {
-            Some(of) => album_rail(&client, of, request).await,
-            None => None,
+        let page = async {
+            let replies = opened(&client, &target, &title, request, skip_ai).await;
+            let album = replies.iter().find_map(|reply| match reply {
+                Action::ArtistLoaded { page, .. } => Some(page.rail.clone()),
+                _ => None,
+            });
+            for action in replies {
+                let _ = tx.send(action);
+            }
+            // After the page, which is drawn without waiting for it.
+            if let Some(Some(of)) = &album {
+                if let Some(rail) = album_rail(&client, of, request).await {
+                    let _ = tx.send(rail);
+                }
+            }
+            album.is_some()
         };
-        if let Some(rail) = rail {
-            let _ = tx.send(rail);
+        // Asked for beside the artist's page, so neither waits for the
+        // other, and told after it.
+        let similar = async {
+            match &target {
+                Collection::Artist(id) => similar_artists(&client, id, request).await,
+                _ => None,
+            }
+        };
+        let (up, similar) = tokio::join!(page, similar);
+        if let Some(similar) = similar.filter(|_| up) {
+            let _ = tx.send(similar);
         }
     });
 }
 
 /// What the loop is told of what the service lists under the songs of the
-/// album whose page `request` opened. A session the service no longer
-/// takes signs out; any other failure leaves the page as it is, with a
-/// line in the log.
+/// album whose page `request` opened.
 async fn album_rail(
     client: &std::sync::Arc<crate::catalogue::Session>,
     of: &crate::catalogue::RailOf,
     request: RequestId,
 ) -> Option<Action> {
-    match client.album_rail(of).await {
-        Ok(rail) => Some(Action::AlbumRailRead { request, rail }),
+    let read = client.album_rail(of).await;
+    let read = read.map(|rail| Action::AlbumRailRead { request, rail });
+    after_page(client, read, "what is listed under an album")
+}
+
+/// What the loop is told of the artists similar to the artist `id`, whose
+/// page `request` opened.
+async fn similar_artists(
+    client: &std::sync::Arc<crate::catalogue::Session>,
+    id: &str,
+    request: RequestId,
+) -> Option<Action> {
+    let read = client.similar_artists(id).await;
+    let read = read.map(|artists| Action::SimilarArtistsRead { request, artists });
+    after_page(client, read, "the similar artists")
+}
+
+/// What the loop is told of a part of a page read once the page is up. A
+/// session the service no longer takes signs out; any other failure leaves
+/// the page as it is, with a line in the log.
+fn after_page(
+    client: &std::sync::Arc<crate::catalogue::Session>,
+    read: crate::catalogue::Result<Action>,
+    part: &str,
+) -> Option<Action> {
+    match read {
+        Ok(told) => Some(told),
         Err(crate::catalogue::Error::Unauthorized) => {
             Some(from_session(client, Action::SessionExpired))
         }
         Err(error) => {
-            tracing::warn!("what is listed under an album did not come: {error}");
+            tracing::warn!("{part} did not come: {error}");
             None
         }
     }
@@ -5364,13 +5400,22 @@ mod tests {
             }],
             ..Default::default()
         };
+        let peer = music::SavedArtist {
+            id: music::ItemId::provider("ar-9"),
+            name: "John Coltrane".into(),
+            cover: None,
+            added_at: None,
+        };
         let rail = music::AlbumCatalogue {
             also_like: vec![music::Album::default()],
             ..Default::default()
         };
         let shelf = std::sync::Arc::new(crate::catalogue::Shelf {
-            tracks: ["al-1", "down"]
+            tracks: ["al-1", "down", "ar-2", "alone"]
                 .map(|id| (id.to_owned(), vec![held.clone()]))
+                .into(),
+            similar: ["ar-2", "gone"]
+                .map(|id| (id.to_owned(), vec![peer.clone()]))
                 .into(),
             albums: [("al-1".to_owned(), made)].into(),
             rails: [("al-1".to_owned(), rail)].into(),
@@ -5404,7 +5449,7 @@ mod tests {
         assert_eq!(rails(), ["al-1 by ar-2"]);
 
         // One the service fails on leaves the page as it is, with a line
-        // in the log; and an artist's page has none to ask for.
+        // in the log.
         super::open_collection(&app, album("down"), String::new(), asked, &tx);
         let down = match next().await {
             Some(Action::ArtistLoaded { page, .. }) => page.rail.expect("what to ask with"),
@@ -5415,8 +5460,63 @@ mod tests {
         let artist = Collection::Artist("down".into());
         super::open_collection(&app, artist, String::new(), asked, &tx);
         assert!(matches!(next().await, Some(Action::ArtistLoaded { .. })));
-        assert!(next().await.is_none(), "an artist has no such rail");
-        assert_eq!(rails().len(), 2);
+        assert!(
+            next().await.is_none(),
+            "nothing of similar artists that failed"
+        );
+        assert_eq!(rails().len(), 2, "an artist has no rail to ask for");
+
+        // An artist's page is followed by those the service lists as
+        // similar, if any.
+        for (id, similar) in [("ar-2", &["John Coltrane"][..]), ("alone", &[])] {
+            super::open_collection(
+                &app,
+                Collection::Artist(id.into()),
+                String::new(),
+                asked,
+                &tx,
+            );
+            assert!(matches!(
+                next().await,
+                Some(Action::ArtistLoaded { page, .. }) if page.similar.is_empty()
+            ));
+            let listed = match next().await {
+                Some(Action::SimilarArtistsRead { request, artists }) if request == asked => {
+                    artists
+                }
+                other => panic!("{other:?}"),
+            };
+            let names: Vec<&str> = listed.iter().map(|artist| artist.name.as_str()).collect();
+            assert_eq!(names, similar);
+        }
+        // Opened again within the minute, the page and they are held.
+        let asked_for = || shelf.listed.lock().expect("listed").clone();
+        let once = asked_for();
+        assert!(once.contains(&"similar to ar-2".to_owned()), "{once:?}");
+        super::open_collection(
+            &app,
+            Collection::Artist("ar-2".into()),
+            String::new(),
+            asked,
+            &tx,
+        );
+        assert!(matches!(next().await, Some(Action::ArtistLoaded { .. })));
+        assert!(matches!(
+            next().await,
+            Some(Action::SimilarArtistsRead { .. })
+        ));
+        assert_eq!(asked_for(), once);
+
+        // Those of a page that did not open are not told.
+        super::open_collection(
+            &app,
+            Collection::Artist("gone".into()),
+            String::new(),
+            asked,
+            &tx,
+        );
+        assert!(matches!(next().await, Some(Action::OpenFailed { .. })));
+        assert!(next().await.is_none(), "no page to put them on");
 
         // A sign-in the service no longer takes is told as any other
         // request tells it.
@@ -5424,9 +5524,13 @@ mod tests {
         shelf
             .expired
             .store(true, std::sync::atomic::Ordering::Relaxed);
-        let told = super::album_rail(&client, &down, asked).await;
-        let told = said_by(&client, told.expect("said"));
-        assert!(matches!(told, Action::SessionExpired), "{told:?}");
+        for told in [
+            super::album_rail(&client, &down, asked).await,
+            super::similar_artists(&client, "ar-3", asked).await,
+        ] {
+            let told = said_by(&client, told.expect("said"));
+            assert!(matches!(told, Action::SessionExpired), "{told:?}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
