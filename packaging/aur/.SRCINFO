@@ -1,6 +1,6 @@
 pkgbase = sonora-tui-bin
 	pkgdesc = Terminal music player for TIDAL, Spotify, Apple Music, Deezer, SoundCloud, YouTube Music, Subsonic, Jellyfin, Plex and local files
-	pkgver = 0.42.0
+	pkgver = 0.43.0
 	pkgrel = 1
 	url = https://github.com/ColinTenaguillo/sonora-tui
 	arch = x86_64
@@ -13,9 +13,9 @@ pkgbase = sonora-tui-bin
 	conflicts = sonora-tui
 	options = !strip
 	options = !debug
-	source_x86_64 = https://github.com/ColinTenaguillo/sonora-tui/releases/download/v0.42.0/sonora-tui-x86_64-unknown-linux-gnu.tar.xz
-	sha256sums_x86_64 = 4996e427d0d9fc1e40e93a5d7d49e802d0a3a1c6a92f426654694b27f9ebcfda
-	source_aarch64 = https://github.com/ColinTenaguillo/sonora-tui/releases/download/v0.42.0/sonora-tui-aarch64-unknown-linux-gnu.tar.xz
-	sha256sums_aarch64 = 065b0d2c023938c4ba83eecaf581673a1f92881905c400566e0b1a21de50f833
+	source_x86_64 = https://github.com/ColinTenaguillo/sonora-tui/releases/download/v0.43.0/sonora-tui-x86_64-unknown-linux-gnu.tar.xz
+	sha256sums_x86_64 = 57e5960e0206ecac5aa3653fd1442f715055e0217a281477cf849b587ffb4384
+	source_aarch64 = https://github.com/ColinTenaguillo/sonora-tui/releases/download/v0.43.0/sonora-tui-aarch64-unknown-linux-gnu.tar.xz
+	sha256sums_aarch64 = cf5c09690ecbf5d15d5557a6d9cfdcf6a8748a0a6c9c515058f138418c460b06
 
 pkgname = sonora-tui-bin
