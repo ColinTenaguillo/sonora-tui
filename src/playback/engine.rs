@@ -729,6 +729,15 @@ fn translate(event: music::PlaybackEvent, starts: &mut Starts) -> Option<Playbac
             &id,
             "the service plays this track only in apps Widevine has verified".into(),
         )),
+        // Apple Music does, on an account whose parental controls allow clean
+        // songs only: its other songs still play.
+        Engine::Unavailable {
+            id: Some(id),
+            cause: music::Unplayable::ExplicitBlocked { settings },
+        } => Some(failed(
+            &id,
+            format!("the service blocks explicit songs for this account; its settings: {settings}"),
+        )),
         Engine::Unavailable { id: Some(id), .. } => {
             Some(failed(&id, "track not available for playback".into()))
         }
@@ -1155,6 +1164,26 @@ mod tests {
             matches!(&event, Some(PlaybackEvent::Failed { message, .. }) if message.contains("Widevine has verified")),
             "{event:?}"
         );
+    }
+
+    #[test]
+    fn an_explicit_song_the_account_blocks_says_so_and_where_that_is_set() {
+        let refused = music::PlaybackEvent::Unavailable {
+            id: Some("655911".into()),
+            cause: music::Unplayable::ExplicitBlocked {
+                settings: "https://music.test/account/settings",
+            },
+        };
+        match translate(refused, &mut Starts::default()) {
+            Some(PlaybackEvent::Failed { id, message }) => {
+                assert_eq!(id, TrackId::from(655911));
+                assert_eq!(
+                    message,
+                    "the service blocks explicit songs for this account; its settings: https://music.test/account/settings"
+                );
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
     }
 
     #[test]
