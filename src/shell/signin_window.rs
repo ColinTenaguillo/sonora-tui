@@ -4,7 +4,8 @@
 //! on SoundCloud, which only the listener can pass, in the same window.
 //!
 //! sonora's `webview` opens a `WKWebView` over a throwaway data store, and
-//! hands back the `Cookie` header once the service's proof cookies are in.
+//! hands back the `Cookie` header once the service's proof cookies are in
+//! and the page it lands on is reached, or ten seconds after the proof.
 //! No browser profile holds that session, so nothing rotates the cookies
 //! behind the app's back the way a shared browser session does.
 //!
@@ -462,6 +463,7 @@ mod tests {
         };
         let target = target(&sign_in, "Deezer");
         assert_eq!(target.url, "https://www.deezer.com/login");
+        assert_eq!(target.landing, "www.deezer.com");
         assert_eq!(target.domain, "deezer.com");
         assert_eq!(target.proof, ["arl"]);
         assert_eq!(target.title, "Sign in to Deezer");

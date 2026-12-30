@@ -231,9 +231,9 @@ const SONORA_ORDER: [&str; 12] = [
     "Genius",
 ];
 
-/// Whether a sheet timed word by word goes ahead of any other, as it does
-/// in a fresh install of Sonora.
-const WORDED_FIRST: bool = true;
+/// The kind of sheet that goes ahead of any other: one timed word by word,
+/// as in a fresh install of Sonora.
+const PREFERRED: lyrics::Preference = lyrics::Preference::WordSynced;
 
 /// How long a source may take before it counts as one that did not answer.
 /// Most set no limit of their own on their requests, and what waits for
@@ -311,7 +311,7 @@ async fn search_in(
         let Some(on) = display(best_first, &mut displayed) else {
             continue;
         };
-        if !logic::lyrics::awaits_better(&query, on, &pending, &order, WORDED_FIRST) {
+        if !logic::lyrics::awaits_better(&query, on, &pending, &order, PREFERRED) {
             return sheet(on);
         }
         if !shown {
@@ -370,7 +370,7 @@ fn ranked(
     order: &[String],
     romanizer: &mut Romanizer,
 ) -> Vec<music::LyricsHit> {
-    logic::lyrics::ordered_with_romanizer(query, hits.to_vec(), order, WORDED_FIRST, romanizer)
+    logic::lyrics::ordered_with_romanizer(query, hits.to_vec(), order, PREFERRED, romanizer)
 }
 
 /// `hit`'s words as the pane shows them, with its credit.

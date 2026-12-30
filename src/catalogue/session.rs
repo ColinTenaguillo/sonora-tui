@@ -385,22 +385,22 @@ async fn read_and_kept<T: Clone>(
     Ok(read)
 }
 
-/// What `kept` holds, or else what `read` gives, kept from then on. A
-/// list that cannot be read is empty, and said in the log.
+/// What `kept` holds, or else what `read` gives, kept from then on. None
+/// for a list that cannot be read, which is said in the log.
 async fn kept_or_read<T: Clone>(
     kept: &tokio::sync::Mutex<Option<Vec<T>>>,
     read: impl Future<Output = anyhow::Result<Vec<T>>>,
-) -> Vec<T> {
+) -> Option<Vec<T>> {
     let mut kept = kept.lock().await;
-    if let Some(held) = &*kept {
-        return held.clone();
+    if kept.is_some() {
+        return kept.clone();
     }
     match read.await {
-        Ok(read) => kept.insert(read).clone(),
+        Ok(read) => Some(kept.insert(read).clone()),
         Err(why) => {
             let why = music::redact(&format!("{why:#}")).into_owned();
             tracing::warn!("the library cannot be read: {why}");
-            Vec::new()
+            None
         }
     }
 }
@@ -1677,18 +1677,23 @@ fn with_mix(mut shelves: Vec<GenreSection>, decked: bool, mix: &[GenreItem]) -> 
     shelves
 }
 
+/// What the account played lately, as many of them as the page shows.
+fn recent(feed: &music::HomeFeed) -> &[GenreItem] {
+    &feed.listen_again[..feed.listen_again.len().min(logic::home::RECENT_LIMIT)]
+}
+
 /// The shelves of a service's home `feed`, Quick picks first: what the
 /// account played lately, in whatever shape the service lists it, then the
 /// service's picks that are not among it, as Sonora draws them in one deck.
 fn feed_shelves(feed: music::HomeFeed) -> Vec<GenreSection> {
-    use logic::home::{pruned, quick_picks, RECENT_LIMIT};
-    let recent = &feed.listen_again[..feed.listen_again.len().min(RECENT_LIMIT)];
+    use logic::home::{pruned, quick_picks};
+    let recent = recent(&feed).to_vec();
     let picks: Vec<GenreItem> = (feed.quick_picks.into_iter().flatten())
         .map(GenreItem::Track)
         .collect();
     let deck = GenreSection {
         title: QUICK_PICKS.into(),
-        items: quick_picks(recent, &picks),
+        items: quick_picks(&recent, &picks),
         more: None,
     };
     let deck = Some(deck).filter(|deck| !deck.items.is_empty());
@@ -3121,7 +3126,8 @@ impl Session {
                 kept.take();
             }
         }
-        kept_or_read(&self.saved.songs, self.api.saved_tracks()).await
+        let songs = kept_or_read(&self.saved.songs, self.api.saved_tracks()).await;
+        songs.unwrap_or_default()
     }
 
     /// The artist's records as their page last opened reads them, the
@@ -3427,6 +3433,7 @@ impl Session {
         let feed = self.api.home().await.map_err(error)?;
         let unpicked = feed.quick_picks.as_ref().is_none_or(Vec::is_empty);
         let decked = !feed.listen_again.is_empty();
+        let recent = recent(&feed).to_vec();
         let shelves = self.with_portraits(feed_shelves(feed)).await;
         let first = self.rows(self.items_on_disk(shelves.clone()));
         // An empty page is drawn from the collection: one a mix may yet
@@ -3436,7 +3443,7 @@ impl Session {
             page(first.clone());
         }
         let mix = match unpicked {
-            true => self.library_mix(skip_ai).await,
+            true => self.library_mix(&recent, skip_ai).await,
             false => Vec::new(),
         };
         // Read again since: the mix would put this older page back.
@@ -3454,15 +3461,21 @@ impl Session {
     /// Quick picks for a service that picks nothing: songs and albums of
     /// the library and songs like them from its radio, without those made
     /// by AI where `skip_ai` asks. Mixed from the saved songs and albums
-    /// as the library last read them, or read for it.
-    async fn library_mix(&self, skip_ai: bool) -> Vec<GenreItem> {
+    /// as the library last read them, or read for it; where no song is
+    /// saved, from those of `recent`, the playlists and albums played
+    /// lately.
+    async fn library_mix(&self, recent: &[GenreItem], skip_ai: bool) -> Vec<GenreItem> {
         let songs = kept_or_read(&self.saved.songs, self.api.saved_tracks()).await;
         let albums = kept_or_read(&self.saved.albums, self.api.saved_albums()).await;
-        if songs.is_empty() && albums.is_empty() {
+        // Saved songs that could not be read are not none.
+        let recent = songs.as_ref().map_or(&[][..], |_| recent);
+        let (songs, albums) = (songs.unwrap_or_default(), albums.unwrap_or_default());
+        if songs.is_empty() && albums.is_empty() && recent.is_empty() {
             return Vec::new();
         }
         let radio = self.features.get::<dyn Radio>();
-        logic::home::library_mix(&songs, &albums, radio.as_deref(), self.marks(skip_ai)).await
+        let (api, marks) = (Some(&*self.api), self.marks(skip_ai));
+        logic::home::library_mix(api, &songs, &albums, recent, radio.as_deref(), marks).await
     }
 
     /// The station as the playlist the service keeps it as, when it keeps
@@ -5780,6 +5793,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn quick_picks_are_mixed_from_the_playlists_played_lately_where_no_song_is_saved() {
+        let song = |id: &str| music::Track {
+            id: Some(id.into()),
+            name: id.into(),
+            playable: true,
+            ..Default::default()
+        };
+        let playlist = music::Playlist {
+            id: music::ItemId::provider("pl"),
+            name: "On repeat".into(),
+            ..Default::default()
+        };
+        let cards = async |saved: Option<Vec<music::Track>>| {
+            let session = Session::sample_with(Arc::new(crate::catalogue::Shelf {
+                listened: vec![GenreItem::Playlist(playlist.clone())],
+                tracks: [("pl".to_owned(), vec![song("a"), song("b")])].into(),
+                saved_tracks: saved,
+                saved_albums: Some(Vec::new().into()),
+                ..Default::default()
+            }));
+            let page = home_of(&session).await.expect("the home page");
+            let deck = page.rows.first().expect("a deck");
+            assert_eq!(deck.heading, "Quick picks");
+            let mut cards: Vec<String> = deck.cards.iter().map(|c| c.title.clone()).collect();
+            // The mix is drawn at random, after what was played lately.
+            cards[1..].sort();
+            cards
+        };
+        assert_eq!(cards(Some(Vec::new())).await, ["On repeat", "a", "b"]);
+        // A saved song is what the picks are mixed from, and the playlist
+        // is not read for them.
+        assert_eq!(cards(Some(vec![song("s")])).await, ["On repeat", "s"]);
+        // Nor is it where the saved songs could not be read: there may be some.
+        assert_eq!(cards(None).await, ["On repeat"]);
+    }
+
+    #[tokio::test]
     async fn a_mix_is_made_from_the_library_as_last_read_and_not_sent_once_the_page_is_read_again()
     {
         let liked = music::Track {
@@ -6761,6 +6811,7 @@ mod tests {
                 track_count: 1,
                 modified_at: None,
                 read_only: false,
+                smart: false,
                 revision: None,
             })
             .public
@@ -6828,6 +6879,7 @@ mod tests {
                 track_count,
                 modified_at: None,
                 read_only: false,
+                smart: false,
                 revision: None,
             }))
         };

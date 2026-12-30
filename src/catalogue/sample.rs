@@ -268,6 +268,8 @@ pub struct Shelf {
     /// The rows of the home page, after the tracks played lately; one
     /// titled "down" fails it.
     pub feed: Vec<music::GenreSection>,
+    /// What the account played lately, as the home page is told of it.
+    pub listened: Vec<music::GenreItem>,
     /// The genres the Explore page lists; one named "down" fails it.
     pub genres: Vec<music::Genre>,
     /// The service plays stations of its own, as Apple Music does: each is
@@ -986,8 +988,8 @@ impl MusicApi for Sample {
         }
         Ok(music::HomeFeed {
             quick_picks: all,
+            listen_again: self.on_shelf(|s| &s.listened),
             sections,
-            ..Default::default()
         })
     }
     async fn genres(&self) -> Result<Vec<music::Genre>> {
