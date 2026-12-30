@@ -140,6 +140,9 @@ youtube = { git = "https://github.com/sonorahq/sonora-core", rev = "2ce43bb9b10d
 # The SQLite files the local-files provider keeps its index in. The same
 # workspace, so the same commit.
 storage = { git = "https://github.com/sonorahq/sonora-core", rev = "2ce43bb9b10dbd8dc36df75182c4acb63dde35a1" }
+# What sonora's crates call themselves to a service: `main` names the
+# browser of the sign-in window there.
+agent = { git = "https://github.com/sonorahq/sonora-core", rev = "2ce43bb9b10dbd8dc36df75182c4acb63dde35a1" }
 # The service's own sign-in page in a window, for the cookie sign-ins
 # (Apple Music, Deezer, SoundCloud, YouTube Music), and the anti-bot
 # check a service may ask for, over a throwaway data store:

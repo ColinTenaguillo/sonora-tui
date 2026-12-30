@@ -342,6 +342,20 @@ fn a_new_version_takes_over_once_the_runtime_is_closed_on_every_system() {
     );
 }
 
+/// Only Windows has a browser to name, so no test of what is sent would
+/// fail on the other two.
+#[test]
+fn the_sign_in_windows_browser_is_named_before_an_account_is_opened() {
+    let main = std::fs::read_to_string("src/main.rs").expect("main.rs is read");
+    let app = &main[main.find("fn app()").expect("the app")..];
+    let code: Vec<&str> = (app.lines().map(str::trim))
+        .filter(|line| !line.starts_with("//"))
+        .collect();
+    let at = |what: &str| code.iter().position(|l| l.contains(what)).expect(what);
+    assert!(at("= webview::agent()") < at("agent::browse(browser)"));
+    assert!(at("agent::browse(browser)") < at("Runtime::new()"));
+}
+
 #[test]
 fn the_flake_takes_git_crates_from_the_lockfile() {
     // Cargo.lock names the commit of each. A hash copied into the flake is
