@@ -278,9 +278,9 @@ things the account played last, as the service lists them, then the
 service's picks that are not among them. Where the service picks nothing
 (TIDAL, Spotify, Apple Music and Deezer never do, another may have none
 for an account), the picks are mixed from the library a moment after the
-page: songs and albums saved, and songs like
-them from the service's radio, without those made by AI when Settings
-skips them. Under it, Recently played is what
+page: songs and albums saved, or the songs of the playlists and albums
+played last where no song is saved, and songs like them from the service's
+radio, less those made by AI when Settings skips them. Under it, Recently played is what
 was played on this service, the newest first: here, then on the account's
 other devices as the service lists them, each album once and the
 song itself where it names no album; `o` on it opens the history, where
