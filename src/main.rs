@@ -109,6 +109,13 @@ fn app() -> anyhow::Result<()> {
         sonora_tui::config::log::to(appender).init();
     }
 
+    // A service signed in to through a window has to name that window's
+    // browser in its own requests, or its anti-bot check sees two. Only
+    // Windows' has a name to give.
+    if let Some(browser) = webview::agent() {
+        agent::browse(browser);
+    }
+
     // After the log is up, so what they do is written down, and the log's
     // own file is there to be closed.
     sonora_tui::config::make_owner_only();

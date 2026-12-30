@@ -4993,6 +4993,7 @@ dependencies = [
 name = "sonora-tui"
 version = "0.43.0"
 dependencies = [
+ "agent",
  "anyhow",
  "apple",
  "apple-cf",
