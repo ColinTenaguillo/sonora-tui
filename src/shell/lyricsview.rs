@@ -427,12 +427,20 @@ fn dots(from: Duration, until: Duration, at: Duration) -> &'static str {
     LIT[lit.min(3) as usize]
 }
 
-/// What a synced sheet draws, in turn: when it starts, its words, and
-/// under them the romanisation the listener reads, or the original where
-/// they read that first. A break is one of them, so that the line
-/// sung before it is over once it starts. None follows a line the source
-/// gives no end for: it may be sung until the next.
-type Cue<'a> = (Duration, &'a str, Option<&'a str>);
+/// What a synced sheet draws, in turn. A break is one of them, so that the
+/// line sung before it is over once it starts. None follows a line the
+/// source gives no end for: it may be sung until the next.
+#[derive(Default)]
+struct Cue<'a> {
+    start: Duration,
+    text: &'a str,
+    /// The romanisation the listener reads, or the original where they read
+    /// that first.
+    under: Option<&'a str>,
+    voice: music::Voice,
+    /// What the backing vocals sing over it.
+    backing: &'a [music::LyricsLane],
+}
 
 fn cues(lines: &[music::LyricsLine], at: Duration, reading: Reading) -> Vec<Cue<'_>> {
     let mut cues = Vec::with_capacity(lines.len());
@@ -441,7 +449,11 @@ fn cues(lines: &[music::LyricsLine], at: Duration, reading: Reading) -> Vec<Cue<
     for line in lines {
         let rest = silent.filter(|from| line.start.saturating_sub(*from) >= BREAK);
         if let Some(from) = rest {
-            cues.push((from, dots(from, line.start, at), None));
+            cues.push(Cue {
+                start: from,
+                text: dots(from, line.start, at),
+                ..Default::default()
+            });
         }
         let ends = line.sung_end();
         silent = ends.map(|end| end.max(silent.unwrap_or_default()));
@@ -450,13 +462,21 @@ fn cues(lines: &[music::LyricsLine], at: Duration, reading: Reading) -> Vec<Cue<
             true => "♪",
             false => read.main.text,
         };
-        cues.push((line.start, text, read.under.map(|under| under.text)));
+        cues.push(Cue {
+            start: line.start,
+            text,
+            under: read.under.map(|under| under.text),
+            voice: line.voice,
+            backing: &line.secondary,
+        });
     }
     cues
 }
 
 /// The lines a synced sheet draws, the active one marked, with its other
-/// text muted under a line read with its romanisation.
+/// text muted under a line read with its romanisation. Where the sheet
+/// tells two singers apart, the first is on the left and the one who
+/// answers on the right, whichever way their words read.
 fn synced_lines<'a>(
     lines: &'a [music::LyricsLine],
     at: Duration,
@@ -465,10 +485,19 @@ fn synced_lines<'a>(
 ) -> (Vec<Line<'a>>, Option<usize>) {
     use std::cmp::Ordering;
     let cues = cues(lines, at, reading);
-    let active = cues.iter().rposition(|(start, ..)| *start <= at);
+    let active = cues.iter().rposition(|cue| cue.start <= at);
+    let duet = lines.iter().any(|line| !line.voice.lead());
     let mut out = Vec::with_capacity(cues.len() * 2);
     let mut active_row = None;
-    for (i, (_, text, under)) in cues.into_iter().enumerate() {
+    for (i, cue) in cues.into_iter().enumerate() {
+        let side = duet.then(|| match cue.voice.lead() {
+            true => Alignment::Left,
+            false => Alignment::Right,
+        });
+        let line = |text, style| Line {
+            alignment: side,
+            ..Line::styled(text, style)
+        };
         let style = match active.map(|active| i.cmp(&active)) {
             Some(Ordering::Less) => palette.subtitle(),
             Some(Ordering::Equal) => {
@@ -477,10 +506,32 @@ fn synced_lines<'a>(
             }
             _ => Style::default().fg(palette.text),
         };
-        out.push(Line::styled(text, style));
-        out.extend(under.map(|text| Line::styled(text, palette.subtitle())));
+        out.push(line(cue.text, style));
+        out.extend(cue.under.map(|text| line(text, palette.subtitle())));
+        let backing = backing_lines(cue.backing, at, reading, palette);
+        out.extend(backing.map(|(text, style)| line(text, style)));
     }
     (out, active_row)
+}
+
+/// The backing vocals under the line they are sung over: each in the colour
+/// of the words while it sings, muted before and after, and its other text
+/// muted under it. Sonora shows them while their line is sung and no longer;
+/// here the rows under them would jump at each, with no motion to follow.
+fn backing_lines<'a>(
+    backing: &'a [music::LyricsLane],
+    at: Duration,
+    reading: Reading,
+    palette: &Palette,
+) -> impl Iterator<Item = (&'a str, Style)> {
+    let (sung, muted) = (Style::default().fg(palette.text), palette.subtitle());
+    let worded = |lane: &&music::LyricsLane| !lane.text.trim().is_empty();
+    backing.iter().filter(worded).flat_map(move |lane| {
+        let singing = lane.start <= at && lane.sung_end().is_none_or(|end| at < end);
+        let read = reading.lane(lane);
+        let main = (read.main.text, if singing { sung } else { muted });
+        std::iter::once(main).chain(read.under.map(|under| (under.text, muted)))
+    })
 }
 
 /// What the pane says of `found`, and the row of the line being sung.
@@ -1481,6 +1532,94 @@ mod tests {
         let row = lit.next().map(|(text, _)| text);
         assert_eq!(lit.next(), None, "two rows lit at {at}");
         row
+    }
+
+    /// A sheet of two singers, the second with backing vocals of their own.
+    fn duet() -> Pane {
+        let line = |start, text: &str, voice, secondary| music::LyricsLine {
+            start: Duration::from_secs(start),
+            end: Some(Duration::from_secs(start + 4)),
+            text: text.into(),
+            voice,
+            secondary,
+            ..Default::default()
+        };
+        let backing = music::LyricsLane {
+            start: Duration::from_secs(5),
+            end: Some(Duration::from_secs(6)),
+            text: "Да".into(),
+            ..Default::default()
+        };
+        // As a server may send one, with a time and no words.
+        let blank = music::LyricsLane::default();
+        let lines = vec![
+            line(0, "Lead", music::Voice::Lead, Vec::new()),
+            line(4, "Answer", music::Voice::Counter, vec![backing, blank]),
+            line(8, "Again", music::Voice::Lead, Vec::new()),
+        ];
+        let credit = vec!["Lyrics from a test".to_owned()];
+        holding(
+            music::Lyrics::Synced {
+                lines: lines.into(),
+            },
+            credit,
+        )
+    }
+
+    #[test]
+    fn a_second_singer_answers_from_the_right_of_the_pane_and_the_first_sings_on_the_left() {
+        let track = Track::sample("Song", "Someone", Duration::from_secs(60));
+        let text = drawn(&mut duet(), Some(&track), Duration::from_secs(4));
+        let row = |words: &str| {
+            let row = text.lines().find(|row| row.contains(words));
+            row.unwrap_or_else(|| panic!("{words} in {text}")).trim()
+        };
+        assert!(row("Lead").starts_with("│Lead "), "{text}");
+        assert!(row("Answer").ends_with(" Answer│"), "{text}");
+        assert!(row("Да").ends_with(" Да│"), "with their line: {text}");
+        assert!(row("Again").starts_with("│Again "), "{text}");
+        let at = |words: &str| text.lines().position(|row| row.contains(words));
+        assert_eq!(at("Again"), at("Да").map(|row| row + 1), "{text}");
+        // The credit is no one's voice.
+        assert!(row("Lyrics from").starts_with("│  "), "{text}");
+        // One singer alone stays in the middle.
+        let mut alone = sung(&[(0, None, "Lead"), (4, None, "Answer")]);
+        let text = drawn(&mut alone, Some(&track), Duration::from_secs(4));
+        assert!(text.contains("  Answer  "), "{text}");
+    }
+
+    #[test]
+    fn backing_vocals_light_under_their_line_as_they_sing_and_move_no_row() {
+        let pane = duet();
+        let rows = |at| rows_at(&pane, at);
+        let drawn = ["Lead", "Answer", "Да", "Again", "Lyrics from a test"];
+        for at in [0.0, 5.0, 8.0] {
+            let texts: Vec<String> = rows(at).into_iter().map(|(text, _)| text).collect();
+            assert_eq!(texts, drawn, "at {at}");
+        }
+        // As the lines to come are, and as the credit is.
+        let (words, muted) = (rows(4.0)[3].1, rows(4.0)[4].1);
+        assert_ne!(words, muted);
+        let backing = |at: f64| rows(at)[2].1;
+        let over = [0.0, 4.9, 5.0, 5.9, 6.0].map(backing);
+        assert_eq!(over, [muted, muted, words, words, muted]);
+    }
+
+    #[test]
+    fn backing_vocals_are_read_with_their_romanisation_muted_under_them() {
+        let mut pane = duet();
+        let Some(Found::Sheet { lyrics, .. }) = pane.found.values_mut().next() else {
+            panic!("a sheet");
+        };
+        Romanizer::new(Scripts::ALL).sheet(lyrics);
+        let reading = Reading {
+            scripts: Scripts::ALL,
+            romanized_first: false,
+        };
+        let rows = rows_read(&pane, 5.0, reading);
+        let texts: Vec<&str> = rows.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(texts[1..5], ["Answer", "Да", "Da", "Again"]);
+        assert_eq!(rows[3].1, rows[5].1, "muted as the credit is");
     }
 
     #[test]
