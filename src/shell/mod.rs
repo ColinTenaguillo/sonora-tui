@@ -935,9 +935,10 @@ pub enum Action {
     ToggleShuffle,
     CycleRepeat,
     /// The reply: what the track's state is now, so the mark matches the
-    /// account rather than what was guessed when the key was pressed.
+    /// account rather than what was guessed when the key was pressed. The
+    /// whole track, for the scrobblers that keep favourites.
     FavouriteChanged {
-        id: crate::domain::TrackId,
+        track: Box<crate::domain::Track>,
         favourite: bool,
     },
     Playback(crate::playback::PlaybackEvent),
@@ -3578,6 +3579,8 @@ impl App {
             | settings::Setting::Library
             | settings::Setting::Channel
             | settings::Setting::Explicit
+            // Read by the loop, which shares or gives up what waits.
+            | settings::Setting::ShareFavourites(_)
             // Read at each position the engine reports.
             | settings::Setting::SponsorBlock
             // Read by the loop after each action: turned on while a track
@@ -6823,7 +6826,9 @@ impl App {
                 self.on_playlist_covered(&uuid, cover, given)
             }
             Action::CoverReplaceFailed(uuid) => self.on_cover_replace_failed(&uuid),
-            Action::FavouriteChanged { id, favourite } => self.on_favourite_changed(id, favourite),
+            Action::FavouriteChanged { track, favourite } => {
+                self.on_favourite_changed(*track, favourite)
+            }
             Action::PlaylistReordered {
                 uuid,
                 wanted,
@@ -9144,10 +9149,12 @@ impl App {
 
     fn on_favourite_changed(
         &mut self,
-        id: crate::domain::TrackId,
+        track: crate::domain::Track,
         favourite: bool,
     ) -> Option<Action> {
-        self.change_hearts(|hearts| hearts.mark(id, favourite));
+        let session = self.session.clone();
+        self.scrobble_outbox.love(&track, session, favourite);
+        self.change_hearts(|hearts| hearts.mark(track.id, favourite));
         None
     }
 
@@ -12760,11 +12767,13 @@ impl App {
 
     /// `x` takes the last folder off the list in Settings, forgets Last.fm
     /// on its account row, which nothing else un-names when it was linked
-    /// with no key, and takes the highlighted track out of a playlist that
+    /// with no key, its share of the favourites with it, as the next
+    /// account may be someone else's, and takes the highlighted track out of a playlist that
     /// takes tracks.
     fn remove_key(&mut self) -> Option<Action> {
         if self.on_settings() && self.settings.current() == settings::Setting::LastfmLink {
             self.config.scrobble.lastfm.take()?;
+            self.config.scrobble.keep_favourites_from("lastfm");
             self.save_config();
             return Some(Action::SettingChanged(settings::Setting::LastfmLink));
         }

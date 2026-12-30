@@ -98,7 +98,8 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
   system is read under it
 - What listeners wrote about the song playing, on YouTube Music and
   SoundCloud
-- Scrobbling to Last.fm, Libre.fm, ListenBrainz, Maloja and teal.fm, and
+- Scrobbling to Last.fm, Libre.fm, ListenBrainz, Maloja and teal.fm, your
+  favourites shared with the first three if you want, and
   play counts and now playing kept on your Plex, Subsonic or Jellyfin server
 - Discord Rich Presence
 - Sonora Sessions: listening together, in step, with people on Sonora or
@@ -783,6 +784,7 @@ maloja = { url = "https://maloja.example.org", key = "an API key" }
 tealfm = { handle = "you.bsky.social", password = "an app password" }   # from bsky.app/settings/app-passwords
 percent = 80          # of a track, from 50 to 100, before it counts; half if left out
 four_minutes = false  # whether four minutes count a long track anyway; they do if left out
+favourites = ["lastfm", "librefm", "listenbrainz"]   # which of the three love there the tracks you favourite here; none if left out
 skip_providers = ["tidal"]   # as [provider] kind names them: services whose plays stay out, as one that scrobbles to Last.fm itself; local files always go
 ```
 
@@ -804,6 +806,18 @@ the log, and so does a server of your own whose address redirects to
 another host: a listen carries the key, and goes no further than the
 address given. A second copy of the app open at the same time keeps its
 own in memory, so the two never send the same listen.
+
+Last.fm, Libre.fm and ListenBrainz also keep the tracks you love. Named in
+`favourites`, or switched on in Settings, each is told when you make a track
+a favourite here, and when you take it out. The tracks that are favourites
+already are not sent. A change one of them could not take is tried again for
+some twenty minutes, in memory alone: quit before, and it is lost. One it
+refuses is left out, with a line in the log. ListenBrainz loves a track by
+its MusicBrainz id, looked up first: one MusicBrainz does not know is not
+shared.
+Taking an account out in Settings, or changing its key, token or server,
+stops the sharing until it is asked for again: the next account may be
+someone else's.
 
 teal.fm reads the listens from your Bluesky or other atproto account, so
 the app writes them there itself, signed in with the handle (or the DID)

@@ -1554,16 +1554,10 @@ fn the_reply_marks_the_track_it_was_for() {
     app.tracks = some_tracks(&["One", "Two"]);
     let id = app.tracks[0].id.clone();
 
-    app.update(Action::FavouriteChanged {
-        id: id.clone(),
-        favourite: true,
-    });
+    app.update(hearted(id.clone(), true));
     assert!(app.favourites.tracks.contains(&id), "added");
 
-    app.update(Action::FavouriteChanged {
-        id: id.clone(),
-        favourite: false,
-    });
+    app.update(hearted(id.clone(), false));
     assert!(!app.favourites.tracks.contains(&id), "and taken out again");
 }
 
@@ -1588,10 +1582,7 @@ fn a_late_reply_marks_its_own_track_not_the_selected_one() {
     // third.
     app.update(Action::TrackNext);
     app.update(Action::TrackNext);
-    app.update(Action::FavouriteChanged {
-        id: crate::domain::TrackId::from(0),
-        favourite: true,
-    });
+    app.update(hearted(crate::domain::TrackId::from(0), true));
 
     assert!(
         app.favourites
@@ -1909,10 +1900,7 @@ fn a_playlist_kept_to_its_favourites_is_not_reordered() {
     // would have moved the playlist's second, one that does not show.
     let mut app = with_own_playlist_open();
     let id = crate::domain::TrackId("Charlie".into());
-    app.update(Action::FavouriteChanged {
-        id,
-        favourite: true,
-    });
+    app.update(hearted(id, true));
     press(&mut app, KeyCode::Char('*'));
     assert!(key(&mut app, KeyCode::Char('<')).is_none());
     assert!(key(&mut app, KeyCode::Char('>')).is_none());

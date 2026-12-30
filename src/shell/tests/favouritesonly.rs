@@ -20,7 +20,7 @@ fn tracks() -> Vec<crate::domain::Track> {
 
 fn heart(app: &mut App, id: u64, favourite: bool) {
     let id = crate::domain::TrackId::from(id);
-    app.update(Action::FavouriteChanged { id, favourite });
+    app.update(hearted(id, favourite));
 }
 
 /// `*` where every track is a favourite, which the key does nothing on:

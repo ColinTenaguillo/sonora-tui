@@ -640,3 +640,13 @@ fn with_open_playlist(app: &mut App, uuid: &str) {
     // As `open_view` leaves them: the pane's tracks are the playlist's.
     app.section_tracks = Some(Vec::new());
 }
+
+/// The reply to `A`: track `id` is a favourite now, or no longer.
+fn hearted(id: crate::domain::TrackId, favourite: bool) -> Action {
+    let mut track = crate::domain::Track::sample("Song", "Someone", std::time::Duration::ZERO);
+    track.id = id;
+    Action::FavouriteChanged {
+        track: Box::new(track),
+        favourite,
+    }
+}
