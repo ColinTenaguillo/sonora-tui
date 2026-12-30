@@ -293,6 +293,8 @@ pub struct ArtistPage {
     /// Records the artist appears on rather than made: compilations, other
     /// people's albums.
     pub appears_on: Vec<Album>,
+    /// The artists the service lists as similar, which come after an
+    /// artist's page as an album's rail does after its own.
     pub similar: Vec<Artist>,
     /// The playlists the artist put together, where the service keeps
     /// them apart from the records, as SoundCloud does.

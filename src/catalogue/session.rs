@@ -338,6 +338,8 @@ pub struct Session {
     /// What the service lists under an album's songs, held as long as a
     /// page read ahead: an album opened again asks nothing.
     rails: Held<AlbumRail>,
+    /// The artists similar to each artist opened of late, held as rails are.
+    similar: Held<Vec<Artist>>,
     /// Every song of an artist as their service listed them, held as long
     /// too: some services answer a request for each album.
     songs: Held<Vec<music::Track>>,
@@ -466,6 +468,7 @@ impl Session {
             pages_ahead: Default::default(),
             playlists_ahead: Default::default(),
             rails: Default::default(),
+            similar: Default::default(),
             songs: Default::default(),
             feeds: Default::default(),
             liked: Default::default(),
@@ -3215,6 +3218,17 @@ impl Session {
             related,
             artists: rail.similar.into_iter().map(artist).collect(),
         })
+    }
+
+    /// The artists the service lists as similar to the artist `id`; none
+    /// where it lists no such thing. Held for the minute, as the page they
+    /// go under is.
+    pub async fn similar_artists(&self, id: &str) -> Result<Vec<Artist>> {
+        let read = async {
+            let similar = self.api.similar_artists(id).await.map_err(error)?;
+            Ok(similar.into_iter().map(artist).collect())
+        };
+        self.similar.kept(&Peek::Artist(id.to_owned()), read).await
     }
 
     /// What the album `id` says of itself now, for a page already open.

@@ -696,6 +696,11 @@ pub enum Action {
         request: RequestId,
         rail: crate::library::AlbumRail,
     },
+    /// The artists similar to the one whose page `request` opened.
+    SimilarArtistsRead {
+        request: RequestId,
+        artists: Vec<crate::library::Artist>,
+    },
     /// A song's own page.
     SongLoaded {
         request: RequestId,
@@ -5718,6 +5723,7 @@ impl App {
             | Action::SinglesRead { .. }
             | Action::PeopleRead { .. }
             | Action::AlbumRailRead { .. }
+            | Action::SimilarArtistsRead { .. }
             | Action::PageLoaded { .. }
             | Action::AccountLoaded { .. }
             | Action::OpenTarget { .. }
@@ -6163,6 +6169,10 @@ impl App {
                 more,
             } => self.on_people_read(request, cards, more),
             Action::AlbumRailRead { request, rail } => self.on_album_rail(request, rail),
+            Action::SimilarArtistsRead { request, artists } => {
+                self.page_opened_by(request)?.similar = artists;
+                None
+            }
             Action::PageLoaded {
                 request,
                 title,
@@ -7720,16 +7730,21 @@ impl App {
         Some(Action::ReadPeople { request, feed })
     }
 
+    /// The page `request` opened, on screen or held in the views back and
+    /// forward; none once its view is closed.
+    fn page_opened_by(&mut self, request: RequestId) -> Option<&mut crate::library::ArtistPage> {
+        let (_, held) = self.artists().find(|(asked, _)| *asked == request)?;
+        held.page.as_mut()
+    }
+
     /// What the service lists under an album's songs let into the page
-    /// `request` opened, on screen or held in the views back and forward.
-    /// One for a view since closed is for no page.
+    /// `request` opened.
     fn on_album_rail(
         &mut self,
         request: RequestId,
         rail: crate::library::AlbumRail,
     ) -> Option<Action> {
-        let (_, held) = self.artists().find(|(asked, _)| *asked == request)?;
-        let page = held.page.as_mut()?;
+        let page = self.page_opened_by(request)?;
         page.singles = rail.versions;
         page.albums = rail.by_artist;
         page.appears_on = rail.related;

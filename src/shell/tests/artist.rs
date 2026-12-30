@@ -314,6 +314,45 @@ fn see_all_over_an_artists_tracks_opens_every_song_of_theirs_where_there_are_mor
 }
 
 #[test]
+fn the_artists_like_one_fill_their_page_when_they_come_wherever_it_is_held() {
+    let mut app = signed_in(sidebar::Section::Profiles);
+    app.artists = vec![crate::library::Artist {
+        id: "ar-1".into(),
+        name: "Miles Davis".into(),
+        picture: None,
+    }];
+    app.update(Action::ActivateSelection);
+    let request = open_request(&app);
+    app.update(Action::ArtistLoaded {
+        request,
+        page: Box::new(crate::library::ArtistPage {
+            similar: Vec::new(),
+            ..an_artist_page()
+        }),
+    });
+    let similar_to = |request| Action::SimilarArtistsRead {
+        request,
+        artists: vec![crate::library::Artist {
+            id: "ar-9".into(),
+            name: "John Coltrane".into(),
+            picture: None,
+        }],
+    };
+    let shown = |app: &mut App| {
+        let screen = drawn_sized(app, 120, 80);
+        screen.contains("Fans Also Like") && screen.contains("John Coltrane")
+    };
+    app.update(similar_to(RequestId(request.0 + 1)));
+    assert!(!shown(&mut app), "those of another view");
+    // Gone back from, the page takes them where it is held.
+    press(&mut app, KeyCode::Char('['));
+    assert!(app.artist.page.is_none(), "back on the list");
+    app.update(similar_to(request));
+    press(&mut app, KeyCode::Char(']'));
+    assert!(shown(&mut app), "{}", drawn_sized(&mut app, 120, 80));
+}
+
+#[test]
 fn a_similar_artist_opens_their_own_page() {
     let mut app = with_artist_open();
     app.artist.section = artistview::Section::Similar.index();

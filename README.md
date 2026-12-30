@@ -65,7 +65,9 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
   that album's page. Every single is listed, a remix too. **See all** over
   their top tracks lists every song of theirs once, the newest record first,
   with your favourites by them among them, as Sonora's page of an artist's
-  songs does; it is offered where they have more songs than the page lists
+  songs does; it is offered where they have more songs than the page lists.
+  The artists like them come under the records, where the service lists any: TIDAL,
+  Spotify, Apple Music, Deezer, Subsonic, Jellyfin and Plex do
 - A long album, artist or playlist keeps the screen for its songs: scrolled
   past the first ones, its header is down to three rows, a small cover, the
   name and the filter box, and is back whole near the top, the songs staying
