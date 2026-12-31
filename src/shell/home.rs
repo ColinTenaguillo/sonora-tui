@@ -357,7 +357,7 @@ pub fn played<'a>(plays: impl Iterator<Item = &'a crate::domain::Track>) -> Vec<
             seen.insert((true, id)).then(|| Card {
                 title: track.album.clone(),
                 subtitle,
-                detail: track.year.map(|year| year.to_string()).unwrap_or_default(),
+                detail: (track.released).map_or_else(String::new, |date| date.year().to_string()),
                 cover_url: track.cover.clone(),
                 target: Some(crate::domain::Target::Album(id.clone())),
                 artists,
@@ -1142,7 +1142,7 @@ mod tests {
             id: TrackId(id.into()),
             album: album.map(|(_, name)| name.into()).unwrap_or_default(),
             album_id: album.map(|(id, _)| id.into()),
-            year: Some(1999),
+            released: Some(music::ReleaseDate::Year(1999)),
             ..Track::sample(
                 &format!("song {id}"),
                 "Band",

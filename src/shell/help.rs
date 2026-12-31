@@ -76,7 +76,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "O",
-        what: "sort a track list by the next column: title, artist, album, date added newest first, plays, time",
+        what: "sort a track list by the next column: title, artist, album, year, date added newest first, plays, time",
     },
     Binding {
         keys: "I",

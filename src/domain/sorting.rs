@@ -10,6 +10,7 @@ pub enum Column {
     #[serde(rename = "artists")]
     Artist,
     Album,
+    Year,
     #[serde(rename = "added-at")]
     Added,
     Plays,
@@ -18,10 +19,11 @@ pub enum Column {
 
 impl Column {
     /// Every column, in the order the sort key walks them.
-    pub const ALL: [Column; 6] = [
+    pub const ALL: [Column; 7] = [
         Column::Title,
         Column::Artist,
         Column::Album,
+        Column::Year,
         Column::Added,
         Column::Plays,
         Column::Duration,
@@ -148,7 +150,7 @@ mod tests {
         let names = Column::ALL.map(|column| serde_json::to_string(&column).unwrap());
         assert_eq!(
             names,
-            ["title", "artists", "album", "added-at", "plays", "duration"]
+            ["title", "artists", "album", "year", "added-at", "plays", "duration"]
                 .map(|name| format!("\"{name}\""))
         );
         let keys = [
