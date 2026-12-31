@@ -2861,6 +2861,8 @@ pub struct App {
     /// The search for the module, or its download and install, to stop when
     /// the service is left: what it says would be taken for the next one's.
     pub cdm_task: Option<tokio::task::AbortHandle>,
+    /// Whether Playlists is kept to those the service fills from rules.
+    pub smart_only: bool,
     /// Which list is open over the pane, if one is.
     pub list: Option<List>,
     /// Where in the queue the user is. The selection is set to what is
@@ -2997,6 +2999,11 @@ impl App {
         use grid::Item;
         match section {
             sidebar::Section::Playlists => {
+                if self.smart_only {
+                    // Wherever they are filed: a folder says nothing of it.
+                    let smart = self.playlists_kept(|p| p.smart).into_iter();
+                    return smart.map(|(p, pin)| Item::Playlist(p, pin)).collect();
+                }
                 let mut items = self.folder_items(&self.outline);
                 let playlists = self.listed_playlists().into_iter();
                 items.extend(playlists.map(|(p, pinned)| Item::Playlist(p, pinned)));
@@ -3020,6 +3027,14 @@ impl App {
     /// whether it is pinned: those pinned first, and none filed in a folder.
     pub fn listed_playlists(&self) -> Vec<(&crate::library::Playlist, bool)> {
         let filed = crate::library::outline::filed(&self.outline);
+        self.playlists_kept(|p| !filed.contains(p.uuid.as_str()))
+    }
+
+    /// The playlists of the library that `keep` does, those pinned first.
+    fn playlists_kept(
+        &self,
+        keep: impl Fn(&crate::library::Playlist) -> bool,
+    ) -> Vec<(&crate::library::Playlist, bool)> {
         let listed = self.pinned_first(
             &self.playlists,
             |p, pin| matches!(pin, Favourable::Playlist(id) if *id == p.uuid),
@@ -3032,10 +3047,9 @@ impl App {
                 _ => None,
             })
             .collect();
-        let unfiled = |(p, _): &(&crate::library::Playlist, bool)| {
-            !filed.contains(p.uuid.as_str()) && !gone.contains(p.uuid.as_str())
-        };
-        listed.into_iter().filter(unfiled).collect()
+        let kept =
+            |(p, _): &(&crate::library::Playlist, bool)| keep(p) && !gone.contains(p.uuid.as_str());
+        listed.into_iter().filter(kept).collect()
     }
 
     /// The folders among `entries`, in the service's order.
@@ -4349,6 +4363,7 @@ impl App {
     /// What one account was told or keeps is not the next one's.
     fn forget_account(&mut self) {
         self.readings.clear();
+        self.smart_only = false;
         // Each account's picks are its country's.
         self.picks = Default::default();
         self.releases = Default::default();
@@ -12478,6 +12493,11 @@ impl App {
     /// says so, as Sonora leaves the filter out of its menu: on, it would
     /// say the list is kept to them and drop none.
     fn favourites_only_key(&mut self) -> Option<Action> {
+        let on_playlists = self.showing() == Showing::Section(sidebar::Section::Playlists);
+        if on_playlists && self.session.is_some() {
+            self.keep_smart();
+            return None;
+        }
         if !self.sieves_favourites() {
             return None;
         }
@@ -12508,6 +12528,17 @@ impl App {
             }
         }
         None
+    }
+
+    /// Playlists kept to those the service fills from rules, or all of them
+    /// again. With none of those the key turns nothing on, as Sonora leaves
+    /// the filter out of its menu.
+    fn keep_smart(&mut self) {
+        if self.smart_only || self.playlists.iter().any(|p| p.smart) {
+            self.keep_lit(|app| app.smart_only = !app.smart_only);
+        } else if !self.playlists.is_empty() {
+            self.say("no playlist here is filled from rules");
+        }
     }
 
     /// Whether the list on screen is one Sonora offers "Favorites only"

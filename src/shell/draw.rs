@@ -426,6 +426,10 @@ fn empty_notice(app: &App, section: sidebar::Section, reading: Option<&Reading>)
         Some(Reading::Read) if section == sidebar::Section::Releases => {
             vec![releases_said(&app.releases, &app.keymap)]
         }
+        Some(Reading::Read) if section == sidebar::Section::Playlists && app.smart_only => {
+            let none = "No playlist here is filled from rules any more.".to_owned();
+            vec![none, app.keymap.fill("{*} shows them all.")]
+        }
         Some(Reading::Read) => {
             let none = format!("{} has nothing to show here yet.", app.service_name());
             vec![none]
@@ -487,7 +491,7 @@ fn draw_grid(
     let opened_heading = app.opened_heading();
     let (heading, hint) = match opened {
         true => (opened_heading.as_str(), "Filter"),
-        false => section_heading(section),
+        false => section_heading(app, section),
     };
     let liked = liked(&app.favourites);
     // `lines` comes from the same place the movement keys read it,
@@ -545,8 +549,11 @@ fn draw_empty_grid(
 }
 
 /// A collection section's heading and its filter box's hint.
-fn section_heading(section: sidebar::Section) -> (&'static str, &'static str) {
+fn section_heading(app: &App, section: sidebar::Section) -> (&'static str, &'static str) {
     match section {
+        sidebar::Section::Playlists if app.smart_only => {
+            ("Playlists · smart only", "Filter playlists")
+        }
         sidebar::Section::Playlists => ("Playlists", "Filter playlists"),
         sidebar::Section::Albums => ("Albums", "Filter albums"),
         sidebar::Section::Radio => ("Radio", "Filter stations"),
@@ -568,7 +575,7 @@ fn draw_records(
 ) {
     let state = app.grid_state(section);
     let rows: Vec<_> = kept.iter().map(grid::Item::row).collect();
-    let (heading, hint) = section_heading(section);
+    let (heading, hint) = section_heading(app, section);
     let (labels, liked): (_, &std::collections::HashSet<String>) = match section {
         sidebar::Section::Albums => (
             tracklist::Labels {

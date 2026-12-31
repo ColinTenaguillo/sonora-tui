@@ -1452,6 +1452,7 @@ fn playlist(p: music::Playlist) -> Playlist {
     let public = (!p.id.is_local()).then_some(p.public);
     Playlist {
         takes_tracks: p.takes_tracks(),
+        smart: p.smart,
         uuid: p.id.to_string(),
         title: p.name,
         track_count: p.track_count,
@@ -6956,6 +6957,14 @@ mod tests {
         assert!(takes(false, true, false), "one shared with you");
         assert!(!takes(true, false, true), "a smart playlist, yours or not");
         assert!(!takes(false, false, false), "one you follow");
+        // Which the filter on Playlists goes by, one it fills or not.
+        for smart in [true, false] {
+            let listed = playlist(music::Playlist {
+                smart,
+                ..music::Playlist::default()
+            });
+            assert_eq!(listed.smart, smart);
+        }
     }
 
     #[test]

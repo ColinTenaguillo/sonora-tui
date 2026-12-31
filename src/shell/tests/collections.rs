@@ -126,6 +126,7 @@ fn v_shows_the_albums_and_playlists_as_a_list_and_back() {
         cover_origin: music::CoverOrigin::Unknown,
         owned: false,
         takes_tracks: false,
+        smart: false,
         public: Some(true),
     };
     app.playlists = vec![playlist("Road trip", 12), playlist("Focus", 30)];
@@ -948,6 +949,7 @@ fn a_selected_cards_shade_stays_out_of_the_sidebar() {
             cover_origin: music::CoverOrigin::Unknown,
             owned: false,
             takes_tracks: false,
+            smart: false,
             public: Some(true),
         })
         .collect();

@@ -1568,6 +1568,7 @@ mod tests {
             cover_origin: music::CoverOrigin::Unknown,
             owned: false,
             takes_tracks: false,
+            smart: false,
             public: Some(true),
         };
         let card = playlist_card(&playlist);
