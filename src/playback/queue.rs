@@ -5,9 +5,9 @@
 //! does to an order, what repeat does at the end of a list — can be tested
 //! without a sound card or a network.
 //!
-//! Shuffle reorders a *view* of the queue rather than the queue itself. The
-//! alternative, shuffling the list in place, loses the original order, so
-//! turning shuffle off afterwards cannot put it back.
+//! Shuffle reorders a *view* of what is to come rather than the queue
+//! itself. The alternative, shuffling the list in place, loses the original
+//! order, so turning shuffle off afterwards cannot put it back.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -162,6 +162,9 @@ struct Entry {
     /// Whether smart shuffle mixed it into the list, which does not have
     /// it: it leaves with smart shuffle.
     recommended: bool,
+    /// Whether it stands before the track playing without having played, as
+    /// shuffle was turned off past its place: the next shuffle plays it.
+    passed_over: bool,
 }
 
 impl Entry {
@@ -175,6 +178,7 @@ impl Entry {
             uid,
             heard: false,
             recommended: false,
+            passed_over: false,
         }
     }
 
@@ -247,6 +251,9 @@ pub struct Queue {
     /// The entries that are all of `origin` in its order, by their uids,
     /// where it was started so.
     whole: Vec<u64>,
+    /// The uids of `list` as it was queued, where turning shuffle off left
+    /// what had played out of that order: repeat starts it again in it.
+    home: Vec<u64>,
     /// What has been played, newest first.
     ///
     /// Kept rather than dropped so the user can see what a track was --
@@ -308,6 +315,8 @@ struct SavedEntry<T> {
     source: Source,
     heard: bool,
     recommended: bool,
+    #[serde(default)]
+    passed_over: bool,
     /// One of the entries that are all of `origin`.
     whole: bool,
 }
@@ -348,6 +357,7 @@ impl Queue {
             repeat: Repeat::Off,
             origin: None,
             whole: Vec::new(),
+            home: Vec::new(),
             history: std::collections::VecDeque::new(),
             elsewhere: Vec::new(),
             dead_ends: std::collections::HashSet::new(),
@@ -384,7 +394,7 @@ impl Queue {
         origin: Option<Origin>,
         rng: &mut impl FnMut(usize) -> usize,
     ) {
-        self.begin(tracks, start, origin, |q| q.set_shuffled(true, rng));
+        self.begin(tracks, start, origin, |q| q.mix(|_| true, rng));
     }
 
     /// `tracks` started as a new list, shuffle on, the first to play as
@@ -429,6 +439,7 @@ impl Queue {
         };
         self.order = (0..self.list.len()).collect();
         self.shuffled = false;
+        self.home.clear();
         self.at = start.min(self.list.len().saturating_sub(1));
         self.origin = origin.map(|origin| origin.from);
         self.forget_dead_ends();
@@ -591,12 +602,33 @@ impl Queue {
 
     /// The queue moved to another song. A song mixed in that played on
     /// as smart shuffle went leaves now; and as repeat starts the list
-    /// `again` they all do, for others to be mixed in.
+    /// `again` they all do, for others to be mixed in. The list is then
+    /// shuffled anew behind its first track, as in Sonora, or, shuffle off,
+    /// back in the order it was queued in.
     fn moved_on(&mut self, again: bool) {
         let mixed_in = self.list.iter().any(Entry::mixed_in);
         if mixed_in && (again || !self.mixes()) {
             self.drop_mixed_in();
         }
+        if again && self.shuffled {
+            self.mix(|_| true, &mut clock_rng());
+        } else if again && !self.home.is_empty() {
+            let home = std::mem::take(&mut self.home);
+            let places: std::collections::HashMap<u64, usize> = home.into_iter().zip(0..).collect();
+            // Those queued since stay behind it.
+            let place = |entry: &Entry| places.get(&entry.uid).copied().unwrap_or(usize::MAX);
+            self.list.sort_by_key(place);
+        }
+    }
+
+    /// The row of play order repeat starts again from, which `moved_on`
+    /// then has first.
+    fn first_again(&self) -> usize {
+        let row = |uid: &u64| {
+            let mut rows = 0..self.order.len();
+            rows.find(|row| self.entry_at(*row).is_some_and(|entry| entry.uid == *uid))
+        };
+        self.home.iter().find_map(row).unwrap_or(0)
     }
 
     /// Recommendations start over, and one on its way is for nothing.
@@ -891,8 +923,13 @@ impl Queue {
         // A song smart shuffle mixed in, still playing with shuffle off,
         // is none of the album's or playlist's.
         let listed = |e: &&Entry| e.source == Source::Context && !e.recommended;
-        let context = self.list.iter().filter(listed);
-        !self.shuffled && context.map(|e| e.uid).eq(self.whole.iter().copied())
+        let context: Vec<u64> = self.list.iter().filter(listed).map(|e| e.uid).collect();
+        // What has played may be out of it, as shuffle left it.
+        let to_come = self.order.iter().skip(self.at).map(|i| &self.list[*i]);
+        let to_come: Vec<u64> = to_come.filter(listed).map(|e| e.uid).collect();
+        let goes_on = !to_come.is_empty() && self.whole.ends_with(&to_come);
+        let all = context.len() == self.whole.len();
+        !self.shuffled && (context == self.whole || (all && goes_on))
     }
 
     /// Where the track `id` is among what is to come, in play order.
@@ -941,6 +978,7 @@ impl Queue {
         self.order.extend(untold);
         self.drop_tracks(|i, _| known.contains(&i));
         // Out of shuffle, the list is in the order it plays in.
+        self.home.clear();
         if !self.shuffled {
             self.list = self.order.iter().map(|i| self.list[*i].clone()).collect();
             self.order = (0..self.list.len()).collect();
@@ -1007,6 +1045,7 @@ impl Queue {
         let on = self.playing_mut();
         if let Some(entry) = on.filter(|entry| entry.track.id == track.id) {
             entry.heard = true;
+            entry.passed_over = false;
             self.started = Some(entry.uid);
         }
         let again = |last: &Track| {
@@ -1088,6 +1127,7 @@ impl Queue {
             source: entry.source,
             heard: entry.heard,
             recommended: entry.recommended,
+            passed_over: entry.passed_over,
             whole: whole.contains(&entry.uid),
         });
         let playing = self.playing().map(|entry| entry.uid);
@@ -1120,11 +1160,13 @@ impl Queue {
             return None;
         }
         self.whole.clear();
+        self.home.clear();
         self.list.clear();
         for kept in saved.list {
             let entry = Entry {
                 heard: kept.heard,
                 recommended: kept.recommended,
+                passed_over: kept.passed_over,
                 ..Entry::new(kept.kept.taken_up(), kept.source)
             };
             if kept.whole {
@@ -1236,6 +1278,7 @@ impl Queue {
         self.list = behind.into_iter().chain(coming).collect();
         self.order = (0..self.list.len()).collect();
         self.shuffled = false;
+        self.home.clear();
     }
 
     /// How many tracks are still to play after this one.
@@ -1363,6 +1406,8 @@ impl Queue {
         };
         let landed = music::order::move_items(&mut self.order, &rows, gap.max(first))?;
         self.count_as_moved(landed..landed + rows.len());
+        // The listener's order from here on.
+        self.home.clear();
         if !self.shuffled {
             self.lay_out_as_played();
         }
@@ -1539,14 +1584,15 @@ impl Queue {
         let at = match self.repeat {
             Repeat::One => self.at,
             _ if self.at + 1 < self.order.len() => self.at + 1,
-            Repeat::All => 0,
+            Repeat::All if self.shuffled => 0,
+            Repeat::All => self.first_again(),
             Repeat::Off => return None,
         };
         self.track(*self.order.get(at)?)
     }
 
-    /// Turn shuffle on or off, keeping the current track under the cursor.
-    /// Shuffled, it comes first, with every other track still to play.
+    /// Turn shuffle on or off, as Sonora does: the track playing stays, what
+    /// was played stays behind it, and only what is to come changes order.
     ///
     /// Reordering a view rather than the list itself: turning shuffle off
     /// has to restore the order it was queued in, which shuffling in place
@@ -1555,34 +1601,59 @@ impl Queue {
         if on == self.shuffled {
             return;
         }
-        if !on {
-            self.set_smart(false);
-        }
-        let mut playing = self.order.get(self.at).copied();
-        // A song mixed in that plays on has no place in the list: it goes
-        // to its head, and the list follows it from its top.
-        let mixed_in = |at: &usize| self.list.get(*at).is_some_and(Entry::mixed_in);
-        if let Some(at) = playing.filter(mixed_in) {
-            let playing_on = self.list.remove(at);
-            self.list.insert(0, playing_on);
-            playing = Some(0);
-        }
-        self.shuffled = on;
-        self.order = (0..self.list.len()).collect();
         if on {
-            shuffle(&mut self.order, rng);
+            self.mix(|entry| entry.passed_over, rng);
+        } else {
+            self.set_smart(false);
+            self.unmix();
         }
-        if let Some(track) = playing {
-            self.at = self.position_of_track(track);
-            if on {
-                // One the shuffle left before it would never play.
-                self.order.swap(0, self.at);
-                self.at = 0;
-                // What autoplay found stays behind everything else.
-                let found = |i: &usize| self.list[*i].source == Source::Autoplay;
-                self.order[1..].sort_by_key(found);
-            }
+    }
+
+    /// What is to come shuffled, with the tracks before the one playing that
+    /// `again` names.
+    fn mix(&mut self, again: impl Fn(&Entry) -> bool, rng: &mut impl FnMut(usize) -> usize) {
+        let next = self.first_to_come();
+        let mut ahead = self.order.split_off(next);
+        let playing = self.order.pop();
+        let named = |i: &mut usize| again(&self.list[*i]);
+        ahead.extend(self.order.extract_if(.., named));
+        shuffle(&mut ahead, rng);
+        // What autoplay found stays behind everything else.
+        ahead.sort_by_key(|i| self.list[*i].source == Source::Autoplay);
+        self.at = self.order.len();
+        self.order.extend(playing);
+        self.order.append(&mut ahead);
+        self.shuffled = true;
+    }
+
+    /// What is to come back in the order it was queued in, without what
+    /// played meanwhile. The list goes on after the last of its tracks that
+    /// played: those before it that did not are passed over, until shuffle
+    /// mixes them in again.
+    fn unmix(&mut self) {
+        let mut ahead = self.order.split_off(self.first_to_come());
+        ahead.sort_unstable();
+        let listed = |i: &usize| self.list[*i].source == Source::Context;
+        // Not one jumped over, which takes nothing with it.
+        let played = |(row, i): &(usize, &usize)| {
+            let entry = &self.list[**i];
+            listed(i) && !entry.recommended && (entry.heard || *row == self.at)
+        };
+        let reached = self.order.iter().enumerate().rfind(played);
+        let reached = reached.map(|(_, i)| *i);
+        let passed = |i: &mut usize| listed(i) && Some(*i) < reached;
+        let passed: Vec<usize> = ahead.extract_if(.., passed).collect();
+        for i in &passed {
+            self.list[*i].passed_over = true;
         }
+        self.at += passed.len();
+        self.order.splice(..0, passed);
+        self.order.append(&mut ahead);
+        self.shuffled = false;
+        if !self.order.is_sorted() && self.home.is_empty() {
+            self.home = self.list.iter().map(|entry| entry.uid).collect();
+        }
+        self.lay_out_as_played();
     }
 }
 
@@ -3172,10 +3243,10 @@ mod tests {
         assert_eq!(mixed(&q).len(), 13);
         let again = q.draw().expect("asks again");
         assert_eq!(again.from, smart::Source::Provider, "from the start");
-        // Shuffle off as it plays, the playlist follows it from its top,
-        // and a service's player is told the playlist plays.
+        // Shuffle off as it plays, the playlist goes on after its last song
+        // played, and a service's player is told the playlist plays.
         q.set_shuffled(false, &mut |_| 0);
-        assert_eq!(mixed(&q)[..3], ["A*", "0", "1"]);
+        assert_eq!(mixed(&q)[..6], ["0", "1", "2", "3", "A*", "4"]);
         assert_eq!(q.current().map(|t| t.title.as_str()), Some("A"));
         let within = Some(Collection::Playlist("p".into()));
         assert_eq!(q.shared(|_| true).within, within);
@@ -3187,7 +3258,7 @@ mod tests {
             let left: Vec<String> = (0..12).map(|i| i.to_string()).collect();
             assert_eq!(mixed(&q), left);
         }
-        assert_eq!(q.next().map(|t| t.title.as_str()), Some("Track 0"));
+        assert_eq!(q.next().map(|t| t.title.as_str()), Some("Track 4"));
         // Nor does it play on behind a plain shuffle.
         let mut plain = smart(12);
         let draw = plain.draw().expect("asks");
@@ -3196,7 +3267,7 @@ mod tests {
         plain.set_smart(false);
         plain.set_shuffled(false, &mut |_| 0);
         plain.jump_to(3);
-        assert_eq!(plain.current().map(|t| t.title.as_str()), Some("Track 2"));
+        assert_eq!(plain.current().map(|t| t.title.as_str()), Some("Track 3"));
         assert_eq!(plain.len(), 12);
     }
 
@@ -3211,7 +3282,10 @@ mod tests {
         }
         assert_eq!(q.current().map(|t| t.title.as_str()), Some("Track 4"));
         assert_eq!(q.next().map(|t| t.title.as_str()), Some("Track 0"));
-        assert_eq!(mixed(&q), ["0", "1", "2", "3", "4"]);
+        // Shuffled anew behind the first.
+        let mut songs = mixed(&q);
+        songs[1..].sort_unstable();
+        assert_eq!(songs, ["0", "1", "2", "3", "4"]);
         let again = q.draw().expect("asks again");
         assert_eq!(again.from, smart::Source::Provider);
         assert_ne!(again.round, draw.round);
@@ -3402,23 +3476,193 @@ mod tests {
         );
     }
 
+    /// Every track `q` plays from the one it is on to its end, sorted.
+    fn played_out(mut q: Queue) -> Vec<String> {
+        let mut seen: Vec<String> = vec![q.current().unwrap().id.0.clone()];
+        while let Some(t) = q.next() {
+            seen.push(t.id.0.clone());
+        }
+        seen.sort_unstable();
+        seen
+    }
+
+    /// `q` on its next track, which starts.
+    fn play_on(q: &mut Queue) {
+        let track = q.next().cloned().expect("a next track");
+        q.remember(&track);
+    }
+
+    /// An album on its second track, then four queued by hand, on the first
+    /// of these.
+    fn queued_over_an_album() -> Queue {
+        let mut q = Queue::new(tracks(4), 0);
+        play_on(&mut q);
+        let by_hand = ["A", "B", "C", "D"].into_iter().zip(50..);
+        q.play_next_all(by_hand.map(|(title, id)| named(title, id)).collect());
+        play_on(&mut q);
+        q
+    }
+
+    #[test]
+    fn shuffle_moves_only_what_is_to_come_and_turned_off_puts_it_back() {
+        let mut q = queued_over_an_album();
+        q.play_last(named("Last", 60));
+        let before = rows(&q);
+        assert_eq!(
+            before,
+            ["0", "1", "A+", "B+", "C+", "D+", "2", "3", "Last+"]
+        );
+        for _ in 0..3 {
+            q.set_shuffled(true, &mut |_| 0);
+            let shuffled = rows(&q);
+            assert_eq!(shuffled[..3], before[..3], "what has played stays");
+            assert_ne!(shuffled[3..], before[3..]);
+            assert_eq!(q.position(), 2);
+            q.set_shuffled(false, &mut |_| 0);
+            assert_eq!(rows(&q), before);
+            assert_eq!(q.position(), 2);
+        }
+    }
+
+    #[test]
+    fn a_track_played_under_shuffle_does_not_come_again_once_it_is_off() {
+        let mut q = queued_over_an_album();
+        q.set_shuffled(true, &mut |_| 0);
+        assert_eq!(rows(&q)[3..], ["C+", "D+", "2", "3", "B+"]);
+        while q.current().unwrap().title != "Track 2" {
+            play_on(&mut q);
+        }
+        q.set_shuffled(false, &mut |_| 0);
+        let left = ["0", "1", "A+", "C+", "D+", "2", "B+", "3"];
+        assert_eq!(rows(&q), left);
+        assert_eq!(q.current().unwrap().title, "Track 2");
+    }
+
+    #[test]
+    fn a_track_jumped_over_under_shuffle_takes_none_of_the_list_with_it() {
+        let mut q = Queue::new(tracks(6), 0);
+        q.set_shuffled(true, &mut fixed(vec![0, 1, 2, 3]));
+        // On the last of the list, which never starts, then past it.
+        assert_eq!(q.next().map(|t| t.title.as_str()), Some("Track 5"));
+        q.play_next(named("By hand", 50));
+        play_on(&mut q);
+        assert_eq!(rows(&q)[..3], ["0", "5", "By hand+"]);
+        q.set_shuffled(false, &mut |_| 0);
+        assert_eq!(rows(&q)[3..], ["1", "2", "3", "4"]);
+    }
+
+    #[test]
+    fn a_list_the_listener_ordered_after_a_shuffle_is_repeated_in_their_order() {
+        let mut q = Queue::new(tracks(6), 3);
+        q.repeat = Repeat::All;
+        q.set_shuffled(true, &mut |_| 0);
+        q.set_shuffled(false, &mut |_| 0);
+        q.play_next_all(vec![named("A", 50), named("B", 51)]);
+        q.set_shuffled(true, &mut |_| 0);
+        play_on(&mut q);
+        q.set_shuffled(false, &mut |_| 0);
+        q.move_rows(&[q.len() - 1], q.position() + 1);
+        let ordered = rows(&q);
+        while q.next().is_some() && q.position() > 0 {}
+        assert_eq!(rows(&q), ordered);
+    }
+
+    #[test]
+    fn a_list_repeated_after_a_shuffle_starts_again_in_the_order_it_was_queued_in() {
+        let from = Context::Collection(Collection::Playlist("p".into()));
+        let within = Some(Collection::Playlist("p".into()));
+        let mut q = Queue::default();
+        q.start_context(tracks(6), 3, Some(Origin { from, whole: true }));
+        q.repeat = Repeat::All;
+        // On 3, then 0, and out of it: 1, 2, 4 and 5 are left.
+        q.set_shuffled(true, &mut |_| 0);
+        assert_eq!(q.next().map(|t| t.title.clone()), Some("Track 5".into()));
+        q.set_shuffled(false, &mut |_| 0);
+        let last = q.current().cloned().expect("a track");
+        assert_eq!(last.title, "Track 5");
+        assert_eq!(rows(&q), ["4", "0", "1", "2", "3", "5"]);
+        assert_eq!(q.shared(|_| true).within, within, "it goes on as listed");
+        // The one fetched ahead is the one that plays.
+        assert_eq!(q.upcoming().map(|t| t.title.as_str()), Some("Track 0"));
+        assert_eq!(q.next().map(|t| t.title.as_str()), Some("Track 0"));
+        assert_eq!(rows(&q), ["0", "1", "2", "3", "4", "5"]);
+        assert_eq!(q.position(), 0);
+    }
+
+    #[test]
+    fn a_service_is_told_no_playlist_that_would_play_a_track_of_it_twice() {
+        let from = Context::Collection(Collection::Playlist("p".into()));
+        let mut q = Queue::default();
+        q.start_context(tracks(6), 0, Some(Origin { from, whole: true }));
+        q.set_shuffled(true, &mut fixed(vec![0, 1, 2, 3]));
+        play_on(&mut q);
+        play_on(&mut q);
+        q.set_shuffled(false, &mut |_| 0);
+        assert_eq!(rows(&q), ["1", "2", "3", "0", "5", "4"][..].to_vec());
+        assert_eq!(q.shared(|_| true).within, None, "5 has played");
+    }
+
+    #[test]
+    fn a_shuffled_queue_repeated_is_shuffled_whole_though_shuffle_came_near_its_end() {
+        let mut q = Queue::new(tracks(40), 38);
+        q.repeat = Repeat::All;
+        q.set_shuffled(true, &mut |_| 0);
+        assert_eq!(rows(&q)[..39], rows(&Queue::new(tracks(39), 0))[..]);
+        q.next();
+        let first = q.upcoming().cloned().expect("it repeats");
+        assert_eq!(q.next().map(|t| t.id.clone()), Some(first.id));
+        assert_eq!(q.position(), 0);
+        assert_ne!(rows(&q), rows(&Queue::new(tracks(40), 0)));
+        assert_eq!(q.len(), 40);
+        q.repeat = Repeat::Off;
+        assert_eq!(played_out(q).len(), 40);
+    }
+
+    #[test]
+    fn a_shuffled_list_goes_on_after_the_track_playing_and_is_shuffled_whole_again() {
+        let mut q = Queue::default();
+        q.start_context_shuffled(tracks(6), 3, None, &mut |_| 0);
+        assert_eq!(q.remaining(), 5);
+        q.set_shuffled(false, &mut |_| 0);
+        let ahead = |q: &Queue| q.coming().map(|t| t.title.clone()).collect::<Vec<_>>();
+        assert_eq!(ahead(&q), ["Track 4", "Track 5"]);
+        // Those it passed over are heard with the next shuffle, a start of
+        // the app between the two or not.
+        let dir = std::env::temp_dir().join(format!("sonora-tui-passed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let path = dir.join("queue.json");
+        q.save(&path, "me", std::time::Duration::ZERO);
+        let mut again = Queue::default();
+        assert!(again.restore(&path, "me").is_some());
+        let _ = std::fs::remove_dir_all(dir);
+        for mut q in [q, again] {
+            q.set_shuffled(true, &mut |_| 0);
+            assert_eq!(q.remaining(), 5);
+            q.set_shuffled(false, &mut |_| 0);
+            assert_eq!(ahead(&q), ["Track 4", "Track 5"]);
+            // One gone back to since has played, and comes no more.
+            let back = q.jump_to(1).cloned().expect("a track passed over");
+            q.remember(&back);
+            q.jump_to(3);
+            q.set_shuffled(true, &mut |_| 0);
+            assert_eq!(q.remaining(), 4, "all but {}", back.title);
+        }
+    }
+
     #[test]
     fn shuffle_still_reaches_every_track_exactly_once() {
-        // A shuffle that drops or repeats a track is worse than none, and
-        // one left before the track playing is as good as dropped.
+        // A shuffle that drops or repeats a track is worse than none. What
+        // is before the track playing stays there, unless the list is
+        // started shuffled: one left before it would never play.
         for start in 0..6 {
             let mut q = Queue::new(tracks(6), start);
             q.set_shuffled(true, &mut fixed(vec![4, 0, 2, 1, 0]));
-            let mut seen: Vec<String> = vec![q.current().unwrap().id.0.clone()];
-            while let Some(t) = q.next() {
-                seen.push(t.id.0.clone());
-            }
-            seen.sort_unstable();
-            assert_eq!(
-                seen,
-                vec!["0", "1", "2", "3", "4", "5"],
-                "every track, once each, from track {start}"
-            );
+            let ahead: Vec<String> = (start..6).map(|i| i.to_string()).collect();
+            assert_eq!(played_out(q), ahead, "from track {start}");
+            let mut q = Queue::default();
+            q.start_context_shuffled(tracks(6), start, None, &mut fixed(vec![4, 0, 2, 1, 0]));
+            assert_eq!(q.current().unwrap().id.0, start.to_string());
+            assert_eq!(played_out(q), ["0", "1", "2", "3", "4", "5"]);
         }
     }
 
@@ -3428,19 +3672,20 @@ mod tests {
         q.set_shuffled(true, &mut fixed(vec![0, 1, 2, 3, 0]));
         q.next();
         q.next();
-        assert_eq!(rows(&q), ["0", "5", "3", "2", "1", "4"]);
+        assert_eq!(rows(&q), ["0", "5", "4", "3", "2", "1"]);
         q.play_next(named("Next", 90));
         q.play_next(named("Then", 91));
         q.play_last(named("Last", 92));
-        let shuffled = ["0", "5", "3", "Next+", "Then+", "2", "1", "4", "Last+"];
+        let shuffled = ["0", "5", "4", "Next+", "Then+", "3", "2", "1", "Last+"];
         assert_eq!(rows(&q), shuffled);
         assert!(q.shuffled());
-        assert_eq!(q.current().map(|t| t.title.as_str()), Some("Track 3"));
-        // Out of shuffle too, behind the track they were put behind.
+        assert_eq!(q.current().map(|t| t.title.as_str()), Some("Track 4"));
+        // Out of shuffle too, behind the track they were put behind: the
+        // album has gone past the first ones, which did not play.
         q.set_shuffled(false, &mut fixed(vec![]));
-        let queued = ["0", "1", "2", "3", "Next+", "Then+", "4", "5", "Last+"];
+        let queued = ["1", "2", "3", "0", "5", "4", "Next+", "Then+", "Last+"];
         assert_eq!(rows(&q), queued);
-        assert_eq!(q.current().map(|t| t.title.as_str()), Some("Track 3"));
+        assert_eq!(q.current().map(|t| t.title.as_str()), Some("Track 4"));
     }
 
     #[test]
@@ -3659,16 +3904,16 @@ mod tests {
         assert_eq!(rows(&q), ["0", "1", "A~", "Hand+", "B~"]);
         assert_eq!(q.current().map(|t| t.title.as_str()), Some("A"));
 
-        // Shuffled as one of autoplay's plays, the album is to come again:
-        // the track goes after that, and is still to come out of shuffle,
-        // where the album is behind.
+        // Shuffled as one of autoplay's plays, the album stays behind it,
+        // and the track goes ahead of what else autoplay found, out of
+        // shuffle too.
         let mut q = Queue::new(tracks(3), 0);
         q.append_autoplay(radio());
         q.jump_to(3);
         q.set_shuffled(true, &mut |_| 0);
-        assert_eq!(rows(&q), ["A~", "2", "1", "0", "B~"]);
+        assert_eq!(rows(&q), ["0", "1", "2", "A~", "B~"]);
         q.play_last(named("Hand", 9));
-        assert_eq!(rows(&q), ["A~", "2", "1", "0", "Hand+", "B~"]);
+        assert_eq!(rows(&q), ["0", "1", "2", "A~", "Hand+", "B~"]);
         q.set_shuffled(false, &mut |_| 0);
         assert_eq!(rows(&q), ["0", "1", "2", "A~", "Hand+", "B~"]);
         assert_eq!(q.current().map(|t| t.title.as_str()), Some("A"));

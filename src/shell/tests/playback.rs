@@ -4144,13 +4144,18 @@ fn autoplay_turned_on_again_asks_about_an_end_that_led_nowhere_while_its_songs_w
 fn the_open_queue_keeps_its_cursor_on_its_song_as_shuffle_moves_the_rows() {
     use music::connect::Command;
     let mut app = signed_in(sidebar::Section::Tracks);
-    let songs = titled(&["One", "Two", "Three", "Four"]);
-    app.queue = crate::playback::Queue::new(songs, 2);
+    // Enough of them that the third hardly ever stays third.
+    let more: Vec<String> = (4..99).map(|i| i.to_string()).collect();
+    let titles = ["One", "Two", "Three"].into_iter();
+    let titles: Vec<&str> = titles.chain(more.iter().map(String::as_str)).collect();
+    app.queue = crate::playback::Queue::new(titled(&titles), 0);
     press(&mut app, KeyCode::Char('Q'));
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('j'));
     assert_eq!(highlighted(&mut app), "3 Three");
-    // The song playing comes first under shuffle.
     press(&mut app, KeyCode::Char('z'));
-    assert_eq!(highlighted(&mut app), "1 Three");
+    let shuffled = highlighted(&mut app);
+    assert!(shuffled.ends_with(" Three"), "{shuffled}");
     // Out of it as another app of the service asks.
     let asked =
         crate::playback::PlaybackEvent::Commanded(Command::Shuffle(music::connect::Shuffle::Off));
