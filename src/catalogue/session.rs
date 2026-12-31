@@ -816,9 +816,9 @@ impl Session {
         let (tracks, _) = sifted(marks.as_deref(), None, stretch)
             .await
             .map_err(error)?;
-        // A station is what plays, as Sonora keeps it.
-        let playable = tracks.into_iter().filter(|t| t.playable);
-        Ok(self.tracks(playable))
+        // A station is what plays, as Sonora keeps it, each song once.
+        let playable = tracks.into_iter().filter(|t| t.playable).collect();
+        Ok(self.tracks(unrepeated(playable, &[])))
     }
 
     /// What listeners made of the song `id`: its counts, who of the
@@ -844,9 +844,10 @@ impl Session {
     /// The songs a song's page offers after it, Sonora's "More like
     /// this": the start of the station built on `seed`, without the song
     /// itself.
-    pub async fn songs_like(&self, seed: &TrackId, skip_ai: bool) -> Result<Vec<Track>> {
-        let mut tracks = self.track_radio(seed, skip_ai).await?;
-        tracks.retain(|track| track.id != *seed);
+    pub async fn songs_like(&self, seed: &Track, skip_ai: bool) -> Result<Vec<Track>> {
+        let mut tracks = self.track_radio(&seed.id, skip_ai).await?;
+        let own = shared_track(seed);
+        tracks.retain(|track| track.id != seed.id && !repeats(&own, &shared_track(track)));
         tracks.truncate(SONGS_LIKE);
         Ok(tracks)
     }
@@ -1056,7 +1057,7 @@ where
 {
     tracks.retain(|track| track.playable);
     let Some(from) = next.filter(|_| tracks.len() < logic::station::LOOKAHEAD) else {
-        return tracks;
+        return unrepeated(tracks, &[]);
     };
     match more(from).await {
         Ok((mut after, _)) => {
@@ -1066,7 +1067,7 @@ where
         }
         Err(e) => tracing::warn!("the radio's next stretch did not come: {e:#}"),
     }
-    tracks
+    unrepeated(tracks, &[])
 }
 
 /// What a service whose playlists are not files says when asked for one.
@@ -1253,6 +1254,24 @@ fn credited_artists(track: &Track) -> Arc<[music::ArtistRef]> {
         }
     }
     artists.into()
+}
+
+/// Those of `tracks` that are no song `held`, nor one earlier among them,
+/// under another id. A service gives a song an id on each release it is on:
+/// the single is the song of the album too, as Sonora tells them. Its clean
+/// version is another one, as it plays where the explicit one may not.
+pub fn unrepeated(tracks: Vec<music::Track>, held: &[music::Track]) -> Vec<music::Track> {
+    let mut fresh: Vec<music::Track> = Vec::new();
+    for track in tracks {
+        if !held.iter().chain(&fresh).any(|song| repeats(song, &track)) {
+            fresh.push(track);
+        }
+    }
+    fresh
+}
+
+fn repeats(one: &music::Track, other: &music::Track) -> bool {
+    one.explicit == other.explicit && music::same_song(one, other) && one.shares_artist(other)
 }
 
 /// The track as a Sonora Session hands it to the others: what lets them
@@ -5755,6 +5774,27 @@ mod tests {
             more(Ok(Vec::new())),
         ));
         assert_eq!(ids(tracks), ["1"]);
+
+        // Nor is a song listed again from another release, in the first
+        // stretch or in the next.
+        let release = |id: &str| music::Track {
+            name: "Night Bus".into(),
+            artists: "Someone".into(),
+            duration: Duration::from_secs(200),
+            ..song(id)
+        };
+        let tracks = wait(super::topped_up(
+            vec![release("album"), release("single")],
+            None,
+            more(Ok(Vec::new())),
+        ));
+        assert_eq!(ids(tracks), ["album"]);
+        let tracks = wait(super::topped_up(
+            vec![release("album")],
+            Some(next()),
+            more(Ok(vec![release("single"), song("2")])),
+        ));
+        assert_eq!(ids(tracks), ["album", "2"]);
     }
 
     /// The home page as it is once all of it has been read.
@@ -6577,7 +6617,11 @@ mod tests {
     }
 
     fn songs(ids: &[&str]) -> Vec<music::Track> {
-        ids.iter().map(|id| a_track(id)).collect()
+        let song = |id: &&str| music::Track {
+            name: format!("Song {id}"),
+            ..a_track(id)
+        };
+        ids.iter().map(song).collect()
     }
 
     fn ids(tracks: Vec<Track>) -> Vec<String> {
@@ -6632,14 +6676,27 @@ mod tests {
     async fn the_songs_like_one_are_the_first_fifteen_of_its_station_without_itself() {
         let names: Vec<String> = (1..=20).map(|n| format!("s{n}")).collect();
         let mut station = vec![a_track("p")];
-        station.extend(names.iter().map(|id| a_track(id)));
+        station.extend(songs(&names.iter().map(String::as_str).collect::<Vec<_>>()));
         station[2].playable = false;
+        let release = |id: &str| music::Track {
+            name: "Itself".into(),
+            artists: "Someone".into(),
+            duration: Duration::from_secs(200),
+            ..a_track(id)
+        };
+        // Its single leads the station, as some services' do.
+        station[0] = release("p");
+        station.insert(0, release("single"));
         let shelf = Arc::new(super::super::Shelf {
             tracks: [("radio of p".to_owned(), station)].into(),
             ..Default::default()
         });
         let session = super::Session::sample_with(shelf);
-        let like = session.songs_like(&TrackId("p".into()), false).await;
+        let seed = |id: &str| Track {
+            id: TrackId(id.into()),
+            ..Track::sample("Itself", "Someone", Duration::from_secs(200))
+        };
+        let like = session.songs_like(&seed("p"), false).await;
         let like = ids(like.expect("its station"));
         assert_eq!(like.len(), 15);
         assert_eq!(
@@ -6649,10 +6706,10 @@ mod tests {
         );
         assert_eq!(like[14], "s16");
         // A song no station is built on has none.
-        assert!(session
-            .songs_like(&TrackId("q".into()), false)
-            .await
-            .is_err());
+        assert!(session.songs_like(&seed("q"), false).await.is_err());
+        // The station itself has the song once.
+        let radio = session.track_radio(&TrackId("p".into()), false).await;
+        assert_eq!(ids(radio.expect("its station"))[..2], ["single", "s1"]);
     }
 
     #[tokio::test(start_paused = true)]
