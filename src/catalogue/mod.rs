@@ -15,6 +15,7 @@ mod sample;
 pub(crate) mod session;
 mod song;
 mod tidal_extras;
+mod youtube_extras;
 
 use std::sync::Arc;
 
@@ -124,6 +125,12 @@ pub trait Extras: Send + Sync {
     async fn radio_playlist(&self, _track_id: &str) -> anyhow::Result<Option<String>> {
         Ok(None)
     }
+
+    /// A larger picture of the `cover` of a track that is on no album,
+    /// where its address names one.
+    fn larger_cover(&self, _cover: &str) -> Option<String> {
+        None
+    }
 }
 
 /// A service that adds nothing.
@@ -135,6 +142,7 @@ impl Extras for NoExtras {}
 fn extras_for(slug: &str, api: &Arc<dyn music::MusicApi>) -> Arc<dyn Extras> {
     match slug {
         "tidal" => Arc::new(tidal_extras::TidalExtras::new(Arc::clone(api))),
+        "youtube" => Arc::new(youtube_extras::YouTubeExtras),
         _ => Arc::new(NoExtras),
     }
 }
