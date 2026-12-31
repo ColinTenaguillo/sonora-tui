@@ -3644,13 +3644,16 @@ fn load_lyrics(
     action_tx: &tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
     if let Some((query, own)) = app.lyrics_ask(id) {
+        let held = app.lyrics.found.entry(id.clone());
+        held.or_insert(lyricsview::Found::Searching);
         let (of, tx) = (id.clone(), action_tx.clone());
+        let preferred = app.config.lyrics.prefer.preference();
         let search = tokio::spawn(async move {
             let show = |found| {
                 let id = of.clone();
                 let _ = tx.send(Action::LyricsLoaded { id, found });
             };
-            let found = lyricsview::search(query, own, show).await;
+            let found = lyricsview::search(query, own, preferred, show).await;
             let _ = tx.send(Action::LyricsLoaded { id: of, found });
         });
         let search = (id.clone(), search.abort_handle());
@@ -17183,6 +17186,9 @@ mod tests {
         let (of, search) = looped.app.lyrics_task.take().expect("a search");
         search.abort();
         assert_eq!(of, files[0].id);
+        // Marked as asked for, without which its answer is dropped.
+        let held = looped.app.lyrics.found.get(&of);
+        assert_eq!(held, Some(&crate::shell::lyricsview::Found::Searching));
         assert!(given_up(before).await);
     }
 

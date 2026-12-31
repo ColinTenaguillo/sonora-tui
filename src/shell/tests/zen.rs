@@ -235,7 +235,7 @@ fn japanese() -> App {
     let id = app.now_playing.track.as_ref().unwrap().id.clone();
     let credit = Vec::new();
     let found = lyricsview::Found::Sheet { lyrics, credit };
-    app.update(Action::LyricsLoaded { id, found });
+    app.lyrics.found.insert(id, found);
     app
 }
 
