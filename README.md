@@ -621,7 +621,7 @@ delivers them rather than the terminal.
 ## Settings
 
 Settings, the last nav entry, edits `config.toml` in place, row by row: the service, the
-sound, the content filters, the look, how lyrics are romanised, the proxy, the scrobbling accounts and whether the
+sound, the content filters, the look, which lyrics go first and how they are romanised, the proxy, the scrobbling accounts and whether the
 service's plays go to them, the Discord application, the Subsonic and Jellyfin servers
 and the music folders. `h`/`l` step a value, Enter opens a box on a text row and
 saves on Enter, `x` drops the last music folder, or forgets Last.fm on its account row. A secret is drawn as dots
@@ -709,7 +709,9 @@ They come from the sources sonora asks — the file's own tags, YouTube Music, l
 Unison, LRCLIB, Kugou, NetEase, Genius, and the service you are signed in to
 where it keeps lyrics of its own: Spotify, Subsonic, Jellyfin or Plex — ranked its
 way: timed word by word over timed by line over plain, then the source Sonora
-prefers, then a close match over a loose one. The first synced sheet found
+prefers, then a close match over a loose one. `prefer`, or Lyrics first in
+Settings, puts those that tell two singers apart ahead instead, or leaves it
+to the order of the sources among the synced ones. The first synced sheet found
 shows at once, and the best takes its place as soon as no source still
 answering could beat it, or once all have; one that takes more than fifteen
 seconds is left out. A source with nothing under a title that carries its
@@ -731,6 +733,7 @@ so does the config:
 
 ```toml
 [lyrics]
+prefer = "word-synced"         # "duets" or "source-order"
 romanized = true               # false: the lyrics as they are written, alone
 romanized_first = false        # true: the romanisation as the line, the original under it
 romanization.japanese = true   # the writing systems romanised

@@ -398,11 +398,46 @@ impl DiscordName {
     }
 }
 
-/// How lyrics in another writing system are read, as Sonora's Lyrics
-/// settings have it.
+/// Which lyrics are shown where the sources have several, as Sonora's
+/// Prioritize offers it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LyricsFirst {
+    #[default]
+    WordSynced,
+    Duets,
+    SourceOrder,
+}
+
+impl LyricsFirst {
+    pub const ALL: [Self; 3] = [Self::SourceOrder, Self::WordSynced, Self::Duets];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::WordSynced => "Word-synced",
+            Self::Duets => "Duets",
+            Self::SourceOrder => "Source order",
+        }
+    }
+
+    /// As sonora's ranking takes it.
+    pub fn preference(self) -> lyrics::Preference {
+        match self {
+            Self::WordSynced => lyrics::Preference::WordSynced,
+            Self::Duets => lyrics::Preference::Duets,
+            Self::SourceOrder => lyrics::Preference::SourceOrder,
+        }
+    }
+}
+
+/// Which lyrics are shown, and how those in another writing system are
+/// read, as Sonora's Lyrics settings have it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct LyricsConfig {
+    /// The kind of lyrics that goes ahead of the others, whatever source
+    /// has them.
+    pub prefer: LyricsFirst,
     /// Whether a line in one of the writing systems picked is drawn with
     /// how it is read in Latin letters. On by default, as in Sonora.
     pub romanized: bool,
@@ -417,6 +452,7 @@ pub struct LyricsConfig {
 impl Default for LyricsConfig {
     fn default() -> Self {
         Self {
+            prefer: LyricsFirst::default(),
             romanized: true,
             romanized_first: false,
             romanization: Default::default(),
@@ -1783,6 +1819,7 @@ pub(crate) mod tests {
             listenbrainz_server = "https://lb.example.org"
             maloja = { url = "https://m.example.org", key = "k" }
             tealfm = { handle = "alice.bsky.social", password = "p" }
+            favourites = ["lastfm"]
             skip_providers = ["tidal", "youtube"]
             percent = 80
             four_minutes = false
@@ -1809,6 +1846,7 @@ pub(crate) mod tests {
             server = "wss://sessions.example.org"
 
             [lyrics]
+            prefer = "duets"
             romanized = false
             romanized_first = true
 
@@ -1861,6 +1899,20 @@ pub(crate) mod tests {
             romanised("[lyrics]\nromanized_first = true"),
             sonoras,
             "a [lyrics] table without the keys"
+        );
+    }
+
+    #[test]
+    fn the_lyrics_shown_first_are_named_as_the_readme_names_them() {
+        let read = |name: &str| {
+            let text = format!("[lyrics]\nprefer = \"{name}\"");
+            let config: Config = toml::from_str(&text).expect("a name of the README's");
+            config.lyrics.prefer.preference()
+        };
+        use lyrics::Preference::{Duets, SourceOrder, WordSynced};
+        assert_eq!(
+            ["word-synced", "duets", "source-order"].map(read),
+            [WordSynced, Duets, SourceOrder]
         );
     }
 

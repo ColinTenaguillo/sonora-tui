@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use lyrics::romanize::{Reading, Romanizer, Scripts};
+use lyrics::Preference;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -208,9 +209,10 @@ fn sources(own: Option<Arc<dyn music::LyricsProvider>>) -> Vec<Arc<dyn music::Ly
 pub async fn search(
     query: music::LyricsQuery,
     own: Option<Arc<dyn music::LyricsProvider>>,
+    preferred: Preference,
     show: impl FnMut(Found),
 ) -> Found {
-    search_in(query, sources(own), show).await
+    search_in(query, sources(own), preferred, show).await
 }
 
 /// The lyrics sources in the order a fresh install of Sonora prefers them,
@@ -230,10 +232,6 @@ const SONORA_ORDER: [&str; 12] = [
     "NetEase",
     "Genius",
 ];
-
-/// The kind of sheet that goes ahead of any other: one timed word by word,
-/// as in a fresh install of Sonora.
-const PREFERRED: lyrics::Preference = lyrics::Preference::WordSynced;
 
 /// How long a source may take before it counts as one that did not answer.
 /// Most set no limit of their own on their requests, and what waits for
@@ -259,9 +257,9 @@ impl music::LyricsProvider for InTime {
     }
 }
 
-/// Ask `asked` at once and keep the best answer, by Sonora's ranking as a
-/// fresh install sets it: a sheet timed word by word over one timed by line, over a
-/// plain one; of one kind, the source earlier in its order; then a close
+/// Ask `asked` at once and keep the best answer, by Sonora's ranking: a
+/// synced sheet over a plain one, the kind `preferred` over any other
+/// synced one; of one kind, the source earlier in its order; then a close
 /// match over a loose one.
 ///
 /// The asking is sonora's `gather`: a source with nothing under the names
@@ -281,6 +279,7 @@ impl music::LyricsProvider for InTime {
 async fn search_in(
     query: music::LyricsQuery,
     asked: Vec<Arc<dyn music::LyricsProvider>>,
+    preferred: Preference,
     mut show: impl FnMut(Found),
 ) -> Found {
     let order = SONORA_ORDER.map(String::from);
@@ -307,11 +306,11 @@ async fn search_in(
         if on_air {
             continue;
         }
-        let best_first = ranked(&query, &hits, &order, &mut romanizer);
+        let best_first = ranked(&query, &hits, &order, preferred, &mut romanizer);
         let Some(on) = display(best_first, &mut displayed) else {
             continue;
         };
-        if !logic::lyrics::awaits_better(&query, on, &pending, &order, PREFERRED) {
+        if !logic::lyrics::awaits_better(&query, on, &pending, &order, preferred) {
             return sheet(on);
         }
         if !shown {
@@ -368,9 +367,10 @@ fn ranked(
     query: &music::LyricsQuery,
     hits: &[music::LyricsHit],
     order: &[String],
+    preferred: Preference,
     romanizer: &mut Romanizer,
 ) -> Vec<music::LyricsHit> {
-    logic::lyrics::ordered_with_romanizer(query, hits.to_vec(), order, PREFERRED, romanizer)
+    logic::lyrics::ordered_with_romanizer(query, hits.to_vec(), order, preferred, romanizer)
 }
 
 /// `hit`'s words as the pane shows them, with its credit.
@@ -768,7 +768,7 @@ mod tests {
             .build()
             .expect("a runtime")
             .block_on(async {
-                let search = search_in(query, asked, |_| ());
+                let search = search_in(query, asked, Preference::default(), |_| ());
                 tokio::time::timeout(Duration::from_secs(60), search).await
             })
             .expect("the search never ends")
@@ -1054,10 +1054,15 @@ mod tests {
             drawn(&mut pane, Some(track), Duration::ZERO)
         };
         let mut shown = Vec::new();
-        let search = search_in(query(track, "own", "own"), asked, |found| {
-            shown.push(found);
-            on_show();
-        });
+        let search = search_in(
+            query(track, "own", "own"),
+            asked,
+            Preference::default(),
+            |found| {
+                shown.push(found);
+                on_show();
+            },
+        );
         let last = tokio::time::timeout(Duration::from_secs(5), search)
             .await
             .expect("the search waited on a source it need not have");
@@ -1096,6 +1101,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_kind_of_lyrics_preferred_is_shown_whichever_source_has_it() {
+        let track = Track::sample("Song", "Someone", Duration::from_secs(30));
+        let asked = query(&track, "own", "own");
+        let by_line = || timed(["One", "Two", "Three"], false);
+        let mut two_singers = by_line();
+        if let music::Lyrics::Synced { lines } = &mut two_singers {
+            let mut answered = lines.to_vec();
+            answered[1].voice = music::Voice::Counter;
+            *lines = answered.into();
+        }
+        // From the source Sonora puts first to the one it puts last. The
+        // last to answer has what is asked for, and is waited for.
+        let sheets = [
+            (lyrics::UNISON, by_line()),
+            (lyrics::LRC_RED, timed(["One", "Two", "Three"], true)),
+            ("LrcLib", two_singers),
+        ];
+        for (preferred, from) in [
+            (Preference::SourceOrder, lyrics::UNISON),
+            (Preference::WordSynced, lyrics::LRC_RED),
+            (Preference::Duets, "LrcLib"),
+        ] {
+            let sources = sheets.clone().map(|(name, sheet)| {
+                let wait = Duration::from_millis(if name == from { 50 } else { 0 });
+                let hit = lyrics::catalog::hit(name, &asked, sheet);
+                later(name, vec![hit], tokio::time::sleep(wait))
+            });
+            let found = search_in(asked.clone(), sources.into(), preferred, |_| ()).await;
+            let hit = lyrics::catalog::hit(from, &asked, by_line());
+            let Found::Sheet { credit: shown, .. } = found else {
+                panic!("{found:?}")
+            };
+            assert_eq!(shown, credit(&hit), "{preferred:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn the_song_a_station_plays_waits_for_every_source_and_shows_the_best_sheet_plain() {
         let on_air = Track {
             id: TrackId::from("station:http://jazz.test/live"),
@@ -1111,7 +1153,10 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         });
         let mut shown = 0;
-        let found = search_in(asked, vec![unison, lrclib], |_| shown += 1).await;
+        let found = search_in(asked, vec![unison, lrclib], Preference::default(), |_| {
+            shown += 1
+        })
+        .await;
         assert_eq!(shown, 0, "nothing shows before every source answered");
         let Found::Sheet { lyrics, credit } = found else {
             panic!("{found:?}")
@@ -1130,7 +1175,7 @@ mod tests {
         let asked = query(&on_air, "own", "own");
         let sheet = timed(["Привет", "Hello", "мир"], false);
         let lrclib = Arc::new(Answers(lyrics::catalog::hit("LrcLib", &asked, sheet)));
-        let found = search_in(asked, vec![lrclib], |_| ()).await;
+        let found = search_in(asked, vec![lrclib], Preference::default(), |_| ()).await;
         let Found::Sheet { lyrics, .. } = found else {
             panic!("{found:?}")
         };

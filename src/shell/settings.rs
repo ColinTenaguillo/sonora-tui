@@ -38,6 +38,8 @@ pub enum Setting {
     Notifications,
     NerdFont,
     Theme,
+    /// Which kind of lyrics goes ahead of the others.
+    LyricsFirst,
     /// Whether a line in another writing system is drawn with how it is
     /// read in Latin letters.
     Romanized,
@@ -108,7 +110,7 @@ pub enum Kind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 57] = [
+    pub const ALL: [Setting; 58] = [
         Setting::Service,
         Setting::Channel,
         Setting::Quality,
@@ -126,6 +128,7 @@ impl Setting {
         Setting::Notifications,
         Setting::NerdFont,
         Setting::Theme,
+        Setting::LyricsFirst,
         Setting::Romanized,
         Setting::RomanizedFirst,
         Setting::Romanize(music::WritingSystem::Japanese),
@@ -177,7 +180,8 @@ impl Setting {
             | Setting::Output
             | Setting::Theme
             | Setting::DiscordName
-            | Setting::DiscordBadge => Kind::Cycle,
+            | Setting::DiscordBadge
+            | Setting::LyricsFirst => Kind::Cycle,
             Setting::Normalisation
             | Setting::Gapless
             | Setting::Limiter
@@ -237,7 +241,10 @@ impl Setting {
             | Setting::SponsorBlock
             | Setting::Notifications => "Playback",
             Setting::NerdFont | Setting::Theme => "Appearance",
-            Setting::Romanized | Setting::RomanizedFirst | Setting::Romanize(_) => "Lyrics",
+            Setting::LyricsFirst
+            | Setting::Romanized
+            | Setting::RomanizedFirst
+            | Setting::Romanize(_) => "Lyrics",
             Setting::LastfmKey
             | Setting::LastfmSecret
             | Setting::LastfmLink
@@ -305,6 +312,7 @@ impl Setting {
             Setting::Notifications => "Notify on track change",
             Setting::NerdFont => "Nerd font icons",
             Setting::Theme => "Theme",
+            Setting::LyricsFirst => "Lyrics first",
             Setting::Romanized => "Romanised lyrics",
             Setting::RomanizedFirst => "Romanisation first",
             Setting::Romanize(system) => match system {
@@ -373,6 +381,7 @@ impl Setting {
             Setting::Notifications => "A desktop notification, with the cover, when a track starts.",
             Setting::NerdFont => "Needs a nerd font. Empty boxes mean you have none: turn it off.",
             Setting::Theme => "{h} or {l} to pick one; the colours change at once.",
+            Setting::LyricsFirst => "Timed by word, or with two singers told apart, whichever source has them; or the first source with synced ones. {h} or {l} to pick.",
             Setting::Romanized => "Under a line of the lyrics ({L}) in a writing system picked below, how it is read in Latin letters, worked out on this machine.",
             Setting::RomanizedFirst => "Make the romanisation the line, with the original under it.",
             Setting::Romanize(_) => "Romanise the lyrics written in it, while Romanised lyrics is on.",
@@ -751,6 +760,10 @@ pub fn cycle(config: &mut crate::config::Config, setting: Setting, forward: bool
             let next = if forward { at + 1 } else { at + n - 1 };
             config.ui.theme = themes[next % n].to_string();
         }
+        Setting::LyricsFirst => {
+            let all = &crate::config::LyricsFirst::ALL;
+            config.lyrics.prefer = step(all, config.lyrics.prefer, forward);
+        }
         Setting::Romanized => config.lyrics.romanized = !config.lyrics.romanized,
         Setting::RomanizedFirst => config.lyrics.romanized_first = !config.lyrics.romanized_first,
         Setting::Romanize(system) => {
@@ -1122,6 +1135,7 @@ fn value_of(
         Setting::Ai => on_off(config.playback.ai),
         Setting::SponsorBlock => on_off(config.playback.sponsorblock),
         Setting::Notifications => on_off(config.ui.notifications),
+        Setting::LyricsFirst => config.lyrics.prefer.label().to_string(),
         Setting::Romanized => on_off(config.lyrics.romanized),
         Setting::RomanizedFirst => on_off(config.lyrics.romanized_first),
         Setting::Romanize(system) => on_off(config.lyrics.romanization.contains(system)),
@@ -1906,7 +1920,7 @@ mod tests {
     }
 
     #[test]
-    fn the_lyrics_rows_are_toggles_that_start_as_sonoras_do() {
+    fn the_lyrics_rows_start_as_sonoras_do_and_pick_the_kind_shown_first() {
         use music::WritingSystem as System;
         let mut config = crate::config::Config::default();
         let rows = Setting::ALL
@@ -1915,10 +1929,20 @@ mod tests {
             .map(|row| (row.kind(), value_of(&config, *row, &[])))
             .collect::<Vec<_>>();
         let (on, off) = ((Kind::Toggle, "On".into()), (Kind::Toggle, "Off".into()));
+        let first = (Kind::Cycle, "Word-synced".to_owned());
         assert_eq!(
             rows,
-            [&on, &off, &on, &on, &on, &off, &off, &off, &off].map(Clone::clone),
-            "romanised, not above, then the seven writing systems"
+            [&first, &on, &off, &on, &on, &on, &off, &off, &off, &off].map(Clone::clone),
+            "timed by word, romanised, not above, then the seven writing systems"
+        );
+        let mut picked = |forward| {
+            cycle(&mut config, Setting::LyricsFirst, forward);
+            value_of(&config, Setting::LyricsFirst, &[])
+        };
+        let round = [true, true, true, false].map(&mut picked);
+        assert_eq!(
+            round,
+            ["Duets", "Source order", "Word-synced", "Source order"]
         );
         for system in System::ALL {
             assert!(
@@ -1941,6 +1965,7 @@ mod tests {
         });
         let page = crate::shell::geometry::text(&buf);
         let named = [
+            "Lyrics first",
             "Romanised lyrics",
             "Romanisation first",
             "Romanise Japanese",

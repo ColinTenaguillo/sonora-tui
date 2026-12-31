@@ -3591,6 +3591,15 @@ impl App {
             | settings::Setting::Romanized
             | settings::Setting::RomanizedFirst
             | settings::Setting::Romanize(_) => None,
+            // The words in hand were picked by the last one: looked up
+            // again, those of the track playing as soon as its pane shows.
+            settings::Setting::LyricsFirst => {
+                self.lyrics.found.clear();
+                if let Some((_, search)) = self.lyrics_task.take() {
+                    search.abort();
+                }
+                None
+            }
             // What Discord shows follows now.
             settings::Setting::LocalArtwork
             | settings::Setting::DiscordName
@@ -6194,7 +6203,11 @@ impl App {
             Action::LyricsLoaded { id, found } => {
                 let playing = self.now_playing.track.as_ref();
                 let on_screen = playing.is_some_and(|t| lyricsview::key(t) == id);
-                self.lyrics.arrived(id, found, on_screen);
+                // Let go of meanwhile, for other tags or another kind of
+                // lyrics put first: the answer is to what is asked no more.
+                if self.lyrics.found.contains_key(&id) {
+                    self.lyrics.arrived(id, found, on_screen);
+                }
                 None
             }
             Action::CommentsRead {

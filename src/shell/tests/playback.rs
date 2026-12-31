@@ -2850,6 +2850,37 @@ fn the_playing_tracks_words_are_asked_of_its_service_too() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn another_kind_of_lyrics_put_first_has_the_words_looked_up_again() {
+    let mut app = signed_in(sidebar::Section::Settings);
+    let track = crate::domain::Track::sample("Song", "Someone", std::time::Duration::from_secs(90));
+    app.now_playing.track = Some(track.clone());
+    let sheet = lyricsview::Found::Sheet {
+        lyrics: lyrics::plain("Words"),
+        credit: Vec::new(),
+    };
+    app.lyrics.found.insert(track.id.clone(), sheet);
+    let search = tokio::spawn(std::future::pending::<()>());
+    app.lyrics_task = Some((track.id.clone(), search.abort_handle()));
+
+    go_to_setting(&mut app, settings::Setting::LyricsFirst);
+    press(&mut app, KeyCode::Char('l'));
+    assert_eq!(app.config.lyrics.prefer, crate::config::LyricsFirst::Duets);
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(1), search).await;
+    let given_up = matches!(ended, Ok(Err(e)) if e.is_cancelled());
+    assert!(given_up, "the search by the last one goes on");
+    // What it had already sent, taken after the key.
+    app.update(Action::LyricsLoaded {
+        id: track.id.clone(),
+        found: lyricsview::Found::Nothing,
+    });
+    let asked = key(&mut app, KeyCode::Char('L')).and_then(|open| app.update(open));
+    assert!(
+        matches!(asked, Some(Action::LoadLyrics(ref id)) if *id == track.id),
+        "{asked:?}"
+    );
+}
+
 #[test]
 fn l_opens_the_lyrics_and_asks_for_the_playing_tracks_words_once() {
     let mut app = signed_in(sidebar::Section::Tracks);
