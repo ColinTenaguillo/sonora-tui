@@ -2564,6 +2564,12 @@ pub struct App {
     /// Kept once it has expired: what plays, is queued or is open goes by the
     /// ids that server gave.
     pub signed_in_at: Option<String>,
+    /// The account it was opened on, by the id the service gives it, and the
+    /// name its queue is kept under. Kept as long, for the same reason.
+    pub signed_in_as: Option<(String, String)>,
+    /// Whether the queue that account was left with has yet to be taken up,
+    /// as it has while a Sonora Session says what plays.
+    pub queue_waits: bool,
     /// When that session was opened.
     pub opened_at: Option<tokio::time::Instant>,
     /// What the wall clock said then, kept on Spotify alone: sonora counts
@@ -4365,7 +4371,7 @@ impl App {
     /// A session is in, from a sign-in, resumed from the last run or opened
     /// again.
     fn session_opened(&mut self, session: std::sync::Arc<crate::catalogue::Session>) {
-        self.settle_server(session.location());
+        self.settle_sign_in(&session);
         self.ahead.stop();
         let offered = [
             (sidebar::Section::Radio, session.keeps_stations()),
@@ -4411,19 +4417,26 @@ impl App {
         self.status = None;
         self.status_since = None;
         self.say_held();
+        self.take_up_queue();
     }
 
     /// Signed in to the server `at` that address, or of that name. After an
     /// expiry it may not be the last one: a Plex account can have several,
     /// and another address can be typed over Jellyfin's. What the last one
     /// gave then goes as it does when a service is left, since the same ids
-    /// are other songs here, or none.
-    fn settle_server(&mut self, at: Option<String>) {
+    /// are other songs here, or none. So does what another account left, as
+    /// in Sonora: each comes back to its own queue.
+    fn settle_sign_in(&mut self, session: &crate::catalogue::Session) {
+        let at = session.location();
         let servers = self.signed_in_at.as_deref().zip(at.as_deref());
-        if servers.is_some_and(|(left, at)| !crate::config::same_server(left, at)) {
+        let moved = servers.is_some_and(|(left, at)| !crate::config::same_server(left, at));
+        let left = self.signed_in_as.as_ref();
+        if moved || left.is_some_and(|(account, _)| !session.is_of(account)) {
             self.leave_service();
         }
+        self.queue_waits |= self.signed_in_as.is_none();
         self.signed_in_at = at;
+        self.signed_in_as = Some((session.account().to_owned(), session.signed_in_as()));
     }
 
     /// The server account `session` signed in to is the one the config names
@@ -6071,7 +6084,6 @@ impl App {
                 self.settle_account(&session);
                 self.forget_account();
                 self.session_opened(session);
-                self.take_up_queue();
                 Some(Action::SessionReady)
             }
             a @ (Action::SessionExpired
@@ -7156,7 +7168,7 @@ impl App {
 
     /// The session opened again takes the place of the one refused: what
     /// plays, what is queued, what is on screen and what is being typed
-    /// there stay.
+    /// there stay, unless it is another account's.
     fn on_session_reopened(
         &mut self,
         session: std::sync::Arc<crate::catalogue::Session>,
@@ -8672,11 +8684,16 @@ impl App {
         }
     }
 
-    /// Writes the queue and where the music is in it to its file, where it
-    /// keeps one. Signed out, the queue may be one never taken up: the file
-    /// is left as it is.
-    pub(super) fn keep_queue(&self) {
-        let (Some(path), Some(session)) = (&self.queue_file, &self.session) else {
+    /// Writes the queue and where the music is in it to the file of the
+    /// account it was made on, signed in still or not. Before any sign-in
+    /// there is none to take up or to write.
+    pub(super) fn keep_queue(&mut self) {
+        // Nor is one that waits written over by what a Session plays.
+        if self.queue_waits && (self.listening.active() || self.queue.is_empty()) {
+            return;
+        }
+        self.queue_waits = false;
+        let (Some(path), Some((_, of))) = (&self.queue_file, &self.signed_in_as) else {
             return;
         };
         // A station has no place to come back to: it is tuned in to afresh.
@@ -8684,16 +8701,19 @@ impl App {
             true => std::time::Duration::ZERO,
             false => self.along(),
         };
-        self.queue.save(path, &session.signed_in_as(), at);
+        self.queue.save(path, of, at);
     }
 
-    /// The queue the last run left on this service, its track in the bar
+    /// The queue this account was left with, its track in the bar
     /// where the music was, paused with nothing loaded, as Sonora comes
     /// back. Not over what is queued here already, nor in a Sonora Session,
     /// which says what plays.
     fn take_up_queue(&mut self) {
-        let free = self.queue.is_empty() && self.now_playing.track.is_none();
-        if !free || self.listening.active() {
+        if !self.queue_waits || self.listening.active() {
+            return;
+        }
+        self.queue_waits = false;
+        if !self.queue.is_empty() || self.now_playing.track.is_some() {
             return;
         }
         let (Some(path), Some(session)) = (&self.queue_file, &self.session) else {

@@ -597,8 +597,9 @@ apart the way the services' own clients keep them:
 
 The queue is there again at the next start, as Sonora's is: with its
 shuffle and repeat, on the track it was left on, paused where the music
-was. `Space` goes on from there. It comes back on the service, the server and
-the account it was made on, unless something is queued already or a Sonora Session is on.
+was. `Space` goes on from there. Each account keeps its own, on each service
+and server: leave one for another, and its queue is there on the way back,
+unless something is queued already or a Sonora Session is on.
 
 `x` in the queue takes a track out, played or still to come, and `u` puts
 back what it took, each where it was, while the status line still says so,
@@ -1071,7 +1072,7 @@ What does not go through it:
 | How the views were left: list or covers (`v`), each list's sort (`O`, `I`), the tag form's Keep file date | `state.json` alongside the config | same | same |
 | How often each song was played, for its page | `plays.json` alongside the config | same | same |
 | What has been played here (`H`) | `~/.cache/sonora-tui/history.json`, mode `0600` | `~/Library/Caches/sonora-tui/history.json`, mode `0600` | `%LOCALAPPDATA%\sonora-tui\cache\history.json`, under your profile's own access rules |
-| The queue, and where the music was in it, for the next start | `~/.cache/sonora-tui/queue.json`, mode `0600` | `~/Library/Caches/sonora-tui/queue.json`, mode `0600` | `%LOCALAPPDATA%\sonora-tui\cache\queue.json`, under your profile's own access rules |
+| The queue of each account, a file each, and where the music was in it | `~/.cache/sonora-tui/queue.*.json`, mode `0600` | `~/Library/Caches/sonora-tui/queue.*.json`, mode `0600` | `%LOCALAPPDATA%\sonora-tui\cache\queue.*.json`, under your profile's own access rules |
 | Local-files index, Widevine module | under the cache directory | same | same |
 | Log | `~/.cache/sonora-tui/sonora-tui.log`, mode `0600` | `~/Library/Caches/sonora-tui/sonora-tui.log`, mode `0600` | `%LOCALAPPDATA%\sonora-tui\cache\sonora-tui.log`, under your profile's own access rules |
 

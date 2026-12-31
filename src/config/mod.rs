@@ -77,7 +77,8 @@ pub mod paths {
         cache_dir().map(|dir| dir.join("history.json"))
     }
 
-    /// The queue and where the music was in it, beside the history.
+    /// What the files of the queues are named after, one an account, each
+    /// with where the music was in it, beside the history.
     pub fn queue_file() -> Option<PathBuf> {
         cache_dir().map(|dir| dir.join("queue.json"))
     }

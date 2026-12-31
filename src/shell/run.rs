@@ -1184,6 +1184,9 @@ pub async fn run(
     choose_output(&config.audio);
     restore_history(&mut app);
     app.queue_file = crate::config::paths::queue_file();
+    if let Some(file) = &app.queue_file {
+        crate::playback::give_back(file);
+    }
     restore_plays(&mut app);
     restore_state(&mut app, &config);
     // Kept whether or not an account is linked yet: one linked later from
@@ -6126,11 +6129,21 @@ mod tests {
     /// Three songs playing from Tracks, the queue kept in the file `name`.
     async fn keeping_its_queue(name: &str) -> (Looped, std::path::PathBuf) {
         let mut looped = playing(&["1", "2", "3"]).await;
-        let file = format!("queue-{}-{name}.json", std::process::id());
-        let file = std::env::temp_dir().join(file);
-        let _ = std::fs::remove_file(&file);
+        let file = queues(name);
         looped.app.queue_file = Some(file.clone());
         (looped, file)
+    }
+
+    /// What the queues of one test are named after, in a folder of its own.
+    fn queues(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("queue-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a folder");
+        dir.join("queue.json")
+    }
+
+    fn gone(file: &std::path::Path) {
+        let _ = std::fs::remove_dir_all(file.parent().expect("its folder"));
     }
 
     /// The app started again on the queue kept in `file`, signed in to the
@@ -6142,6 +6155,7 @@ mod tests {
         };
         let mut looped = Looped::signed_in(shelf, Section::Tracks).await;
         let session = looped.app.session.take().expect("a session");
+        looped.app.signed_in_as = None;
         looped.app.queue_file = Some(file.to_owned());
         looped.carry_out(Action::SessionOpened(session)).await;
         looped
@@ -6178,17 +6192,19 @@ mod tests {
         // Closed with no way out, it comes back on the song that started.
         let mut again = started_again(&file).await;
         assert!(screen(&mut again).contains("Song 3"));
-        let _ = std::fs::remove_file(&file);
+        gone(&file);
     }
 
     #[tokio::test(start_paused = true)]
     async fn the_queue_kept_comes_back_over_nothing_playing_and_to_its_own_service_alone() {
         let (mut looped, file) = keeping_its_queue("own").await;
         looped.press('n').await;
-        // Signed out, what the file holds stays.
-        looped.app.session = None;
-        looped.app.queue = Default::default();
-        super::shut_down(&mut looped.app, || ()).await;
+        // An app closed before it signed in leaves it as it was.
+        let mut out = App {
+            queue_file: Some(file.clone()),
+            ..App::default()
+        };
+        super::shut_down(&mut out, || ()).await;
         let mut again = started_again(&file).await;
         assert!(screen(&mut again).contains("Song 2"));
         // Signed in again while it plays, the song goes on.
@@ -6212,27 +6228,78 @@ mod tests {
         // Emptied, it does not come back.
         again.app.queue = Default::default();
         super::shut_down(&mut again.app, || ()).await;
-        assert!(!file.exists());
-        // One of another service is neither taken up nor removed.
-        let theirs = crate::playback::Queue::new(again_tracks(), 0);
-        theirs.save(&file, "other", Duration::ZERO);
-        let mut again = started_again(&file).await;
+        let again = started_again(&file).await;
         assert!(again.app.queue.is_empty());
-        super::shut_down(&mut again.app, || ()).await;
-        assert!(file.exists());
-        // Nor is one of another server, or of another account on this one.
+        // One of another service is neither taken up nor removed, nor is one
+        // of another server, or of another account on this one.
+        let theirs = crate::playback::Queue::new(again_tracks(), 0);
         let here = again
             .app
             .session
             .as_ref()
             .expect("a session")
             .signed_in_as();
-        for other in [here.replace("sample", "elsewhere"), format!("{here}2")] {
+        let elsewhere = here.replace("sample", "elsewhere");
+        for other in ["other".into(), elsewhere, format!("{here}2")] {
             theirs.save(&file, &other, Duration::ZERO);
-            let again = started_again(&file).await;
+            let mut again = started_again(&file).await;
             assert!(again.app.queue.is_empty(), "{other}");
+            super::shut_down(&mut again.app, || ()).await;
+            let kept = crate::playback::Queue::default().restore(&file, &other);
+            assert!(kept.is_some(), "{other}");
         }
-        let _ = std::fs::remove_file(&file);
+        gone(&file);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_account_comes_back_to_its_own_queue_where_it_left_it() {
+        let shelf = |user: &str| crate::catalogue::Shelf {
+            user: user.into(),
+            saved_tracks: Some(Vec::new()),
+            ..Default::default()
+        };
+        let (mut looped, file) = keeping_its_queue("accounts").await;
+        looped.press('n').await;
+        looped.app.starting = None;
+        looped.app.now_playing.place(Duration::from_secs(42));
+        // Another account signs in once this one's session has expired: the
+        // song of the first stops, and nothing of its queue is there.
+        signed_in_to(&mut looped, shelf("ana")).await;
+        assert!(screen(&mut looped).contains("Nothing playing"));
+        assert!(looped.app.queue.is_empty());
+        looped.app.queue = crate::playback::Queue::new(again_tracks(), 0);
+        looped.app.now_playing.track = again_tracks().pop();
+        // And back: each finds its own.
+        signed_in_to(&mut looped, shelf("")).await;
+        let drawn = screen(&mut looped);
+        assert!(
+            drawn.contains("Song 2") && drawn.contains("0:42"),
+            "{drawn}"
+        );
+        signed_in_to(&mut looped, shelf("ana")).await;
+        assert!(screen(&mut looped).contains("Theirs"));
+        // One account, however its name is typed: nothing of it stops.
+        looped.app.unloaded = false;
+        signed_in_to(&mut looped, shelf("Ana")).await;
+        assert!(screen(&mut looped).contains("Theirs"));
+        assert!(!looped.app.unloaded, "still in the player");
+        gone(&file);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_opened_again_on_another_account_brings_the_queue_that_one_left() {
+        let mut looped = playing(&["1", "2"]).await;
+        let file = queues("another");
+        looped.app.queue_file = Some(file.clone());
+        let theirs = crate::playback::Queue::new(again_tracks(), 0);
+        theirs.save(&file, "spotify another ", Duration::ZERO);
+        keeping(&mut looped, Kept::meeting(&[Meets::Another])).await;
+        looped.shelf.expired.store(true, Ordering::Relaxed);
+        looped.carry_out_refused(Action::LoadHome).await;
+        seconds(&mut looped, 6).await;
+        let drawn = screen(&mut looped);
+        assert!(drawn.contains("Theirs"), "{drawn}");
+        gone(&file);
     }
 
     #[tokio::test(start_paused = true)]
@@ -6271,7 +6338,7 @@ mod tests {
         again.press(' ').await;
         again.carry_out(started()).await;
         assert_eq!(plays(&again), Some(1));
-        let _ = std::fs::remove_file(&file);
+        gone(&file);
     }
 
     /// What a queue made on the tests' own service is kept as.
@@ -6301,7 +6368,7 @@ mod tests {
         let again = started_again(&file).await;
         assert_eq!(again.app.queue.len(), 1);
         assert_eq!(again.app.now_playing.position, Duration::ZERO);
-        let _ = std::fs::remove_file(&file);
+        gone(&file);
     }
 
     #[tokio::test(start_paused = true)]
@@ -6318,17 +6385,18 @@ mod tests {
         };
         let mut again = Looped::signed_in(shelf, Section::Tracks).await;
         let session = again.app.session.take().expect("a session");
+        again.app.signed_in_as = None;
         again.app.config.subsonic.server = "https://new.example.org".into();
         again.app.queue_file = Some(file.clone());
         again.carry_out(Action::SessionOpened(session)).await;
         let bar = again.app.now_playing.track.clone().expect("in the bar");
         assert_eq!(bar.cover, None);
-        let _ = std::fs::remove_file(&file);
+        gone(&file);
     }
 
     #[tokio::test]
     async fn a_sonora_session_says_what_plays_and_not_the_queue_kept() {
-        let file = std::env::temp_dir().join(format!("queue-{}-room.json", std::process::id()));
+        let file = queues("room");
         crate::playback::Queue::new(again_tracks(), 0).save(&file, &here(), Duration::ZERO);
         let mut server = SessionServer::start().await;
         let mut looped = beside_soloist(false).await;
@@ -6339,10 +6407,32 @@ mod tests {
         let _ = server.asked(2).await;
         assert!(looped.app.queue.is_empty() && looped.app.now_playing.track.is_none());
         looped.app.queue_file = Some(file.clone());
+        looped.app.signed_in_as = None;
         let session = looped.app.session.clone().expect("a session");
         looped.app.update(Action::SessionOpened(session));
         assert!(looped.app.queue.is_empty());
-        let _ = std::fs::remove_file(&file);
+        // Nor is it lost to what the session plays, or to its end with
+        // nothing played.
+        let kept = || crate::playback::Queue::default().restore(&file, &here());
+        looped.app.keep_queue();
+        assert!(kept().is_some());
+        looped.app.queue = crate::playback::Queue::new(again_tracks(), 0);
+        looped.app.queue.play_last(again_tracks().remove(0));
+        looped.app.keep_queue();
+        let mut left = crate::playback::Queue::default();
+        left.restore(&file, &here());
+        assert_eq!(left.len(), 1);
+        looped.app.listening = Default::default();
+        looped.app.queue = Default::default();
+        looped.app.keep_queue();
+        assert!(kept().is_some());
+        // Played over once it is, and gone once emptied.
+        looped.app.queue = crate::playback::Queue::new(again_tracks(), 0);
+        looped.app.keep_queue();
+        looped.app.queue = Default::default();
+        looped.app.keep_queue();
+        assert!(kept().is_none());
+        gone(&file);
     }
 
     #[cfg(unix)]
@@ -7481,8 +7571,9 @@ mod tests {
         };
         let next = signed_in_to(&mut looped, theirs).await;
         looped.started().await;
+        // Nor is what was queued after it there to go on to.
         let heard = heard_once_skipped(&mut looped, &next).await;
-        assert_eq!(heard, ["2 Playing at 0s", "2 began"]);
+        assert!(heard.is_empty(), "{heard:?}");
     }
 
     #[tokio::test(start_paused = true)]
@@ -9009,6 +9100,7 @@ mod tests {
             let shelf = std::sync::Arc::new(shelf);
             let session = crate::catalogue::Session::sample_with(std::sync::Arc::clone(&shelf));
             let mut app = App {
+                signed_in_as: Some((session.account().to_owned(), session.signed_in_as())),
                 session: Some(session),
                 ..App::default()
             };
@@ -18673,7 +18765,13 @@ mod tests {
             looped.app.status = None;
             seconds(&mut looped, 3).await;
             let drawn = screen(&mut looped);
-            assert!(drawn.contains("signed in to Spotify again"), "{drawn}");
+            // Another account's comes from the provider the config names,
+            // left by the test at TIDAL.
+            let service = if meets.is_empty() { "Spotify" } else { "TIDAL" };
+            assert!(
+                drawn.contains(&format!("signed in to {service} again")),
+                "{drawn}"
+            );
             assert_eq!(looped.edits(), sent);
         }
     }
