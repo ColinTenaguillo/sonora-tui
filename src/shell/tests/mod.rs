@@ -423,6 +423,7 @@ fn some_results() -> crate::search::Results {
                 cover_origin: music::CoverOrigin::Unknown,
                 owned: false,
                 takes_tracks: false,
+                smart: false,
                 public: Some(true),
             })
             .collect(),

@@ -100,6 +100,59 @@ fn playlists_lists_its_folders_first_and_leaves_the_playlists_filed_in_them_to_t
 }
 
 #[test]
+fn star_on_playlists_keeps_the_smart_ones_in_a_folder_or_not_and_star_again_shows_them_all() {
+    let mut app = with_folders();
+    let star = KeyCode::Char('*');
+    // None is smart: the key turns nothing on, and says so.
+    press(&mut app, star);
+    let text = drawn(&mut app);
+    assert!(text.contains("Moods") && text.contains("Road"), "{text}");
+    assert!(
+        text.contains("no playlist here is filled from rules"),
+        "{text}"
+    );
+    // Dusk is two folders deep, Noon in none.
+    for playlist in &mut app.playlists {
+        playlist.smart = matches!(playlist.title.as_str(), "Dusk" | "Noon");
+    }
+    app.status = None;
+    let noon = |app: &App| app.selected_card().map(|c| c.title);
+    press(&mut app, KeyCode::Char('l'));
+    assert_eq!(noon(&app).as_deref(), Some("Noon"));
+    press(&mut app, star);
+    let text = drawn(&mut app);
+    assert!(text.contains("Playlists · smart only"), "{text}");
+    assert!(text.contains("Dusk") && text.contains("Noon"), "{text}");
+    assert!(!text.contains("Moods") && !text.contains("Road"), "{text}");
+    assert_eq!(noon(&app).as_deref(), Some("Noon"), "the cursor stays");
+    press(&mut app, star);
+    let text = drawn(&mut app);
+    assert!(
+        text.contains("Moods") && !text.contains("smart only"),
+        "{text}"
+    );
+    assert_eq!(noon(&app).as_deref(), Some("Noon"));
+    // Turned off still once the last of them has gone.
+    press(&mut app, star);
+    app.playlists.retain(|playlist| !playlist.smart);
+    let text = drawn(&mut app);
+    assert!(text.contains("* shows them all"), "{text}");
+    press(&mut app, star);
+    assert!(drawn(&mut app).contains("Road"));
+    // Nor is it the next account's, or turned on behind the sign-in screen.
+    app.smart_only = true;
+    app.update(Action::SessionOpened(sample_session()));
+    assert!(!app.smart_only);
+    app.playlists = vec![crate::library::Playlist {
+        smart: true,
+        ..playlist("p6", "Rules")
+    }];
+    app.session = None;
+    press(&mut app, star);
+    assert!(!app.smart_only);
+}
+
+#[test]
 fn the_filter_keeps_a_folder_when_a_playlist_inside_it_however_deep_passes() {
     let mut app = with_folders();
     press(&mut app, KeyCode::Char('/'));

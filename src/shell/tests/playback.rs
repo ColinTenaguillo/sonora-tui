@@ -38,6 +38,7 @@ fn no_view_paints_under_the_now_playing_bar() {
                     cover_origin: music::CoverOrigin::Unknown,
                     owned: false,
                     takes_tracks: false,
+                    smart: false,
                     public: Some(true),
                 })
                 .collect();

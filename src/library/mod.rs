@@ -37,6 +37,8 @@ pub struct Playlist {
     /// account's own or one shared with it, less one the service fills
     /// itself, as a Navidrome smart playlist. sonora's rule.
     pub takes_tracks: bool,
+    /// The service fills it from rules, as Navidrome and Plex do.
+    pub smart: bool,
     /// Whether others can find it, which only the owner can change, with
     /// `V`. `None` where there is nothing to change: a playlist on disk.
     pub public: Option<bool>,
@@ -57,6 +59,7 @@ impl Playlist {
             cover_origin: music::CoverOrigin::Unknown,
             owned: true,
             takes_tracks: true,
+            smart: false,
             public: Some(true),
         }
     }
