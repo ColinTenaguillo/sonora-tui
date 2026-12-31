@@ -48,7 +48,10 @@ pub struct Place {
     pub at: usize,
 }
 
-/// How many songs of the album the page lists at most.
+/// The longest album the page lists whole, as Sonora's does.
+const WHOLE: usize = 14;
+
+/// How many songs of a longer one it lists.
 const AROUND: usize = 9;
 
 impl Place {
@@ -57,11 +60,16 @@ impl Place {
     /// it is near either end.
     pub fn shown(&self) -> std::ops::Range<usize> {
         let count = self.tracks.len();
-        if count <= AROUND {
+        if count <= WHOLE {
             return 0..count;
         }
         let start = self.at.saturating_sub(AROUND / 2).min(count - AROUND);
         start..start + AROUND
+    }
+
+    /// Whether some of the album's songs are left out of those.
+    pub fn cut(&self) -> bool {
+        self.shown().len() < self.tracks.len()
     }
 
     /// The album without the song `id`: none once only the page's own is
@@ -233,7 +241,9 @@ mod tests {
             at,
         };
         assert_eq!(place(0, 4).shown(), 0..4);
-        assert_eq!(place(8, 9).shown(), 0..9);
+        assert_eq!(place(8, 14).shown(), 0..14);
+        assert_eq!(place(14, 15).shown(), 6..15);
+        assert!(place(8, 15).cut() && !place(8, 14).cut());
         // In the middle of those shown, but for an end of the album.
         assert_eq!(place(10, 20).shown(), 6..15);
         assert_eq!(place(2, 20).shown(), 0..9);

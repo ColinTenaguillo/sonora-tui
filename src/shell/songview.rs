@@ -45,6 +45,8 @@ pub enum Item {
     Folder,
     /// A song of its album, by its place there.
     OnAlbum(usize),
+    /// What opens that album, where only some of its songs are listed.
+    Album,
     /// A web address or a moment in its description, counted from the
     /// description's start.
     Said(usize),
@@ -158,6 +160,7 @@ impl Open {
             return Vec::new();
         };
         let on_album = page.place.iter().flat_map(|place| place.shown());
+        let cut = page.place.as_ref().is_some_and(|place| place.cut());
         let (shown, folds) = self.credits_shown(page);
         let described = self.described(page, self.width);
         let said = described.as_ref().map_or(0, |said| said.pressed.len());
@@ -181,6 +184,7 @@ impl Open {
             .chain(self.wave(page).map(|_| Item::Wave))
             .chain(self.file().map(|_| Item::Folder))
             .chain(on_album.map(Item::OnAlbum))
+            .chain(cut.then_some(Item::Album))
             .chain((0..said).map(Item::Said))
             .chain(reads_on.then_some(Item::ReadOn))
             .chain(moments.map(Item::Moment))
@@ -445,6 +449,11 @@ impl Open {
     fn rest_on(&mut self, item: Item) {
         let items = self.items();
         let at = items.iter().position(|other| *other == item);
+        // What opens the album goes once all its songs are listed.
+        let item = match item {
+            Item::Album => Item::OnAlbum(0),
+            other => other,
+        };
         let last = || items.iter().rposition(|other| alike(other, &item));
         self.cursor = at.or_else(last).unwrap_or_default();
     }
@@ -1225,6 +1234,11 @@ fn place_lines(page: &SongPage, on: Item, width: u16, palette: &Palette) -> Colu
         ]);
         column.item(line, lit);
     }
+    if place.cut() {
+        column.lines.push(Line::default());
+        let lit = on == Item::Album;
+        column.item(pressed_line("Show full album", lit, palette), lit);
+    }
     column
 }
 
@@ -1280,6 +1294,11 @@ fn fold_line(unfolded: bool, lit: bool, palette: &Palette) -> Line<'static> {
         true => "Show less",
         false => "Show all",
     };
+    pressed_line(said, lit, palette)
+}
+
+/// What enter on it does to the page, or opens.
+fn pressed_line(said: &'static str, lit: bool, palette: &Palette) -> Line<'static> {
     let style = Style::default()
         .fg(palette.dim)
         .add_modifier(Modifier::UNDERLINED);
