@@ -3769,14 +3769,17 @@ fn read_listening(
         &app.playlists,
         action_tx,
     );
-    let (seed, tx) = (seed.clone(), action_tx.clone());
+    let Some(song) = app.song.page.as_ref().map(|page| page.track.clone()) else {
+        return;
+    };
+    let tx = action_tx.clone();
     let skip_ai = !app.config.playback.ai;
     tokio::spawn(async move {
-        match session.songs_like(&seed, skip_ai).await {
+        match session.songs_like(&song, skip_ai).await {
             Ok(tracks) => {
                 let _ = tx.send(Action::SongsLike { request, tracks });
             }
-            Err(error) => tracing::info!(%error, "no songs like {seed:?}"),
+            Err(error) => tracing::info!(%error, "no songs like {:?}", song.id),
         }
     });
 }

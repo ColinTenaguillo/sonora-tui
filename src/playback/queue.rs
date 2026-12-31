@@ -16,7 +16,7 @@ use logic::smart::{self, Mixed, Supply};
 use music::connect::{self, Collection, QueuedTrack};
 
 use super::history::{self, Kept};
-use crate::catalogue::Context;
+use crate::catalogue::{shared_track, unrepeated, Context};
 use crate::domain::{Track, TrackId};
 use crate::listening::UPCOMING;
 
@@ -578,22 +578,26 @@ impl Queue {
         let played: Vec<usize> = self.order.iter().take(self.at).copied().collect();
         self.drop_tracks(|i, source| source == Source::Autoplay && played.contains(&i));
 
-        let mut known = self.known();
-        for track in tracks {
-            if !known.insert(track.id.clone()) {
-                continue;
-            }
+        for track in self.unheard(tracks) {
             self.order.push(self.list.len());
             self.list.push(Entry::new(track, Source::Autoplay));
         }
     }
 
-    /// The tracks queued or heard already, which nothing found for the
-    /// listener brings again.
-    fn known(&self) -> std::collections::HashSet<TrackId> {
+    /// Those of `tracks`, found for the listener, that bring no song queued
+    /// or heard already, nor one of them twice, whichever release each is
+    /// from. One queued that will not play stands for no other.
+    fn unheard(&self, mut tracks: Vec<Track>) -> Vec<Track> {
         let queued = self.list.iter().map(|entry| &*entry.track);
-        let known = self.history.iter().chain(queued);
-        known.map(|t| t.id.clone()).collect()
+        let known = || self.history.iter().chain(queued.clone());
+        let mut ids: std::collections::HashSet<_> = known().map(|t| t.id.clone()).collect();
+        tracks.retain(|track| ids.insert(track.id.clone()));
+        let playable = known().filter(|track| !track.unavailable);
+        let held: Vec<_> = playable.map(shared_track).collect();
+        let songs = unrepeated(tracks.iter().map(shared_track).collect(), &held);
+        let fresh: std::collections::HashSet<_> = songs.into_iter().filter_map(|s| s.id).collect();
+        tracks.retain(|track| fresh.contains(&music::TrackId::from(track.id.0.as_str())));
+        tracks
     }
 
     /// Whether shuffle is asked to mix recommended songs in.
@@ -753,10 +757,7 @@ impl Queue {
             return;
         }
         self.drawing = false;
-        let mut known = self.known();
-        let fresh: Vec<Track> = (tracks.into_iter())
-            .filter(|track| known.insert(track.id.clone()))
-            .collect();
+        let fresh = self.unheard(tracks);
         self.supply.landed(fresh.len(), next);
         let mut fresh = fresh.into_iter();
         // In the list right behind all that was asked for, which leaves
@@ -1919,6 +1920,57 @@ mod tests {
     }
 
     #[test]
+    fn a_song_queued_or_heard_is_not_found_again_under_the_id_of_another_release() {
+        let by = |artist: &str, title: &str, id: u64, secs: u64| Track {
+            artist: artist.into(),
+            duration: Duration::from_secs(secs),
+            ..named(title, id)
+        };
+        let found = || {
+            vec![
+                by("Someone", "Night Bus", 11, 201),
+                by("Someone", "Night Bus - Remastered 2011", 12, 203),
+                by("Someone", "Heard", 13, 100),
+                // Another take, another artist's song, and a new one, once.
+                by("Someone", "Night Bus", 14, 340),
+                by("Another", "Night Bus", 15, 200),
+                by("Someone", "Fresh", 16, 180),
+                by("Someone", "Fresh", 17, 181),
+                // The clean version of one plays where that may not.
+                Track {
+                    explicit: true,
+                    ..by("Someone", "Fresh", 18, 180)
+                },
+                // The one queued of this is gone from the service.
+                by("Someone", "Pulled", 19, 150),
+            ]
+        };
+        let pulled = Track {
+            unavailable: true,
+            ..by("Someone", "Pulled", 3, 150)
+        };
+        let mut q = Queue::new(vec![by("Someone", "Night Bus", 1, 200), pulled], 0);
+        q.remember(&by("Someone", "Heard", 2, 100));
+        q.append_autoplay(found());
+        assert_eq!(
+            q.ids(),
+            ["1", "3", "14", "15", "16", "18", "19"].map(TrackId::from)
+        );
+
+        // Nor by smart shuffle.
+        let mut q = smart(10);
+        q.remember(&by("Someone", "Heard", 102, 100));
+        q.recommend(
+            q.round,
+            vec![by("Someone", "Heard", 113, 100), named("New", 114)],
+            None,
+        );
+        let mixed: Vec<_> = q.list.iter().filter(|e| e.recommended).collect();
+        assert_eq!(mixed.len(), 1);
+        assert_eq!(mixed[0].track.title, "New");
+    }
+
+    #[test]
     fn songs_left_out_go_from_what_is_still_to_come_and_not_from_what_played() {
         let mut q = Queue::new(tracks(5), 2);
         q.play_next(named("By hand", 1));
@@ -2094,7 +2146,7 @@ mod tests {
         q.play_next_all(vec![named("By hand", 7), named("Not allowed", 8)]);
         let mut file = named("A file", 10);
         file.id = TrackId("local:/music/a.flac".into());
-        q.append_autoplay(vec![named("Radio", 9), file, named("Radio", 11)]);
+        q.append_autoplay(vec![named("Radio", 9), file, named("Radio 2", 11)]);
         let of = |list: &[&str]| list.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
         assert_eq!(told(&q), (of(&["0"]), of(&["+7", "~9"])));
     }
