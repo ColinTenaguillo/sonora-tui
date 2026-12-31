@@ -418,6 +418,36 @@ fn a_long_album_lists_the_songs_around_the_page_s_own_and_an_unplayable_one_fade
 }
 
 #[test]
+fn enter_on_show_full_album_under_the_songs_of_a_long_one_opens_it() {
+    let mut app = on_its_page();
+    let page = app.song.page.as_mut().expect("its page");
+    page.track.album_id = Some("al-9".into());
+    page.place = Some(on_an_album_of(14, 10, &page.track));
+    let screen = drawn_in(&mut app, 120, 40);
+    assert!(
+        screen.contains("Cut 1 ") && screen.contains("Cut 14"),
+        "{screen}"
+    );
+    assert!(!screen.contains("Show full album"), "{screen}");
+    let page = app.song.page.as_mut().expect("its page");
+    page.place = Some(on_an_album_of(15, 0, &page.track));
+    let screen = drawn_in(&mut app, 120, 40);
+    assert!(screen.contains("Show full album"), "{screen}");
+    // Past the song and the nine of the album listed.
+    down(&mut app, 10);
+    assert_eq!(app.song.on(), songview::Item::Album);
+    assert!(highlighted(&mut app).contains("Show full album"));
+    press(&mut app, KeyCode::Enter);
+    let opened = app.open.as_ref().and_then(|open| open.target.clone());
+    assert_eq!(opened, Some(Collection::Album("al-9".into())));
+    // Back, and a file of the album deleted: all fourteen left are listed.
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.song.on(), songview::Item::Album);
+    app.song.without(&crate::domain::TrackId::from(914));
+    assert_eq!(app.song.on(), songview::Item::OnAlbum(13));
+}
+
+#[test]
 fn enter_plays_the_song_or_its_album_from_the_row_the_cursor_is_on_and_opens_a_credit_s_page() {
     let mut app = on_its_page();
     let request = open_request(&app);

@@ -11865,7 +11865,8 @@ impl App {
     /// names opens or plays; a credit opens its artist's page where it has
     /// one, someone who liked the song or is its fan the page of their
     /// account, as `@` does, and a playlist that holds it opens; "Show all"
-    /// opens the comments, or unfolds what it stands under.
+    /// opens the comments, or unfolds what it stands under, and "Show full
+    /// album" opens the album.
     fn song_enter_key(&mut self) -> Option<Action> {
         match self.song.on() {
             songview::Item::Song | songview::Item::OnAlbum(_) | songview::Item::Like(_) => {
@@ -11877,6 +11878,7 @@ impl App {
             }
             songview::Item::Playlist(_) => Some(Action::OpenHolding),
             songview::Item::Folder => self.song.file().map(Action::ShowInFolder),
+            songview::Item::Album => self.album_key(),
             songview::Item::Fold => {
                 self.song.fold();
                 None
