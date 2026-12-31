@@ -240,6 +240,42 @@ fn l_on_the_status_name_row_renames_the_status_at_once() {
 }
 
 #[test]
+fn l_on_the_member_list_row_changes_what_discord_shows_in_the_member_list_at_once() {
+    let (mut app, presence) = playing(public(), "t-1", "https://i.scdn.co/image/kind");
+    app.sidebar.set_offered(&[sidebar::Section::Settings]);
+    app.sidebar.select(sidebar::Section::Settings);
+    app.last_main_width = 120;
+    app.last_main_height = 40;
+    let row = settings::Setting::ALL
+        .iter()
+        .position(|s| *s == settings::Setting::DiscordDisplay);
+    app.settings.selected = row.expect("listed");
+    let display = |presence: &std::sync::mpsc::Receiver<Presence>| match presence.try_iter().last()
+    {
+        Some(Presence::On(status)) => status.display,
+        other => panic!("{other:?}"),
+    };
+    let row = |app: &mut App| {
+        let screen = drawn(app);
+        let line = screen.lines().find_map(|l| l.split("Member list").nth(1));
+        line.map(|after| after.trim().split("  ").next().unwrap_or("").to_owned())
+    };
+    app.tell_presence();
+    assert_eq!(display(&presence), crate::config::DiscordDisplay::Name);
+    assert_eq!(row(&mut app).as_deref(), Some("Status name"));
+    press(&mut app, KeyCode::Char('l'));
+    assert_eq!(row(&mut app).as_deref(), Some("Artist"));
+    app.tell_presence();
+    assert_eq!(display(&presence), crate::config::DiscordDisplay::Artist);
+    press(&mut app, KeyCode::Char('l'));
+    app.tell_presence();
+    assert_eq!(display(&presence), crate::config::DiscordDisplay::Title);
+    press(&mut app, KeyCode::Char('l'));
+    app.tell_presence();
+    assert_eq!(display(&presence), crate::config::DiscordDisplay::Name);
+}
+
+#[test]
 fn the_status_is_named_after_the_service_the_song_came_from() {
     let named = |id: &str| {
         let (mut app, presence) = playing(public(), id, "https://i.scdn.co/image/kind");

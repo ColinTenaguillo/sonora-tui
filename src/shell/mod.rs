@@ -3623,6 +3623,7 @@ impl App {
             // What Discord shows follows now.
             settings::Setting::LocalArtwork
             | settings::Setting::DiscordName
+            | settings::Setting::DiscordDisplay
             | settings::Setting::ShowPaused
             | settings::Setting::HideDetails
             | settings::Setting::ShowAlbum

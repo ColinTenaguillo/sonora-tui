@@ -294,6 +294,10 @@ pub struct DiscordConfig {
     pub application_id: String,
     /// What the status is called after "Listening to".
     pub name: DiscordName,
+    /// What Discord's member list shows of the status: the name above, the
+    /// track's artists or its title. The profile card is the same
+    /// whichever is picked.
+    pub display: DiscordDisplay,
     /// Whether the status stays up while the track is paused. Off by
     /// default, as in Sonora.
     pub show_paused: bool,
@@ -320,6 +324,7 @@ impl Default for DiscordConfig {
         Self {
             application_id: String::new(),
             name: DiscordName::default(),
+            display: DiscordDisplay::default(),
             show_paused: false,
             hide_details: false,
             badge: DiscordBadge::default(),
@@ -346,6 +351,31 @@ pub enum DiscordName {
     Artist,
     AlbumArtist,
     ArtistTitle,
+}
+
+/// What Discord's member list shows of the status, as Sonora's Member
+/// list setting offers it: the name set by `DiscordName`, the track's
+/// artists or its title. The profile card is the same whichever is
+/// picked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DiscordDisplay {
+    #[default]
+    Name,
+    Artist,
+    Title,
+}
+
+impl DiscordDisplay {
+    pub const ALL: [Self; 3] = [Self::Name, Self::Artist, Self::Title];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Name => "Status name",
+            Self::Artist => "Artist",
+            Self::Title => "Title",
+        }
+    }
 }
 
 /// The small picture on the Discord status's cover, as Sonora's badge
@@ -395,6 +425,15 @@ impl DiscordName {
             Self::Artist => "Artist",
             Self::AlbumArtist => "Album artist",
             Self::ArtistTitle => "Artist - Title",
+        }
+    }
+
+    /// Whether this name says which track is playing, so hidden details
+    /// must not let it through.
+    pub fn names_track(self) -> bool {
+        match self {
+            Self::App | Self::Service | Self::Music => false,
+            Self::Title | Self::Artist | Self::AlbumArtist | Self::ArtistTitle => true,
         }
     }
 }
@@ -1854,6 +1893,7 @@ pub(crate) mod tests {
             [discord]
             application_id = "1"
             name = "artist"
+            display = "title"
             show_paused = true
             hide_details = true
             badge = "service"

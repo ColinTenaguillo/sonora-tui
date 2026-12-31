@@ -877,6 +877,7 @@ like — and give the config its id:
 application_id = "1234567890123456789"
 name = "app"           # what follows "Listening to": app, service, music,
                        # title, artist, album-artist or artist-title
+display = "name"       # member list: name, artist or title
 show_paused = false    # keep the status up, its clock stopped, while paused
 hide_details = false   # say only "Listening to music", since you began
 show_album = true      # name the album under the artists
@@ -886,10 +887,16 @@ app_button = true      # a button that opens sonora-tui's page
 local_artwork = true   # look a file's tags up for its cover
 ```
 
-`name`, Settings › Status name, is what your friends see after
-"Listening to": the application's own name, the service the song came
-from, Music, or the song's title, artists, album artist, or artists and
-title. Where the song names none of those, it says Music.
+`name`, Settings › Status name, is what the profile card calls the status
+after "Listening to": the application's own name, the service the song
+came from, Music, or the song's title, artists, album artist, or artists
+and title. Where the song names none of those, it says Music.
+
+`display`, Settings › Member list, is what friends see under your name in
+the member list: the status name, the artist or the title. With
+`hide_details` on, the status name is used, and a name that would give the
+track away gives way to the application's. The profile card is the same
+whichever is picked.
 
 The art is the service's own only where anyone may fetch it, as on
 Spotify, Deezer, Apple Music and SoundCloud: a server's cover address

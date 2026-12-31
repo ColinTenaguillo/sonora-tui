@@ -69,6 +69,8 @@ pub enum Setting {
     Discord,
     /// What the Discord status is called after "Listening to".
     DiscordName,
+    /// What Discord's member list shows of the status.
+    DiscordDisplay,
     /// Whether the Discord status stays up while the track is paused.
     ShowPaused,
     /// Whether the Discord status says only that music plays.
@@ -110,7 +112,7 @@ pub enum Kind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 58] = [
+    pub const ALL: [Setting; 59] = [
         Setting::Service,
         Setting::Channel,
         Setting::Quality,
@@ -156,6 +158,7 @@ impl Setting {
         Setting::ScrobbleService,
         Setting::Discord,
         Setting::DiscordName,
+        Setting::DiscordDisplay,
         Setting::ShowPaused,
         Setting::HideDetails,
         Setting::ShowAlbum,
@@ -180,6 +183,7 @@ impl Setting {
             | Setting::Output
             | Setting::Theme
             | Setting::DiscordName
+            | Setting::DiscordDisplay
             | Setting::DiscordBadge
             | Setting::LyricsFirst => Kind::Cycle,
             Setting::Normalisation
@@ -259,6 +263,7 @@ impl Setting {
             | Setting::ScrobbleService => "Scrobbling",
             Setting::Discord
             | Setting::DiscordName
+            | Setting::DiscordDisplay
             | Setting::ShowPaused
             | Setting::HideDetails
             | Setting::ShowAlbum
@@ -342,6 +347,7 @@ impl Setting {
             Setting::ScrobbleService => "Scrobble service plays",
             Setting::Discord => "Discord application id",
             Setting::DiscordName => "Status name",
+            Setting::DiscordDisplay => "Member list",
             Setting::ShowPaused => "Show when paused",
             Setting::HideDetails => "Hide details",
             Setting::ShowAlbum => "Show album",
@@ -401,6 +407,7 @@ impl Setting {
             }
             Setting::Discord => "From discord.com/developers; empty turns the presence off. {Enter} to type it.",
             Setting::DiscordName => "After \"Listening to\": the application, the service, or what plays. {h} or {l} to pick one.",
+            Setting::DiscordDisplay => "What friends see under your name in the member list: the status name, the artist or the title. {h} or {l} to pick one.",
             Setting::ShowPaused => "Keep the status on your Discord profile while the track is paused, its clock stopped.",
             Setting::HideDetails => "Say only that music is playing, without the title, artists, album or cover.",
             Setting::ShowAlbum => "Name the album on the line under the artists.",
@@ -794,6 +801,10 @@ pub fn cycle(config: &mut crate::config::Config, setting: Setting, forward: bool
             let all = &crate::config::DiscordName::ALL;
             config.discord.name = step(all, config.discord.name, forward);
         }
+        Setting::DiscordDisplay => {
+            let all = &crate::config::DiscordDisplay::ALL;
+            config.discord.display = step(all, config.discord.display, forward);
+        }
         // Typed into, grown, or acted on: h and l do nothing here.
         Setting::LastfmKey
         | Setting::LastfmSecret
@@ -1146,6 +1157,7 @@ fn value_of(
         Setting::ServiceButton => on_off(config.discord.service_button),
         Setting::AppButton => on_off(config.discord.app_button),
         Setting::DiscordName => config.discord.name.label().to_string(),
+        Setting::DiscordDisplay => config.discord.display.label().to_string(),
         Setting::DiscordBadge => config.discord.badge.label().to_string(),
         Setting::ShareFavourites(service) => {
             let account = linked.iter().find(|(id, _, _)| id == service.id());
@@ -1893,6 +1905,23 @@ mod tests {
         assert_eq!(seen, all);
         cycle(&mut config, Setting::DiscordName, false);
         assert_eq!(read(&config), "Artist - Title");
+    }
+
+    #[test]
+    fn the_member_list_steps_through_sonoras_three_and_round_either_way() {
+        let mut config = crate::config::Config::default();
+        assert_eq!(Setting::DiscordDisplay.kind(), Kind::Cycle);
+        assert_eq!(Setting::DiscordDisplay.group(), "Discord");
+        let read = |config: &crate::config::Config| value_of(config, Setting::DiscordDisplay, &[]);
+        assert_eq!(read(&config), "Status name");
+        let mut seen = vec![read(&config)];
+        for _ in 0..3 {
+            cycle(&mut config, Setting::DiscordDisplay, true);
+            seen.push(read(&config));
+        }
+        assert_eq!(seen, ["Status name", "Artist", "Title", "Status name"]);
+        cycle(&mut config, Setting::DiscordDisplay, false);
+        assert_eq!(read(&config), "Title");
     }
 
     #[test]
