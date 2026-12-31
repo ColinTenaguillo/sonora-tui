@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use discord_rich_presence::{activity, error::Error, DiscordIpc, DiscordIpcClient};
 
-use crate::config::{DiscordBadge, DiscordConfig, DiscordName};
+use crate::config::{DiscordBadge, DiscordConfig, DiscordDisplay, DiscordName};
 use crate::domain::Track;
 
 mod cover;
@@ -30,6 +30,8 @@ pub struct Status {
     /// What it is called after "Listening to"; none leaves the
     /// application's own name.
     pub name: Option<String>,
+    /// Which line Discord's member list shows.
+    pub display: DiscordDisplay,
     /// The first line: the title.
     pub details: String,
     /// The second: the artists.
@@ -120,12 +122,20 @@ pub fn status(seen: Seen<'_>, options: &DiscordConfig, now: SystemTime) -> Prese
         return Presence::Off;
     }
     let service = seen.source.map(|s| s.listening_to);
-    let name = listening(options.name, track, service);
+    // Hidden details must not let a name that tells which track plays
+    // through, as Sonora's status leaves them out.
+    let named = if options.hide_details && options.name.names_track() {
+        DiscordName::App
+    } else {
+        options.name
+    };
+    let name = listening(named, track, service);
     let badge = badge(options.badge, &seen, options.hide_details);
     let buttons = buttons(options, &seen);
     if options.hide_details {
         return Presence::On(Box::new(Status {
             name,
+            display: DiscordDisplay::Name,
             details: ANONYMOUS.to_owned(),
             started: seen.playing.then(|| epoch(seen.since)),
             badge,
@@ -137,6 +147,7 @@ pub fn status(seen: Seen<'_>, options: &DiscordConfig, now: SystemTime) -> Prese
     let length = i64::try_from(track.duration.as_secs()).unwrap_or(0);
     Presence::On(Box::new(Status {
         name,
+        display: options.display,
         details: fit_text(&track.title).unwrap_or_else(|| MUSIC.to_owned()),
         state: fit_text(&track.artist),
         image: seen.cover.map(str::to_owned),
@@ -405,8 +416,16 @@ fn epoch(at: SystemTime) -> i64 {
 /// The activity Discord is sent for `status`: listening, its lines in
 /// their places, the cover and the album on the artwork, and the clock.
 fn activity_of(status: &Status) -> activity::Activity<'_> {
+    // The member list names the status itself when there is no artist to
+    // show.
+    let display = match status.display {
+        DiscordDisplay::Artist if status.state.is_some() => activity::StatusDisplayType::State,
+        DiscordDisplay::Title => activity::StatusDisplayType::Details,
+        DiscordDisplay::Name | DiscordDisplay::Artist => activity::StatusDisplayType::Name,
+    };
     let mut activity = activity::Activity::new()
         .activity_type(activity::ActivityType::Listening)
+        .status_display_type(display)
         .details(status.details.as_str());
     if let Some(name) = &status.name {
         activity = activity.name(name.as_str());
@@ -542,6 +561,7 @@ mod tests {
             drawn(&shown),
             serde_json::json!({
                 "type": 2,
+                "status_display_type": 0,
                 "details": "So What",
                 "state": "Miles Davis, John Coltrane",
                 "assets": {
@@ -570,6 +590,7 @@ mod tests {
             drawn(&status(paused, &stays, at_noon())),
             serde_json::json!({
                 "type": 2,
+                "status_display_type": 0,
                 "details": "So What",
                 "state": "Miles Davis, John Coltrane",
                 "assets": {
@@ -595,6 +616,7 @@ mod tests {
             drawn(&status(seen(&track), &hidden, at_noon())),
             serde_json::json!({
                 "type": 2,
+                "status_display_type": 0,
                 "name": "Spotify",
                 "details": "Listening to music",
                 "timestamps": { "start": noon - 600 },
@@ -610,6 +632,48 @@ mod tests {
         };
         assert_eq!(on(status(paused, &kept, at_noon())).started, None);
         assert_eq!(status(paused, &hidden, at_noon()), Presence::Off);
+    }
+
+    #[test]
+    fn the_member_list_shows_the_chosen_field_and_falls_back_to_the_status_name() {
+        let track = so_what();
+        let field = |display: DiscordDisplay, state: Option<&str>| {
+            let mut status = on(status(seen(&track), &DiscordConfig::default(), at_noon()));
+            status.display = display;
+            status.state = state.map(str::to_owned);
+            sent(&Presence::On(Box::new(status)))["status_display_type"].clone()
+        };
+        assert_eq!(field(DiscordDisplay::Name, Some("Miles Davis")), 0);
+        assert_eq!(field(DiscordDisplay::Artist, Some("Miles Davis")), 1);
+        assert_eq!(field(DiscordDisplay::Title, Some("Miles Davis")), 2);
+        assert_eq!(field(DiscordDisplay::Artist, None), 0);
+    }
+
+    #[test]
+    fn hidden_details_drop_a_status_name_that_would_give_the_track_away() {
+        let track = so_what();
+        let named = |choice: DiscordName| {
+            let options = DiscordConfig {
+                hide_details: true,
+                name: choice,
+                display: DiscordDisplay::Title,
+                ..DiscordConfig::default()
+            };
+            let shown = status(seen(&track), &options, at_noon());
+            let shown_name = on(shown.clone()).name;
+            let display = sent(&shown)["status_display_type"].clone();
+            (shown_name, display)
+        };
+        assert_eq!(named(DiscordName::Title), (None, serde_json::json!(0)));
+        for choice in [
+            DiscordName::Artist,
+            DiscordName::AlbumArtist,
+            DiscordName::ArtistTitle,
+        ] {
+            assert_eq!(named(choice).0, None, "{choice:?}");
+        }
+        assert_eq!(named(DiscordName::Music).0.as_deref(), Some("Music"));
+        assert_eq!(named(DiscordName::Service).0.as_deref(), Some("Spotify"));
     }
 
     #[test]
