@@ -131,11 +131,17 @@ pub struct Track {
     /// started, has none.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unavailable: bool,
-    /// The year the service says the track came out: Apple Music's
-    /// community list of AI music only counts songs from the years it has
-    /// been made in. A history saved before it was kept has none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub year: Option<u32>,
+    /// When the service says the track came out, to the day where it says
+    /// it: Apple Music's community list of AI music only counts songs from
+    /// the years it has been made in. A history saved before it was kept
+    /// has none.
+    #[serde(
+        default,
+        alias = "year",
+        deserialize_with = "date_or_year",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub released: Option<music::ReleaseDate>,
     /// The album this track is on, so a key can open it. The name alone
     /// was carried for years and could only ever be printed.
     pub album_id: Option<String>,
@@ -225,6 +231,26 @@ pub fn running(tracks: &[Track]) -> Duration {
     lengths.fold(Duration::ZERO, Duration::saturating_add)
 }
 
+/// A release date, or the bare year a file of an earlier version holds. One
+/// that is neither reads as none: an error would lose the whole file.
+fn date_or_year<'de, D: serde::Deserializer<'de>>(
+    from: D,
+) -> Result<Option<music::ReleaseDate>, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Kept {
+        Date(String),
+        Year(i32),
+        Odd(serde::de::IgnoredAny),
+    }
+    let kept: Option<Kept> = serde::Deserialize::deserialize(from)?;
+    Ok(kept.and_then(|kept| match kept {
+        Kept::Date(date) => music::ReleaseDate::parse(&date),
+        Kept::Year(year) => music::ReleaseDate::from_parts(year, 0, 0),
+        Kept::Odd(_) => None,
+    }))
+}
+
 impl Track {
     /// `fresh` in this copy's place, as its file reads after its tags were
     /// written. When it came into the list it is in, and where it was played
@@ -254,7 +280,7 @@ impl Track {
             explicit: false,
             ai: false,
             unavailable: false,
-            year: None,
+            released: None,
             album_id: None,
             artists: Vec::new(),
             credited: Vec::new(),
@@ -285,6 +311,37 @@ impl Track {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_release_date_is_kept_to_the_day_and_a_bare_year_kept_before_is_still_read() {
+        let mut track = Track::sample("Song", "Someone", std::time::Duration::ZERO);
+        let dates = ["2020-01-02", "2020"].map(music::ReleaseDate::parse);
+        for released in dates.into_iter().chain([None]) {
+            track.released = released;
+            let kept = serde_json::to_string(&track).expect("written");
+            let read: Track = serde_json::from_str(&kept).expect("read");
+            assert_eq!(read.released, released, "{kept}");
+        }
+        track.released = music::ReleaseDate::parse("2020-01-02");
+        let mut kept = serde_json::to_value(&track).expect("written");
+        let kept = kept.as_object_mut().expect("a table");
+        kept.remove("released").expect("its date");
+        kept.insert("year".into(), 1999.into());
+        let read: Track = serde_json::from_value(kept.clone().into()).expect("read");
+        assert_eq!(read.released, Some(music::ReleaseDate::Year(1999)));
+        // One odd value never loses the history it is in.
+        for odd in [
+            0.into(),
+            12345.into(),
+            "".into(),
+            "soon".into(),
+            true.into(),
+        ] {
+            kept.insert("year".into(), odd);
+            let read: Track = serde_json::from_value(kept.clone().into()).unwrap();
+            assert_eq!(read.released, None, "{kept:?}");
+        }
+    }
 
     #[test]
     fn quality_maps_to_api_param() {

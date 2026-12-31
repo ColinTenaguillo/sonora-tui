@@ -406,6 +406,9 @@ pub fn visible<'a>(
             Column::Title => order_by(&mut kept, descends, |t| fold(&t.title)),
             Column::Artist => order_by(&mut kept, descends, |t| fold(&t.artist)),
             Column::Album => order_by(&mut kept, descends, |t| fold(&t.album)),
+            Column::Year => order_by(&mut kept, descends, |t| {
+                t.released.map(music::ReleaseDate::parts)
+            }),
             Column::Added => order_by(&mut kept, descends, |t| t.added.as_deref()),
             Column::Plays => order_by(&mut kept, descends, |t| t.plays),
             Column::Duration => order_by(&mut kept, descends, |t| t.duration),
@@ -440,6 +443,7 @@ struct Columns {
     title: u16,
     artist: u16,
     album: u16,
+    year: u16,
     added: u16,
     plays: u16,
     duration: u16,
@@ -452,6 +456,7 @@ impl Columns {
             self.title,
             self.artist,
             self.album,
+            self.year,
             self.added,
             self.plays,
             self.duration,
@@ -532,6 +537,8 @@ pub(super) struct Filled {
     /// Every row is of the same album, which the heading names.
     one_album: bool,
     credited: bool,
+    /// Not every row came out the same year, as those of one album do.
+    released: bool,
     dated: bool,
     /// The room the counts take, none when no row is counted.
     plays: u16,
@@ -544,12 +551,20 @@ impl Filled {
             one_album: one_album(tracks),
             // A list with no rows keeps the column for the ones to come.
             credited: tracks.is_empty() || tracks.iter().any(|t| !t.artist.is_empty()),
+            released: tracks.windows(2).any(|two| {
+                let [one, next] =
+                    [two[0], two[1]].map(|t| t.released.map(music::ReleaseDate::year));
+                one != next
+            }),
             dated: any_added(tracks),
             plays: plays_width(tracks),
             timed: any_timed(tracks),
         }
     }
 }
+
+/// The room title, artist and album need to all be drawn.
+const THREE_TEXTS: u16 = 50;
 
 /// How title, artist and album share the `flexible` room the other
 /// columns leave.
@@ -562,7 +577,7 @@ fn text_columns(flexible: u16, one_album: bool, credited: bool) -> (u16, u16, u1
         (title, flexible - title, 0)
     } else if flexible < 30 {
         (flexible, 0, 0)
-    } else if flexible < 50 {
+    } else if flexible < THREE_TEXTS {
         (flexible / 2, flexible - flexible / 2, 0)
     } else {
         let title = flexible * 40 / 100;
@@ -587,6 +602,13 @@ fn columns(width: u16, filled: Filled) -> Columns {
     let plays = if roomy { filled.plays } else { 0 };
     let fixed = number + thumb_width() + duration + added + plays;
     let flexible = width.saturating_sub(fixed);
+    // A year and the gap after it, or its sorted header. The first to go:
+    // only where the three text columns keep their room.
+    let year = match filled.released && flexible >= THREE_TEXTS + 8 {
+        true => 8,
+        false => 0,
+    };
+    let flexible = flexible - year;
     let (title, artist, album) = text_columns(flexible, filled.one_album, filled.credited);
 
     Columns {
@@ -595,6 +617,7 @@ fn columns(width: u16, filled: Filled) -> Columns {
         title,
         artist,
         album,
+        year,
         added,
         plays,
         duration,
@@ -991,9 +1014,24 @@ fn render_header(
     put(frame, "", cols.thumb, left);
     // A sort by a column not drawn is said beside the title, or the rows
     // would look shuffled.
-    let title = match (state.sort, cols.added) {
-        (Some(Column::Added), 0) => format!("TITLE · {}", label("ADDED", Column::Added)),
-        _ => label("TITLE", Column::Title),
+    let hidden = Column::ALL
+        .into_iter()
+        .zip(cols.drawn())
+        .find(|(column, drawn)| state.sort == Some(*column) && !drawn);
+    let title = match hidden {
+        Some((column, _)) => {
+            let name = match column {
+                Column::Title => "TITLE",
+                Column::Artist => "ARTIST",
+                Column::Album => "ALBUM",
+                Column::Year => "YEAR",
+                Column::Added => "ADDED",
+                Column::Plays => "PLAYS",
+                Column::Duration => "TIME",
+            };
+            format!("TITLE · {}", label(name, column))
+        }
+        None => label("TITLE", Column::Title),
     };
     // Said over the rows it shortens, on every page that lists tracks.
     let title = match state.favourites_only {
@@ -1008,6 +1046,7 @@ fn render_header(
         left,
     );
     put(frame, &label(labels.album, Column::Album), cols.album, left);
+    put(frame, &label("YEAR", Column::Year), cols.year, left);
     put(frame, &label("ADDED", Column::Added), cols.added, left);
     // Right-aligned, over counts that line up by their last digit, a
     // blank short of the column's edge.
@@ -1123,6 +1162,8 @@ fn render_row<F>(
     let left = Alignment::Left;
     cells.text(frame, &track.artist, cols.artist, detail, left);
     cells.text(frame, &track.album, cols.album, detail, left);
+    let year = track.released.map(|date| date.year().to_string());
+    cells.text(frame, &year.unwrap_or_default(), cols.year, detail, left);
     cells.text(frame, added_day(track), cols.added, detail, left);
     let plays = track.plays.map(grouped).unwrap_or_default();
     let plays = format!(
@@ -1224,6 +1265,7 @@ mod tests {
         Filled {
             one_album,
             credited: true,
+            released: false,
             dated,
             plays,
             timed: true,
@@ -2391,6 +2433,68 @@ mod tests {
     }
 
     #[test]
+    fn tracks_are_ordered_by_the_day_they_came_out_and_show_its_year() {
+        let mut all = tracks(5);
+        let days = ["2020-12-01", "2020-01-20", "2020", "2020-01-02", ""];
+        for (i, (track, day)) in all.iter_mut().zip(days).enumerate() {
+            track.id = crate::domain::TrackId::from(i as u64);
+            track.released = music::ReleaseDate::parse(day);
+        }
+        let mut state = TrackListState {
+            sort: Some(Column::Year),
+            ..TrackListState::default()
+        };
+        let favourites = std::collections::HashSet::new();
+        let order = |state: &TrackListState| -> Vec<&str> {
+            let rows = visible(&all, state, &favourites).into_iter();
+            rows.map(|t| days[all.iter().position(|a| a.id == t.id).unwrap()])
+                .collect()
+        };
+        let oldest = ["", "2020", "2020-01-02", "2020-01-20", "2020-12-01"];
+        assert_eq!(order(&state), oldest);
+        state.reversed = true;
+        assert!(order(&state).iter().eq(oldest.iter().rev()));
+
+        let shown = |width: u16, all: &[Track]| {
+            let refs: Vec<&Track> = all.iter().collect();
+            let buf = crate::shell::geometry::draw(width, 30, |f, area, palette| {
+                let list = TrackList {
+                    labels: Labels::TRACKS,
+                    tracks: &refs,
+                    state: &state,
+                    focused: true,
+                    playing: None,
+                    tier: super::super::nowplaying::Tier::Max,
+                    banner: None,
+                    chrome: Chrome::Bare,
+                    filtering: false,
+                    favourites: &favourites,
+                };
+                render(f, area, palette, list, |_, _, _, _| false)
+            });
+            crate::shell::geometry::text(&buf)
+        };
+        let text = shown(140, &all);
+        assert!(text.contains("YEAR ▼"), "{text}");
+        assert!(!text.contains("TITLE ·"), "{text}");
+        assert_eq!(text.matches(" 2020 ").count(), 4, "{text}");
+        // An album's all came out the same day: its page says it once.
+        let text = shown(140, &[all[0].clone(), all[0].clone()]);
+        assert!(!text.contains("2020"), "{text}");
+        // Drawn too narrow for the column since, the sort is still said.
+        let text = shown(50, &all);
+        assert!(text.contains("TITLE · YEAR ▼"), "{text}");
+        assert!(!text.contains("2020"), "{text}");
+        // One year told to the day on a row and not on the next is one year.
+        let mut again = all[0].clone();
+        again.released = Some(music::ReleaseDate::Year(2020));
+        let mut whole = all[0].clone();
+        whole.released = music::ReleaseDate::parse("2020-01-02");
+        let text = shown(140, &[again, whole]);
+        assert!(!text.contains("2020"), "{text}");
+    }
+
+    #[test]
     fn a_count_is_grouped_in_threes_from_its_last_digit() {
         let counts = [0, 7, 250, 1_000, 123_456, 1_234_567];
         assert_eq!(
@@ -2408,12 +2512,17 @@ mod tests {
                 (false, true, 15),
                 (true, true, 15),
             ] {
-                let c = columns(w, filled(in_collection, dated, plays));
+                let filled = Filled {
+                    released: true,
+                    ..filled(in_collection, dated, plays)
+                };
+                let c = columns(w, filled);
                 let total = c.number
                     + c.thumb
                     + c.title
                     + c.artist
                     + c.album
+                    + c.year
                     + c.added
                     + c.plays
                     + c.duration;
@@ -2910,6 +3019,7 @@ mod tests {
             Some(Column::Title),
             Some(Column::Artist),
             Some(Column::Album),
+            Some(Column::Year),
             Some(Column::Added),
             Some(Column::Plays),
             Some(Column::Duration),
@@ -3089,6 +3199,7 @@ mod tests {
         mixed[1].album = "Y".into();
         mixed[0].added = Some("2020-01-01T00:00:00".into());
         mixed[1].plays = Some(0);
+        mixed[1].released = Some(music::ReleaseDate::Year(1999));
         assert_eq!(sortable(&mixed, 200), Column::ALL);
         // Seventy columns inside the ring, past the scrollbar's: room for
         // a date and a count, which take the album's. One fewer is not.
@@ -3098,6 +3209,14 @@ mod tests {
         assert_eq!(sortable(&mixed, roomy - 1), narrow);
         let roomy_walk = [title, artist, Column::Added, Column::Plays, time];
         assert_eq!(sortable(&mixed, roomy), roomy_walk);
+
+        // The year takes no room from the three names: it is there from
+        // eight columns past what they and the others need.
+        let has_year = |width: &u16| sortable(&mixed, *width).contains(&Column::Year);
+        let from = (roomy..200).find(has_year).expect("a width with a year");
+        let without = sortable(&mixed, from - 1);
+        assert!(without.contains(&Column::Album), "{without:?}");
+        assert_eq!(sortable(&mixed, from), Column::ALL);
 
         let cols = sortable(&one_album, 200);
         let mut s = TrackListState::default();
@@ -3109,7 +3228,7 @@ mod tests {
         assert_eq!(
             s.sort,
             Some(Column::Duration),
-            "album, added and plays are skipped"
+            "album, year, added and plays are skipped"
         );
         s.next_sort(&cols);
         assert_eq!(s.sort, None);

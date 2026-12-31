@@ -58,7 +58,7 @@ struct Judged {
 impl Judged {
     fn of(track: &Track) -> Self {
         Self {
-            dated: track.year.is_some(),
+            dated: track.released.is_some(),
             flagged: track.ai,
             channelled: !track.channels.is_empty(),
         }
@@ -196,7 +196,7 @@ mod tests {
         let coming = [
             song(1),
             Track {
-                year: Some(2024),
+                released: Some(music::ReleaseDate::Year(2024)),
                 ..song(1)
             },
         ];
@@ -217,16 +217,16 @@ mod tests {
         assert_eq!(filter.sift(bare.iter()), (HashSet::new(), None));
         for fresh in [
             Track {
-                year: Some(2024),
+                released: Some(music::ReleaseDate::Year(2024)),
                 ..song(1)
             },
             Track {
-                year: Some(2024),
+                released: Some(music::ReleaseDate::Year(2024)),
                 ai: true,
                 ..song(1)
             },
             Track {
-                year: Some(2024),
+                released: Some(music::ReleaseDate::Year(2024)),
                 ai: true,
                 channels: vec!["UC-1".into()],
                 ..song(1)

@@ -1170,7 +1170,7 @@ pub(super) fn track(t: music::Track) -> Track {
         explicit: t.explicit,
         ai: t.meta.ai,
         unavailable: !t.playable,
-        year: t.release_date.map(music::ReleaseDate::year),
+        released: t.release_date,
         album_id: t.album_id.as_ref().map(ToString::to_string),
         artists,
         credited: t
@@ -1208,7 +1208,7 @@ fn credit(name: &str, id: Option<&str>) -> music::ArtistRef {
 }
 
 /// The track as sonora's marks of AI music read it: the service's id, the
-/// album, the year it came out, TIDAL's own mark and every credit, artist,
+/// album, when it came out, TIDAL's own mark and every credit, artist,
 /// channel or name alone, as the listing gave them.
 fn asked(track: &Track) -> music::Track {
     let artists = track.artists.iter().map(|a| credit(&a.name, Some(&a.id)));
@@ -1217,7 +1217,7 @@ fn asked(track: &Track) -> music::Track {
     let mut asked = music::Track {
         id: Some(music::TrackId::from(track.id.0.as_str())),
         album_id: track.album_id.as_deref().map(music::ItemId::provider),
-        release_date: track.year.map(music::ReleaseDate::Year),
+        release_date: track.released,
         // The names first, in the order credited: who a song is by is read
         // off the first, and the main artist may have no page.
         artist_refs: names.chain(artists).chain(channels).collect(),
