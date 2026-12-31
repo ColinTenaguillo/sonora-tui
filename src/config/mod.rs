@@ -585,7 +585,8 @@ pub fn http() -> reqwest::Client {
 pub(crate) const LARGEST_PICTURE: usize = 32 * 1024 * 1024;
 
 /// The picture at `url`, as it came, or nothing when it cannot be had in
-/// `wait`, is larger than [`LARGEST_PICTURE`] or is not where a picture may
+/// `wait`, is a server's word that it has none (YouTube says so with a
+/// picture of its own), is larger than [`LARGEST_PICTURE`] or is not where a picture may
 /// be asked for.
 ///
 /// A server, or another member of a Session, chooses the address. sonora
@@ -601,6 +602,9 @@ pub(crate) async fn picture(url: &str, wait: std::time::Duration) -> Option<Vec<
     let request = WRITER.get(url).build().ok()?;
     let read = async {
         let mut answer = music::picture::send(request).await.ok()?;
+        if !answer.status().is_success() {
+            return None;
+        }
         let mut picture = Vec::new();
         while let Some(chunk) = answer.chunk().await.ok()? {
             if picture.len() + chunk.len() > LARGEST_PICTURE {
@@ -1609,6 +1613,25 @@ pub(crate) mod tests {
         assert_eq!(picture(&unsigned, wait).await, None);
         music::picture::trust(&url);
         assert_eq!(picture(&url, wait).await, Some(vec![7; 4]));
+    }
+
+    #[tokio::test]
+    async fn the_picture_a_server_sends_with_not_found_is_not_the_one_asked_for() {
+        use std::io::{Read as _, Write as _};
+        for (status, found) in [("200 OK", Some(vec![b'7'])), ("404 Not Found", None)] {
+            let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+            let port = server.local_addr().expect("its address").port();
+            std::thread::spawn(move || {
+                let (mut client, _) = server.accept().expect("a request");
+                let _ = client.read(&mut [0; 4096]);
+                let said = format!("HTTP/1.1 {status}\r\nContent-Length: 1\r\n\r\n7");
+                let _ = client.write_all(said.as_bytes());
+            });
+            let url = format!("http://127.0.0.1:{port}/cover");
+            music::picture::trust(&url);
+            let wait = std::time::Duration::from_secs(60);
+            assert_eq!(picture(&url, wait).await, found, "{status}");
+        }
     }
 
     /// A server behind a gate that asks for a name and password is signed

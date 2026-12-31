@@ -3362,7 +3362,10 @@ impl Session {
         };
         let large = match self.api.cover_at(cover, music::CoverSize::Large) {
             Some(large) => Some(large),
-            None => self.album_cover(track).await,
+            None => {
+                let albums = self.album_cover(track).await;
+                albums.or_else(|| self.extras.larger_cover(cover))
+            }
         };
         let original =
             (large.as_deref()).and_then(|large| self.api.cover_at(large, music::CoverSize::Full));
@@ -5397,6 +5400,27 @@ mod tests {
         // A file's cover is the whole picture already.
         let (found, read) = larger(true, "file:///music/cover.jpg", "https://x/album");
         assert!(found.is_empty() && read.is_empty(), "{found:?} {read:?}");
+    }
+
+    #[test]
+    fn a_youtube_video_s_still_is_drawn_at_its_full_size_where_it_is_on_no_album() {
+        let mut session = Session::sample();
+        let youtube = super::super::extras_for("youtube", &session.api);
+        Arc::get_mut(&mut session).expect("alone").extras = youtube;
+        let larger = |cover: &str| {
+            let track = Track {
+                cover: Some(cover.to_owned()),
+                ..Track::sample("Video", "Someone", std::time::Duration::ZERO)
+            };
+            wait(session.larger_covers(&track))
+        };
+        // Listed at 480 by 360, cropped.
+        let still = "https://i.ytimg.com/vi/3Xf1Wt7Z-RY";
+        let listed = format!("{still}/hqdefault.jpg?sqp=-oay&rs=AMzJ");
+        assert_eq!(larger(&listed), [format!("{still}/hq720.jpg")]);
+        // A song's cover is only ever named smaller than it is.
+        let square = "https://lh3.googleusercontent.com/abc=w544-h544-l90-rj";
+        assert!(larger(square).is_empty());
     }
 
     fn wait<T>(what: impl std::future::Future<Output = T>) -> T {
