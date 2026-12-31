@@ -2674,11 +2674,21 @@ impl Session {
         Arc::ptr_eq(&self.api, &feed.api)
     }
 
-    /// Whether `other` is signed in as the same user, by the id the service
-    /// gives them, as Sonora tells two accounts apart. Apple Music's is no
-    /// more than the account's country.
+    /// The id the service gives the user signed in, as Sonora tells two
+    /// accounts apart. Apple Music's is no more than the account's country.
+    pub fn account(&self) -> &str {
+        &self.profile.id
+    }
+
+    /// Whether that is `account`. A Subsonic server's is the user name as it
+    /// was typed, in capitals or not.
+    pub fn is_of(&self, account: &str) -> bool {
+        self.account().eq_ignore_ascii_case(account)
+    }
+
+    /// Whether `other` is signed in as the same user.
     pub fn same_account(&self, other: &Session) -> bool {
-        self.profile.id == other.profile.id
+        self.is_of(other.account())
     }
 
     /// Whether `other` comes of the same sign-in as this one, read again

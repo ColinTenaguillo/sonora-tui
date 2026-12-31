@@ -9,7 +9,7 @@
 //! itself. The alternative, shuffling the list in place, loses the original
 //! order, so turning shuffle off afterwards cannot put it back.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use logic::smart::{self, Mixed, Supply};
@@ -335,6 +335,40 @@ impl<T> Saved<T> {
 #[derive(serde::Deserialize)]
 struct SavedFor {
     of: String,
+}
+
+/// The sign-in `of` whichever way it was written: a server is the same one
+/// moved from http to https, as in `config::same_server`, and a user name the
+/// same in capitals.
+fn plain(of: &str) -> String {
+    let of = of.to_ascii_lowercase();
+    let of = of
+        .replacen(" https://", " ", 1)
+        .replacen(" http://", " ", 1);
+    of.trim_end_matches('/').to_owned()
+}
+
+/// The file beside `path` the queue of the sign-in `of` is kept in. Each has
+/// its own, so that one left for another is there on the way back. Named by
+/// FNV-1a, which stays the same from one build to the next, as the standard
+/// library's hash need not.
+fn file_of(path: &Path, of: &str) -> PathBuf {
+    let hash = plain(of)
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    path.with_extension(format!("{hash:016x}.json"))
+}
+
+/// Gives the one queue earlier versions kept at `path`, whoever was signed
+/// in, to the sign-in it is of.
+pub fn give_back(path: &Path) {
+    if let Some(SavedFor { of }) = history::load(path) {
+        if let Err(e) = std::fs::rename(path, file_of(path, &of)) {
+            tracing::warn!("could not move {}: {e}", path.display());
+        }
+    }
 }
 
 /// How many played tracks to remember.
@@ -1108,16 +1142,17 @@ impl Queue {
         self.history.truncate(HISTORY);
     }
 
-    /// Writes the queue of the sign-in `of` to `path`, the track it is on
-    /// `position` along. An empty one leaves no file, so the one emptied
-    /// does not come back, but not at the cost of another sign-in's.
+    /// Writes the queue of the sign-in `of` to its own file beside `path`,
+    /// the track it is on `position` along. An empty one leaves no file, so
+    /// the one emptied does not come back.
     pub fn save(&self, path: &Path, of: &str, position: std::time::Duration) {
+        let path = &file_of(path, of);
         if self.list.is_empty() {
-            let kept: Option<SavedFor> = history::load(path);
-            if kept.is_some_and(|kept| kept.of == of) {
-                if let Err(e) = std::fs::remove_file(path) {
+            match std::fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                     tracing::warn!("could not remove {}: {e}", path.display());
                 }
+                _ => {}
             }
             return;
         }
@@ -1146,16 +1181,12 @@ impl Queue {
         history::save(path, &saved);
     }
 
-    /// Takes up the queue the last run left at `path`, where it is one of
-    /// the same sign-in, with its shuffle and repeat, and says how far along its
-    /// track that one was.
+    /// Takes up the queue the sign-in `of` was left with, kept beside `path`,
+    /// with its shuffle and repeat, and says how far along its track it was.
     pub fn restore(&mut self, path: &Path, of: &str) -> Option<std::time::Duration> {
-        let kept: SavedFor = history::load(path)?;
-        if kept.of != of {
-            return None;
-        }
+        let path = &file_of(path, of);
         let saved: Saved<Track> = history::load(path)?;
-        if !saved.holds_together() {
+        if plain(&saved.of) != plain(of) || !saved.holds_together() {
             tracing::warn!("ignoring the queue {} holds", path.display());
             return None;
         }
@@ -4092,12 +4123,38 @@ mod tests {
         back.restore(&file, "tidal");
         assert_eq!((back.len(), back.started), (1, None));
 
-        let text = std::fs::read_to_string(&file).unwrap();
-        for (was, broken) in [("\"at\":", "\"at\":9"), ("\"order\":[", "\"order\":[7,")] {
+        // The file earlier versions kept is taken up by the one it is of.
+        let own = file_of(&file, "tidal");
+        std::fs::rename(&own, &file).unwrap();
+        assert_eq!(Queue::default().restore(&file, "tidal"), None);
+        give_back(&file);
+        assert_eq!(Queue::default().restore(&file, "tidal"), Some(at));
+        assert!(!file.exists());
+        // One server and one user, however they are typed.
+        let there = |of: &str| Queue::default().restore(&file, of).is_some();
+        queue.save(&file, "subsonic Sam http://nd.test/", at);
+        assert!(there("subsonic sam https://nd.test"));
+        for other in [
+            "subsonic ana http://nd.test/",
+            "subsonic sam http://nd2.test",
+        ] {
+            assert!(!there(other), "{other}");
+        }
+        Queue::default().save(&file, "subsonic sam https://nd.test", at);
+        assert!(!there("subsonic Sam http://nd.test/"));
+
+        let text = std::fs::read_to_string(&own).unwrap();
+        // Nor is one of another sign-in taken up, whatever its file's name.
+        let theirs = ("\"of\":\"tidal", "\"of\":\"deezer");
+        for (was, broken) in [
+            theirs,
+            ("\"at\":", "\"at\":9"),
+            ("\"order\":[", "\"order\":[7,"),
+        ] {
             assert!(text.contains(was));
-            std::fs::write(&file, text.replacen(was, broken, 1)).unwrap();
+            std::fs::write(&own, text.replacen(was, broken, 1)).unwrap();
             assert_eq!(Queue::default().restore(&file, "tidal"), None, "{broken}");
         }
-        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_file(&own);
     }
 }
