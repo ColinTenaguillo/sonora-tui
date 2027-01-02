@@ -109,47 +109,47 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # It compiles a small C++ shim, so a build from source wants a C++
 # compiler; the module itself is never shipped, only fetched on the
 # machine that uses it, with Google's terms shown first.
-music = { git = "https://github.com/sonorahq/sonora-core", rev = "2ce43bb9b10dbd8dc36df75182c4acb63dde35a1", features = ["widevine"] }
+music = { git = "https://github.com/sonorahq/sonora-core", rev = "107daffbbd69855f73b04e757330c5035e34d289", features = ["widevine"] }
 # One crate per service on top of `music`, and the lyrics and scrobbling
 # ones. The same workspace, so the same commit. `scrobble` is renamed: this
 # crate has a module of that name.
-apple = { git = "https://github.com/sonorahq/sonora-core", rev = "2ce43bb9b10dbd8dc36df75182c4acb63dde35a1" }
-deezer = { git = "https://github.com/sonorahq/sonora-core", rev = "2ce43bb9b10dbd8dc36df75182c4acb63dde35a1" }
-jellyfin = { git = "https://github.com/sonorahq/sonora-core", rev = "2ce43bb9b10dbd8dc36df75182c4acb63dde35a1" }
-local = { git = "https://github.com/sonorahq/sonora-core", rev = "2ce43bb9b10dbd8dc36df75182c4acb63dde35a1" }
+apple = { git = "https://github.com/sonorahq/sonora-core", rev = "107daffbbd69855f73b04e757330c5035e34d289" }
+deezer = { git = "https://github.com/sonorahq/sonora-core", rev = "107daffbbd69855f73b04e757330c5035e34d289" }
+jellyfin = { git = "https://github.com/sonorahq/sonora-core", rev = "107daffbbd69855f73b04e757330c5035e34d289" }
+local = { git = "https://github.com/sonorahq/sonora-core", rev = "107daffbbd69855f73b04e757330c5035e34d289" }
 # How Sonora runs a station, with no UI underneath: a collection's radio,
 # the service's own or blended from its songs' radios. The same workspace,
 # so the same commit.
-logic = { git = "https://github.com/sonorahq/sonora-core", rev = "2ce43bb9b10dbd8dc36df75182c4acb63dde35a1" }
-artwork = { git = "https://github.com/sonorahq/sonora-core", rev = "2ce43bb9b10dbd8dc36df75182c4acb63dde35a1" }
-lyric-sources = { git = "https://github.com/sonorahq/sonora-core", rev = "2ce43bb9b10dbd8dc36df75182c4acb63dde35a1" }
-lyrics = { git = "https://github.com/sonorahq/sonora-core", rev = "2ce43bb9b10dbd8dc36df75182c4acb63dde35a1" }
+logic = { git = "https://github.com/sonorahq/sonora-core", rev = "107daffbbd69855f73b04e757330c5035e34d289" }
+artwork = { git = "https://github.com/sonorahq/sonora-core", rev = "107daffbbd69855f73b04e757330c5035e34d289" }
+lyric-sources = { git = "https://github.com/sonorahq/sonora-core", rev = "107daffbbd69855f73b04e757330c5035e34d289" }
+lyrics = { git = "https://github.com/sonorahq/sonora-core", rev = "107daffbbd69855f73b04e757330c5035e34d289" }
 # The messages of a Sonora Session and what an app tells it of a track:
 # `listening` speaks them, and holds what the server answers itself.
-rooms = { git = "https://github.com/sonorahq/sonora-core", rev = "2ce43bb9b10dbd8dc36df75182c4acb63dde35a1" }
-plex = { git = "https://github.com/sonorahq/sonora-core", rev = "2ce43bb9b10dbd8dc36df75182c4acb63dde35a1" }
-scrobbling = { package = "scrobble", git = "https://github.com/sonorahq/sonora-core", rev = "2ce43bb9b10dbd8dc36df75182c4acb63dde35a1" }
+rooms = { git = "https://github.com/sonorahq/sonora-core", rev = "107daffbbd69855f73b04e757330c5035e34d289" }
+plex = { git = "https://github.com/sonorahq/sonora-core", rev = "107daffbbd69855f73b04e757330c5035e34d289" }
+scrobbling = { package = "scrobble", git = "https://github.com/sonorahq/sonora-core", rev = "107daffbbd69855f73b04e757330c5035e34d289" }
 # Spotify's own player, which `spotify` plays through: here to keep it up
 # to date.
-soloist = { git = "https://github.com/sonorahq/sonora-core", rev = "2ce43bb9b10dbd8dc36df75182c4acb63dde35a1" }
-soundcloud = { git = "https://github.com/sonorahq/sonora-core", rev = "2ce43bb9b10dbd8dc36df75182c4acb63dde35a1" }
-spotify = { git = "https://github.com/sonorahq/sonora-core", rev = "2ce43bb9b10dbd8dc36df75182c4acb63dde35a1" }
-subsonic = { git = "https://github.com/sonorahq/sonora-core", rev = "2ce43bb9b10dbd8dc36df75182c4acb63dde35a1" }
-tidal = { git = "https://github.com/sonorahq/sonora-core", rev = "2ce43bb9b10dbd8dc36df75182c4acb63dde35a1" }
-youtube = { git = "https://github.com/sonorahq/sonora-core", rev = "2ce43bb9b10dbd8dc36df75182c4acb63dde35a1" }
+soloist = { git = "https://github.com/sonorahq/sonora-core", rev = "107daffbbd69855f73b04e757330c5035e34d289" }
+soundcloud = { git = "https://github.com/sonorahq/sonora-core", rev = "107daffbbd69855f73b04e757330c5035e34d289" }
+spotify = { git = "https://github.com/sonorahq/sonora-core", rev = "107daffbbd69855f73b04e757330c5035e34d289" }
+subsonic = { git = "https://github.com/sonorahq/sonora-core", rev = "107daffbbd69855f73b04e757330c5035e34d289" }
+tidal = { git = "https://github.com/sonorahq/sonora-core", rev = "107daffbbd69855f73b04e757330c5035e34d289" }
+youtube = { git = "https://github.com/sonorahq/sonora-core", rev = "107daffbbd69855f73b04e757330c5035e34d289" }
 # The SQLite files the local-files provider keeps its index in. The same
 # workspace, so the same commit.
-storage = { git = "https://github.com/sonorahq/sonora-core", rev = "2ce43bb9b10dbd8dc36df75182c4acb63dde35a1" }
+storage = { git = "https://github.com/sonorahq/sonora-core", rev = "107daffbbd69855f73b04e757330c5035e34d289" }
 # What sonora's crates call themselves to a service: `main` names the
 # browser of the sign-in window there.
-agent = { git = "https://github.com/sonorahq/sonora-core", rev = "2ce43bb9b10dbd8dc36df75182c4acb63dde35a1" }
+agent = { git = "https://github.com/sonorahq/sonora-core", rev = "107daffbbd69855f73b04e757330c5035e34d289" }
 # The service's own sign-in page in a window, for the cookie sign-ins
 # (Apple Music, Deezer, SoundCloud, YouTube Music), and the anti-bot
 # check a service may ask for, over a throwaway data store:
 # WKWebView on macOS, WebView2 on Windows, WebKitGTK on Linux, opened at
 # runtime so a system without it still starts. It stayed in the desktop
 # app's repository, at the commit of it that builds with the pins above.
-webview = { git = "https://github.com/sonorahq/sonora", rev = "580ee3cf24c7e2b7bd101ec0be19da444a17a361" }
+webview = { git = "https://github.com/sonorahq/sonora", rev = "8b728c34bf80d8a1c48c3dbcc062197cb35fbf18" }
 
 # The track notifications. Not on macOS, which shows none from a program
 # that is not an application bundle: `notify` goes through AppleScript there.
@@ -223,25 +223,25 @@ debug = false
 [patch.crates-io]
 # Symphonia 0.6.1 plus a fix that decodes the 33-bit side channel of 32-bit stereo FLAC. Every
 # Symphonia crate comes from the fork, so the codec traits rodio and Sonora share stay one type.
-symphonia = { git = "https://github.com/sonorahq/Symphonia", rev = "b8600e881fdecd27a77925b7f74119efa8630c3a" }
-symphonia-core = { git = "https://github.com/sonorahq/Symphonia", rev = "b8600e881fdecd27a77925b7f74119efa8630c3a" }
-symphonia-common = { git = "https://github.com/sonorahq/Symphonia", rev = "b8600e881fdecd27a77925b7f74119efa8630c3a" }
-symphonia-metadata = { git = "https://github.com/sonorahq/Symphonia", rev = "b8600e881fdecd27a77925b7f74119efa8630c3a" }
-symphonia-bundle-flac = { git = "https://github.com/sonorahq/Symphonia", rev = "b8600e881fdecd27a77925b7f74119efa8630c3a" }
-symphonia-bundle-mp3 = { git = "https://github.com/sonorahq/Symphonia", rev = "b8600e881fdecd27a77925b7f74119efa8630c3a" }
-symphonia-codec-aac = { git = "https://github.com/sonorahq/Symphonia", rev = "b8600e881fdecd27a77925b7f74119efa8630c3a" }
-symphonia-codec-alac = { git = "https://github.com/sonorahq/Symphonia", rev = "b8600e881fdecd27a77925b7f74119efa8630c3a" }
-symphonia-codec-pcm = { git = "https://github.com/sonorahq/Symphonia", rev = "b8600e881fdecd27a77925b7f74119efa8630c3a" }
-symphonia-codec-vorbis = { git = "https://github.com/sonorahq/Symphonia", rev = "b8600e881fdecd27a77925b7f74119efa8630c3a" }
-symphonia-format-isomp4 = { git = "https://github.com/sonorahq/Symphonia", rev = "b8600e881fdecd27a77925b7f74119efa8630c3a" }
-symphonia-format-mkv = { git = "https://github.com/sonorahq/Symphonia", rev = "b8600e881fdecd27a77925b7f74119efa8630c3a" }
-symphonia-format-ogg = { git = "https://github.com/sonorahq/Symphonia", rev = "b8600e881fdecd27a77925b7f74119efa8630c3a" }
-symphonia-format-riff = { git = "https://github.com/sonorahq/Symphonia", rev = "b8600e881fdecd27a77925b7f74119efa8630c3a" }
+symphonia = { git = "https://github.com/sonorahq/Symphonia", rev = "6e60503b6484994a980b9af21f087bf054e76669" }
+symphonia-core = { git = "https://github.com/sonorahq/Symphonia", rev = "6e60503b6484994a980b9af21f087bf054e76669" }
+symphonia-common = { git = "https://github.com/sonorahq/Symphonia", rev = "6e60503b6484994a980b9af21f087bf054e76669" }
+symphonia-metadata = { git = "https://github.com/sonorahq/Symphonia", rev = "6e60503b6484994a980b9af21f087bf054e76669" }
+symphonia-bundle-flac = { git = "https://github.com/sonorahq/Symphonia", rev = "6e60503b6484994a980b9af21f087bf054e76669" }
+symphonia-bundle-mp3 = { git = "https://github.com/sonorahq/Symphonia", rev = "6e60503b6484994a980b9af21f087bf054e76669" }
+symphonia-codec-aac = { git = "https://github.com/sonorahq/Symphonia", rev = "6e60503b6484994a980b9af21f087bf054e76669" }
+symphonia-codec-alac = { git = "https://github.com/sonorahq/Symphonia", rev = "6e60503b6484994a980b9af21f087bf054e76669" }
+symphonia-codec-pcm = { git = "https://github.com/sonorahq/Symphonia", rev = "6e60503b6484994a980b9af21f087bf054e76669" }
+symphonia-codec-vorbis = { git = "https://github.com/sonorahq/Symphonia", rev = "6e60503b6484994a980b9af21f087bf054e76669" }
+symphonia-format-isomp4 = { git = "https://github.com/sonorahq/Symphonia", rev = "6e60503b6484994a980b9af21f087bf054e76669" }
+symphonia-format-mkv = { git = "https://github.com/sonorahq/Symphonia", rev = "6e60503b6484994a980b9af21f087bf054e76669" }
+symphonia-format-ogg = { git = "https://github.com/sonorahq/Symphonia", rev = "6e60503b6484994a980b9af21f087bf054e76669" }
+symphonia-format-riff = { git = "https://github.com/sonorahq/Symphonia", rev = "6e60503b6484994a980b9af21f087bf054e76669" }
 # RustAudio/rodio#920, which moves rodio to Symphonia 0.6, with its seeks fixed to keep the channel
 # order and to end the track when a seek lands past what the demuxer can reach, the cpal stream
 # under a device sink handed out so the PulseAudio stream can be renamed, and a decoder's codec
 # parameters handed out so the signal path can name the codec.
-rodio = { git = "https://github.com/sonorahq/rodio", rev = "5c27c839ddc4eb779536c072a54da579aa7d9755" }
+rodio = { git = "https://github.com/sonorahq/rodio", rev = "45a3b55a4269a51f0636e14f35c14aeac8027ec2" }
 # cpal 0.18.2 plus RustAudio/cpal#1409, which lets the PulseAudio host name the application and
 # its streams instead of `cpal-pulseaudio-<pid>`, so Discord's screen share and volume mixers see
 # Sonora, a rename of a PulseAudio stream while it plays, and an AVFoundation output on macOS,
@@ -252,5 +252,6 @@ cpal = { git = "https://github.com/sonorahq/cpal", rev = "82285d3098bb826d32c044
 # sink states pipewire-pulse sends for a sink in error, which otherwise fail the whole device list.
 # A closed stream is deleted once, since a second delete could remove the next stream on its channel
 # and leave the output waiting forever.
-pulseaudio = { git = "https://github.com/sonorahq/pulseaudio-rs", rev = "29560d7b53eeaa3ed38cf96d17091c6393a5d779" }
+# It wakes only for data and for room a stuck write waits for, and ends a stream the server killed.
+pulseaudio = { git = "https://github.com/sonorahq/pulseaudio-rs", rev = "6da17c385c86989a8302eaca1c457bb89d5a6701" }
 opensubsonic = { git = "https://github.com/sonorahq/opensubsonic-rs", rev = "cde9bfc9af236aadf88cc65dceb50b6dab743209" }

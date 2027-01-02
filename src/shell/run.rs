@@ -2668,7 +2668,7 @@ async fn picture(path: &std::path::Path) -> crate::catalogue::Result<Vec<u8>> {
     if !file {
         return Err(refused(Unusable::Unopenable.to_string()));
     }
-    music::cover::check_file(path).map_err(|e| refused(e.to_string()))?;
+    music::cover::check_file(path, false).map_err(|e| refused(e.to_string()))?;
     tokio::fs::read(path)
         .await
         .map_err(|e| refused(e.to_string()))
@@ -12604,6 +12604,35 @@ mod tests {
             saved_artists: followed.into(),
             ..Default::default()
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_followed_artist_a_library_leaves_out_is_listed_last_while_followed() {
+        // A folder of files lists the artists its albums are by: one who is
+        // only a guest on a song could be neither opened nor unfollowed.
+        let _plain = crate::shell::icons::Fixed::at(false);
+        let shelf = artists_on_a_server(&["Nina", "Aaliyah"]);
+        let mut looped = Looped::signed_in(shelf, Section::Profiles).await;
+        let listed = |looped: &Looped| -> Vec<String> {
+            looped.app.artists.iter().map(|a| a.name.clone()).collect()
+        };
+        assert_eq!(listed(&looped), ["Ella", "Nina", "Otis", "Aaliyah"]);
+        assert!(looped.app.favourites.artists.contains("aaliyah"));
+        for _ in 0..3 {
+            looped.press('l').await;
+        }
+        looped.press('F').await;
+        assert_eq!(looped.edits(), ["aaliyah followed: false"]);
+        assert_eq!(listed(&looped), ["Ella", "Nina", "Otis"]);
+
+        // Apple Music's has everyone in it, and is not read twice over.
+        let apple = crate::catalogue::Shelf {
+            service: Some("apple"),
+            ..artists_on_a_server(&["Aaliyah"])
+        };
+        let session = crate::catalogue::Session::sample_with(apple.into());
+        let everyone = session.artists().await.expect("the artists");
+        assert!(everyone.iter().all(|a| a.name != "Aaliyah"), "{everyone:?}");
     }
 
     #[tokio::test(start_paused = true)]

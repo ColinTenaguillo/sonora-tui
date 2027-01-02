@@ -28,8 +28,12 @@ pub use wire::{Capability, Member};
 use link::Link;
 use matches::{Foreign, Localised, Matches};
 use rooms::room::{outgoing, tag};
+use rooms::seat::Ticket;
 use wire::{Carried, Reason, Reply, Request, Shared, VERSION};
 
+/// What is said of a session that could not be had for no reason the
+/// listener can do anything about.
+const NOT_LET_IN: &str = "The Session could not be started or joined.";
 /// How many digits a session code has.
 pub const CODE_LENGTH: usize = 6;
 /// How many upcoming tracks are shared. The server keeps no more than this
@@ -230,6 +234,12 @@ pub struct Listening {
     retries: u32,
     /// The server sessions go through.
     server: String,
+    /// What the server knows this listener's place in the session by.
+    /// Whoever has it can take the place, so it goes to that server alone.
+    place: Option<Ticket>,
+    /// The member this app is in the session, or was before the connection
+    /// dropped.
+    was: Option<String>,
     /// Who this listener is to the others: a name and a picture.
     me: (String, Option<String>),
     /// The session's playback as last heard or sent.
@@ -320,15 +330,33 @@ impl Listening {
         if self.room.is_some() || self.asking {
             return;
         }
+        (self.server, self.me) = (server, me);
+        let Some(place) = self.new_place() else {
+            return;
+        };
         let request = Request::Create {
             version: VERSION,
-            name: me.0.clone(),
-            image: me.1.clone(),
+            name: self.me.0.clone(),
+            image: self.me.1.clone(),
             provider: here.provider.to_owned(),
             features: Capability::supported(),
+            token: place.token,
         };
-        (self.server, self.me) = (server, me);
         self.connect(request);
+    }
+
+    /// A place of its own for the session about to be started or joined, or
+    /// none, said, where the system gives nothing to make its secret of.
+    fn new_place(&mut self) -> Option<Ticket> {
+        match Ticket::new(self.server.clone()) {
+            Ok(place) => self.place = Some(place),
+            Err(e) => {
+                tracing::warn!("listening: {e:#}");
+                self.place = None;
+                self.say(NOT_LET_IN);
+            }
+        }
+        self.place.clone()
     }
 
     /// Joins the session `code` names, on `here`'s service.
@@ -344,11 +372,20 @@ impl Listening {
             self.leave();
         }
         (self.server, self.me) = (server, me);
-        let request = self.join_request(code, here.provider);
-        self.connect(request);
+        if let Some(place) = self.new_place() {
+            self.connect(self.join_request(code, here.provider, place, None));
+        }
     }
 
-    fn join_request(&self, code: String, provider: &str) -> Request {
+    /// The join that takes `place` in the session `code` names, as the
+    /// member this app `was` there, if it was.
+    fn join_request(
+        &self,
+        code: String,
+        provider: &str,
+        place: Ticket,
+        was: Option<String>,
+    ) -> Request {
         Request::Join {
             version: VERSION,
             code,
@@ -357,11 +394,14 @@ impl Listening {
             providers: vec![provider.to_owned()],
             provider: Some(provider.to_owned()),
             features: Capability::supported(),
+            token: place.token,
+            was,
         }
     }
 
-    /// The join that puts this app back in its session: on the service
-    /// here, or while no account is in, on the one the others know it by.
+    /// The join that puts this app back in its place in its session: on the
+    /// service here, or while no account is in, on the one the others know
+    /// it by.
     fn rejoin(&self, here: &Here) -> Option<Request> {
         let room = self.room.as_ref()?;
         let you = room.members.iter().find(|m| room.is_you(m));
@@ -370,7 +410,8 @@ impl Listening {
             true => here.provider,
             false => left.unwrap_or(&room.provider),
         };
-        Some(self.join_request(room.code.clone(), provider))
+        let (code, was) = (room.code.clone(), self.was.clone());
+        Some(self.join_request(code, provider, self.place.clone()?, was))
     }
 
     /// Waits a moment for the session left last to have told the server,
@@ -479,6 +520,7 @@ impl Listening {
         self.asking = false;
         self.retries = 0;
         self.retry = None;
+        self.was = Some(room.you.clone());
         self.room = Some(room);
         self.echoed = self.sent;
         self.baseline = None;
@@ -534,6 +576,15 @@ impl Listening {
             return;
         }
         let rejoining = self.room.is_some();
+        // The place is nobody else's to have: nothing but this app holds its
+        // secret. It went to a join of ours whose answer was lost with the
+        // connection, under a name this app never heard.
+        if rejoining && reason == Reason::Moved && self.was.take().is_some() {
+            self.asking = false;
+            self.link = None;
+            self.retry = Some(Instant::now());
+            return;
+        }
         self.reset();
         self.say(&refusal(reason, provider.as_deref(), rejoining));
     }
@@ -1441,8 +1492,8 @@ fn refusal(reason: Reason, provider: Option<&str>, rejoining: bool) -> String {
         Reason::Unsupported => {
             "This Session's members listen on different services, which this app cannot join."
         }
-        Reason::Busy | Reason::Version | Reason::Invalid | Reason::Unknown => {
-            "The Session could not be started or joined."
+        Reason::Busy | Reason::Version | Reason::Moved | Reason::Invalid | Reason::Unknown => {
+            NOT_LET_IN
         }
     };
     said.to_owned()
