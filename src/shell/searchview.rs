@@ -602,6 +602,8 @@ mod tests {
                     cover: None,
                     track_count: 10,
                     explicit: false,
+                    released: None,
+                    added: None,
                 })
                 .collect(),
             artists: (0..6)
@@ -609,6 +611,7 @@ mod tests {
                     id: (i).to_string(),
                     name: format!("Artist {i}"),
                     picture: None,
+                    added: None,
                 })
                 .collect(),
             playlists: vec![crate::library::Playlist::sample("Essentials", 30)],

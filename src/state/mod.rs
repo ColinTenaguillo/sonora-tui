@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::config::Config;
-use crate::domain::sorting::{SortKey, Sorting};
+use crate::domain::sorting::{CardColumn, CardList, SortKey, Sorting};
 
 /// How Playlists and Albums are drawn.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -50,6 +50,9 @@ pub struct State {
     /// playlist on every service.
     #[serde(deserialize_with = "readable_sorts")]
     sorting: BTreeMap<SortKey, Sorting>,
+    /// The sort Albums, Profiles and Playlists were left in, likewise.
+    #[serde(deserialize_with = "readable_sorts")]
+    cards_sorting: BTreeMap<CardList, Sorting<CardColumn>>,
 }
 
 impl State {
@@ -64,6 +67,19 @@ impl State {
         match sorting {
             Some(sorting) => self.sorting.insert(key, sorting),
             None => self.sorting.remove(&key),
+        };
+    }
+
+    /// The sort the section `list` was left in.
+    pub fn cards_sort(&self, list: CardList) -> Option<Sorting<CardColumn>> {
+        self.cards_sorting.get(&list).copied()
+    }
+
+    /// As [`Self::keep_sort`], for a section of cards.
+    pub fn keep_cards_sort(&mut self, list: CardList, sorting: Option<Sorting<CardColumn>>) {
+        match sorting {
+            Some(sorting) => self.cards_sorting.insert(list, sorting),
+            None => self.cards_sorting.remove(&list),
         };
     }
 
@@ -106,6 +122,7 @@ impl State {
             keep_tag_dates: config.local.keep_tag_dates,
             sidebar_hidden: false,
             sorting: BTreeMap::new(),
+            cards_sorting: BTreeMap::new(),
         }
     }
 
@@ -124,13 +141,15 @@ impl State {
 
 /// The sorts in the file, less any this version cannot read, such as one
 /// by a column a later version sorts by: one is not worth all the others.
-fn readable_sorts<'de, D>(file: D) -> Result<BTreeMap<SortKey, Sorting>, D::Error>
+fn readable_sorts<'de, D, K, S>(file: D) -> Result<BTreeMap<K, S>, D::Error>
 where
     D: serde::Deserializer<'de>,
+    K: serde::de::DeserializeOwned + Ord,
+    S: serde::de::DeserializeOwned,
 {
     let sorts: BTreeMap<String, serde_json::Value> = serde::Deserialize::deserialize(file)?;
     let read = |(key, sorting): (String, serde_json::Value)| {
-        let read = SortKey::try_from(key.clone())
+        let read = serde_json::from_value(key.as_str().into())
             .ok()
             .zip(serde_json::from_value(sorting).ok());
         if read.is_none() {

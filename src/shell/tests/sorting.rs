@@ -147,6 +147,7 @@ fn every_album_opens_in_the_sort_the_last_was_left_in_and_an_artist_in_its_own()
         id: "1".into(),
         name: "Daft Punk".into(),
         picture: None,
+        added: None,
     }];
     assert!(!open(&mut app, PageKind::Artist), "an artist in its own");
 }
@@ -684,6 +685,7 @@ fn an_artist_page_opens_in_the_sort_the_last_was_left_in() {
             id: id.to_string(),
             name: (*name).into(),
             picture: None,
+            added: None,
         })
         .collect();
     let open = |app: &mut App| {

@@ -12,7 +12,7 @@ use ratatui::Frame;
 
 use super::carousel::truncate;
 use super::theme::Palette;
-use crate::domain::sorting::Sorting;
+use crate::domain::sorting::{SortBy, Sorting};
 use crate::domain::Track;
 
 /// Three rows so the text has a row exactly at the thumbnail's middle — two

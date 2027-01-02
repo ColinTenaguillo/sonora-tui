@@ -719,6 +719,8 @@ fn on_three_cards(section: sidebar::Section) -> App {
         cover: None,
         track_count: 1,
         explicit: false,
+        released: None,
+        added: None,
     };
     app.update(Action::AlbumsLoaded(vec![
         album("1", "One"),
@@ -729,6 +731,7 @@ fn on_three_cards(section: sidebar::Section) -> App {
         id: id.into(),
         name: name.into(),
         picture: None,
+        added: None,
     };
     app.update(Action::ArtistsLoaded(vec![
         artist("1", "One"),
@@ -741,7 +744,7 @@ fn on_three_cards(section: sidebar::Section) -> App {
 
 /// The favourite albums and artists read again: `ids`.
 fn favour(app: &mut App, ids: &[&str]) {
-    let ids: Vec<String> = ids.iter().map(|id| (*id).to_owned()).collect();
+    let ids: Vec<_> = ids.iter().map(|id| ((*id).to_owned(), None)).collect();
     app.update(Action::FavouriteIdsLoaded(crate::library::FavouriteIds {
         albums: Some(ids.clone()),
         artists: Some(ids),

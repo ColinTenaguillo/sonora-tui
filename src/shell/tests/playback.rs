@@ -40,6 +40,7 @@ fn no_view_paints_under_the_now_playing_bar() {
                     takes_tracks: false,
                     smart: false,
                     public: Some(true),
+                    modified: None,
                 })
                 .collect();
             app.albums = (0..20)
@@ -52,6 +53,8 @@ fn no_view_paints_under_the_now_playing_bar() {
                     cover: None,
                     track_count: 10,
                     explicit: false,
+                    released: None,
+                    added: None,
                 })
                 .collect();
             app.artists = (0..20)
@@ -59,6 +62,7 @@ fn no_view_paints_under_the_now_playing_bar() {
                     id: (i).to_string(),
                     name: format!("Artist {i}"),
                     picture: None,
+                    added: None,
                 })
                 .collect();
             assert_clear_of_the_bar(&mut app, height, &format!("{section:?}"));
@@ -116,6 +120,8 @@ fn no_view_paints_under_the_now_playing_bar() {
                         cover: None,
                         track_count: 10,
                         explicit: false,
+                        released: None,
+                        added: None,
                     })
                     .collect(),
                 similar: Vec::new(),
@@ -555,6 +561,7 @@ fn r_on_an_album_a_playlist_or_an_artist_starts_its_radio() {
         id: "7".into(),
         name: "Daft Punk".into(),
         picture: None,
+        added: None,
     }];
     let asked = key(&mut app, KeyCode::Char('R')).expect("R offers it");
     app.update(asked);
@@ -1503,6 +1510,8 @@ fn f_favourites_the_album_playlist_or_mix_under_the_cursor_or_whose_view_is_up()
         cover: None,
         track_count: 14,
         explicit: false,
+        released: None,
+        added: None,
     }];
     assert_eq!(
         app.selected_favourable(),
@@ -1530,9 +1539,9 @@ fn f_favourites_the_album_playlist_or_mix_under_the_cursor_or_whose_view_is_up()
 
     // The startup ids fill the sets, and the mixes reply the saved mixes.
     app.update(Action::FavouriteIdsLoaded(crate::library::FavouriteIds {
-        albums: Some(vec!["1".into(), "2".into()]),
+        albums: Some(vec![("1".into(), None), ("2".into(), None)]),
         playlists: Some(vec!["u-1".into()]),
-        artists: Some(vec!["7".into()]),
+        artists: Some(vec![("7".into(), None)]),
         ..Default::default()
     }));
     let all_marked = |app: &App| {
