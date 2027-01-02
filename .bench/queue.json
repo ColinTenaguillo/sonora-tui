@@ -1,0 +1,478 @@
+[
+ {
+  "feature": "reset",
+  "name": "still the one heard",
+  "file": "src/playback/queue.rs",
+  "old": "..here.remove(&entry.uid).unwrap_or_else(|| entry.clone())",
+  "new": "..entry.clone()"
+ },
+ {
+  "feature": "reset",
+  "name": "those out come back",
+  "file": "src/playback/queue.rs",
+  "old": "        let laid = self.laid.iter().filter(|entry| Some(entry.uid) != aside);\n",
+  "new": "        let there: Vec<u64> = here.keys().copied().collect();\n        let laid = self.laid.iter();\n        let laid = laid.filter(|e| Some(e.uid) != aside && there.contains(&e.uid));\n"
+ },
+ {
+  "feature": "reset",
+  "name": "one aside has no place",
+  "file": "src/playback/queue.rs",
+  "old": "        let laid = self.laid.iter().filter(|entry| Some(entry.uid) != aside);\n",
+  "new": "        let laid = self.laid.iter().filter(|_| true);\n"
+ },
+ {
+  "feature": "reset",
+  "name": "moved up had not played",
+  "file": "src/playback/queue.rs",
+  "old": "        let own = |entry: &&Entry| entry.source == Source::Context;\n        let played = (0",
+  "new": "        let own = |_: &&Entry| true;\n        let played = (0"
+ },
+ {
+  "feature": "reset",
+  "name": "aside is no reorder",
+  "file": "src/playback/queue.rs",
+  "old": "let uids = |entry: &Entry| Some(entry.uid).filter(|uid| Some(*uid) != aside);",
+  "new": "let _ = aside;\n        let uids = |entry: &Entry| Some(entry.uid);"
+ },
+ {
+  "feature": "reset",
+  "name": "source back",
+  "file": "src/playback/queue.rs",
+  "old": "                source: Source::Context,\n                passed_over: false,\n                ..here",
+  "new": "                passed_over: false,\n                ..here"
+ },
+ {
+  "feature": "reset",
+  "name": "passed over",
+  "file": "src/playback/queue.rs",
+  "old": "                source: Source::Context,\n                passed_over: false,\n                ..here",
+  "new": "                source: Source::Context,\n                ..here"
+ },
+ {
+  "feature": "reset",
+  "name": "aside plays on",
+  "file": "src/playback/queue.rs",
+  "old": "        self.list.splice(self.at..self.at, aside);\n",
+  "new": "        let _ = aside;\n"
+ },
+ {
+  "feature": "reset",
+  "name": "shuffled anew",
+  "file": "src/playback/queue.rs",
+  "old": "            self.mix(|_| true, rng);\n        }\n        true",
+  "new": "        }\n        let _ = rng;\n        true"
+ },
+ {
+  "feature": "reset",
+  "name": "nothing plays",
+  "file": "src/playback/queue.rs",
+  "old": "!self.laid.is_empty() && self.playing().is_some() && !now",
+  "new": "!self.laid.is_empty() && !now"
+ },
+ {
+  "feature": "reset",
+  "name": "nothing laid",
+  "file": "src/playback/queue.rs",
+  "old": "!self.laid.is_empty() && self.playing().is_some() && !now",
+  "new": "self.playing().is_some() && !now"
+ },
+ {
+  "feature": "reset",
+  "name": "another list in a session",
+  "file": "src/playback/queue.rs",
+  "old": "            self.origin = None;\n            self.laid.clear();\n",
+  "new": "            self.origin = None;\n"
+ },
+ {
+  "feature": "reset",
+  "name": "gone back in a session",
+  "file": "src/playback/queue.rs",
+  "old": "                self.laid.clear();\n                // Here once",
+  "new": "                // Here once"
+ },
+ {
+  "feature": "reset",
+  "name": "restored",
+  "file": "src/playback/queue.rs",
+  "old": "self.laid = laid.cloned().collect();",
+  "new": "self.laid = laid.take(0).cloned().collect();"
+ },
+ {
+  "feature": "reset",
+  "name": "whole in the album's order",
+  "file": "src/playback/queue.rs",
+  "old": "        self.whole.sort_by_key(|uid| places.get(uid));\n",
+  "new": "        let _ = &places;\n"
+ },
+ {
+  "feature": "reset",
+  "name": "dead ends",
+  "file": "src/playback/queue.rs",
+  "old": "        self.forget_dead_ends();\n        self.forget_recommendations();\n        if std::mem::take(&mut self.shuffled)",
+  "new": "        self.forget_recommendations();\n        if std::mem::take(&mut self.shuffled)"
+ },
+ {
+  "feature": "reset",
+  "name": "recommendations",
+  "file": "src/playback/queue.rs",
+  "old": "        self.forget_dead_ends();\n        self.forget_recommendations();\n        if std::mem::take(&mut self.shuffled)",
+  "new": "        self.forget_dead_ends();\n        if std::mem::take(&mut self.shuffled)"
+ },
+ {
+  "feature": "reset",
+  "name": "home",
+  "file": "src/playback/queue.rs",
+  "old": "        self.home.clear();\n        // What autoplay found",
+  "new": "        // What autoplay found"
+ },
+ {
+  "feature": "reset",
+  "name": "new list laid",
+  "file": "src/playback/queue.rs",
+  "old": "        self.laid = self.list.clone();\n",
+  "new": ""
+ },
+ {
+  "feature": "reset",
+  "name": "marks of those out",
+  "file": "src/playback/queue.rs",
+  "old": "self.list.iter_mut().chain(&mut self.laid)",
+  "new": "self.list.iter_mut()"
+ },
+ {
+  "feature": "reset",
+  "name": "deleted stays out",
+  "file": "src/playback/queue.rs",
+  "old": "        self.laid.retain(|entry| entry.track.id != *id);\n",
+  "new": ""
+ },
+ {
+  "feature": "reset",
+  "name": "filtered stays out",
+  "file": "src/playback/queue.rs",
+  "old": "            .retain(|entry| here.contains(&entry.uid) || !named(entry));",
+  "new": "            .retain(|entry| here.contains(&entry.uid) || true);"
+ },
+ {
+  "feature": "reset",
+  "name": "one playing not filtered",
+  "file": "src/playback/queue.rs",
+  "old": "            .retain(|entry| here.contains(&entry.uid) || !named(entry));",
+  "new": "            .retain(|entry| here.is_empty() || !named(entry));"
+ },
+ {
+  "feature": "reset",
+  "name": "cursor",
+  "file": "src/shell/mod.rs",
+  "old": "        self.follow_queue_cursor(lit, self.queue.position());\n        self.say(\"the queue is back",
+  "new": "        let _ = lit;\n        self.say(\"the queue is back"
+ },
+ {
+  "feature": "reset",
+  "name": "cursor of one gone",
+  "file": "src/shell/mod.rs",
+  "old": "self.follow_queue_cursor(lit, self.queue.position());\n        self.say(\"the queue is back",
+  "new": "self.follow_queue_cursor(lit, 0);\n        self.say(\"the queue is back"
+ },
+ {
+  "feature": "reset",
+  "name": "picks go",
+  "file": "src/shell/mod.rs",
+  "old": "        self.let_picks_go();\n        // Rows may be gone",
+  "new": "        // Rows may be gone"
+ },
+ {
+  "feature": "reset",
+  "name": "said",
+  "file": "src/shell/mod.rs",
+  "old": "            self.say(\"nothing to put back in the queue\");\n",
+  "new": ""
+ },
+ {
+  "feature": "who",
+  "name": "history",
+  "file": "src/playback/queue.rs",
+  "old": "            added_by: None,\n            ..track.clone()",
+  "new": "            ..track.clone()"
+ },
+ {
+  "feature": "who",
+  "name": "filter by name",
+  "file": "src/shell/tracklist.rs",
+  "old": "            .chain(by)\n",
+  "new": "            .chain(by.take(0))\n"
+ },
+ {
+  "feature": "who",
+  "name": "whatever the case",
+  "file": "src/shell/tracklist.rs",
+  "old": "|t| t.added_by.as_deref().map(fold)",
+  "new": "|t| t.added_by.as_deref()"
+ },
+ {
+  "feature": "who",
+  "name": "offered where shared",
+  "file": "src/shell/tracklist.rs",
+  "old": "            Column::AddedBy => self.filled.get().shared,",
+  "new": "            Column::AddedBy => self.filled.get().named,"
+ },
+ {
+  "feature": "who",
+  "name": "shared",
+  "file": "src/shell/tracklist.rs",
+  "old": "shared: (tracks.windows(2)).any(|two| two[0].added_by != two[1].added_by)",
+  "new": "shared: false"
+ },
+ {
+  "feature": "who",
+  "name": "no column beside a day",
+  "file": "src/shell/tracklist.rs",
+  "old": "filled.named && !filled.dated && roomy",
+  "new": "filled.named && roomy"
+ },
+ {
+  "feature": "who",
+  "name": "no column in a narrow pane",
+  "file": "src/shell/tracklist.rs",
+  "old": "filled.named && !filled.dated && roomy",
+  "new": "filled.named && !filled.dated"
+ },
+ {
+  "feature": "who",
+  "name": "its room",
+  "file": "src/shell/tracklist.rs",
+  "old": "+ added + added_by + plays",
+  "new": "+ added + plays"
+ },
+ {
+  "feature": "who",
+  "name": "its heading",
+  "file": "src/shell/tracklist.rs",
+  "old": "    put(frame, &by, cols.added_by, left);\n",
+  "new": "    let _ = by;\n"
+ },
+ {
+  "feature": "who",
+  "name": "in its column",
+  "file": "src/shell/tracklist.rs",
+  "old": "    cells.text(frame, by, cols.added_by, detail, left);\n",
+  "new": "    cells.text(frame, \"\", cols.added_by, detail, left);\n"
+ },
+ {
+  "feature": "who",
+  "name": "under the day",
+  "file": "src/shell/tracklist.rs",
+  "old": "    under.text(frame, by, cols.added.saturating_sub(1), detail, left);\n",
+  "new": "    let _ = &mut under;\n"
+ },
+ {
+  "feature": "who",
+  "name": "under the day's column",
+  "file": "src/shell/tracklist.rs",
+  "old": "        x: cells.x,\n        ..Cells::new(area, cells.y + 1",
+  "new": "        ..Cells::new(area, cells.y + 1"
+ },
+ {
+  "feature": "who",
+  "name": "not under the fold",
+  "file": "src/shell/tracklist.rs",
+  "old": "cells.y + 1, area.height >= THUMB_ROWS)",
+  "new": "cells.y + 1, true)"
+ },
+ {
+  "feature": "who",
+  "name": "named",
+  "file": "src/shell/tracklist.rs",
+  "old": "named: tracks.iter().any(|t| t.added_by.is_some())",
+  "new": "named: false"
+ },
+ {
+  "feature": "reset",
+  "name": "queued by hand is aside",
+  "file": "src/playback/queue.rs",
+  "old": "        let place = place.filter(|_| playing.source == Source::Context);\n",
+  "new": ""
+ },
+ {
+  "feature": "reset",
+  "name": "early is aside",
+  "file": "src/playback/queue.rs",
+  "old": "let in_turn = |at: usize| self.shuffled || !self.laid[..at].iter().any(waits);",
+  "new": "let _ = &waits;\n        let in_turn = |_: usize| true;"
+ },
+ {
+  "feature": "reset",
+  "name": "shuffled is in turn",
+  "file": "src/playback/queue.rs",
+  "old": "self.shuffled || !self.laid[..at]",
+  "new": "!self.laid[..at]"
+ },
+ {
+  "feature": "reset",
+  "name": "after the last played",
+  "file": "src/playback/queue.rs",
+  "old": "let after = last.map_or(0, |at| at + 1);",
+  "new": "let after = last.map_or(0, |_| 0);"
+ },
+ {
+  "feature": "reset",
+  "name": "before those to come",
+  "file": "src/playback/queue.rs",
+  "old": "next.map_or(after, |next| next.min(after))",
+  "new": "{\n                let _ = next;\n                after\n            }"
+ },
+ {
+  "feature": "reset",
+  "name": "and not past the last played",
+  "file": "src/playback/queue.rs",
+  "old": "next.map_or(after, |next| next.min(after))",
+  "new": "next.unwrap_or(after)"
+ },
+ {
+  "feature": "reset",
+  "name": "saved",
+  "file": "src/playback/queue.rs",
+  "old": "                .filter_map(|entry| places.get(&entry.uid).copied())\n",
+  "new": "                .filter_map(|entry| places.get(&entry.uid).copied())\n                .take(0)\n"
+ },
+ {
+  "feature": "reset",
+  "name": "whole less one",
+  "file": "src/playback/queue.rs",
+  "old": "self.whole.iter().copied().filter(|_| all)",
+  "new": "self.whole.iter().copied().filter(|_| all || true)"
+ },
+ {
+  "feature": "reset",
+  "name": "whole at all",
+  "file": "src/playback/queue.rs",
+  "old": "self.whole.iter().copied().filter(|_| all)",
+  "new": "self.whole.iter().copied().filter(|_| all && false)"
+ },
+ {
+  "feature": "who",
+  "name": "spotify read whole",
+  "file": "src/catalogue/session.rs",
+  "old": "        if self.service() != Some(crate::config::ProviderKind::Spotify) {",
+  "new": "        if self.service() != Some(crate::config::ProviderKind::Plex) {"
+ },
+ {
+  "feature": "who",
+  "name": "others by their songs",
+  "file": "src/catalogue/session.rs",
+  "old": "        if self.service() != Some(crate::config::ProviderKind::Spotify) {",
+  "new": "        if false {"
+ },
+ {
+  "feature": "who",
+  "name": "names put back",
+  "file": "src/catalogue/session.rs",
+  "old": "            track.added_by = by;\n",
+  "new": "            let _ = (&track, by);\n"
+ },
+ {
+  "feature": "who",
+  "name": "short beside the title",
+  "file": "src/shell/tracklist.rs",
+  "old": "                Column::AddedBy => \"BY\",",
+  "new": "                Column::AddedBy => \"ADDED BY\","
+ },
+ {
+  "feature": "year",
+  "name": "year",
+  "file": "src/shell/grid.rs",
+  "old": "            fields.push(&c.detail);\n",
+  "new": ""
+ },
+ {
+  "feature": "year",
+  "name": "all that is typed",
+  "file": "src/shell/grid.rs",
+  "old": "c.detail.contains(typed) && c.detail.parse",
+  "new": "c.detail.parse"
+ },
+ {
+  "feature": "year",
+  "name": "a year alone",
+  "file": "src/shell/grid.rs",
+  "old": "c.detail.contains(typed) && c.detail.parse::<u16>().is_ok()",
+  "new": "c.detail.contains(typed)"
+ },
+ {
+  "feature": "vol",
+  "name": "up and down",
+  "file": "src/shell/mod.rs",
+  "old": "code == KeyCode::Char('+'));",
+  "new": "code == KeyCode::Char('-'));"
+ },
+ {
+  "feature": "vol",
+  "name": "saved",
+  "file": "src/shell/mod.rs",
+  "old": "                self.step_setting(settings::Setting::Volume, code == KeyCode::Char('+'));\n                self.save_config()",
+  "new": "                self.step_setting(settings::Setting::Volume, code == KeyCode::Char('+'));\n                true"
+ },
+ {
+  "feature": "vol",
+  "name": "a step is heard",
+  "file": "src/shell/mod.rs",
+  "old": "            _ => {\n                self.muted = false;\n                self.step_setting",
+  "new": "            _ => {\n                self.step_setting"
+ },
+ {
+  "feature": "vol",
+  "name": "back",
+  "file": "src/shell/mod.rs",
+  "old": "                self.muted = !self.muted;\n",
+  "new": "                self.muted = true;\n"
+ },
+ {
+  "feature": "vol",
+  "name": "silent",
+  "file": "src/shell/mod.rs",
+  "old": "            true => 0.0,\n            false => self.config.audio.volume,",
+  "new": "            true => self.config.audio.volume,\n            false => self.config.audio.volume,"
+ },
+ {
+  "feature": "vol",
+  "name": "settings row",
+  "file": "src/shell/mod.rs",
+  "old": "            settings::Setting::Volume => {\n                self.muted = false;\n",
+  "new": "            settings::Setting::Volume => {\n"
+ },
+ {
+  "feature": "vol",
+  "name": "desktop level",
+  "file": "src/shell/mod.rs",
+  "old": "                if level == self.volume() {",
+  "new": "                if level == self.config.audio.volume {"
+ },
+ {
+  "feature": "vol",
+  "name": "desktop unmutes",
+  "file": "src/shell/mod.rs",
+  "old": "                self.muted = false;\n                self.config.audio.volume = level;",
+  "new": "                self.config.audio.volume = level;"
+ },
+ {
+  "feature": "vol",
+  "name": "said",
+  "file": "src/shell/mod.rs",
+  "old": "        if kept {\n            self.say(match self.muted {",
+  "new": "        if !kept {\n            self.say(match self.muted {"
+ },
+ {
+  "feature": "vol",
+  "name": "in the bar",
+  "file": "src/shell/nowplaying.rs",
+  "old": "        true => format!(\"  muted{sleep}\"),",
+  "new": "        true => sleep,"
+ },
+ {
+  "feature": "vol",
+  "name": "told the desktop",
+  "file": "src/shell/run.rs",
+  "old": "        volume: app.volume(),",
+  "new": "        volume: app.config.audio.volume,"
+ }
+]
