@@ -1091,7 +1091,8 @@ impl Queue {
     /// with no service takes the one it plays on now. Its cover goes to
     /// every row of the track that has none, by its title too: a row with no
     /// service may be another's track of that number. Its play count stays
-    /// behind: it was one short as soon as the track played.
+    /// behind: it was one short as soon as the track played. So does who
+    /// added it to the playlist it played from: the history is of none.
     ///
     /// Gives nothing where it took no row, else how the rows of the history
     /// moved for it.
@@ -1118,6 +1119,7 @@ impl Queue {
         }
         let played = Track {
             plays: None,
+            added_by: None,
             ..track.clone()
         };
         let left = (self.elsewhere.iter()).position(|row| same_song(row, &played));
@@ -2890,15 +2892,17 @@ mod tests {
     }
 
     #[test]
-    fn the_history_keeps_no_play_count() {
+    fn the_history_keeps_no_play_count_and_not_who_added_the_song() {
         // Counted as the list was loaded, it is one short once the track
         // has played, and a history read back from disk has none: a column
         // of them would be stale on some rows and blank on the rest.
         let mut q = Queue::new(tracks(1), 0);
         let mut t = q.entries()[0].0.clone();
         t.plays = Some(10);
+        t.added_by = Some("Sam".into());
         q.remember(&t);
-        assert_eq!(q.history().next().map(|t| t.plays), Some(None));
+        let kept = q.history().next().expect("played");
+        assert_eq!((kept.plays, kept.added_by.as_deref()), (None, None));
     }
 
     #[test]

@@ -181,6 +181,11 @@ pub struct Track {
     /// history, which is never put in the order of them.
     #[serde(skip)]
     pub genres: Vec<String>,
+    /// Who put it in the playlist it is listed in, where several people put
+    /// songs there: a shared playlist or a blend on Spotify. Left out of the
+    /// history, which is of no playlist, and of the queue kept between runs.
+    #[serde(skip)]
+    pub added_by: Option<String>,
     /// How many times it was played, when the service counts: the user's
     /// own plays on a server of theirs, everyone's on Spotify. Left out of
     /// the history, where it would only go stale.
@@ -296,6 +301,7 @@ impl Track {
             plays: None,
             service: None,
             genres: Vec::new(),
+            added_by: None,
             musicbrainz: MusicBrainz::default(),
         }
     }

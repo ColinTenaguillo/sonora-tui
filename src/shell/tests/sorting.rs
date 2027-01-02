@@ -242,6 +242,62 @@ fn o_puts_a_playlist_in_the_order_its_songs_were_liked_the_last_first() {
 }
 
 #[test]
+fn a_shared_playlist_names_who_added_each_song_and_finds_and_groups_them_by_it() {
+    let mut app = playlist_of(&FIVE, &[]);
+    assert!(!app.tracklist.sortable().contains(&Column::AddedBy));
+    let by = [Some("sam"), Some("Alex"), None, Some("Sam"), Some("Alex")];
+    for (track, by) in app.tracks.iter_mut().zip(by) {
+        track.added = Some("2021-03-20T13:45:07".into());
+        track.added_by = by.map(Into::into);
+    }
+    let screen = drawn_at(&mut app, 140);
+    let lines: Vec<&str> = screen.lines().collect();
+    let row = lines.iter().position(|line| line.contains("Beta"));
+    let row = row.expect("the second song");
+    // Under the day, which is on the line of the title.
+    let day = lines[row]
+        .find("2021-03-20")
+        .map(|at| lines[row][..at].chars().count());
+    let name = lines[row + 1]
+        .find("Alex")
+        .map(|at| lines[row + 1][..at].chars().count());
+    assert!(day.is_some() && name == day, "{screen}");
+
+    sort_by(&mut app, Column::AddedBy);
+    for width in [80, 140] {
+        let screen = drawn_at(&mut app, width);
+        assert!(screen.contains("TITLE · BY ▲"), "{screen}");
+    }
+    // Whatever the case, and those nobody is named for first.
+    assert_eq!(rows(&app), ["Gamma", "Beta", "Epsilon", "Alpha", "Delta"]);
+
+    app.tracklist.sort = None;
+    app.tracklist.filter = "sam".into();
+    assert_eq!(rows(&app), ["Alpha", "Delta"]);
+    app.tracklist.filter.clear();
+
+    // With no day to name them under, in a column of their own.
+    for track in &mut app.tracks {
+        track.added = None;
+    }
+    let screen = drawn_at(&mut app, 140);
+    let at = |line: &str, text: &str| line.find(text).map(|at| line[..at].chars().count());
+    let head = screen.lines().find_map(|line| at(line, "ADDED BY"));
+    let row = screen.lines().find(|line| line.contains("Beta"));
+    assert!(head.is_some(), "{screen}");
+    assert_eq!(row.and_then(|line| at(line, "Alex")), head, "{screen}");
+    let sorts = app.tracklist.sortable();
+    assert!(sorts.contains(&Column::AddedBy) && !sorts.contains(&Column::Added));
+
+    // One person's alone has no such order.
+    for track in &mut app.tracks {
+        track.added_by = Some("Sam".into());
+    }
+    drawn_at(&mut app, 140);
+    assert!(!app.tracklist.sortable().contains(&Column::AddedBy));
+}
+
+#[test]
 fn a_song_liked_with_its_playlist_in_that_order_goes_on_top_and_the_cursor_stays_on_its_own() {
     let mut app = playlist_of(&FIVE, &[(3, Some("2024-01-02T00:00:00"))]);
     sort_by(&mut app, Column::Liked);

@@ -932,8 +932,21 @@ impl MusicApi for Sample {
         let rail = self.shelf.as_ref().and_then(|s| s.rails.get(id).cloned());
         Ok(rail.unwrap_or_default())
     }
-    async fn playlist(&self, _: &str) -> Result<PlaylistDetail> {
-        nothing!()
+    /// The tracks of `playlist_tracks`, each account that added one named
+    /// Sam.
+    async fn playlist(&self, id: &str) -> Result<PlaylistDetail> {
+        let mut tracks = self.playlist_tracks(id).await?;
+        for track in &mut tracks {
+            let named = track.meta.added_by.as_deref().cloned().map(|by| {
+                let name = "Sam".into();
+                Arc::new(music::Contributor { name, ..by })
+            });
+            track.meta.edit(|meta| meta.added_by = named);
+        }
+        Ok(PlaylistDetail {
+            tracks,
+            ..Default::default()
+        })
     }
     /// The playlist "slow" takes a moment to read, as a service far away,
     /// and "stalled" never answers.
