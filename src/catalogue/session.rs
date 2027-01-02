@@ -1202,6 +1202,9 @@ pub(super) fn track(t: music::Track) -> Track {
         disc_number: (t.disc_number > 0).then_some(t.disc_number),
         album_artist: t.album_artist.to_string(),
         genres: t.genres,
+        // Told as a playlist is read: elsewhere an account's id may stand
+        // for its name.
+        added_by: None,
         plays: t.meta.playcount,
         service: None,
         musicbrainz: crate::domain::MusicBrainz {
@@ -3060,8 +3063,21 @@ impl Session {
     }
 
     async fn read_playlist(&self, uuid: &str) -> Result<Vec<Track>> {
-        let tracks = self.api.playlist_tracks(uuid).await.map_err(error)?;
-        Ok(self.tracks(tracks))
+        if self.service() != Some(crate::config::ProviderKind::Spotify) {
+            let tracks = self.api.playlist_tracks(uuid).await.map_err(error)?;
+            return Ok(self.tracks(tracks));
+        }
+        // Spotify names who added each song on the playlist read whole, where
+        // more than one account did. Its songs read alone have the ids of the
+        // accounts for names, whoever added them.
+        let read = self.api.playlist(uuid).await.map_err(error)?.tracks;
+        let by = |song: &music::Track| Some(song.meta.added_by.as_ref()?.name.clone());
+        let named: Vec<Option<String>> = read.iter().map(by).collect();
+        let mut tracks = self.tracks(read);
+        for (track, by) in tracks.iter_mut().zip(named) {
+            track.added_by = by;
+        }
+        Ok(tracks)
     }
 
     /// Whether pages of `kind` are cheap enough to read while the cursor
@@ -5513,6 +5529,26 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(track(song).genres, genres);
+    }
+
+    #[tokio::test]
+    async fn a_spotify_playlist_names_who_added_its_songs_and_no_account_by_its_id() {
+        let mut song = a_track("1");
+        let account = Arc::new(music::Contributor::unnamed("account-1"));
+        song.meta.edit(|meta| meta.added_by = Some(account));
+        // Listed anywhere else, as on the home page.
+        assert_eq!(track(song.clone()).added_by, None);
+        for (service, by) in [("spotify", Some("Sam")), ("tidal", None)] {
+            let shelf = Arc::new(crate::catalogue::Shelf {
+                service: Some(service),
+                tracks: [("pl".to_owned(), vec![a_track("2"), song.clone()])].into(),
+                ..Default::default()
+            });
+            let session = super::Session::sample_with(shelf);
+            let read = session.playlist_tracks("pl").await.expect("read");
+            let named = read.iter().map(|track| track.added_by.as_deref());
+            assert_eq!(named.collect::<Vec<_>>(), [None, by], "{service}");
+        }
     }
 
     #[test]

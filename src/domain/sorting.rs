@@ -16,6 +16,9 @@ pub enum Column {
     Year,
     #[serde(rename = "added-at")]
     Added,
+    /// Who put the track in a shared playlist, named under the day they did.
+    #[serde(rename = "added-by")]
+    AddedBy,
     /// When the track was liked, which no column shows.
     #[serde(rename = "liked-at")]
     Liked,
@@ -78,13 +81,14 @@ impl SortBy for CardColumn {
 
 impl Column {
     /// Every column, in the order the sort key walks them.
-    pub const ALL: [Column; 10] = [
+    pub const ALL: [Column; 11] = [
         Column::Title,
         Column::Artist,
         Column::Album,
         Column::Genre,
         Column::Year,
         Column::Added,
+        Column::AddedBy,
         Column::Liked,
         Column::Plays,
         Column::Duration,
@@ -207,8 +211,8 @@ mod tests {
         assert_eq!(
             names,
             [
-                "title", "artists", "album", "genre", "year", "added-at", "liked-at", "plays",
-                "duration", "random"
+                "title", "artists", "album", "genre", "year", "added-at", "added-by", "liked-at",
+                "plays", "duration", "random"
             ]
             .map(|name| format!("\"{name}\""))
         );
