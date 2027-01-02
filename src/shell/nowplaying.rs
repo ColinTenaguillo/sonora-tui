@@ -95,6 +95,7 @@ pub struct Modes {
     pub repeat: crate::playback::Repeat,
     /// The sleep timer, when one is set.
     pub sleep: Option<SleepMark>,
+    pub muted: bool,
     /// The engine's spectrum, 0 to 1 a band, while something plays. Empty
     /// draws nothing.
     pub spectrum: Vec<f32>,
@@ -564,22 +565,26 @@ fn render_transport(
         row,
     );
 
-    // The sleep timer, only while one is set: it is a thing the user did
-    // and will want to see is still on. Drawn beside the centred row, not
-    // in it, so setting one leaves the buttons where they are.
+    // The sleep timer and the mute, only while they are on: they are things
+    // the user did and will want to see are still so. Drawn beside the
+    // centred row, not in it, so they leave the buttons where they are.
     let sleep = match modes.sleep {
         Some(SleepMark::Minutes(m)) => format!("  zz {m}m"),
         Some(SleepMark::EndOfTrack) => "  zz end".to_string(),
         None => String::new(),
     };
-    let sleep_w = sleep.len() as u16;
+    let marks = match modes.muted {
+        true => format!("  muted{sleep}"),
+        false => sleep,
+    };
+    let marks_w = marks.len() as u16;
     // Whole or not at all: "zz 60m" cut to "zz 6" reads as six minutes.
-    if buttons_end + sleep_w <= row.width {
+    if buttons_end + marks_w <= row.width {
         frame.render_widget(
-            Paragraph::new(ratatui::text::Line::styled(sleep, on)),
+            Paragraph::new(ratatui::text::Line::styled(marks, on)),
             Rect {
                 x: row.x + buttons_end,
-                width: sleep_w,
+                width: marks_w,
                 ..row
             },
         );

@@ -837,6 +837,12 @@ fn changing_the_volume_reaches_the_player() {
         matches!(sent, Some(Action::SetVolume(v)) if v == app.config.audio.volume),
         "the new level is handed on, got {sent:?}"
     );
+    app.muted = true;
+    let sent = app.update(Action::CarouselPrevious);
+    assert!(
+        matches!(sent, Some(Action::SetVolume(v)) if v == app.config.audio.volume),
+        "and heard again once muted, got {sent:?}"
+    );
 
     app.settings.previous(); // back to Quality
     assert!(matches!(
@@ -5682,6 +5688,51 @@ fn the_desktop_s_player_moves_the_song_within_its_length_and_a_station_nowhere()
     let playing = app.now_playing.track.as_mut().expect("a track");
     playing.id = crate::domain::TrackId::from("station:https://radio.test/live");
     assert_eq!(to(&mut app, To(secs(70))), None, "a live stream");
+}
+
+#[test]
+fn plus_and_minus_step_the_volume_and_zero_mutes_until_the_next_change_of_it() {
+    let name = format!("sonora-tui-mute-{}.toml", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.config_path = Some(path.clone());
+    let bar = |app: &mut App| {
+        let drawn = drawn_at(app, 120);
+        drawn.lines().any(|line| line.contains("  muted"))
+    };
+    app.now_playing.track = Some(crate::domain::Track::sample(
+        "Song",
+        "Someone",
+        std::time::Duration::from_secs(200),
+    ));
+    let pressed = |app: &mut App, c| {
+        let sent = key(app, KeyCode::Char(c));
+        let Some(Action::SetVolume(heard)) = sent else {
+            panic!("{c}: {sent:?}");
+        };
+        let said = app.status.take().unwrap_or_default();
+        (heard, said, app.muted, bar(app))
+    };
+    let heard = |level: f32, said: &str| (level, said.to_owned(), false, false);
+    let muted = || (0.0, "muted".to_owned(), true, true);
+    assert_eq!(pressed(&mut app, '+'), heard(1.0, "volume 100%"));
+    assert_eq!(pressed(&mut app, '-'), heard(0.95, "volume 95%"));
+    assert_eq!(pressed(&mut app, '0'), muted());
+    // The level it comes back to is the one kept.
+    let kept = std::fs::read_to_string(&path).expect("the settings");
+    assert!(kept.contains("volume = 0.95"), "{kept}");
+    assert_eq!(pressed(&mut app, '0'), heard(0.95, "volume 95%"));
+    // Any change of it is heard, here or from the desktop.
+    pressed(&mut app, '0');
+    let (level, said, ..) = pressed(&mut app, '-');
+    assert!((level - 0.9).abs() < 1e-6 && said == "volume 90%", "{said}");
+    pressed(&mut app, '0');
+    let none = desktop_asks(&mut app, mediakeys::Asked::Volume(0.0));
+    assert!(none.is_none(), "silent already: {none:?}");
+    let asked = desktop_asks(&mut app, mediakeys::Asked::Volume(0.9));
+    assert!(matches!(asked, Some(Action::SetVolume(level)) if level == 0.9));
+    assert!(!app.muted);
+    std::fs::remove_file(&path).expect("removed");
 }
 
 #[test]

@@ -529,6 +529,8 @@ Press `?` in the app for the full list.
 | `<` `>` | In a playlist of yours or one shared with you, in its own order: move the highlighted track up / down, or those picked with `v`, together. In the queue: the same, among what is still to come |
 | `n` / `p` | Next / previous in the queue |
 | `.` / `,` | Ten seconds forward / back in the track |
+| `+` / `-` | Volume up / down, a twentieth at a time |
+| `0` | Mute, and again to hear it as loud as before. The bar says so meanwhile, and the next start is not muted |
 | `e` / `E` | Queue the selected track, the tracks picked with `v`, or a whole album or playlist, next or after the rest, ahead of what autoplay found |
 | `Q` | What is playing next — `j`/`k` to move, `x` to remove, enter to play, `O` to put the album or playlist back in its own order, `i` to switch autoplay off or on, where similar songs can follow: not on a service that finds none, under a radio station, or while the queue repeats |
 | `H` | What has been played; Enter queues the song next, and `n` goes to it. After what was played here comes what the service in use lists of the account's plays on any device, as in Sonora's history: Apple Music, Deezer and SoundCloud keep such a list, and so do Jellyfin, Plex and the Subsonic servers that date each play. It is read at sign-in and each time the history opens, a page further back from its last row, and never kept in the history file. One played on another service than the one in use stays listed, and `Y` still finds a link to it; the other keys that act on a track say where it was played instead, as its id there may be another song's here |
@@ -570,8 +572,8 @@ The names are `down`, `up`, `left`, `right`, `sidebar_next`,
 `favourites_only`, `search`, `see_all`, `biography`, `open_album`,
 `open_artist`, `song`, `track_radio`, `sleep`, `lyrics`, `comments`, `zen`,
 `sidebar`, `next_tab`, `play_pause`, `favourite`, `share`,
-`share_anywhere`, `queue_next`,
-`queue_previous`, `seek_forward`, `seek_back`, `shuffle`, `repeat`, `queue`,
+`share_anywhere`, `queue_next`, `queue_previous`, `seek_forward`,
+`seek_back`, `volume_up`, `volume_down`, `mute`, `shuffle`, `repeat`, `queue`,
 `history`, `queue_track_next`, `queue_track_last`, `autoplay`, `pick`,
 `undo`, `favourite_collection`, `pin`, `account`, `add_to_playlist`, `remove`,
 `move_up`, `move_down`, `new_playlist`, `rename`, `delete`,
@@ -701,10 +703,10 @@ output = ""             # empty for the system's default, or an id the Output ro
 match_rate = false      # on a direct output, follow each track's sample rate
 ```
 
-The volume moves on its row of Settings, with `h` and `l`: no key changes
-it elsewhere. The equaliser changes as you step through the presets. A preset that
-boosts can push the loudest peaks past full scale, where they clip; with
-the Limiter row on, they are turned down instead, at once.
+The volume moves with `+` and `-` from any view, and with `h` and `l` on its
+row of Settings. The equaliser changes as you step through the presets. A
+preset that boosts can push the loudest peaks past full scale, where they
+clip; with the Limiter row on, they are turned down instead, at once.
 
 **Bit-perfect.** The Output row lists every output the system offers, `h`
 and `l` to pick and Enter to play on it. One marked `direct` is played on past
