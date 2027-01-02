@@ -22,6 +22,10 @@ const PING: Duration = Duration::from_secs(5);
 /// first brought in step, and how far apart they are.
 const BURST: u32 = 10;
 const BURST_GAP: Duration = Duration::from_millis(150);
+/// How many pings after that burst may go unanswered in a row before the
+/// connection counts as gone, as in Sonora. A computer that changes networks
+/// is never told that its old connection is dead.
+const UNANSWERED: u32 = 3;
 /// How long connecting may take before it counts as out of reach.
 const CONNECT: Duration = Duration::from_secs(10);
 /// The largest message taken from the server, far above a state with a
@@ -32,7 +36,8 @@ const LARGEST_REPLY: usize = 4 * 1024 * 1024;
 #[derive(Clone, Debug)]
 pub enum Heard {
     Reply(Box<Reply>),
-    /// The connection could not be made or dropped. Nothing more comes after it.
+    /// The connection could not be made, dropped, or went silent. Nothing
+    /// more comes after it.
     Lost,
 }
 
@@ -135,6 +140,35 @@ async fn connect(url: &str) -> Result<WebSocketStream<reqwest::Upgraded>> {
     Ok(WebSocketStream::from_raw_socket(socket, Role::Client, Some(limits)).await)
 }
 
+/// The pings sent, and how many of those after the first `BURST` went with
+/// no word from the server since.
+#[derive(Default)]
+struct Pings {
+    sent: u32,
+    unanswered: u32,
+}
+
+impl Pings {
+    /// Counts one more, or says that none is to be sent, as nobody answers.
+    fn another(&mut self) -> bool {
+        if self.unanswered >= UNANSWERED {
+            return false;
+        }
+        self.unanswered += u32::from(self.sent >= BURST);
+        self.sent += 1;
+        true
+    }
+}
+
+/// When to ping once the first `BURST` has gone. A computer back from sleep
+/// asks once, and not once for each ping it slept through, which would all
+/// go before the server could answer one.
+fn steady() -> tokio::time::Interval {
+    let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING, PING);
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ping
+}
+
 async fn run(
     url: String,
     first: Request,
@@ -147,7 +181,7 @@ async fn run(
     };
     let (mut sink, mut stream) = socket.split();
     let mut ping = tokio::time::interval(BURST_GAP);
-    let mut pinged = 0;
+    let mut pings = Pings::default();
     let mut pending = Some(first);
 
     loop {
@@ -161,20 +195,30 @@ async fn run(
                         return;
                     }
                 },
-                message = stream.next() => match hear(message, &heard) {
-                    true => continue,
-                    false => return,
-                },
-                _ = ping.tick() => Request::Ping { t: now() },
+                message = stream.next() => {
+                    pings.unanswered = 0;
+                    match hear(message, &heard) {
+                        true => continue,
+                        false => return,
+                    }
+                }
+                _ = ping.tick() => {
+                    if !pings.another() {
+                        tracing::warn!("listening: the server went silent");
+                        heard.send(Heard::Lost).ok();
+                        return;
+                    }
+                    if pings.sent == BURST {
+                        ping = steady();
+                    }
+                    Request::Ping { t: now() }
+                }
             },
         };
-        if matches!(request, Request::Ping { .. }) {
-            pinged += 1;
-            if pinged == BURST {
-                ping = tokio::time::interval_at(tokio::time::Instant::now() + PING, PING);
-            }
-        }
-        if let Err(error) = send(&mut sink, &request).await {
+        // A dead connection takes what is written until its buffer is full,
+        // and no ping is counted while that waits.
+        let sent = tokio::time::timeout(PING * UNANSWERED, send(&mut sink, &request));
+        if let Err(error) = sent.await.unwrap_or_else(|late| Err(late.into())) {
             tracing::warn!("listening: cannot send to the server: {error:#}");
             heard.send(Heard::Lost).ok();
             return;
@@ -270,6 +314,88 @@ mod tests {
             asked
         });
         (url, heard)
+    }
+
+    /// A server on this machine that hears one client out and never hangs
+    /// up, answering its pings where it `answers`. It says when it has heard
+    /// the first word.
+    async fn lasting(answers: bool) -> (String, tokio::sync::oneshot::Receiver<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+        let url = format!("ws://{}/ws", listener.local_addr().expect("an address"));
+        let (first, heard) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("a client");
+            let mut socket = tokio_tungstenite::accept_async(stream)
+                .await
+                .expect("a WebSocket");
+            let mut first = Some(first);
+            while let Some(Ok(asked)) = socket.next().await {
+                first.take().map(|first| first.send(()));
+                if answers && asked.to_text().is_ok_and(|asked| asked.contains("ping")) {
+                    let pong = r#"{"type":"pong","t":1,"now":2}"#;
+                    socket.send(pong.into()).await.expect("a client");
+                }
+            }
+        });
+        (url, heard)
+    }
+
+    #[tokio::test]
+    async fn a_server_that_goes_silent_is_lost_after_three_pings_it_leaves_unanswered() {
+        let (url, connected) = lasting(false).await;
+        let (_link, mut heard) = Link::open(url, Request::Leave);
+        connected.await.expect("a connection");
+        tokio::time::pause();
+        let since = tokio::time::Instant::now();
+        assert!(matches!(heard.recv().await, Some(Heard::Lost)));
+        // The burst first, which counts for nothing and may have begun while
+        // the clock ran, then the three and the time the last of them had.
+        let waited = since.elapsed().as_secs();
+        assert!((19..=22).contains(&waited), "{waited} seconds");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_reads_nothing_more_is_lost_as_well() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+        let url = format!("ws://{}/ws", listener.local_addr().expect("an address"));
+        let (link, mut heard) = Link::open(url, Request::Leave);
+        let (stream, _) = listener.accept().await.expect("a client");
+        let _socket = tokio_tungstenite::accept_async(stream).await;
+        // More than what the system holds for a connection.
+        for _ in 0..64 {
+            link.send(Request::Kick {
+                member: "x".repeat(1024 * 1024),
+            });
+        }
+        tokio::time::pause();
+        let lost = tokio::time::timeout(Duration::from_secs(60), heard.recv()).await;
+        assert!(matches!(lost, Ok(Some(Heard::Lost))), "{lost:?}");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_answers_is_never_taken_for_silent() {
+        let (url, connected) = lasting(true).await;
+        let (_link, mut heard) = Link::open(url, Request::Leave);
+        connected.await.expect("a connection");
+        // The clock only runs on by hand, or it would run past the time the
+        // answers take to come over the socket.
+        let gaps = std::iter::repeat_n(BURST_GAP, BURST as usize - 1);
+        let waits = gaps.chain(std::iter::repeat_n(PING, 3 * UNANSWERED as usize));
+        for wait in std::iter::once(Duration::ZERO).chain(waits) {
+            tokio::time::pause();
+            tokio::time::advance(wait).await;
+            tokio::time::resume();
+            assert!(matches!(heard.recv().await, Some(Heard::Reply(_))));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_computer_back_from_sleep_asks_the_server_once() {
+        let mut ping = steady();
+        tokio::time::advance(12 * PING).await;
+        ping.tick().await;
+        let another = futures::FutureExt::now_or_never(ping.tick());
+        assert!(another.is_none(), "one for the whole time it slept");
     }
 
     #[tokio::test]
