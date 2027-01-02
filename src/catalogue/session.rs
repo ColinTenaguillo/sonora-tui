@@ -1257,15 +1257,32 @@ fn credited_artists(track: &Track) -> Arc<[music::ArtistRef]> {
 /// under another id. A service gives a song an id on each release it is on:
 /// the single is the song of the album too, as Sonora tells them. Its clean
 /// version is another one, as it plays where the explicit one may not.
-pub fn unrepeated(tracks: Vec<music::Track>, held: &[music::Track]) -> Vec<music::Track> {
-    let mut fresh: Vec<music::Track> = Vec::new();
-    for track in tracks {
-        if !held.iter().chain(&fresh).any(|song| repeats(song, &track)) {
-            fresh.push(track);
+///
+/// A server may answer a radio with any number of songs: each is compared
+/// with those of its own title alone, as two songs of different titles are
+/// never one, and with the first `MOST_NAMESAKES` of them at most.
+pub fn unrepeated(mut tracks: Vec<music::Track>, held: &[music::Track]) -> Vec<music::Track> {
+    let titles = tracks.iter().map(music::song_key);
+    let mut namesakes: HashMap<_, Vec<_>> = titles.map(|title| (title, Vec::new())).collect();
+    for song in held {
+        let known = namesakes.get_mut(&music::song_key(song));
+        if let Some(known) = known.filter(|known| known.len() < MOST_NAMESAKES) {
+            known.push(song.clone());
         }
     }
-    fresh
+    tracks.retain(|track| {
+        let known = namesakes.entry(music::song_key(track)).or_default();
+        let fresh = !known.iter().any(|song| repeats(song, track));
+        if fresh && known.len() < MOST_NAMESAKES {
+            known.push(track.clone());
+        }
+        fresh
+    });
+    tracks
 }
+
+/// The most songs of one title another is compared with, as in Sonora.
+const MOST_NAMESAKES: usize = 100;
 
 fn repeats(one: &music::Track, other: &music::Track) -> bool {
     one.explicit == other.explicit && music::same_song(one, other) && one.shares_artist(other)
@@ -3686,6 +3703,37 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_song_is_compared_with_a_hundred_of_its_title_at_most_and_none_is_left_out_uncompared() {
+        let intro = |id: String, artist: usize| music::Track {
+            id: Some(id.as_str().into()),
+            name: "Intro".into(),
+            duration: Duration::from_secs(60),
+            artist_refs: vec![music::ArtistRef {
+                id: Some(music::ItemId::provider(format!("artist-{artist}"))),
+                name: format!("Artist {artist}"),
+                channel: false,
+            }]
+            .into(),
+            ..Default::default()
+        };
+        let named = |from: usize, to: usize| -> Vec<_> {
+            (from..to).map(|n| intro(format!("{n}"), n)).collect()
+        };
+        let again = |artist| intro(format!("again-{artist}"), artist);
+        let ids = |tracks: Vec<music::Track>| -> Vec<String> {
+            let ids = tracks.into_iter().filter_map(|track| track.id);
+            ids.map(|id| id.to_string()).collect()
+        };
+        // By those held: the fifth is found, the hundred and twentieth not.
+        let answer = vec![again(5), again(120)];
+        assert_eq!(ids(unrepeated(answer, &named(0, 150))), ["again-120"]);
+        // And by those of the answer, which all stay.
+        let answer = [named(0, 600), vec![again(5), again(120)]].concat();
+        let left = ids(unrepeated(answer, &[]));
+        assert_eq!((left.len(), &*left[600]), (601, "again-120"));
+    }
 
     #[test]
     fn a_picture_only_this_app_can_fetch_is_not_who_the_others_see() {
