@@ -1206,7 +1206,13 @@ impl Queue {
             }
             return;
         }
-        let whole: std::collections::HashSet<u64> = self.whole.iter().copied().collect();
+        let places = self.list.iter().map(|entry| entry.uid).zip(0..);
+        let places: std::collections::HashMap<u64, usize> = places.collect();
+        // One of them taken out, those left are not all of it: the next start
+        // could not tell.
+        let all = self.whole.iter().all(|uid| places.contains_key(uid));
+        let whole = self.whole.iter().copied().filter(|_| all);
+        let whole: std::collections::HashSet<u64> = whole.collect();
         let list = self.list.iter().map(|entry| SavedEntry {
             kept: Kept::new(&entry.track, keys, false),
             source: entry.source,
@@ -1216,8 +1222,6 @@ impl Queue {
             whole: whole.contains(&entry.uid),
         });
         let playing = self.playing().map(|entry| entry.uid);
-        let places = self.list.iter().map(|entry| entry.uid).zip(0..);
-        let places: std::collections::HashMap<u64, usize> = places.collect();
         let saved = Saved {
             of: of.to_owned(),
             position,
@@ -2460,6 +2464,30 @@ mod tests {
         assert_eq!(lined_up(&q), "0 1 2 [1] 2 3");
         assert!(!q.reset(never));
         assert_eq!(lined_up(&q), "0 1 2 [1] 2 3");
+    }
+
+    #[test]
+    fn an_album_less_one_song_is_not_told_of_as_the_album_at_the_next_start_either() {
+        let dir = std::env::temp_dir().join(format!("sonora-tui-whole-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let file = dir.join("queue.json");
+        let album = Collection::Album("al-1".into());
+        for (out, within) in [(None, Some(&album)), (Some(2), None)] {
+            let from = Context::Collection(album.clone());
+            let mut q = Queue::default();
+            q.start_context(tracks(4), 0, Some(Origin { from, whole: true }));
+            if let Some(row) = out {
+                q.take(row);
+            }
+            q.save(&file, "tidal", Duration::ZERO, &CoverKeys::default());
+            let mut again = Queue::default();
+            let at = again.restore(&file, "tidal", &CoverKeys::default());
+            at.expect("saved");
+            for q in [q, again] {
+                assert_eq!(q.shared(|_| true).within.as_ref(), within, "{out:?}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).expect("removed");
     }
 
     #[test]
