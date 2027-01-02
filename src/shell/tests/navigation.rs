@@ -2658,3 +2658,16 @@ fn the_tracks_section_comes_back_from_the_queue_and_the_history_on_the_track_it_
     app.update(back);
     assert_eq!(lit_song(&mut app).as_deref(), Some("Song 2"));
 }
+
+#[test]
+fn a_list_filtered_by_romaji_shows_the_song_whose_title_is_read_so() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.tracks = some_tracks(&["Kirari", "群青"]);
+    press(&mut app, KeyCode::Char('/'));
+    for letter in "gunjou".chars() {
+        press(&mut app, KeyCode::Char(letter));
+    }
+    // A wide letter takes two columns, the second left blank.
+    let shown = drawn(&mut app);
+    assert!(shown.contains('群') && !shown.contains("Kirari"), "{shown}");
+}

@@ -7,13 +7,21 @@
 //! good" finds the album by its artist and its title together. Symbols
 //! standing in for letters are read as the letter: "asap" finds A$AP Mob,
 //! "kesha" Ke$ha -- no fuzzy matcher does that, since `$` is not `s` to
-//! one, and it is what someone typing the name means.
+//! one, and it is what someone typing the name means. Japanese and Chinese
+//! names are found by their romaji and their pinyin, as in Sonora: "gunjou"
+//! and "qun qing" both find 群青.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ops::Range;
 
 #[cfg(test)]
 thread_local! {
     /// How many texts this thread has folded: a list folds its rows on
     /// every frame, and the tests count what one pass over it costs.
     pub(super) static FOLDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// And how many it has read in Latin letters.
+    static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Lowercase, accents taken off.
@@ -103,8 +111,9 @@ fn fold_letter(out: &mut String, c: char) {
 /// above the ones the subsequence lets through.
 ///
 /// Folded as [`fold`] folds; the words may come in any order and land in
-/// different fields. An empty needle matches everything at the best rank,
-/// which is the filter box before anything is typed.
+/// different fields. Those a field is read as in Latin letters are in it,
+/// typed in the order it is read. An empty needle matches everything at the
+/// best rank, which is the filter box before anything is typed.
 pub fn rank(needle: &str, fields: &[&str]) -> Option<u8> {
     let needle = fold(needle);
     let words: Vec<&str> = needle.split_whitespace().collect();
@@ -119,18 +128,75 @@ fn rank_words(words: &[&str], fields: &[&str], hay: &mut String) -> Option<u8> {
         fold_into(hay, field);
         hay.push(' ');
     }
-    let mut worst = 0;
-    for w in words {
-        if hay.contains(w) {
+    if words.iter().all(|w| hay.contains(w)) {
+        return Some(0);
+    }
+    let read = hay.chars().any(|c| c >= FIRST_KANA);
+    let (mut from, mut worst) = (0, 0);
+    while let Some(w) = words.get(from) {
+        // A name can read as one word and be typed as two: 藤井風, Fujii Kaze.
+        let mut runs = (from + 2..=words.len()).rev();
+        let run = runs.find(|to| read && reads(words, from..*to, fields));
+        if let Some(to) = run {
+            from = to;
             continue;
         }
-        if is_subsequence(w, hay) {
+        if !hay.contains(w) && !(read && reads(words, from..from + 1, fields)) {
+            if !is_subsequence(w, hay) {
+                return None;
+            }
             worst = 1;
-        } else {
-            return None;
         }
+        from += 1;
     }
     Some(worst)
+}
+
+/// The first kana. The Han characters come after it, and the letters of most
+/// alphabets before, so a text with nothing from it on has no reading. Some
+/// scripts after it have none either, as Hangul.
+const FIRST_KANA: char = '\u{3041}';
+
+/// What the texts of a list answered to the words of a needle, and to which
+/// of them.
+#[derive(Default)]
+struct Answers {
+    words: Vec<String>,
+    of: HashMap<Range<usize>, HashMap<Box<str>, bool>>,
+}
+
+thread_local! {
+    /// Those for the last two needles: the list on the page and the one of
+    /// `P` over it may each have theirs. Both are filtered again on every
+    /// frame, and a text takes longer to read than to look up here.
+    static ANSWERS: RefCell<[Answers; 2]> = RefCell::default();
+}
+
+/// Whether one of `fields` is read the way the words in `run` are typed.
+fn reads(words: &[&str], run: Range<usize>, fields: &[&str]) -> bool {
+    ANSWERS.with_borrow_mut(|[last, before]| {
+        if last.words != words {
+            std::mem::swap(last, before);
+        }
+        if last.words != words {
+            let words = words.iter().map(|w| (*w).to_owned()).collect();
+            let of = HashMap::new();
+            *last = Answers { words, of };
+        }
+        let known = last.of.entry(run.clone()).or_default();
+        fields.iter().any(|field| {
+            if let Some(answer) = known.get(*field) {
+                return *answer;
+            }
+            #[cfg(test)]
+            {
+                READ.set(READ.get() + 1);
+            }
+            let answer = logic::text::holds(field, &words[run.clone()].join(" "));
+            known.insert((*field).into(), answer);
+            answer
+        })
+    })
 }
 
 /// Whether the characters of `word` appear in `hay` in order, with anything
@@ -245,6 +311,49 @@ mod tests {
             Some(1),
             "without it, only a subsequence"
         );
+    }
+
+    #[test]
+    fn japanese_and_chinese_names_are_found_by_how_they_are_read() {
+        let found = |needle, fields: &[&str]| rank(needle, fields) == Some(0);
+        let song = ["夜に駆ける", "YOASOBI", "THE BOOK"];
+        for typed in ["yoru ni kakeru", "Yorunikakeru", "kakeru", "kakeru yoasobi"] {
+            assert!(found(typed, &song), "{typed}");
+        }
+        // A reading is found from the start of one of its words.
+        assert!(!matches("akeru", &song));
+        for typed in ["gunjou", "qun qing", "群青", "yoasobi gunjou"] {
+            assert!(found(typed, &["群青", "YOASOBI"]), "{typed}");
+        }
+        // Two words, where the name reads as one.
+        assert!(found("fujii kaze", &["藤井風"]));
+        assert!(!matches("fujii kaze", &["藤井"]));
+        for typed in ["kirari fujii kaze", "fujii kaze kirari", "kaze kirari"] {
+            assert_eq!(found(typed, &["Kirari", "藤井風"]), typed != "kaze kirari");
+        }
+        // Other alphabets are found as they are written.
+        assert!(!matches("doroga", &["Дорога"]));
+        assert!(found("дорога", &["Дорога"]));
+    }
+
+    #[test]
+    fn a_list_filtered_again_by_the_same_words_reads_none_of_its_names_again() {
+        let names = ["夜に駆ける", "群青", "藤井風", "Kirari"];
+        let pass = |needle| {
+            READ.set(0);
+            let kept = ranked(names.iter().enumerate(), needle, |name| vec![name]);
+            (kept.len(), READ.get())
+        };
+        assert_eq!(pass("gunjou"), (1, 3), "those in Latin letters are not");
+        assert_eq!(pass("gunjou"), (1, 0));
+        assert_eq!(pass("yoru"), (1, 3));
+        // Nor while another list is filtered by others.
+        assert_eq!(pass("gunjou"), (1, 0));
+        assert_eq!(pass("yoru"), (1, 0));
+        // The words typed on take the place of the ones used longest ago.
+        assert_eq!(pass("fujii"), (1, 3));
+        assert_eq!(pass("yoru"), (1, 0));
+        assert_eq!(pass("gunjou"), (1, 3));
     }
 
     #[test]
