@@ -32,6 +32,8 @@ pub mod mediakeys;
 mod mediakeys_linux;
 #[cfg(target_os = "macos")]
 pub mod mediakeys_macos;
+#[cfg(windows)]
+mod mediakeys_windows;
 pub mod mouse;
 pub mod queueview;
 pub mod releaseview;
@@ -52,7 +54,9 @@ pub fn spawn_media_keys(
     mediakeys_linux::spawn(actions, state);
     #[cfg(target_os = "macos")]
     mediakeys_macos::spawn(actions, state);
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    mediakeys_windows::spawn(actions, state);
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = (actions, state);
     }

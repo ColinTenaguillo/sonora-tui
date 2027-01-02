@@ -54,6 +54,7 @@ crate-private. `domain` is the dependency-free core.
 | `tests/keyboard.rs` | Drives the app by keystrokes and reads the rendered buffer |
 | `tests/architecture.rs` | The layering rules above |
 | `tests/mpris.rs` | Registers on a real D-Bus session, sends media-key commands, and changes the accent colour a desktop names |
+| `tests/smtc.rs` | Registers with Windows' media controls and presses the widget's buttons |
 
 ```sh
 dbus-run-session -- cargo test --test mpris             # Linux only
@@ -122,8 +123,11 @@ whatever registered as a media player.
   needs a Core Foundation run loop on the main thread, so `main` is not
   `#[tokio::main]` there: the run loop keeps the main thread and the app runs
   on another. Anything that assumes otherwise at startup will not work.
+- **Windows** — the system media transport controls, in
+  `src/shell/mediakeys_windows.rs`. They hang off a top-level window of the
+  process, so one that is never shown is made, on a thread of its own.
 
-Both turn a command into the same `Action` a keystroke sends, so there is one
+All three turn a command into the same `Action` a keystroke sends, so there is one
 path through the app however a command arrives.
 
 On macOS the unit tests tell the real Control Center a track of their own,

@@ -106,7 +106,7 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
 - Sonora Sessions: listening together, in step, with people on Sonora or
   here, each on their own service
 - The keyboard's media keys and the desktop's player widget — MPRIS on
-  Linux, Now Playing on macOS (none yet on Windows)
+  Linux, Now Playing on macOS, the system media controls on Windows
 - Cover art through the terminal's image protocol, or half blocks where
   there is none, asked only of public addresses and of a server you
   signed in to
@@ -639,7 +639,8 @@ the app is closed.
 The keyboard's media keys work too — play/pause, next, previous — and they
 reach the app whether or not the terminal has focus, since the desktop
 delivers them rather than the terminal. The desktop's player can also move
-the song to another place, and on Linux set the volume, shuffle and repeat.
+the song to another place, set shuffle and repeat on Linux and Windows, and
+the volume on Linux.
 
 ## Settings
 

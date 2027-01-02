@@ -204,9 +204,9 @@ fn drive(target: webview::Target, reply: tokio::sync::oneshot::Sender<Outcome>) 
     }
 }
 
-/// What WebView2 asks of the thread its window is on.
+/// What WebView2 and the media controls ask of the thread their window is on.
 #[cfg(windows)]
-mod win {
+pub(super) mod win {
     use std::time::{Duration, Instant};
 
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
@@ -218,7 +218,7 @@ mod win {
     /// Runs `drive` with this thread a single-threaded apartment, the only
     /// kind WebView2 opens on. Where it cannot be made one, the page does
     /// not open and says why.
-    pub(super) fn apartment(drive: impl FnOnce()) {
+    pub(in crate::shell) fn apartment(drive: impl FnOnce()) {
         let entered = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         drive();
         if entered.is_ok() {
@@ -229,7 +229,7 @@ mod win {
     /// Delivers what this thread's windows are sent for the whole of `wait`,
     /// as it comes: the page's setup and its cookies, the clicks, the keys
     /// and the close button.
-    pub(super) fn pump(wait: Duration) {
+    pub(in crate::shell) fn pump(wait: Duration) {
         let until = Instant::now() + wait;
         loop {
             let mut message = MSG::default();

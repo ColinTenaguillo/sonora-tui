@@ -6,9 +6,10 @@
 //! desktop before any terminal gets them, and delivered only to whatever has
 //! registered itself as a media player with the system. So this registers.
 //!
-//! There is no one way to do that. Linux has MPRIS, a D-Bus interface, and
-//! macOS has `MPRemoteCommandCenter`, which needs a Core Foundation run loop
-//! on the main thread. The two share nothing but the idea, so they are two
+//! There is no one way to do that. Linux has MPRIS, a D-Bus interface, macOS
+//! has `MPRemoteCommandCenter`, which needs a Core Foundation run loop on the
+//! main thread, and Windows has the system media transport controls, which
+//! hang off a window. The three share nothing but the idea, so they are three
 //! implementations behind one function.
 //!
 //! Both ends are already in the app: a command becomes the [`Action`] the
