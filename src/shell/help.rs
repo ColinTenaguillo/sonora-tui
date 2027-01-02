@@ -84,7 +84,7 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "*",
-        what: "keep a playlist's, an album's or an artist's tracks, or a whole library's, to your favourites, or Playlists to the smart ones; again for all of them",
+        what: "keep a playlist's, an album's or an artist's tracks, or a whole library's tracks, albums or artists, to your favourites, or Playlists to the smart ones; again for all of them",
     },
     Binding {
         keys: "s",
