@@ -4,8 +4,10 @@
 //! history that starts blank on every launch cannot answer. Plain JSON in
 //! the cache directory: small, readable, and nothing to migrate.
 
+use std::borrow::Cow;
 use std::path::Path;
 
+use super::covers::{signs_in, CoverKeys};
 use crate::domain::Track;
 
 /// A track as the file holds it.
@@ -23,27 +25,50 @@ pub(super) struct Kept<T> {
     picked: bool,
 }
 
-impl<'a> Kept<&'a Track> {
-    pub(super) fn new(track: &'a Track) -> Self {
+impl<'a> Kept<Cow<'a, Track>> {
+    /// `track` without what signs in to the server its cover is on, for
+    /// `keys` to hold: what its `newest` song has is the one to go by.
+    pub(super) fn new(track: &'a Track, keys: &CoverKeys, newest: bool) -> Self {
+        let cover = track.cover.as_deref().filter(|cover| signs_in(cover));
+        let bare = cover.map(|cover| keys.bare(cover, newest));
+        let bare = bare.or_else(|| track.unsigned_cover.clone());
         Self {
             shared: station(track).is_some_and(|address| music::stations::is_shared(&address)),
             picked: picked(track).is_some(),
-            track,
+            track: match bare {
+                Some(bare) => Cow::Owned(Track {
+                    cover: Some(bare),
+                    ..track.clone()
+                }),
+                None => Cow::Borrowed(track),
+            },
         }
     }
 }
 
 impl Kept<Track> {
     /// The track, what another listener shared or picked of it known for
-    /// theirs in this run too.
-    pub(super) fn taken_up(self) -> Track {
+    /// theirs in this run too, and its cover signed by `keys`.
+    pub(super) fn taken_up(mut self, keys: &CoverKeys) -> Track {
         if let Some(address) = station(&self.track).filter(|_| self.shared) {
             music::stations::note_shared(&address);
         }
         if let Some(cover) = self.track.cover.as_deref().filter(|_| self.picked) {
             crate::listening::pick(cover);
         }
+        keys.sign(&mut self.track);
         self.track
+    }
+
+    /// Leaves what signs in to the server of its cover to `keys`, and says
+    /// whether it was there, as earlier versions wrote it.
+    pub(super) fn bare(&mut self, keys: &CoverKeys) -> bool {
+        let cover = self.track.cover.as_mut().filter(|_| !self.picked);
+        let Some(cover) = cover.filter(|cover| signs_in(cover)) else {
+            return false;
+        };
+        *cover = keys.bare(cover, false);
+        true
     }
 }
 
@@ -63,9 +88,23 @@ fn station(track: &Track) -> Option<String> {
 
 /// What the file holds, newest first, or nothing when there is no file or
 /// it cannot be read. A history that does not load is not worth a dialog.
-pub fn load_history(path: &Path) -> Vec<Track> {
-    let kept: Vec<Kept<Track>> = load(path).unwrap_or_default();
-    kept.into_iter().map(Kept::taken_up).collect()
+/// One an earlier version left with sign-ins in it is written again without.
+pub fn load_history(path: &Path, keys: &CoverKeys) -> Vec<Track> {
+    let mut kept: Vec<Kept<Track>> = load(path).unwrap_or_default();
+    if bare(&mut kept, keys) {
+        save(path, &kept);
+    }
+    kept.into_iter().map(|kept| kept.taken_up(keys)).collect()
+}
+
+/// Each of `kept` without what signs in to the server of its cover, and
+/// whether one had it.
+pub(super) fn bare<'a>(
+    kept: impl IntoIterator<Item = &'a mut Kept<Track>>,
+    keys: &CoverKeys,
+) -> bool {
+    let each = kept.into_iter().map(|kept| kept.bare(keys));
+    each.fold(false, |any, told| any | told)
 }
 
 /// What the file at `path` holds, where it is there and can be read.
@@ -77,8 +116,11 @@ pub(super) fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
 }
 
 /// Write the whole history, newest first.
-pub fn save_history<'a>(path: &Path, tracks: impl Iterator<Item = &'a Track>) {
-    save(path, &tracks.map(Kept::new).collect::<Vec<_>>());
+pub fn save_history<'a>(path: &Path, tracks: impl Iterator<Item = &'a Track>, keys: &CoverKeys) {
+    let kept = tracks
+        .enumerate()
+        .map(|(at, track)| Kept::new(track, keys, at == 0));
+    save(path, &kept.collect::<Vec<_>>());
 }
 
 /// Write `kept` to `path`, for its owner alone to read: beside the file and
@@ -122,8 +164,8 @@ mod tests {
             Track::sample("Now", "Band", Duration::from_secs(200)),
             Track::sample("Earlier", "Band", Duration::from_secs(100)),
         ];
-        save_history(&path, played.iter());
-        let back = load_history(&path);
+        save_history(&path, played.iter(), &Default::default());
+        let back = load_history(&path, &Default::default());
         let titles: Vec<&str> = back.iter().map(|t| t.title.as_str()).collect();
         assert_eq!(titles, ["Now", "Earlier"]);
         assert_eq!(
@@ -152,15 +194,19 @@ mod tests {
             station("http://this-run.example/own"),
             Track::sample("Song", "Band", Duration::from_secs(200)),
         ];
-        save_history(&path, played.iter());
-        assert_eq!(load_history(&path), played, "the tracks come back whole");
+        save_history(&path, played.iter(), &Default::default());
+        assert_eq!(
+            load_history(&path, &Default::default()),
+            played,
+            "the tracks come back whole"
+        );
         // The next run starts with nothing noted.
         let text = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, text.replace("this-run", "next-run")).unwrap();
         assert!(!music::stations::is_shared(
             "http://next-run.example/theirs"
         ));
-        let back = load_history(&path);
+        let back = load_history(&path, &Default::default());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
         assert_eq!(back[0], station("http://next-run.example/theirs"));
         assert!(music::stations::is_shared("http://next-run.example/theirs"));
@@ -187,8 +233,12 @@ mod tests {
             with_cover("https://other.this-run.example/own.jpg"),
             station,
         ];
-        save_history(&path, played.iter());
-        assert_eq!(load_history(&path), played, "the tracks come back whole");
+        save_history(&path, played.iter(), &Default::default());
+        assert_eq!(
+            load_history(&path, &Default::default()),
+            played,
+            "the tracks come back whole"
+        );
         // The next run starts with nothing noted.
         let text = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, text.replace("this-run", "next-run")).unwrap();
@@ -196,7 +246,7 @@ mod tests {
         assert_eq!(text.matches("\"picked\":true").count(), 2, "{text}");
         let theirs = "https://covers.next-run.example/theirs.jpg";
         assert!(!music::picture::is_distrusted(theirs));
-        load_history(&path);
+        load_history(&path, &Default::default());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
         assert!(music::picture::is_distrusted(theirs));
         assert!(crate::listening::picked(theirs));
@@ -216,18 +266,18 @@ mod tests {
     fn a_history_that_cannot_be_written_leaves_the_last_one() {
         let path = scratch("unwritten");
         let kept = Track::sample("Kept", "Band", Duration::from_secs(200));
-        save_history(&path, std::iter::once(&kept));
+        save_history(&path, std::iter::once(&kept), &Default::default());
         // A folder in the place of the staging file.
         std::fs::create_dir_all(path.with_extension("json.tmp")).unwrap();
-        save_history(&path, std::iter::empty());
-        let left = load_history(&path);
+        save_history(&path, std::iter::empty(), &Default::default());
+        let left = load_history(&path, &Default::default());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
         assert_eq!(left, [kept]);
     }
 
     #[cfg(unix)]
     #[test]
-    fn the_history_is_written_readable_by_its_owner_alone_as_its_covers_can_sign_in() {
+    fn the_history_is_written_readable_by_its_owner_alone() {
         use std::os::unix::fs::PermissionsExt as _;
         let path = scratch("private");
         // One an earlier version wrote, and a staging file a crash left, both
@@ -236,12 +286,124 @@ mod tests {
             std::fs::write(&left, "[]").unwrap();
             std::fs::set_permissions(&left, std::fs::Permissions::from_mode(0o644)).unwrap();
         }
-        let mut song = Track::sample("Now", "Band", Duration::from_secs(200));
-        song.cover = Some(SIGNED.into());
-        save_history(&path, std::iter::once(&song));
+        let song = Track::sample("Now", "Band", Duration::from_secs(200));
+        save_history(&path, std::iter::once(&song), &Default::default());
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "{mode:o}");
-        assert_eq!(load_history(&path), [song], "with its cover");
+    }
+
+    /// A song with its `cover` on a server that signs the listener in.
+    fn covered(title: &str, cover: &str) -> Track {
+        let mut song = Track::sample(title, "Band", Duration::from_secs(200));
+        song.cover = Some(cover.into());
+        song
+    }
+
+    #[test]
+    fn the_history_file_says_nothing_of_what_signs_in_to_a_server_and_its_covers_still_show() {
+        let plex = "https://plex.test/photo/:/transcode?url=%2Fa&X-Plex-Token=plextoken";
+        let path = scratch("bare");
+        let songs = [covered("Now", SIGNED), covered("Earlier", plex)];
+        let keys = CoverKeys::default();
+        save_history(&path, songs.iter(), &keys);
+        let saved = std::fs::read_to_string(&path).unwrap();
+        for secret in ["u=me", "t=token", "s=salt", "plextoken"] {
+            assert!(!saved.contains(secret), "{secret} in {saved}");
+        }
+        assert!(
+            saved.contains("https://nd.test/rest/getCoverArt?"),
+            "{saved}"
+        );
+        assert_eq!(load_history(&path, &keys), songs, "as they were");
+
+        // One an earlier version wrote is written again without.
+        let row = |song: &Track| serde_json::to_value(song).unwrap();
+        let rows: Vec<_> = songs.iter().map(row).collect();
+        std::fs::write(&path, serde_json::json!(rows).to_string()).unwrap();
+        assert_eq!(load_history(&path, &CoverKeys::default()), songs);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+    }
+
+    #[test]
+    fn a_file_left_with_the_sign_in_of_a_server_signed_out_of_teaches_nothing() {
+        let path = scratch("signed-out");
+        let songs = [covered("Now", SIGNED)];
+        std::fs::write(&path, serde_json::json!(songs).to_string()).unwrap();
+        let keys = CoverKeys::default().signed_in([("plex", true), ("subsonic", false)]);
+        let back = load_history(&path, &keys);
+        assert_eq!(back[0].cover, None);
+        assert!(keys.lacks("subsonic", &back[0]) && !keys.lacks("plex", &back[0]));
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("t=token"), "{saved}");
+        // Nor once it is signed in to again, before a song read from it does.
+        keys.open("subsonic");
+        let [mut song] = <[Track; 1]>::try_from(back).unwrap();
+        keys.sign(&mut song);
+        assert_eq!(song.cover, None);
+        keys.learn(&covered("Read", SIGNED));
+        keys.sign(&mut song);
+        assert_eq!(song.cover.as_deref(), Some(SIGNED));
+    }
+
+    #[test]
+    fn a_cover_whose_sign_in_is_not_known_is_not_asked_for_and_comes_back_once_it_is() {
+        let path = scratch("aside");
+        let keys = CoverKeys::default();
+        let song = covered("Earlier", SIGNED);
+        save_history(&path, std::iter::once(&song), &keys);
+        // Signed out of, and no list saved since brings it back.
+        keys.forget("subsonic");
+        save_history(&path, std::iter::once(&song), &keys);
+        let [back] = &mut load_history(&path, &keys)[..] else {
+            panic!("one song");
+        };
+        assert_eq!(back.cover, None, "nothing to draw");
+        // Nor is its address lost, however often it is saved without.
+        save_history(&path, std::iter::once(&*back), &keys);
+        assert_eq!(load_history(&path, &keys), std::slice::from_ref(back));
+        // Signed in to again, by another sign-in: the newest song tells it.
+        keys.open("subsonic");
+        let anew = SIGNED
+            .replace("t=token", "t=anew")
+            .replace("s=salt", "s=pepper");
+        let now = covered("Now", &anew);
+        save_history(&path, [&now, &*back].into_iter(), &keys);
+        keys.sign(back);
+        assert_eq!(back.cover.as_deref(), Some(&*anew));
+        assert_eq!(back.unsigned_cover, None);
+        // The ones still signed the old way do not have the last word.
+        save_history(&path, [&now, &song].into_iter(), &keys);
+        let covers = load_history(&path, &keys)
+            .into_iter()
+            .map(|song| song.cover);
+        assert!(covers.eq([Some(anew.clone()), Some(anew.clone())]));
+        // The newest song always has it, signed out of in between or not.
+        let last = covered("Last", &SIGNED.replace("t=token", "t=last"));
+        save_history(&path, [&last, &now].into_iter(), &keys);
+        let covers = load_history(&path, &keys)
+            .into_iter()
+            .map(|song| song.cover);
+        assert!(covers.eq([last.cover.clone(), last.cover]));
+    }
+
+    #[test]
+    fn a_cover_another_listener_picked_is_kept_as_it_came() {
+        let path = scratch("picked");
+        let theirs = "https://theirs.test/rest/getCoverArt?u=them&t=their&s=own";
+        crate::listening::pick(theirs);
+        let keys = CoverKeys::default();
+        save_history(&path, std::iter::once(&covered("Now", theirs)), &keys);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("u=them"));
+        let back = load_history(&path, &keys);
+        assert_eq!(back[0].cover.as_deref(), Some(theirs));
+        // In the next run nothing but the file says who picked it.
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, text.replace("theirs.test", "still-theirs.test")).unwrap();
+        let back = load_history(&path, &CoverKeys::default());
+        let theirs = theirs.replace("theirs.test", "still-theirs.test");
+        assert_eq!(back[0].cover.as_deref(), Some(&*theirs));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("u=them"), "{text}");
     }
 
     #[test]
@@ -255,9 +417,9 @@ mod tests {
         };
         // Either id alone is a release named.
         let named = [song("r-1", "g-1"), song("r-1", ""), song("", "g-1")];
-        save_history(&path, named.iter());
-        assert_eq!(load_history(&path), named);
-        save_history(&path, std::iter::once(&song("", "")));
+        save_history(&path, named.iter(), &Default::default());
+        assert_eq!(load_history(&path, &Default::default()), named);
+        save_history(&path, std::iter::once(&song("", "")), &Default::default());
         let saved = std::fs::read_to_string(&path).unwrap();
         assert!(!saved.contains("musicbrainz"), "{saved}");
         // A row that names one id alone does not cost the history.
@@ -269,7 +431,7 @@ mod tests {
         }]);
         std::fs::write(&path, row.to_string()).unwrap();
         assert_eq!(
-            load_history(&path)[0].musicbrainz,
+            load_history(&path, &Default::default())[0].musicbrainz,
             song("r-1", "").musicbrainz
         );
     }
@@ -288,7 +450,7 @@ mod tests {
                 "album_id":"77","artist_id":"88"}]"#,
         )
         .unwrap();
-        let back = load_history(&path);
+        let back = load_history(&path, &Default::default());
         let titles: Vec<&str> = back.iter().map(|t| t.title.as_str()).collect();
         assert_eq!(titles, ["Song"]);
     }
@@ -305,7 +467,7 @@ mod tests {
             "album_id": "77",
         }]);
         std::fs::write(&path, row.to_string()).unwrap();
-        let back = load_history(&path);
+        let back = load_history(&path, &Default::default());
         assert_eq!(back[0].cover.as_deref(), Some(SIGNED), "drawn here");
         assert!(crate::catalogue::shared_track(&back[0]).cover.is_none());
     }
@@ -313,10 +475,13 @@ mod tests {
     #[test]
     fn no_file_and_a_broken_file_both_load_as_nothing() {
         let path = scratch("broken");
-        assert!(load_history(&path).is_empty(), "nothing saved yet");
+        assert!(
+            load_history(&path, &Default::default()).is_empty(),
+            "nothing saved yet"
+        );
         std::fs::write(&path, "not json").unwrap();
         assert!(
-            load_history(&path).is_empty(),
+            load_history(&path, &Default::default()).is_empty(),
             "a broken file is skipped, not fatal"
         );
     }

@@ -594,10 +594,12 @@ fn load_track(
             *lit = moved.row(*lit).min(last);
         }
     }
-    // The home page's row of what was played lately follows the history.
-    app.compose_home();
     app.tally.starts += 1;
     app.keep_history();
+    // The home page's row of what was played lately follows the history.
+    app.compose_home();
+    // One queued since may have told what signs its cover.
+    app.cover_keys.sign(&mut track);
     // The engine fetches the stream itself and reports back as events: a
     // rejected session as `SessionExpired`, anything else as `Failed`.
     share_queue(app, cmd_tx);
@@ -764,12 +766,14 @@ async fn resumed(
 /// start: a track heard yesterday is one the user may want to name.
 fn restore_history(app: &mut App) {
     app.history_file = crate::config::paths::history_file();
+    let kept = crate::catalogue::cover_sign_ins();
+    app.cover_keys = crate::playback::CoverKeys::kept(kept);
     // Tells which of its covers are at an address their server has left.
     app.subsonic_kept_at = crate::catalogue::kept_subsonic_server();
     crate::catalogue::trust_kept_servers();
     if let Some(path) = &app.history_file {
         app.queue
-            .restore_history(crate::playback::load_history(path));
+            .restore_history(crate::playback::load_history(path, &app.cover_keys));
     }
 }
 
@@ -1228,6 +1232,7 @@ pub async fn run(
     app.queue_file = crate::config::paths::queue_file();
     if let Some(file) = &app.queue_file {
         crate::playback::give_back(file);
+        crate::playback::bare_files(file);
     }
     restore_plays(&mut app);
     restore_state(&mut app, &config);
@@ -2113,6 +2118,7 @@ fn session_ready(app: &mut App, out: &Outlets) {
     if let Some(Action::LoadPlays(from)) = app.ask_plays(None) {
         read_plays(app, from, &out.action_tx);
     }
+    sign_covers(app, &out.action_tx);
     // The searches that went out on a session opened again since, on screen or
     // left, have no answer yet. One is waited for no more once other words are
     // typed over its own.
@@ -4566,6 +4572,23 @@ async fn load_favourite_ids(
     let _ = t.send(from_session(&client, Action::FavouriteIdsLoaded(ids)));
 }
 
+/// One of the songs whose cover was put aside as the server was signed out
+/// of read again, as Sonora does: the cover in its answer signs all of them.
+fn sign_covers(app: &App, tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
+    let (Some(session), Some(id)) = (&app.session, app.unsigned_song()) else {
+        return;
+    };
+    let (client, tx) = (std::sync::Arc::clone(session), tx.clone());
+    tokio::spawn(async move {
+        match client.track(&id).await {
+            Ok(song) => {
+                let _ = tx.send(from_session(&client, Action::CoverSigned(Box::new(song))));
+            }
+            Err(e) => tracing::warn!("no song read to sign the covers kept with: {e}"),
+        }
+    });
+}
+
 /// A page of what the account played read on the session signed in.
 fn read_plays(app: &App, from: Option<String>, t: &tokio::sync::mpsc::UnboundedSender<Action>) {
     if let Some(session) = &app.session {
@@ -6197,7 +6220,7 @@ mod tests {
         assert_eq!(listed(&looped), ["Song 9", "Song 8", "Song 7", "Song 1"]);
         assert_eq!(lit(&looped), "Song 7");
         // Only what was played here is kept for the next run.
-        let kept = crate::playback::load_history(&file);
+        let kept = crate::playback::load_history(&file, &Default::default());
         let _ = std::fs::remove_file(&file);
         let kept: Vec<&str> = kept.iter().map(|t| &*t.title).collect();
         assert_eq!(kept, ["Song 9", "Song 8", "Song 7", "Song 1"]);
@@ -6362,11 +6385,12 @@ mod tests {
             .signed_in_as();
         let elsewhere = here.replace("sample", "elsewhere");
         for other in ["other".into(), elsewhere, format!("{here}2")] {
-            theirs.save(&file, &other, Duration::ZERO);
+            theirs.save(&file, &other, Duration::ZERO, &Default::default());
             let mut again = started_again(&file).await;
             assert!(again.app.queue.is_empty(), "{other}");
             super::shut_down(&mut again.app, || ()).await;
-            let kept = crate::playback::Queue::default().restore(&file, &other);
+            let kept =
+                crate::playback::Queue::default().restore(&file, &other, &Default::default());
             assert!(kept.is_some(), "{other}");
         }
         gone(&file);
@@ -6413,7 +6437,12 @@ mod tests {
         let file = queues("another");
         looped.app.queue_file = Some(file.clone());
         let theirs = crate::playback::Queue::new(again_tracks(), 0);
-        theirs.save(&file, "spotify another ", Duration::ZERO);
+        theirs.save(
+            &file,
+            "spotify another ",
+            Duration::ZERO,
+            &Default::default(),
+        );
         keeping(&mut looped, Kept::meeting(&[Meets::Another])).await;
         looped.shelf.expired.store(true, Ordering::Relaxed);
         looped.carry_out_refused(Action::LoadHome).await;
@@ -6518,7 +6547,12 @@ mod tests {
     #[tokio::test]
     async fn a_sonora_session_says_what_plays_and_not_the_queue_kept() {
         let file = queues("room");
-        crate::playback::Queue::new(again_tracks(), 0).save(&file, &here(), Duration::ZERO);
+        crate::playback::Queue::new(again_tracks(), 0).save(
+            &file,
+            &here(),
+            Duration::ZERO,
+            &Default::default(),
+        );
         let mut server = SessionServer::start().await;
         let mut looped = beside_soloist(false).await;
         looped.app.config.sessions.server = server.url.clone();
@@ -6534,14 +6568,15 @@ mod tests {
         assert!(looped.app.queue.is_empty());
         // Nor is it lost to what the session plays, or to its end with
         // nothing played.
-        let kept = || crate::playback::Queue::default().restore(&file, &here());
+        let kept =
+            || crate::playback::Queue::default().restore(&file, &here(), &Default::default());
         looped.app.keep_queue();
         assert!(kept().is_some());
         looped.app.queue = crate::playback::Queue::new(again_tracks(), 0);
         looped.app.queue.play_last(again_tracks().remove(0));
         looped.app.keep_queue();
         let mut left = crate::playback::Queue::default();
-        left.restore(&file, &here());
+        left.restore(&file, &here(), &Default::default());
         assert_eq!(left.len(), 1);
         looped.app.listening = Default::default();
         looped.app.queue = Default::default();
@@ -6580,7 +6615,7 @@ mod tests {
         let file = std::env::temp_dir().join(format!("services-{}.json", std::process::id()));
         looped.app.history_file = Some(file.clone());
         looped.press('n').await;
-        let kept = crate::playback::load_history(&file);
+        let kept = crate::playback::load_history(&file, &Default::default());
         let _ = std::fs::remove_file(&file);
         let played = kept.iter().map(|t| (&*t.title, t.service.as_deref()));
         let played: Vec<_> = played.collect();
@@ -15399,7 +15434,7 @@ mod tests {
         let mut looped = listing(public, "Song a", Some(cover)).await;
         looped.app.history_file = Some(file.clone());
         looped.key(KeyCode::Enter).await;
-        let history = crate::playback::load_history(&file);
+        let history = crate::playback::load_history(&file, &looped.app.cover_keys);
         let _ = std::fs::remove_file(&file);
         assert_eq!(history[0].cover.as_deref(), Some(cover), "drawn here");
 
@@ -16945,7 +16980,7 @@ mod tests {
         let queued: Vec<&str> = queued.iter().map(|(t, _)| &*t.title).collect();
         assert_eq!(queued, ["Song 2"]);
         assert!(!played(&looped), "nor is it in the history");
-        let kept = crate::playback::load_history(&history);
+        let kept = crate::playback::load_history(&history, &Default::default());
         let _ = std::fs::remove_file(&history);
         let kept: Vec<&str> = kept.iter().map(|t| &*t.title).collect();
         assert_eq!(kept, ["Song 2"], "as saved");
@@ -17053,7 +17088,7 @@ mod tests {
         assert_eq!(queued, ["Song 1 (live)", "Song 2"]);
         let played = titles(looped.app.queue.history().collect());
         assert_eq!(played, ["Song 1 (live)"]);
-        let kept = crate::playback::load_history(&history);
+        let kept = crate::playback::load_history(&history, &Default::default());
         let _ = std::fs::remove_file(&history);
         assert_eq!(titles(kept.iter().collect()), ["Song 1 (live)"], "as saved");
         let service = kept[0].service.as_deref();
@@ -17673,10 +17708,16 @@ mod tests {
 
     /// "Mine" open from the grid, holding the songs of `ids`.
     async fn mine_holding(ids: &[&str]) -> Looped {
+        mine_with_cover(ids, None).await
+    }
+
+    /// As [`mine_holding`], the songs all under one `cover`.
+    async fn mine_with_cover(ids: &[&str], cover: Option<&str>) -> Looped {
         let song = |id: &str| music::Track {
             id: Some(id.into()),
             name: format!("Song {id}"),
             playable: true,
+            cover: cover.map(Into::into),
             ..Default::default()
         };
         let shelf = crate::catalogue::Shelf {
@@ -18443,8 +18484,9 @@ mod tests {
         Another,
     }
 
-    /// A sign-in to Spotify kept on the disk, or one to YouTube Music, which another copy of the app has renewed: past what it `meets`, a
-    /// session opened from it is taken.
+    /// A sign-in to Spotify kept on the disk, or one to YouTube Music or to
+    /// a server, which another copy of the app has renewed: past what it
+    /// `meets`, a session opened from it is taken.
     #[derive(Default)]
     struct Kept {
         meets: std::sync::Mutex<std::collections::VecDeque<Meets>>,
@@ -18454,6 +18496,8 @@ mod tests {
         /// To YouTube Music, as a guest or to an account.
         guest: bool,
         cookies: bool,
+        /// To a Subsonic server.
+        server: bool,
     }
 
     impl Kept {
@@ -18498,12 +18542,14 @@ mod tests {
         fn name(&self) -> &'static str {
             match self.kept.to_youtube() {
                 true => "YouTube Music",
+                false if self.kept.server => "Subsonic",
                 false => "Spotify",
             }
         }
         fn slug(&self) -> &'static str {
             match self.kept.to_youtube() {
                 true => "youtube",
+                false if self.kept.server => "subsonic",
                 false => "spotify",
             }
         }
@@ -18659,6 +18705,143 @@ mod tests {
         let drawn = screen(&mut looped);
         assert!(drawn.contains("Song 1"), "{drawn}");
         assert_eq!((kept.read(), kept.forgotten()), (2, false));
+    }
+
+    /// The address of a cover on a server, as the sign-in `token` names it.
+    fn signed_by(token: &str) -> String {
+        format!("https://nd.test/rest/getCoverArt?u=me&t={token}&s=salt&id=1")
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_covers_of_a_server_signed_out_of_are_signed_by_the_next_sign_in() {
+        let (old, new) = (signed_by("old"), signed_by("new"));
+        let mut looped = mine_with_cover(&["1"], Some(&new)).await;
+        looped.app.config.subsonic.server = "https://nd.test".into();
+        let kept = Kept {
+            server: true,
+            ..Kept::meeting(&[Meets::Refusal, Meets::Refusal])
+        };
+        keeping(&mut looped, kept).await;
+        let file = std::env::temp_dir().join(format!("signed-{}.json", std::process::id()));
+        looped.app.history_file = Some(file.clone());
+        let heard = crate::domain::Track {
+            id: crate::domain::TrackId::from("1"),
+            cover: Some(old.clone()),
+            ..crate::domain::Track::sample("Heard", "Band", Duration::from_secs(200))
+        };
+        looped.app.queue = crate::playback::Queue::new(vec![heard.clone()], 0);
+        looped.app.queue.restore_history([heard.clone()]);
+        looped.app.now_playing.track = Some(heard);
+        let covers = |app: &App| -> Vec<Option<String>> {
+            let queued = app.queue.entries().into_iter().map(|(track, _)| track);
+            let every = app
+                .queue
+                .history()
+                .chain(queued)
+                .chain(&app.now_playing.track);
+            every.map(|track| track.cover.clone()).collect()
+        };
+        looped.app.keep_history();
+        assert_eq!(covers(&looped.app), vec![Some(old); 3]);
+
+        refused_mine(&mut looped).await;
+        seconds(&mut looped, 20).await;
+        assert!(looped.app.session.is_none());
+        assert_eq!(
+            covers(&looped.app),
+            vec![None; 3],
+            "the old one went with it"
+        );
+        // What is kept meanwhile does not bring it back.
+        looped.app.keep_history();
+        let kept = std::fs::read_to_string(&file).expect("the history");
+        assert!(!kept.contains("old"), "{kept}");
+
+        looped.shelf.expired.store(false, Ordering::Relaxed);
+        let kept = Kept {
+            server: true,
+            ..Kept::default()
+        };
+        keeping(&mut looped, kept).await;
+        let again = looped.app.session.take().expect("a session");
+        looped.carry_out(Action::SessionOpened(again)).await;
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(covers(&looped.app), vec![Some(new); 3]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn neither_a_station_nor_a_song_of_another_service_is_asked_for_to_sign_the_covers() {
+        let new = signed_by("new");
+        let mut looped = mine_with_cover(&["1"], Some(&new)).await;
+        looped.app.config.subsonic.server = "https://nd.test".into();
+        let kept = Kept {
+            server: true,
+            ..Kept::default()
+        };
+        keeping(&mut looped, kept).await;
+        let bare = signed_by("").replace("u=me", "u=").replace("s=salt", "s=");
+        let plex = "https://plex.test/photo/:/transcode?url=%2Fa&X-Plex-Token=".to_owned();
+        let aside = |id: &str, cover: &str| crate::domain::Track {
+            id: crate::domain::TrackId::from(id),
+            unsigned_cover: Some(cover.to_owned()),
+            ..crate::domain::Track::sample(id, "Band", Duration::from_secs(200))
+        };
+        let heard = [
+            aside("station:http://radio.test/live", &bare),
+            aside("9", &plex),
+            aside("1", &bare),
+        ];
+        looped.app.queue.restore_history(heard);
+        let session = looped.app.session.take().expect("a session");
+        looped.carry_out(Action::SessionOpened(session)).await;
+        let covers = looped.app.queue.history().map(|track| track.cover.clone());
+        assert!(covers.eq([Some(new.clone()), None, Some(new)]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_that_tells_what_signs_the_covers_brings_back_those_in_the_bar_and_on_the_home_page(
+    ) {
+        let cover = signed_by("token");
+        let mut looped = mine_with_cover(&["1", "2"], Some(&cover)).await;
+        let file = std::env::temp_dir().join(format!("told-{}.json", std::process::id()));
+        looped.app.history_file = Some(file.clone());
+        looped.app.home_feed = vec![crate::browse::HomeRow {
+            heading: "Mixes".into(),
+            kind: crate::browse::RowKind::Carousel,
+            cards: vec![crate::shell::carousel::Card::new("Mix", "")],
+            more: None,
+            own_played: false,
+            stations: false,
+        }];
+        // Heard before on the same service, its cover put aside.
+        let slug = looped.app.session.as_ref().expect("a session").slug();
+        let bare = signed_by("").replace("u=me", "u=").replace("s=salt", "s=");
+        let mut earlier = crate::domain::Track::sample("Earlier", "Band", Duration::from_secs(9));
+        earlier.service = Some(slug.to_owned());
+        earlier.unsigned_cover = Some(bare.clone());
+        looped.app.queue.restore_history([earlier]);
+        key(&mut looped, KeyCode::Enter).await;
+        let rows = looped.app.home.rows.iter();
+        let mut played = rows.filter(|row| row.heading == "Recently played");
+        let cards = &played.next().expect("the row").cards;
+        let covers: Vec<_> = cards.iter().map(|card| card.cover_url.as_deref()).collect();
+        assert_eq!(covers, [Some(&*cover); 2]);
+
+        // One in the queue still without it as it starts.
+        let next = looped
+            .app
+            .queue
+            .copies()
+            .find(|track| &*track.title == "Song 2");
+        let next = next.expect("the next song");
+        (next.cover, next.unsigned_cover) = (None, Some(bare));
+        looped.press('n').await;
+        let _ = std::fs::remove_file(&file);
+        let playing = looped.app.now_playing.track.as_ref().expect("a song");
+        assert_eq!(
+            (&*playing.title, playing.cover.as_deref()),
+            ("Song 2", Some(&*cover))
+        );
     }
 
     #[tokio::test(start_paused = true)]

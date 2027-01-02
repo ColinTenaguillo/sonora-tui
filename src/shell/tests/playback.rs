@@ -1402,7 +1402,7 @@ fn only_what_was_played_here_is_kept_for_the_next_run() {
     let (older, next) = (false, None);
     app.update(Action::PlaysLoaded { older, plays, next });
     app.keep_history();
-    let kept = crate::playback::load_history(&file);
+    let kept = crate::playback::load_history(&file, &Default::default());
     let _ = std::fs::remove_file(&file);
     let kept: Vec<&str> = kept.iter().map(|t| &*t.title).collect();
     assert_eq!(kept, ["Played here"]);

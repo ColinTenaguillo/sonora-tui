@@ -1161,6 +1161,7 @@ pub(super) fn track(t: music::Track) -> Track {
         album: t.album.to_string(),
         duration: t.duration,
         cover: t.cover.as_deref().map(str::to_owned),
+        unsigned_cover: None,
         private_art: true,
         tags: t.meta.tags.clone(),
         added: t.added_at.map(iso_time),

@@ -1106,6 +1106,12 @@ What does not go through it:
 | Local-files index, Widevine module | under the cache directory | same | same |
 | Log | `~/.cache/sonora-tui/sonora-tui.log`, mode `0600` | `~/Library/Caches/sonora-tui/sonora-tui.log`, mode `0600` | `%LOCALAPPDATA%\sonora-tui\cache\sonora-tui.log`, under your profile's own access rules |
 
+The history and the queue files name the covers on a Subsonic or Plex server
+without what signs in to it, as Sonora's history does. That is kept with the
+account's session and goes with it: signed out of, the covers of what was
+played there come back once you are signed in again, as one of those songs is
+read from the server then.
+
 The sessions are kept by sonora's own credential store, where the Sonora
 desktop app keeps its: signed in to a service in one, you are signed in to
 it in the other. Where one renews a session the other still uses, as

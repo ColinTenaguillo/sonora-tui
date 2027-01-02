@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use logic::smart::{self, Mixed, Supply};
 use music::connect::{self, Collection, QueuedTrack};
 
+use super::covers::CoverKeys;
 use super::history::{self, Kept};
 use crate::catalogue::{shared_track, unrepeated, Context};
 use crate::domain::{Track, TrackId};
@@ -374,6 +375,28 @@ pub fn give_back(path: &Path) {
 /// The most songs one answer adds to the queue, as in Sonora: a server may
 /// name any number of them.
 const LONGEST_STRETCH: usize = 500;
+
+/// Writes the queue files beside `path` that earlier versions left with what
+/// signs in to a server in them again without, those of other accounts, which
+/// this run may never open, too. What they held is let go of: it may be
+/// another account's of the same server.
+pub fn bare_files(path: &Path) {
+    let keys = &CoverKeys::default();
+    let files = path.parent().and_then(|dir| std::fs::read_dir(dir).ok());
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let one_of = |file: &PathBuf| {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        name.starts_with(&format!("{stem}.")) && name.ends_with(".json")
+    };
+    let files = files.into_iter().flatten().flatten().map(|f| f.path());
+    for file in files.filter(one_of) {
+        let saved: Option<Saved<Track>> = history::load(&file);
+        let Some(mut saved) = saved else { continue };
+        if history::bare(saved.list.iter_mut().map(|entry| &mut entry.kept), keys) {
+            history::save(&file, &saved);
+        }
+    }
+}
 
 /// How many played tracks to remember.
 ///
@@ -1094,6 +1117,7 @@ impl Queue {
         for row in &mut self.history {
             if row.cover.is_none() && row.title == track.title && again(row) {
                 row.cover.clone_from(&track.cover);
+                row.unsigned_cover.clone_from(&track.unsigned_cover);
                 row.private_art = track.private_art;
             }
         }
@@ -1150,8 +1174,9 @@ impl Queue {
 
     /// Writes the queue of the sign-in `of` to its own file beside `path`,
     /// the track it is on `position` along. An empty one leaves no file, so
-    /// the one emptied does not come back.
-    pub fn save(&self, path: &Path, of: &str, position: std::time::Duration) {
+    /// the one emptied does not come back. What signs in to the servers its
+    /// covers are on goes to `keys` and not to the file.
+    pub fn save(&self, path: &Path, of: &str, position: std::time::Duration, keys: &CoverKeys) {
         let path = &file_of(path, of);
         if self.list.is_empty() {
             match std::fs::remove_file(path) {
@@ -1164,7 +1189,7 @@ impl Queue {
         }
         let whole: std::collections::HashSet<u64> = self.whole.iter().copied().collect();
         let list = self.list.iter().map(|entry| SavedEntry {
-            kept: Kept::new(&entry.track),
+            kept: Kept::new(&entry.track, keys, false),
             source: entry.source,
             heard: entry.heard,
             recommended: entry.recommended,
@@ -1189,7 +1214,12 @@ impl Queue {
 
     /// Takes up the queue the sign-in `of` was left with, kept beside `path`,
     /// with its shuffle and repeat, and says how far along its track it was.
-    pub fn restore(&mut self, path: &Path, of: &str) -> Option<std::time::Duration> {
+    pub fn restore(
+        &mut self,
+        path: &Path,
+        of: &str,
+        keys: &CoverKeys,
+    ) -> Option<std::time::Duration> {
         let path = &file_of(path, of);
         let saved: Saved<Track> = history::load(path)?;
         if plain(&saved.of) != plain(of) || !saved.holds_together() {
@@ -1204,7 +1234,7 @@ impl Queue {
                 heard: kept.heard,
                 recommended: kept.recommended,
                 passed_over: kept.passed_over,
-                ..Entry::new(kept.kept.taken_up(), kept.source)
+                ..Entry::new(kept.kept.taken_up(keys), kept.source)
             };
             if kept.whole {
                 self.whole.push(entry.uid);
@@ -3742,9 +3772,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sonora-tui-passed-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a folder");
         let path = dir.join("queue.json");
-        q.save(&path, "me", std::time::Duration::ZERO);
+        q.save(
+            &path,
+            "me",
+            std::time::Duration::ZERO,
+            &CoverKeys::default(),
+        );
         let mut again = Queue::default();
-        assert!(again.restore(&path, "me").is_some());
+        assert!(again.restore(&path, "me", &CoverKeys::default()).is_some());
         let _ = std::fs::remove_dir_all(dir);
         for mut q in [q, again] {
             q.set_shuffled(true, &mut |_| 0);
@@ -4154,7 +4189,78 @@ mod tests {
     }
 
     #[test]
+    fn a_song_played_again_gives_its_cover_to_a_row_whose_own_was_put_aside() {
+        let mut queue = Queue::default();
+        let row = Track {
+            unsigned_cover: Some("http://old.test/rest/getCoverArt?u=&t=&s=".into()),
+            ..tracks(1).remove(0)
+        };
+        queue.restore_history([row.clone()]);
+        let played = Track {
+            cover: Some("https://new.test/rest/getCoverArt?u=me&t=new&s=salt".into()),
+            unsigned_cover: None,
+            ..row
+        };
+        queue.remember(&played);
+        // Signed by nothing, the old one would take its place again.
+        queue
+            .copies()
+            .for_each(|track| CoverKeys::default().sign(track));
+        let covers = queue.history().map(|row| row.cover.clone());
+        assert!(covers.eq([played.cover]));
+    }
+
+    #[test]
+    fn the_queue_files_earlier_versions_left_lose_what_signs_in_to_a_server() {
+        let dir = std::env::temp_dir().join(format!("queues-{}-bare", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("queue.json");
+        let signed = "https://nd.test/rest/getCoverArt?u=me&t=token&s=salt&id=1";
+        let blank = "https://nd.test/rest/getCoverArt?u=&t=&s=&id=1";
+        let song = Track {
+            cover: Some(signed.into()),
+            ..tracks(1).remove(0)
+        };
+        let queue = Queue::new(vec![song.clone()], 0);
+        // Of two accounts, and only one of them is opened again.
+        let accounts = [
+            "subsonic me https://nd.test",
+            "subsonic ana https://nd.test",
+        ];
+        let own = accounts.map(|of| file_of(&file, of));
+        for of in accounts {
+            queue.save(&file, of, Duration::ZERO, &CoverKeys::default());
+        }
+        let bare = own
+            .each_ref()
+            .map(|own| std::fs::read_to_string(own).unwrap());
+        for (own, bare) in own.iter().zip(&bare) {
+            assert!(bare.contains(blank), "{bare}");
+            std::fs::write(own, bare.replace(blank, signed)).unwrap();
+        }
+        // What is no queue is left alone.
+        let other = dir.join("history.json");
+        std::fs::write(&other, signed).unwrap();
+        bare_files(&file);
+        let read = own
+            .each_ref()
+            .map(|own| std::fs::read_to_string(own).unwrap());
+        assert_eq!(read, bare);
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), signed);
+        // Drawn again once a song read from the server tells what signs it.
+        let keys = CoverKeys::default();
+        let mut back = Queue::default();
+        back.restore(&file, accounts[0], &keys);
+        assert_eq!(back.entries()[0].0.cover, None);
+        keys.learn(&song);
+        back.copies().for_each(|track| keys.sign(track));
+        assert_eq!(back.entries()[0].0, &song);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_queue_saved_comes_back_as_it_was_and_one_that_makes_no_sense_does_not() {
+        let keys = CoverKeys::default;
         let file = format!("queue-{}-unit.json", std::process::id());
         let file = std::env::temp_dir().join(file);
         let song = |n: u64| Track {
@@ -4175,10 +4281,10 @@ mod tests {
         queue.append_autoplay(vec![song(9)]);
         queue.list[2].recommended = true;
         let at = Duration::from_millis(12_345);
-        queue.save(&file, "tidal", at);
+        queue.save(&file, "tidal", at, &keys());
 
         let mut back = Queue::default();
-        assert_eq!(back.restore(&file, "tidal"), Some(at));
+        assert_eq!(back.restore(&file, "tidal", &keys()), Some(at));
         assert_eq!(back.entries(), queue.entries());
         assert_eq!(
             (back.position(), back.repeat),
@@ -4199,20 +4305,20 @@ mod tests {
         // One queued with nothing playing has yet to start.
         let mut waiting = Queue::default();
         waiting.play_last(song(1));
-        waiting.save(&file, "tidal", at);
-        back.restore(&file, "tidal");
+        waiting.save(&file, "tidal", at, &keys());
+        back.restore(&file, "tidal", &keys());
         assert_eq!((back.len(), back.started), (1, None));
 
         // The file earlier versions kept is taken up by the one it is of.
         let own = file_of(&file, "tidal");
         std::fs::rename(&own, &file).unwrap();
-        assert_eq!(Queue::default().restore(&file, "tidal"), None);
+        assert_eq!(Queue::default().restore(&file, "tidal", &keys()), None);
         give_back(&file);
-        assert_eq!(Queue::default().restore(&file, "tidal"), Some(at));
+        assert_eq!(Queue::default().restore(&file, "tidal", &keys()), Some(at));
         assert!(!file.exists());
         // One server and one user, however they are typed.
-        let there = |of: &str| Queue::default().restore(&file, of).is_some();
-        queue.save(&file, "subsonic Sam http://nd.test/", at);
+        let there = |of: &str| Queue::default().restore(&file, of, &keys()).is_some();
+        queue.save(&file, "subsonic Sam http://nd.test/", at, &keys());
         assert!(there("subsonic sam https://nd.test"));
         for other in [
             "subsonic ana http://nd.test/",
@@ -4220,7 +4326,7 @@ mod tests {
         ] {
             assert!(!there(other), "{other}");
         }
-        Queue::default().save(&file, "subsonic sam https://nd.test", at);
+        Queue::default().save(&file, "subsonic sam https://nd.test", at, &keys());
         assert!(!there("subsonic Sam http://nd.test/"));
 
         let text = std::fs::read_to_string(&own).unwrap();
@@ -4233,7 +4339,11 @@ mod tests {
         ] {
             assert!(text.contains(was));
             std::fs::write(&own, text.replacen(was, broken, 1)).unwrap();
-            assert_eq!(Queue::default().restore(&file, "tidal"), None, "{broken}");
+            assert_eq!(
+                Queue::default().restore(&file, "tidal", &keys()),
+                None,
+                "{broken}"
+            );
         }
         let _ = std::fs::remove_file(&own);
     }

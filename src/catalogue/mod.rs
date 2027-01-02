@@ -211,6 +211,19 @@ pub fn trust_kept_servers() {
     let _ = plex::PlexProvider::new().location();
 }
 
+/// The services on a server of the listener's own whose covers name what
+/// signs in to it, each by its slug, and whether sonora keeps a sign-in to
+/// it.
+pub fn cover_sign_ins() -> [(&'static str, bool); 2] {
+    use music::MusicProvider as _;
+    let subsonic = subsonic::SubsonicProvider::new();
+    let plex = plex::PlexProvider::new();
+    [
+        (subsonic.slug(), subsonic.stored()),
+        (plex.slug(), plex.stored()),
+    ]
+}
+
 /// What plays an internet radio station, whatever the service: sonora's
 /// engine of files and stations, which needs no sign-in.
 pub fn station_engine() -> Option<Arc<dyn music::PlaybackFactory>> {
