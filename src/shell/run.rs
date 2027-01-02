@@ -1656,6 +1656,8 @@ fn told(app: &App, action: &Action) -> String {
         // is taken.
         Action::Answer(_)
         | Action::SettingTyped(..)
+        | Action::CheckSessionServer(_)
+        | Action::SessionServerChecked(..)
         | Action::Typed(..)
         | Action::ChannelsListed(_)
         | Action::SessionHeard { .. }
@@ -1857,6 +1859,7 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
             anywhere,
             request,
         } => share(app, target, title, anywhere, *request, action_tx),
+        Action::CheckSessionServer(typed) => check_session_server(typed.clone(), action_tx),
         Action::ExportPlaylist { uuid, title, path } => export(app, uuid, title, path, action_tx),
         Action::DeleteFile { id, title } => delete_file(app, id, title, action_tx),
         Action::FileDeleted { id, .. } => forget_track(app, id, cmd_tx),
@@ -2758,6 +2761,22 @@ async fn apply_edit(
                 .map(|()| Edited::of(format!("the playlist is {now} now"), uuid))
         }
     }
+}
+
+/// Whether a Sonora Sessions server answers at the address `typed`, asked
+/// off the loop.
+fn check_session_server(typed: String, action_tx: &tokio::sync::mpsc::UnboundedSender<Action>) {
+    let tx = action_tx.clone();
+    tokio::spawn(async move {
+        let up = match crate::listening::server::socket(&typed) {
+            Some(socket) => rooms::server::check(crate::config::http(), socket).await,
+            None => Err(anyhow::anyhow!("not an address")),
+        };
+        if let Err(e) = &up {
+            tracing::info!("no Sessions server where one was typed: {e:#}");
+        }
+        let _ = tx.send(Action::SessionServerChecked(typed, up.is_ok()));
+    });
 }
 
 /// A link to `target`, asked of the service off the loop: its server may
@@ -8326,6 +8345,31 @@ mod tests {
         let sent = format!("{head}\r\nConnection: close\r\n\r\n{page}");
         let sent = client.write_all(sent.as_bytes()).await;
         sent.expect("answered");
+    }
+
+    #[tokio::test]
+    async fn a_sessions_server_typed_is_one_where_its_health_page_says_so() {
+        let (tx, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await;
+        let server = server.expect("a port");
+        let typed = format!("ws://{}", server.local_addr().expect("an address"));
+        for (page, is_one) in [("ok", true), ("<html>another server</html>", false)] {
+            super::check_session_server(typed.clone(), &tx);
+            answer(asked(&server).await, page).await;
+            let said = heard.recv().await;
+            assert!(
+                matches!(&said, Some(Action::SessionServerChecked(at, up)) if *at == typed && *up == is_one),
+                "{said:?}"
+            );
+        }
+        // Nobody there.
+        drop(server);
+        super::check_session_server(typed, &tx);
+        let said = heard.recv().await;
+        assert!(
+            matches!(said, Some(Action::SessionServerChecked(_, false))),
+            "{said:?}"
+        );
     }
 
     #[tokio::test(start_paused = true)]

@@ -449,15 +449,18 @@ fn the_proxy_row_takes_an_address_and_refuses_what_is_not_one() {
 }
 
 #[test]
-fn the_sessions_server_row_takes_an_address_and_refuses_what_is_not_one() {
+fn the_sessions_server_row_keeps_an_address_that_answers_and_refuses_what_is_not_one() {
     let mut app = signed_in(sidebar::Section::Settings);
     while app.settings.current() != settings::Setting::SessionServer {
         app.settings.next();
     }
     let screen = drawn(&mut app);
     let row = |screen: &str, shown: &str| {
-        let line = screen.lines().find(|line| line.contains("Sessions server"));
-        line.is_some_and(|line| line.contains(shown))
+        // What is said of it names it too.
+        let mut lines = screen
+            .lines()
+            .filter(|line| line.contains("Sessions server"));
+        lines.any(|line| line.contains(shown))
     };
     assert!(row(&screen, "Sonora's"), "{screen}");
     let type_in = |app: &mut App, text: &str| {
@@ -476,13 +479,65 @@ fn the_sessions_server_row_takes_an_address_and_refuses_what_is_not_one() {
         "{screen}"
     );
     key(&mut app, KeyCode::Esc);
-    type_in(&mut app, "sessions.example.com");
+    let answered = |app: &mut App, typed: &str, up| {
+        app.update(Action::SessionServerChecked(typed.to_owned(), up));
+    };
+    let asked = type_in(&mut app, "sessions.example.com");
+    assert!(
+        matches!(&asked, Some(Action::CheckSessionServer(typed)) if typed == "sessions.example.com"),
+        "{asked:?}"
+    );
+    assert_eq!(app.config.sessions.server, "", "not until it answers");
+    answered(&mut app, "sessions.example.com", true);
     assert_eq!(app.config.sessions.server, "sessions.example.com");
+    assert!(drawn(&mut app).contains("Sessions server saved"));
+    // Kept as it is, it is not looked for again.
+    let same = type_in(&mut app, "");
+    assert!(matches!(same, Some(Action::SettingChanged(_))), "{same:?}");
+    // One that does not answer leaves the one in use, and another setting
+    // typed meanwhile takes nothing from it.
+    type_in(&mut app, "x");
+    app.update(Action::SettingTyped(
+        settings::Setting::Proxy,
+        String::new(),
+    ));
+    answered(&mut app, "sessions.example.comx", false);
+    let screen = drawn(&mut app);
+    assert!(
+        screen.contains("No Sonora Sessions server answers"),
+        "{screen}"
+    );
     assert!(row(&drawn(&mut app), "sessions.example.com"));
     assert_eq!(
         crate::listening::server::address(&app.config.sessions.server),
         "wss://sessions.example.com/ws"
     );
+    // It is there to correct as the box opens again, once.
+    app.update(Action::ActivateSelection);
+    let screen = drawn(&mut app);
+    assert!(screen.contains("sessions.example.comx"), "{screen}");
+    key(&mut app, KeyCode::Esc);
+    app.update(Action::ActivateSelection);
+    let screen = drawn(&mut app);
+    assert!(!screen.contains("sessions.example.comx"), "{screen}");
+    key(&mut app, KeyCode::Esc);
+    // One typed after it and refused at once is the last word all the same.
+    type_in(&mut app, "y");
+    app.update(Action::SettingTyped(
+        settings::Setting::SessionServer,
+        "ftp://sessions.example.com".into(),
+    ));
+    answered(&mut app, "sessions.example.comy", true);
+    assert_eq!(app.config.sessions.server, "sessions.example.com");
+    key(&mut app, KeyCode::Esc);
+    // Emptied, it is Sonora's at once, whatever one typed before answers.
+    type_in(&mut app, "y");
+    app.update(Action::SettingTyped(
+        settings::Setting::SessionServer,
+        String::new(),
+    ));
+    answered(&mut app, "sessions.example.comy", true);
+    assert_eq!(app.config.sessions.server, "");
 }
 
 #[test]
