@@ -1873,9 +1873,11 @@ fn keys_pressed_while_a_search_lands_keep_their_place_in_the_rows_already_shown(
     // The albums land; the artists drawn are the same ones.
     app.update(Action::SearchPreview(Box::new(some_results())));
     assert_eq!(lit(&app).as_deref(), Some("Artist 1"));
-    // An artist lands ahead of them: each place behind it would name
-    // another, so the place in the artists starts over.
+    // An artist lands ahead of them, and the place is a card further on.
     let mut ahead = some_results();
+    for (i, track) in ahead.tracks.iter_mut().enumerate() {
+        track.id = crate::domain::TrackId::from(i as u64 + 1);
+    }
     ahead.artists.insert(
         0,
         crate::library::Artist {
@@ -1886,7 +1888,7 @@ fn keys_pressed_while_a_search_lands_keep_their_place_in_the_rows_already_shown(
         },
     );
     app.update(Action::SearchPreview(Box::new(ahead.clone())));
-    assert_eq!(lit(&app).as_deref(), Some("Artist X"));
+    assert_eq!(lit(&app).as_deref(), Some("Artist 1"));
     // In the tracks too, through the whole answer.
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Char('j'));
@@ -1895,7 +1897,7 @@ fn keys_pressed_while_a_search_lands_keep_their_place_in_the_rows_already_shown(
     app.update(Action::SearchLoaded(Box::new(ahead.clone())));
     assert_eq!(lit_track(&app).as_deref(), Some("Track 1"));
     // A track the answer no longer holds, as one deleted meanwhile.
-    ahead.tracks.pop();
+    ahead.tracks.remove(1);
     app.update(Action::SearchLoaded(Box::new(ahead)));
     assert_eq!(lit_track(&app).as_deref(), Some("Track 0"));
 }

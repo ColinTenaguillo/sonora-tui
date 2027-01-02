@@ -1037,6 +1037,10 @@ impl SearchState {
     fn carry_place(&mut self, shown: &crate::search::Results) {
         use searchview::TopSection;
         let lit = self.lit_in_top(shown).and_then(|card| card.target);
+        // Asked before the places are carried: a row may move up to the first
+        // as the one above it goes, and the keys were on it all the same.
+        let first = TopSection::present(shown).first().copied();
+        let first = first.is_none_or(|first| self.top == first && self.top_at_start());
         let now = &self.results;
         let drawn = |tracks| tracklist::visible(tracks, &self.tracks, &Default::default());
         let (before, after) = (drawn(&shown.tracks), drawn(&now.tracks));
@@ -1055,8 +1059,6 @@ impl SearchState {
             let [before, after] = [shown, now].map(|results| searchview::cards(results, section));
             row.selected = found_again(row.selected, &before, &after, |item| item.card().target);
         }
-        let first = TopSection::present(shown).first().copied();
-        let first = first.is_none_or(|first| self.top == first && self.top_at_start());
         let best = searchview::best(now).and_then(|card| card.target);
         if first {
             self.top = TopSection::present(now)

@@ -645,9 +645,9 @@ mod tests {
                     }
                 }
                 for (keys, what) in visible("", &keymap).iter().filter(|(k, _)| !k.is_empty()) {
-                    let drawn = read.iter().find(|(k, ..)| k == keys);
-                    let drawn = drawn.map(|(_, what, _)| what);
-                    assert_eq!(drawn, Some(what), "{keys} on {width} columns:\n{text}");
+                    // One key may have a line in two places, as O has.
+                    let drawn = read.iter().any(|(k, said, _)| k == keys && said == what);
+                    assert!(drawn, "{keys}  {what} on {width} columns:\n{text}");
                 }
             }
         }

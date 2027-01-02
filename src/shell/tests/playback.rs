@@ -1990,7 +1990,7 @@ fn a_moved_key_is_the_one_the_key_list_and_the_hints_name() {
     press(&mut app, KeyCode::Char('q'));
     let list = |app: &mut App| {
         let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(130, 80)).unwrap();
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(130, 100)).unwrap();
         terminal.draw(|f| draw(f, app)).unwrap();
         crate::shell::geometry::text(terminal.backend().buffer())
     };
