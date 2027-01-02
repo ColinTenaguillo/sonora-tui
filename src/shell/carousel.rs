@@ -124,6 +124,17 @@ pub fn release_card(r: &crate::library::Release) -> Card {
     }
 }
 
+/// The card for a song, which plays it.
+pub fn track_card(t: &crate::domain::Track) -> Card {
+    Card {
+        title: t.title.clone(),
+        subtitle: t.artist.clone(),
+        cover_url: t.cover.clone(),
+        target: Some(Target::Track(Box::new(t.clone()))),
+        ..Default::default()
+    }
+}
+
 /// The card for an artist: a round avatar with no subtitle.
 pub fn artist_card(a: &crate::library::Artist) -> Card {
     Card {

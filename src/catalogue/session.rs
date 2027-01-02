@@ -1553,6 +1553,19 @@ fn give_faces(
     }
 }
 
+fn kind_of(hit: &logic::search::Hit) -> Option<crate::search::Kind> {
+    use crate::search::Kind;
+    use logic::search::Hit;
+    match hit {
+        Hit::Song(_) => Some(Kind::Track),
+        Hit::Album(_) => Some(Kind::Album),
+        Hit::Artist(_) => Some(Kind::Artist),
+        Hit::Playlist(_) => Some(Kind::Playlist),
+        // Neither is asked for here.
+        Hit::Radio(_) | Hit::Station(_) | Hit::Account(_) => None,
+    }
+}
+
 /// After those `ranked`, which are the best twenty, the rest of what was
 /// `found`, each once under all the `ids` it goes by, as the service had them.
 fn and_the_rest<T>(mut ranked: Vec<T>, found: Vec<T>, ids: impl Fn(&T) -> Vec<String>) -> Vec<T> {
@@ -3426,6 +3439,8 @@ impl Session {
             while let Some(part) = parts.recv().await {
                 landed.put(part);
                 let mut results = self.ranked(query, &landed, &mine);
+                // As on Sonora's page, nothing is the best of a part.
+                results.best = None;
                 give_faces(&mut results.artists, &Default::default(), [&landed, &mine]);
                 show(results);
             }
@@ -3489,6 +3504,13 @@ impl Session {
         };
         let (mut tracks, mut albums) = (Vec::new(), Vec::new());
         let (mut artists, mut playlists) = (Vec::new(), Vec::new());
+        // The first of them that is shown: a folder's index may list a file
+        // deleted here a while longer.
+        let shown = |hit: &&Hit| match hit {
+            Hit::Song(song) => !self.on_disk(self.tracks(vec![*song.clone()])).is_empty(),
+            hit => hit.opens(),
+        };
+        let best = hits.iter().find(shown).and_then(kind_of);
         for hit in hits {
             match hit {
                 Hit::Song(track) => tracks.push(*track),
@@ -3540,6 +3562,7 @@ impl Session {
             tracks: self.on_disk(self.tracks(tracks)),
             albums: albums.into_iter().map(album).collect(),
             playlists: playlists.into_iter().map(playlist).collect(),
+            best,
         }
     }
 
@@ -6424,6 +6447,68 @@ mod tests {
             results.artists.is_empty(),
             "nor is any drawn from its songs"
         );
+    }
+
+    #[tokio::test]
+    async fn the_best_match_is_the_first_shown_of_any_kind_once_all_have_landed() {
+        use crate::search::Kind;
+        let found = || super::Catalog {
+            tracks: vec![song_of("1", "Get Lucky", "Daft Punk", None)],
+            albums: vec![music::Album {
+                id: music::ItemId::provider("al"),
+                name: "Random Access Memories".into(),
+                ..Default::default()
+            }],
+            artists: vec![artist_named("Daft Punk", None)],
+            playlists: vec![music::Playlist {
+                id: music::ItemId::provider("pl"),
+                name: "Robots".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let session = super::Session::sample();
+        let best = |query: &str, found: &super::Catalog| {
+            let results = session.ranked(query, found, &Default::default());
+            results.best
+        };
+        for (query, kind) in [
+            ("get lucky", Kind::Track),
+            ("random access memories", Kind::Album),
+            ("daft punk", Kind::Artist),
+            ("robots", Kind::Playlist),
+        ] {
+            assert_eq!(best(query, &found()), Some(kind), "{query}");
+        }
+        assert_eq!(best("robots", &Default::default()), None);
+        // An artist with no page to open is shown nowhere.
+        let mut song = song_of("2", "Alone", "Nobody", None);
+        song.artist_refs = Arc::from([music::ArtistRef {
+            name: "Nobody".into(),
+            ..Default::default()
+        }]);
+        let nobody = super::Catalog {
+            tracks: vec![song],
+            ..Default::default()
+        };
+        assert_eq!(best("nobody", &nobody), Some(Kind::Track));
+        // Nor is a file deleted here, which the folder may list still.
+        let gone = super::TrackId("1".into());
+        session.deleted.lock().expect("not poisoned").insert(gone);
+        assert_eq!(best("get lucky", &found()), Some(Kind::Artist));
+
+        // Nothing is the best of the kinds that landed first.
+        let found = found();
+        let session = super::Session::sample_with(Arc::new(crate::catalogue::Shelf {
+            all_tracks: Some(found.tracks),
+            all_albums: found.albums,
+            ..Default::default()
+        }));
+        let mut parts = Vec::new();
+        let search = session.search("get lucky", |part| parts.push(part.best));
+        let (whole, _) = search.await.expect("found");
+        assert!(!parts.is_empty() && parts.iter().all(Option::is_none));
+        assert_eq!(whole.best, Some(Kind::Track));
     }
 
     #[tokio::test]

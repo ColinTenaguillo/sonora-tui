@@ -2,6 +2,7 @@ use super::*;
 
 mod account;
 mod artist;
+mod bestmatch;
 mod cardsorting;
 mod collections;
 mod compacthead;
@@ -436,6 +437,7 @@ fn some_results() -> crate::search::Results {
                 modified: None,
             })
             .collect(),
+        best: None,
     }
 }
 

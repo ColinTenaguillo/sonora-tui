@@ -1003,7 +1003,7 @@ pub struct SearchState {
     pub artists: grid::GridState,
     pub playlists: grid::GridState,
     /// Which of Top results' stacked sections the selection is in. The tab
-    /// shows three kinds at once, so moving down has to walk out of one
+    /// shows several at once, so moving down has to walk out of one
     /// section and into the next rather than stopping at the first.
     pub top: searchview::TopSection,
     /// Top results' own card rows. Carousels rather than the tabs' grids:
@@ -1027,7 +1027,7 @@ impl SearchState {
         self.top_artists = carousel::CarouselState::default();
         self.top_albums = carousel::CarouselState::default();
         // On the first section drawn, which the page opens scrolled to. It
-        // was the tracks, the last of three, often below the fold: the keys
+        // was the tracks, the last of them, often below the fold: the keys
         // moved a selection no one could see, and Enter played it.
         let present = searchview::TopSection::present(&self.results);
         self.top = present.first().copied().unwrap_or_default();
@@ -1039,31 +1039,79 @@ impl SearchState {
     /// wherever that is now. A place the keys never moved from the first
     /// section drawn follows that section as new ones land above it.
     fn carry_place(&mut self, shown: &crate::search::Results) {
+        use searchview::TopSection;
+        let lit = self.lit_in_top(shown).and_then(|card| card.target);
         // Asked before the places are carried: a row moves up to the first
         // as the ones above it go, and the keys were on it all the same.
-        let first = searchview::TopSection::present(shown).first().copied();
+        let first = TopSection::present(shown).first().copied();
         let first = first.is_none_or(|first| self.top == first && self.top_at_start());
         let now = &self.results;
         let drawn = |tracks| tracklist::visible(tracks, &self.tracks, &Default::default());
         let (before, after) = (drawn(&shown.tracks), drawn(&now.tracks));
-        self.tracks.selected = found_again(self.tracks.selected, &before, &after, |t| &t.id.0);
-        for at in [&mut self.albums.selected, &mut self.top_albums.selected] {
-            *at = found_again(*at, &shown.albums, &now.albums, |a| &a.id);
+        let id = |t: &&crate::domain::Track| t.id.clone();
+        self.tracks.selected = found_again(self.tracks.selected, &before, &after, id);
+        let at = &mut self.albums.selected;
+        *at = found_again(*at, &shown.albums, &now.albums, |a| a.id.clone());
+        let at = &mut self.artists.selected;
+        *at = found_again(*at, &shown.artists, &now.artists, |a| a.id.clone());
+        let at = &mut self.playlists.selected;
+        *at = found_again(*at, &shown.playlists, &now.playlists, |p| p.uuid.clone());
+        for (section, row) in [
+            (TopSection::Artists, &mut self.top_artists),
+            (TopSection::Albums, &mut self.top_albums),
+        ] {
+            let [before, after] = [shown, now].map(|results| searchview::cards(results, section));
+            row.selected = found_again(row.selected, &before, &after, |item| item.card().target);
         }
-        for at in [&mut self.artists.selected, &mut self.top_artists.selected] {
-            *at = found_again(*at, &shown.artists, &now.artists, |a| &a.id);
-        }
-        let list = &mut self.playlists.selected;
-        *list = found_again(*list, &shown.playlists, &now.playlists, |p| &p.uuid);
+        let best = searchview::best(now).and_then(|card| card.target);
         if first {
-            let present = searchview::TopSection::present(&self.results);
+            self.top = TopSection::present(now)
+                .first()
+                .copied()
+                .unwrap_or_default();
+        } else if lit.is_some() && lit == best {
+            self.top = TopSection::Best;
+        }
+        self.stay_on_a_section();
+    }
+
+    /// The card the place in Top results is on, of those `results` show:
+    /// none in the tracks, which are rows.
+    fn lit_in_top(&self, results: &crate::search::Results) -> Option<carousel::Card> {
+        use searchview::TopSection;
+        let row = match self.top {
+            TopSection::Best => return searchview::best(results),
+            TopSection::Artists => &self.top_artists,
+            TopSection::Albums => &self.top_albums,
+            TopSection::Tracks => return None,
+        };
+        let cards = searchview::cards(results, self.top);
+        cards.get(row.selected).map(grid::Item::card)
+    }
+
+    /// The place in Top results in the first section drawn, where the one it
+    /// was in has emptied.
+    fn stay_on_a_section(&mut self) {
+        let present = searchview::TopSection::present(&self.results);
+        if !present.contains(&self.top) {
             self.top = present.first().copied().unwrap_or_default();
+        }
+    }
+
+    /// The best match is none once its file, that of `id`, is deleted:
+    /// nothing says which of the rest fits best.
+    fn best_deleted(&mut self, id: &crate::domain::TrackId) {
+        let results = &mut self.results;
+        let first = results.tracks.first().is_some_and(|track| track.id == *id);
+        if first && results.best == Some(crate::search::Kind::Track) {
+            results.best = None;
         }
     }
 
     /// Whether the place in Top results is on the first row of its section.
     fn top_at_start(&self) -> bool {
         match self.top {
+            searchview::TopSection::Best => true,
             searchview::TopSection::Artists => self.top_artists.selected == 0,
             searchview::TopSection::Albums => self.top_albums.selected == 0,
             searchview::TopSection::Tracks => self.tracks.selected == 0,
@@ -1298,17 +1346,21 @@ impl App {
                     return (Vec::new(), 0);
                 };
                 let in_tracks = state.in_tracks(tab);
-                if in_tracks {
+                // The best match is among the tracks listed, and they play
+                // on after it as from there.
+                let best = tab == searchview::Tab::Top && state.top == searchview::TopSection::Best;
+                let best = best && state.results.best == Some(crate::search::Kind::Track);
+                if in_tracks || best {
                     // In the order drawn: the results as they came put the
                     // selection on another track than the one a sort lit.
                     let rows = searchview::track_rows(&state.results, tab);
-                    (
-                        tracklist::visible(rows, &state.tracks, &self.favourites.tracks)
-                            .into_iter()
-                            .cloned()
-                            .collect(),
-                        state.tracks.selected,
-                    )
+                    let listed = tracklist::visible(rows, &state.tracks, &self.favourites.tracks);
+                    let first = |track: &&crate::domain::Track| track.id == rows[0].id;
+                    let at = match best {
+                        true => listed.iter().position(first).unwrap_or(0),
+                        false => state.tracks.selected,
+                    };
+                    (listed.into_iter().cloned().collect(), at)
                 } else {
                     self.selected_card_list()
                 }
@@ -1443,7 +1495,7 @@ impl App {
         }
     }
 
-    /// Move within Top results, which stacks three sections.
+    /// Move within Top results, which stacks sections.
     fn move_in_top(state: &mut SearchState, dir: Dir, width: u16, height: u16) {
         use searchview::TopSection;
 
@@ -1461,11 +1513,11 @@ impl App {
             tracklist::Chrome::Bare,
         );
         let tracks_len = searchview::track_rows(&state.results, searchview::Tab::Top).len();
-        let (artists, albums) = (state.results.artists.len(), state.results.albums.len());
+        let len = searchview::cards(&state.results, present[at]).len();
         let row = match present[at] {
-            TopSection::Artists => Some((&mut state.top_artists, artists)),
-            TopSection::Albums => Some((&mut state.top_albums, albums)),
-            TopSection::Tracks => None,
+            TopSection::Artists => Some((&mut state.top_artists, len)),
+            TopSection::Albums => Some((&mut state.top_albums, len)),
+            TopSection::Best | TopSection::Tracks => None,
         };
         let moved = Self::move_in_stack(
             Stacked {
@@ -2139,7 +2191,7 @@ fn page_name(section: sidebar::Section) -> &'static str {
 /// Where the row `at` of those `shown` is among `rows`, told apart by `id`.
 /// On the first, where the keys start, it is on the first: what lands above
 /// fits better. So it is where the row is gone.
-fn found_again<T>(at: usize, shown: &[T], rows: &[T], id: impl Fn(&T) -> &String) -> usize {
+fn found_again<T, I: PartialEq>(at: usize, shown: &[T], rows: &[T], id: impl Fn(&T) -> I) -> usize {
     let lit = shown.get(at).filter(|_| at > 0).map(&id);
     let again = rows.iter().position(|row| Some(id(row)) == lit);
     again.unwrap_or(0)
@@ -3498,21 +3550,13 @@ impl App {
             // behind search and opened nothing.
             Showing::Search(tab) => {
                 let state = self.search.as_ref()?;
-                // Top stacks an artist row, an album row and a track list, and
+                // Top stacks the best match, rows of cards and a track list, and
                 // `top` says which of them holds the selection. Refusing the
                 // whole tab left the artists and albums drawn there impossible
                 // to open — enter did nothing at all.
+                // None in the tracks: `selected_track` reads those.
                 if tab == searchview::Tab::Top {
-                    use searchview::TopSection;
-                    let (tab, row) = match state.top {
-                        TopSection::Artists => (searchview::Tab::Artists, &state.top_artists),
-                        TopSection::Albums => (searchview::Tab::Albums, &state.top_albums),
-                        // A track plays rather than opening, and the track list
-                        // is read by `selected_track` instead.
-                        TopSection::Tracks => return None,
-                    };
-                    let items = searchview::items(&state.results, tab);
-                    return items.get(row.selected).map(grid::Item::card);
+                    return state.lit_in_top(&state.results);
                 }
                 if tab.is_tracks() {
                     return None;
@@ -9207,11 +9251,7 @@ impl App {
         if searchview::Tab::from_index(state.tab) != searchview::Tab::Top {
             return None;
         }
-        let tab = match state.top {
-            searchview::TopSection::Artists => searchview::Tab::Artists,
-            searchview::TopSection::Albums => searchview::Tab::Albums,
-            searchview::TopSection::Tracks => return None,
-        };
+        let (tab, _) = state.top.listed_in()?;
         state.tab = searchview::Tab::ALL.iter().position(|t| *t == tab)?;
         None
     }
@@ -14158,6 +14198,9 @@ impl App {
         if without(id, &mut self.tracks, &mut self.tracklist, hearts) {
             retally(&self.tracks, self.open.as_mut());
         }
+        for search in self.searches() {
+            search.best_deleted(id);
+        }
         self.each_held(
             &mut |held| {
                 if without(id, held.tracks, held.cursor, held.hearts) {
@@ -14166,6 +14209,9 @@ impl App {
             },
             &mut |page| without_card(id, page),
         );
+        for search in self.searches() {
+            search.stay_on_a_section();
+        }
         // The home page is composed again from its feed as songs start.
         self.home_feed.retain_mut(|row| {
             row.cards.retain(|card| !stands_for(card, id));
@@ -14180,6 +14226,14 @@ impl App {
         // The page of the song deleted closes, as a playlist deleted while
         // open does: enter there played a file that is gone.
         self.close_deleted(&Collection::Song(id.clone()))
+    }
+
+    /// Every search held: the one on screen, and those in the views back
+    /// and forward.
+    fn searches(&mut self) -> impl Iterator<Item = &mut SearchState> {
+        let held = self.back.iter_mut().chain(&mut self.forward);
+        let held = held.filter_map(|level| level.search.as_mut());
+        self.search.as_mut().into_iter().chain(held)
     }
 
     /// The rows of cards opened whole, each with its cursor: the one on
