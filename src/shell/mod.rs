@@ -4824,8 +4824,8 @@ impl App {
 
         if !self.config.playback.autoplay
             || self.autoplay_fetching
-            || !self.session.as_ref().is_some_and(|s| s.has_radio())
-            || self.queue.repeat == crate::playback::Repeat::All
+            || self.session.is_none()
+            || self.nothing_follows().is_some()
             || self
                 .queue
                 .coming()
@@ -4836,8 +4836,7 @@ impl App {
             return None;
         }
         let seed = self.queue_end()?.id.clone();
-        // A station never runs out, and no service makes a radio of one.
-        if self.queue.leads_nowhere(&seed) || crate::catalogue::Session::is_station(&seed) {
+        if self.queue.leads_nowhere(&seed) {
             return None;
         }
         self.autoplay_fetching = true;
@@ -6967,7 +6966,7 @@ impl App {
                 self.recommendations_wanted()
             }
             Action::CycleRepeat => {
-                self.queue.repeat = self.queue.repeat.cycle();
+                self.set_repeat(self.queue.repeat.cycle());
                 None
             }
             Action::AutoplayFailed(seed) => {
@@ -8388,7 +8387,26 @@ impl App {
         asked
     }
 
+    /// Why no similar song can follow the queue, whatever the switch says;
+    /// none where one can. Sonora's switch cannot be pressed there.
+    pub fn nothing_follows(&self) -> Option<&'static str> {
+        let finds = self.session.as_ref().is_none_or(|s| s.has_radio());
+        // A station never runs out, and no service makes a radio of one.
+        let end = self.queue_end().or(self.now_playing.track.as_ref());
+        let station = end.is_some_and(|end| crate::catalogue::Session::is_station(&end.id));
+        match self.queue.repeat {
+            _ if !finds => Some("this service finds no similar songs to follow the queue"),
+            _ if station => Some("a radio station has no end for songs to follow"),
+            crate::playback::Repeat::All => Some("the queue repeats: it has no end to follow"),
+            _ => None,
+        }
+    }
+
     fn toggle_autoplay(&mut self) -> Option<Action> {
+        if let Some(why) = self.nothing_follows() {
+            self.say(why);
+            return None;
+        }
         self.config.playback.autoplay = !self.config.playback.autoplay;
         self.autoplay_changed();
         if !self.save_config() {
@@ -8410,9 +8428,23 @@ impl App {
         // A radio that named only songs queued then has some to bring once
         // they left.
         self.queue.forget_dead_ends();
-        if self.config.playback.autoplay {
-            return;
+        if !self.config.playback.autoplay {
+            self.leave_autoplay_out();
         }
+    }
+
+    /// Repeated whole, the queue has no end for songs to follow: those
+    /// autoplay found leave it, as in Sonora, or they would come round with
+    /// what was asked for.
+    fn set_repeat(&mut self, repeat: crate::playback::Repeat) {
+        self.queue.repeat = repeat;
+        if repeat == crate::playback::Repeat::All {
+            self.queue.forget_dead_ends();
+            self.leave_autoplay_out();
+        }
+    }
+
+    fn leave_autoplay_out(&mut self) {
         let (row, before) = (self.queue_list.selected, self.queue.len());
         self.queue_list.selected = self.queue.leave_autoplay_out(row);
         // As for a row taken out by hand: the covers of those that left
@@ -8488,8 +8520,9 @@ impl App {
         // An answer for an end the queue no longer has (a track added,
         // another album started) belongs behind nothing now; the new end
         // is asked about in its turn. One asked for before autoplay was
-        // turned off is wanted no more than the songs that left with it.
-        let wanted = self.config.playback.autoplay;
+        // turned off, or the queue repeated, is wanted no more than the
+        // songs that left with it.
+        let wanted = self.config.playback.autoplay && self.nothing_follows().is_none();
         if !wanted || self.queue_end().is_none_or(|end| end.id != seed) {
             return self.next_autoplay_seed();
         }
@@ -9625,7 +9658,7 @@ impl App {
                 self.shuffle_as(how.shuffles(), how == music::connect::Shuffle::Smart)
             }
             Command::Repeat(mode) => {
-                self.queue.repeat = mode.into();
+                self.set_repeat(mode.into());
                 None
             }
             Command::SetQueue { upcoming } => {

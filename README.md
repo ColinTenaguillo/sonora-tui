@@ -529,7 +529,7 @@ Press `?` in the app for the full list.
 | `n` / `p` | Next / previous in the queue |
 | `.` / `,` | Ten seconds forward / back in the track |
 | `e` / `E` | Queue the selected track, the tracks picked with `v`, or a whole album or playlist, next or after the rest, ahead of what autoplay found |
-| `Q` | What is playing next — `j`/`k` to move, `x` to remove, enter to play, `i` to switch autoplay off or on |
+| `Q` | What is playing next — `j`/`k` to move, `x` to remove, enter to play, `i` to switch autoplay off or on, where similar songs can follow: not on a service that finds none, under a radio station, or while the queue repeats |
 | `H` | What has been played; Enter queues the song next, and `n` goes to it. After what was played here comes what the service in use lists of the account's plays on any device, as in Sonora's history: Apple Music, Deezer and SoundCloud keep such a list, and so do Jellyfin, Plex and the Subsonic servers that date each play. It is read at sign-in and each time the history opens, a page further back from its last row, and never kept in the history file. One played on another service than the one in use stays listed, and `Y` still finds a link to it; the other keys that act on a track say where it was played instead, as its id there may be another song's here |
 | `z` | Shuffle what is to come in the queue; again, over a playlist or your saved songs, smart shuffle: a song the service recommends (marked ✦) after every three of the list's; again, off: the list goes on in its order after its last track played, and those it passed over come back with the next shuffle. In a folder, play the tracks of every playlist in it, however deep, shuffled |
 | `r` | Repeat: off, all, one |
@@ -604,7 +604,9 @@ apart the way the services' own clients keep them:
   the end of the queue. Turned off while you listen, with `i` or in
   Settings, it takes the tracks it found out of what is still to come, as
   Sonora does: the music stops after the last track you asked for, or
-  after the one playing where autoplay found it.
+  after the one playing where autoplay found it. So does repeating the
+  whole queue, which has no end to follow then: `i` says so, as it does
+  behind a radio station and on a service that finds no similar tracks.
 
 The queue is there again at the next start, as Sonora's is: with its
 shuffle and repeat, on the track it was left on, paused where the music
