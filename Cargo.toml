@@ -71,11 +71,9 @@ ratatui-image = { version = "12", default-features = false, features = ["crosste
 # `socks`: a feature is switched on for every user of a crate at once.
 # sonora's workspace asks for it on this reqwest, so its clients and ours
 # go through the SOCKS proxy of `[network]`. YouTube Music's client is on
-# reqwest 0.12, a second crate as far as cargo is concerned and built
-# without it, which `reqwest_012` names for that feature alone. It goes
-# the day that client asks for `socks` itself.
+# reqwest 0.12, a second crate as far as cargo is concerned, and asks for it
+# itself.
 reqwest = { version = "0.13.4", default-features = false, features = ["rustls-no-provider"] }
-reqwest_012 = { package = "reqwest", version = "0.12", default-features = false, features = ["socks"] }
 # aws-lc-rs rather than ring, through `prefer-post-quantum`: rustls offers
 # post-quantum key exchange (X25519MLKEM768) with it alone, and deprecates
 # ring for that. The feature puts it first before rustls 0.23.48, which
@@ -191,6 +189,10 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "objc2-app-kit", "WKNavigationAction", "WKUIDelegate", "WKWebView", "WKWebViewConfiguration", "WKWindowFeatures"] }
 
 [dev-dependencies]
+# The reqwest of YouTube Music's client, for `tests/proxy.rs` to see that it
+# goes through a SOCKS proxy. Without that feature here: it is the client's
+# own that is checked.
+reqwest_012 = { package = "reqwest", version = "0.12", default-features = false }
 ctor = "1"
 insta = "1"
 # A clock a test can let run on: a thirty-second wait passes at once.
