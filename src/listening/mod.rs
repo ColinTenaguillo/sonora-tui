@@ -155,6 +155,14 @@ impl Room {
         self.needs.contains(&Capability::CrossProvider)
     }
 
+    /// Whether someone on another service could join: once every member's
+    /// app finds the others' songs on its own service, which one too old to
+    /// say does not, or once the session asks that of them all.
+    pub fn takes_any_provider(&self) -> bool {
+        let finds = |member: &Member| member.can(Capability::CrossProvider);
+        self.cross_provider() || self.members.iter().all(finds)
+    }
+
     /// Whether this app hosts the session, so leaving it ends it for
     /// everyone.
     pub fn hosting(&self) -> bool {
