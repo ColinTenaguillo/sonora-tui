@@ -1270,6 +1270,9 @@ pub async fn run(
     // actions.
     let (media_tx, media_rx) = mediakeys::channel();
     spawn_media_keys(action_tx.clone(), media_rx);
+    if config.ui.system_accent {
+        super::accent::follow(&action_tx);
+    }
 
     let pictures = picker.protocol_type() != ratatui_image::picker::ProtocolType::Halfblocks;
     watch_attaches(pictures, action_tx.clone());
@@ -1793,6 +1796,9 @@ fn side_effects(app: &mut App, action: &Action, out: &Outlets) {
             relink_scrobblers(app, setting, action_tx);
         }
         Action::SettingChanged(settings::Setting::Discord) => restart_presence(app),
+        Action::SettingChanged(settings::Setting::SystemAccent) if app.config.ui.system_accent => {
+            super::accent::follow(action_tx);
+        }
         Action::SettingChanged(settings::Setting::MatchRate) => {
             music::output::choose_match_rate(app.config.audio.match_rate);
             restart_engine(app, cmd_tx);

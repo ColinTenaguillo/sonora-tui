@@ -53,7 +53,7 @@ crate-private. `domain` is the dependency-free core.
 | `cargo test --lib` | The unit tests, including everything that draws |
 | `tests/keyboard.rs` | Drives the app by keystrokes and reads the rendered buffer |
 | `tests/architecture.rs` | The layering rules above |
-| `tests/mpris.rs` | Registers on a real D-Bus session and sends media-key commands |
+| `tests/mpris.rs` | Registers on a real D-Bus session, sends media-key commands, and changes the accent colour a desktop names |
 
 ```sh
 dbus-run-session -- cargo test --test mpris             # Linux only

@@ -1,3 +1,4 @@
+pub mod accent;
 pub mod ahead;
 pub mod aimarks;
 pub mod artistpick;
@@ -104,6 +105,9 @@ pub enum Action {
     /// A terminal attached to the tmux session the app runs in. It holds
     /// none of the covers sent before it came, so they are sent again.
     TerminalAttached,
+    /// The system's accent colour, as it is first read and at each change;
+    /// `None` while it has none set.
+    SystemAccent(Option<[u8; 3]>),
     /// The terminal has another size, which the next frame is laid out for.
     Resized,
     /// What the service wants on the way in: a code to confirm in the
@@ -2921,6 +2925,8 @@ pub struct App {
     pub releases_untold: bool,
     pub pins: Pins,
     pub palette: theme::Palette,
+    /// The accent colour the system last told, which nothing saves.
+    pub system_accent: Option<[u8; 3]>,
     /// `None` in tests and until the terminal has been probed.
     pub artwork: Option<artwork::Artwork>,
     /// Size of the main pane at the last draw. Scrolling needs to know how
@@ -3935,9 +3941,9 @@ impl App {
                 self.show_now_playing();
                 None
             }
-            settings::Setting::Theme | settings::Setting::Librefm => {
-                Some(Action::SettingChanged(which))
-            }
+            settings::Setting::Theme
+            | settings::Setting::SystemAccent
+            | settings::Setting::Librefm => Some(Action::SettingChanged(which)),
             // A seed whose radio was all AI music may lead somewhere now.
             settings::Setting::Ai => {
                 self.queue.forget_dead_ends();
@@ -4000,6 +4006,8 @@ impl App {
             state_path: kept.state_path,
             keymap: kept.keymap,
             palette: kept.palette,
+            // The system tells it once, and again only when it changes.
+            system_accent: kept.system_accent,
             artwork: kept.artwork,
             release: kept.release,
             release_since: kept.release_since,
@@ -6015,7 +6023,8 @@ impl App {
             | Action::Error(..)
             | Action::Tick
             | Action::LargerCovers { .. }
-            | Action::TerminalAttached) => self.on_app_action(a),
+            | Action::TerminalAttached
+            | Action::SystemAccent(..)) => self.on_app_action(a),
             Action::Resized => None,
             Action::ReadAheadDone => self.read_ahead_done(),
             Action::CoverFound(found) => {
@@ -6345,6 +6354,12 @@ impl App {
                 // again unless every cell is.
                 self.repaint = self.repaint.max(Repaint::Redraw);
                 None
+            }
+            // Windows tells of every colour that changes, the accent or not.
+            Action::SystemAccent(accent) if accent == self.system_accent => None,
+            Action::SystemAccent(accent) => {
+                self.system_accent = accent;
+                self.on_setting_changed(settings::Setting::SystemAccent)
             }
             other => unreachable!("{other:?} is routed elsewhere by update"),
         }
@@ -10334,8 +10349,12 @@ impl App {
 
     fn on_setting_changed(&mut self, setting: settings::Setting) -> Option<Action> {
         match setting {
-            settings::Setting::Theme => {
+            settings::Setting::Theme | settings::Setting::SystemAccent => {
                 self.palette = theme::Palette::from_config(&self.config.ui).0;
+                let worn = self.system_accent.filter(|_| self.config.ui.system_accent);
+                if let Some(accent) = worn {
+                    self.palette.wear(accent);
+                }
                 self.repaint = Repaint::Wipe;
                 None
             }

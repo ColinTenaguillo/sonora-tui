@@ -577,3 +577,74 @@ fn a_message_over_a_cover_is_drawn_whole_and_the_cover_again_once_it_goes() {
         }
     }
 }
+
+/// Every colour something is drawn in.
+fn inks(app: &mut App) -> std::collections::HashSet<ratatui::style::Color> {
+    let buf = geometry::draw(120, 40, |f, _a, _p| draw(f, app));
+    buf.content.iter().map(|cell| cell.fg).collect()
+}
+
+/// Settings, in a theme drawn in truecolor whatever terminal runs the test,
+/// with an accent set by hand.
+fn with_a_red_accent() -> App {
+    let mut app = signed_in(sidebar::Section::Settings);
+    app.config.ui.theme = "catppuccin".into();
+    (app.config.ui.colors).insert("accent".into(), "#ff0000".into());
+    app.update(Action::SettingChanged(settings::Setting::Theme));
+    app
+}
+
+#[test]
+fn the_system_s_accent_colour_is_drawn_while_its_row_is_on_and_follows_each_change() {
+    use crate::shell::Repaint;
+    use ratatui::style::Color;
+    const RED: Color = Color::Rgb(255, 0, 0);
+    // The system's blue and orange, as light as the theme's own accents.
+    const BLUE: Color = Color::Rgb(112, 181, 255);
+    const ORANGE: Color = Color::Rgb(255, 196, 112);
+    let mut app = with_a_red_accent();
+    go_to_setting(&mut app, settings::Setting::SystemAccent);
+
+    app.update(Action::SystemAccent(Some([0, 122, 255])));
+    let drawn = inks(&mut app);
+    assert!(drawn.contains(&RED) && !drawn.contains(&BLUE), "{drawn:?}");
+
+    press_through(&mut app, KeyCode::Char('l'));
+    assert!(app.config.ui.system_accent);
+    let row = setting_drawn(&mut app, "System accent colour");
+    assert!(row.contains("On"), "{row}");
+    let drawn = inks(&mut app);
+    assert!(drawn.contains(&BLUE) && !drawn.contains(&RED), "{drawn:?}");
+
+    app.take_repaint();
+    app.update(Action::SystemAccent(Some([255, 149, 0])));
+    assert!(inks(&mut app).contains(&ORANGE));
+    assert!(app.take_repaint() == Repaint::Wipe);
+    app.update(Action::SystemAccent(Some([255, 149, 0])));
+    assert!(app.take_repaint() == Repaint::None, "the same colour again");
+
+    app.update(Action::SystemAccent(None));
+    assert!(
+        inks(&mut app).contains(&RED),
+        "the system has none any more"
+    );
+
+    app.update(Action::SystemAccent(Some([0, 122, 255])));
+    press_through(&mut app, KeyCode::Char('l'));
+    assert!(!app.config.ui.system_accent);
+    let drawn = inks(&mut app);
+    assert!(drawn.contains(&RED) && !drawn.contains(&BLUE), "{drawn:?}");
+}
+
+#[test]
+fn the_system_s_accent_colour_is_kept_when_the_service_is_switched() {
+    // The system tells it once, and again only when it changes.
+    let mut app = with_a_red_accent();
+    app.config.ui.system_accent = true;
+    app.update(Action::SystemAccent(Some([0, 122, 255])));
+    app.update(Action::SwitchProvider);
+    app.config.ui.theme = "nord".into();
+    app.update(Action::SettingChanged(settings::Setting::Theme));
+    let blue = ratatui::style::Color::Rgb(112, 181, 255);
+    assert_eq!(app.palette.accent, blue);
+}

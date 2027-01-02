@@ -440,6 +440,29 @@ impl Palette {
         true
     }
 
+    /// Puts the system's accent colour in place of this palette's, as light as
+    /// Sonora makes it on its dark themes: a navy could not be read on a
+    /// terminal. White is mixed in, which keeps the hue. Where the accent it
+    /// replaces is one of the 256 colours, so is this.
+    pub fn wear(&mut self, accent: [u8; 3]) {
+        const LIGHTNESS: f32 = 0.72 * 255.0;
+        let most = accent.into_iter().fold(0, u8::max);
+        let least = accent.into_iter().fold(255, u8::min);
+        let lightness = (f32::from(most) + f32::from(least)) / 2.0;
+        let white = ((LIGHTNESS - lightness) / (255.0 - lightness)).max(0.0);
+        let [r, g, b] = accent.map(|channel| {
+            let channel = f32::from(channel);
+            (channel + (255.0 - channel) * white).round() as u8
+        });
+        // As light as this, no channel is under 112, and the steps of their
+        // cube from there are 95, 135, 175, 215 and 255.
+        let step = |channel: u8| (channel - 35) / 40;
+        self.accent = match self.accent {
+            Color::Indexed(_) => Color::Indexed(16 + 36 * step(r) + 6 * step(g) + step(b)),
+            _ => Color::Rgb(r, g, b),
+        };
+    }
+
     /// The palette a config asks for, and what could not be read.
     ///
     /// Best-effort by design: a line that cannot be read is skipped and
@@ -563,6 +586,32 @@ mod tests {
             assert!(mark.add_modifier.contains(Modifier::BOLD));
             assert!(!mark.add_modifier.contains(Modifier::UNDERLINED));
         }
+    }
+
+    #[test]
+    fn a_system_accent_is_lightened_until_it_reads_and_keeps_its_hue() {
+        let worn = |mut palette: Palette, accent| {
+            palette.wear(accent);
+            palette.accent
+        };
+        let catppuccin = named("catppuccin").unwrap();
+        for (system, drawn) in [
+            ([0, 0, 128], [160, 160, 208]),
+            ([0, 0, 0], [184, 184, 184]),
+            // Light enough as they are.
+            ([255, 224, 160], [255, 224, 160]),
+            ([255, 255, 255], [255, 255, 255]),
+        ] {
+            let [r, g, b] = drawn;
+            assert_eq!(worn(catppuccin, system), Color::Rgb(r, g, b));
+        }
+        // A terminal of 256 colours is given one of them.
+        let indexed = Palette {
+            accent: Color::Indexed(48),
+            ..catppuccin
+        };
+        assert_eq!(worn(indexed, [0, 122, 255]), Color::Indexed(75));
+        assert_eq!(worn(indexed, [0, 0, 128]), Color::Indexed(146));
     }
 
     /// A config naming a theme and nothing else.

@@ -966,6 +966,9 @@ pub struct UiConfig {
     /// colours themselves can still be set one by one below, and those win
     /// over whichever theme is named.
     pub theme: String,
+    /// Whether the system's accent colour takes the place of the theme's,
+    /// and of one set by hand below. Off by default, as in Sonora.
+    pub system_accent: bool,
     /// Colours set by hand, as `name = "#rrggbb"`.
     ///
     /// Each overrides that one colour of the named theme and leaves the
@@ -984,6 +987,7 @@ impl Default for UiConfig {
             list_view: false,
             notifications: false,
             theme: String::new(),
+            system_accent: false,
             colors: std::collections::HashMap::new(),
         }
     }
@@ -1855,6 +1859,7 @@ pub(crate) mod tests {
             halfblocks = true
             notifications = true
             theme = "catppuccin"
+            system_accent = true
             colors = { accent = "#ff0000" }
 
             [playback]

@@ -4,6 +4,9 @@
 //! checked by calling the handlers directly: what matters is that the name
 //! appears on the bus and that a command sent over it reaches the app. This
 //! starts a private session bus and does exactly that.
+//!
+//! The desktop's accent colour comes over the same bus, so it is read here
+//! too.
 #![cfg(target_os = "linux")]
 
 use std::collections::HashMap;
@@ -501,4 +504,109 @@ async fn a_cover_is_published_as_a_file_and_never_as_the_address_that_carries_th
     };
     let cleared = tokio::time::timeout(PATIENCE, cleared).await;
     assert_eq!(cleared, Ok(()), "{last} is still there");
+}
+
+/// Where a desktop's portal keeps its settings.
+const PORTAL: &str = "/org/freedesktop/portal/desktop";
+const SETTINGS: &str = "org.freedesktop.portal.Settings";
+
+const APPEARANCE: &str = "org.freedesktop.appearance";
+const ORANGE: (f64, f64, f64) = (1.0, 0.5, 0.0);
+const BLUE: (f64, f64, f64) = (0.0, 0.0, 1.0);
+
+/// The settings of a desktop, with its accent colour. Where it has none yet,
+/// it is set to blue just as it is asked for.
+struct Portal(Option<(f64, f64, f64)>);
+
+#[zbus::interface(name = "org.freedesktop.portal.Settings")]
+impl Portal {
+    async fn read_one(
+        &self,
+        #[zbus(connection)] bus: &zbus::Connection,
+        namespace: &str,
+        key: &str,
+    ) -> zbus::fdo::Result<OwnedVariant> {
+        assert_eq!((namespace, key), (APPEARANCE, "accent-color"));
+        if let Some(accent) = self.0 {
+            return Ok(a_colour(accent));
+        }
+        changed(bus, APPEARANCE, "accent-color", a_colour(BLUE)).await;
+        Err(zbus::fdo::Error::Failed("no such setting".into()))
+    }
+}
+
+impl Portal {
+    /// On the bus before it is asked for, or asking would start the real one.
+    async fn open(self) -> zbus::Connection {
+        let bus = zbus::connection::Builder::session()
+            .name("org.freedesktop.portal.Desktop")
+            .serve_at(PORTAL, self);
+        bus.build().await.expect("a portal")
+    }
+}
+
+/// The portal on `bus` says that a setting is now `value`.
+async fn changed(bus: &zbus::Connection, namespace: &str, key: &str, value: OwnedVariant) {
+    let signal = (namespace, key, value);
+    let sent = bus.emit_signal(None::<&str>, PORTAL, SETTINGS, "SettingChanged", &signal);
+    sent.await.expect("SettingChanged");
+}
+
+fn a_colour(channels: (f64, f64, f64)) -> OwnedVariant {
+    let colour = zbus::Variant::from(channels);
+    colour.try_into().expect("a colour holds no file")
+}
+
+type Told = tokio::sync::mpsc::UnboundedReceiver<sonora_tui::shell::Action>;
+
+async fn next_told(told: &mut Told) -> String {
+    let action = tokio::time::timeout(PATIENCE, told.recv()).await;
+    format!("{:?}", action.ok().flatten().expect("nothing was told"))
+}
+
+#[tokio::test]
+async fn the_accent_colour_is_read_from_the_desktop_s_portal_and_followed() {
+    let Some(_bus) = PrivateBus::start().await else {
+        eprintln!("no dbus-daemon; skipping");
+        return;
+    };
+    let portal = Portal(Some(ORANGE)).open().await;
+    let (actions, mut told) = tokio::sync::mpsc::unbounded_channel();
+    // The second time, as the row in Settings is turned on again, does
+    // nothing: the colour would be told twice.
+    sonora_tui::shell::accent::follow(&actions);
+    sonora_tui::shell::accent::follow(&actions);
+    assert_eq!(
+        next_told(&mut told).await,
+        "SystemAccent(Some([255, 128, 0]))"
+    );
+
+    // Neither is the accent colour of the desktop.
+    let dark = OwnedVariant::from(1_u32);
+    changed(&portal, APPEARANCE, "color-scheme", dark).await;
+    changed(&portal, "org.example", "accent-color", a_colour(ORANGE)).await;
+    changed(&portal, APPEARANCE, "accent-color", a_colour(BLUE)).await;
+    assert_eq!(
+        next_told(&mut told).await,
+        "SystemAccent(Some([0, 0, 255]))"
+    );
+    // How a portal says that none is set.
+    let none = a_colour((-1.0, -1.0, -1.0));
+    changed(&portal, APPEARANCE, "accent-color", none).await;
+    assert_eq!(next_told(&mut told).await, "SystemAccent(None)");
+}
+
+#[tokio::test]
+async fn an_accent_colour_first_set_as_the_portal_is_asked_for_it_is_told() {
+    let Some(_bus) = PrivateBus::start().await else {
+        eprintln!("no dbus-daemon; skipping");
+        return;
+    };
+    let _portal = Portal(None).open().await;
+    let (actions, mut told) = tokio::sync::mpsc::unbounded_channel();
+    sonora_tui::shell::accent::watch(actions);
+    assert_eq!(
+        next_told(&mut told).await,
+        "SystemAccent(Some([0, 0, 255]))"
+    );
 }

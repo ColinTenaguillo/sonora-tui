@@ -38,6 +38,8 @@ pub enum Setting {
     Notifications,
     NerdFont,
     Theme,
+    /// Whether the system's accent colour takes the place of the theme's.
+    SystemAccent,
     /// Which kind of lyrics goes ahead of the others.
     LyricsFirst,
     /// Whether a line in another writing system is drawn with how it is
@@ -112,7 +114,7 @@ pub enum Kind {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 59] = [
+    pub const ALL: [Setting; 60] = [
         Setting::Service,
         Setting::Channel,
         Setting::Quality,
@@ -130,6 +132,7 @@ impl Setting {
         Setting::Notifications,
         Setting::NerdFont,
         Setting::Theme,
+        Setting::SystemAccent,
         Setting::LyricsFirst,
         Setting::Romanized,
         Setting::RomanizedFirst,
@@ -196,6 +199,7 @@ impl Setting {
             | Setting::SponsorBlock
             | Setting::Notifications
             | Setting::NerdFont
+            | Setting::SystemAccent
             | Setting::Romanized
             | Setting::RomanizedFirst
             | Setting::Romanize(_)
@@ -244,7 +248,7 @@ impl Setting {
             | Setting::Ai
             | Setting::SponsorBlock
             | Setting::Notifications => "Playback",
-            Setting::NerdFont | Setting::Theme => "Appearance",
+            Setting::NerdFont | Setting::Theme | Setting::SystemAccent => "Appearance",
             Setting::LyricsFirst
             | Setting::Romanized
             | Setting::RomanizedFirst
@@ -317,6 +321,7 @@ impl Setting {
             Setting::Notifications => "Notify on track change",
             Setting::NerdFont => "Nerd font icons",
             Setting::Theme => "Theme",
+            Setting::SystemAccent => "System accent colour",
             Setting::LyricsFirst => "Lyrics first",
             Setting::Romanized => "Romanised lyrics",
             Setting::RomanizedFirst => "Romanisation first",
@@ -387,6 +392,7 @@ impl Setting {
             Setting::Notifications => "A desktop notification, with the cover, when a track starts.",
             Setting::NerdFont => "Needs a nerd font. Empty boxes mean you have none: turn it off.",
             Setting::Theme => "{h} or {l} to pick one; the colours change at once.",
+            Setting::SystemAccent => "Take the accent colour set in your system, where it has one, over the theme's, and follow it as it changes.",
             Setting::LyricsFirst => "Timed by word, or with two singers told apart, whichever source has them; or the first source with synced ones. {h} or {l} to pick.",
             Setting::Romanized => "Under a line of the lyrics ({L}) in a writing system picked below, how it is read in Latin letters, worked out on this machine.",
             Setting::RomanizedFirst => "Make the romanisation the line, with the original under it.",
@@ -767,6 +773,7 @@ pub fn cycle(config: &mut crate::config::Config, setting: Setting, forward: bool
             let next = if forward { at + 1 } else { at + n - 1 };
             config.ui.theme = themes[next % n].to_string();
         }
+        Setting::SystemAccent => config.ui.system_accent = !config.ui.system_accent,
         Setting::LyricsFirst => {
             let all = &crate::config::LyricsFirst::ALL;
             config.lyrics.prefer = step(all, config.lyrics.prefer, forward);
@@ -1146,6 +1153,7 @@ fn value_of(
         Setting::Ai => on_off(config.playback.ai),
         Setting::SponsorBlock => on_off(config.playback.sponsorblock),
         Setting::Notifications => on_off(config.ui.notifications),
+        Setting::SystemAccent => on_off(config.ui.system_accent),
         Setting::LyricsFirst => config.lyrics.prefer.label().to_string(),
         Setting::Romanized => on_off(config.lyrics.romanized),
         Setting::RomanizedFirst => on_off(config.lyrics.romanized_first),
@@ -1579,6 +1587,13 @@ mod tests {
         assert_eq!(config.ui.theme, super::super::theme::THEMES[1]);
         cycle(&mut config, Setting::Theme, false);
         assert_eq!(config.ui.theme, super::super::theme::THEMES[0]);
+
+        assert_eq!(Setting::SystemAccent.kind(), Kind::Toggle);
+        assert_eq!(value_of(&config, Setting::SystemAccent, &[]), "Off");
+        cycle(&mut config, Setting::SystemAccent, true);
+        assert_eq!(value_of(&config, Setting::SystemAccent, &[]), "On");
+        cycle(&mut config, Setting::SystemAccent, false);
+        assert_eq!(value_of(&config, Setting::SystemAccent, &[]), "Off");
     }
 
     #[test]

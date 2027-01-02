@@ -110,7 +110,8 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
 - Cover art through the terminal's image protocol, or half blocks where
   there is none, asked only of public addresses and of a server you
   signed in to
-- Seven themes, and any colour by hand
+- Seven themes, any colour by hand, and your system's accent colour if you
+  want it
 
 ## Install
 
@@ -1014,6 +1015,17 @@ selection = "#585b70"
 The eleven names are `accent`, `text`, `dim`, `heading`, `surface`,
 `selection`, `quality`, `track`, `placeholder`, `border` and `on_accent`.
 Values are `#rrggbb`, with the `#` optional.
+
+```toml
+[ui]
+system_accent = true   # off by default
+```
+
+The accent colour set in your system, over the theme's and over one set by
+hand; "System accent colour" in Settings is the same key. It changes as the
+system's does, and is lightened where it would be too dark to read. macOS and
+Windows have one; on Linux the desktop names it through the XDG settings
+portal, as GNOME and KDE do. Where there is none, the theme keeps its own.
 
 A line that cannot be read is skipped, not fatal. A misspelt colour name or a
 value that is not `#rrggbb` leaves that one colour as the theme had it, keeps
