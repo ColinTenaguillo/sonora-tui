@@ -10692,12 +10692,14 @@ impl App {
                 self.pick_card(row, card)?;
                 self.press(KeyCode::Enter)
             }
+            // The artist and search pages stack rows that do not say which
+            // they are, and the key would act on the one lit.
             mouse::Spot::Step { row, right } => {
-                self.pick_row(row)?;
+                self.pick_row(row?)?;
                 self.move_horizontal(if right { Dir::Right } else { Dir::Left })
             }
             mouse::Spot::SeeAll { row } => {
-                self.pick_row(row)?;
+                self.pick_row(row?)?;
                 Some(Action::SeeAll)
             }
         }
@@ -10732,12 +10734,8 @@ impl App {
         self.press(KeyCode::Enter)
     }
 
-    /// The `row`th row of the page of rows showing selected; with none
-    /// named, the view showing has one row of cards, or none.
-    fn pick_row(&mut self, row: Option<usize>) -> Option<()> {
-        let Some(row) = row else {
-            return Some(());
-        };
+    /// The `row`th row of the page of rows showing selected.
+    fn pick_row(&mut self, row: usize) -> Option<()> {
         if !self.on_home() {
             return None;
         }
@@ -10747,8 +10745,8 @@ impl App {
 
     /// The `card`th card of the `row`th row, or of the grid, selected.
     fn pick_card(&mut self, row: Option<usize>, card: usize) -> Option<()> {
-        self.pick_row(row)?;
-        if row.is_some() {
+        if let Some(row) = row {
+            self.pick_row(row)?;
             let row = self.rows_on_screen_mut().current_row_mut()?;
             row.state.selected = card;
             return Some(());
