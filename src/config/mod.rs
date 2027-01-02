@@ -1015,8 +1015,9 @@ pub struct AudioConfig {
     /// or empty for the system's default. A direct one is played on past
     /// the sound server, taken from every other app: bit-perfect.
     pub output: String,
-    /// On a direct output, run the device at each track's own sample rate,
-    /// so nothing resamples it on the way to the DAC.
+    /// Play each track at its own sample rate: on a direct output, so
+    /// nothing resamples it on the way to the DAC, and through PipeWire or
+    /// PulseAudio, which may still convert it.
     pub match_rate: bool,
 }
 

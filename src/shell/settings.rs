@@ -379,7 +379,7 @@ impl Setting {
             Setting::Equalizer => "A preset, or off to leave the signal alone.",
             Setting::Limiter => "Turn peaks over full scale down instead of clipping them, while the equaliser is on.",
             Setting::Output => "{h} or {l} to pick one, {Enter} to play on it. A direct one is bit-perfect, with the volume full and the equaliser and loudness off.",
-            Setting::MatchRate => "On a direct output, the device follows each track's sample rate, so nothing resamples it.",
+            Setting::MatchRate => "On a direct output, or through PipeWire or PulseAudio, play each track at its own sample rate, with a short gap when it changes.",
             Setting::Autoplay => "Keep playing something similar when the queue runs out.",
             Setting::Explicit => "Off, tracks marked E will not play.",
             Setting::Ai => "Off, songs marked as made by AI leave the queue and radios; one you start still plays.",

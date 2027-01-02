@@ -114,8 +114,8 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
 ## Install
 
 Runs on macOS 12 or later (Apple Silicon, Intel), Linux (x86_64,
-aarch64) and Windows (x86_64). On Linux it plays through ALSA, which every
-desktop has.
+aarch64) and Windows (x86_64). On Linux it plays through PipeWire or
+PulseAudio, and through ALSA where neither runs.
 
 ### Installer script (recommended)
 
@@ -688,7 +688,7 @@ equalizer = "off"       # or flat, rock, pop, jazz, classical, electronic, acous
                         # vocal, bass-boost, bass-reducer, treble-boost, loudness
 limiter = false         # with the equaliser on, turn peaks down instead of clipping them
 output = ""             # empty for the system's default, or an id the Output row picks
-match_rate = false      # on a direct output, follow each track's sample rate
+match_rate = false      # follow each track's sample rate, on a direct output or a Linux sound server
 ```
 
 The volume moves on its row of Settings, with `h` and `l`: no key changes
@@ -699,11 +699,15 @@ the Limiter row on, they are turned down instead, at once.
 **Bit-perfect.** The Output row lists every output the system offers, `h`
 and `l` to pick and Enter to play on it. One marked `direct` is played on past
 the sound server and taken from every other app while it plays: on macOS
-through CoreAudio's hog mode, on Linux as the sound card's own ALSA device.
+through CoreAudio's hog mode, on Windows in WASAPI's exclusive mode, on Linux
+as the sound card's own ALSA device.
 With Match sample rate on, a direct output switches to each track's own rate,
 so nothing resamples it on the way to the DAC, and back to its own when you
 quit. For the samples to reach it untouched, keep the volume full and the
-equaliser and normalisation off.
+equaliser and normalisation off. The row also works through PipeWire and
+PulseAudio: each track is handed to the sound server at its own rate, which
+the server may still convert. Either way there is a short gap when the rate
+changes. Elsewhere a shared output leaves it without effect.
 
 On Linux, a volume mixer lists the stream under the song playing, as
 `sonora-tui · Title - Artist`.
@@ -1125,9 +1129,10 @@ and Settings, passwords included.
 
 - **One service at a time.** Switching signs out of the view, not of the
   account: each service keeps its session.
-- **Bit-perfect only on a direct output.** A shared one, the default, is left
-  at the rate it runs at, so content is resampled to it. The quality badge
-  reports what the service delivered, not what reached the speakers.
+- **Bit-perfect only on a direct output.** A shared one, the default, runs at
+  the rate the system gives it, so content may be resampled to it, also by
+  PipeWire or PulseAudio with Match sample rate on. The quality badge reports
+  what the service delivered, not what reached the speakers.
 - **No videos.** This plays audio, so the video rows on genre pages are left
   out.
 - **A card's year is what the service sends.** Spotify and YouTube Music
