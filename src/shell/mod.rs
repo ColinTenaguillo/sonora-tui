@@ -9209,6 +9209,9 @@ impl App {
         if searchview::Tab::from_index(state.tab) != searchview::Tab::Top {
             return None;
         }
+        if state.top == searchview::TopSection::Stations {
+            return Some(Action::GoToSection(sidebar::Section::Radio));
+        }
         let tab = state.top.listed_in()?;
         state.tab = searchview::Tab::ALL.iter().position(|t| *t == tab)?;
         None

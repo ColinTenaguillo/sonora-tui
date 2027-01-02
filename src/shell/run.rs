@@ -12271,6 +12271,43 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_search_finds_a_station_the_server_keeps_enter_tunes_in_and_o_opens_radio() {
+        let song = music::Track {
+            id: Some("jazz".into()),
+            name: "Jazz".into(),
+            ..Default::default()
+        };
+        let shelf = crate::catalogue::Shelf {
+            all_tracks: Some(vec![song]),
+            ..stations(true)
+        };
+        let mut looped = Looped::signed_in(shelf, Section::Music).await;
+        let session = looped.app.session.clone().expect("signed in");
+        looped.app.update(Action::SessionOpened(session));
+        looped.press('s').await;
+        typed(&mut looped, "jazz");
+        looped.press_code(KeyCode::Enter).await;
+        // The song is the best match, and the only one.
+        looped.press('j').await;
+        let app = &mut looped.app;
+        let buf = crate::shell::geometry::draw(100, 40, |f, _, _| crate::shell::draw(f, app));
+        let screen = crate::shell::geometry::text(&buf);
+        for (text, shown) in [
+            ("Stations", true),
+            ("Jazz FM", true),
+            ("jazz.test", true),
+            ("Talk", false),
+        ] {
+            assert_eq!(screen.contains(text), shown, "{text}:\n{screen}");
+        }
+        looped.press_code(KeyCode::Enter).await;
+        assert_eq!(played(&looped), [JAZZ]);
+        looped.press('o').await;
+        assert!(looped.app.search.is_none(), "the search is left");
+        assert_eq!(looped.app.sidebar.section(), Section::Radio);
+    }
+
     /// "blue" sent to the service with "Blue in Green", which has yet to
     /// answer.
     async fn searching_blue() -> Looped {

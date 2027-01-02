@@ -1149,6 +1149,10 @@ fn ids<T, I>(kind: &str, listed: anyhow::Result<Vec<T>>, id: impl Fn(T) -> I) ->
 /// can take its time over them, and the page shows without.
 const CREDITS_DEADLINE: Duration = Duration::from_secs(10);
 
+/// How long a search waits for the stations the server keeps, as the songs
+/// it found are not to wait on them.
+const STATIONS_DEADLINE: Duration = Duration::from_secs(3);
+
 /// The credited artists who have a page to open: a credit with no id
 /// names someone without one, and so does a video channel's, as YouTube
 /// credits a fan upload.
@@ -1563,8 +1567,9 @@ fn kind_of(hit: &logic::search::Hit) -> Option<crate::search::Kind> {
         Hit::Album(_) => Some(Kind::Album),
         Hit::Artist(_) => Some(Kind::Artist),
         Hit::Playlist(_) => Some(Kind::Playlist),
-        // Neither is asked for here.
-        Hit::Radio(_) | Hit::Station(_) | Hit::Account(_) => None,
+        Hit::Radio(_) => Some(Kind::Station),
+        // Only a link finds these.
+        Hit::Station(_) | Hit::Account(_) => None,
     }
 }
 
@@ -3432,6 +3437,9 @@ impl Session {
     /// so a quick kind shows while a slow one is still on its way, as on
     /// Sonora's search page; the portraits wait for the whole answer.
     /// With the results comes what a kind that failed said, if one did.
+    /// No service searches the stations its server keeps: they are listed
+    /// beside the search and ranked with the whole answer, and a server that
+    /// cannot list them, or not in time, leaves it without any.
     pub async fn search(
         &self,
         query: &str,
@@ -3443,16 +3451,27 @@ impl Session {
         let showing = async {
             while let Some(part) = parts.recv().await {
                 landed.put(part);
-                let mut results = self.ranked(query, &landed, &mine);
+                let mut results = self.ranked(query, &landed, &mine, &[]);
                 // As on Sonora's page, nothing is the best of a part.
                 results.best = None;
                 give_faces(&mut results.artists, &Default::default(), [&landed, &mine]);
                 show(results);
             }
         };
-        let (found, ()) = tokio::join!(self.api.search_with_preview(query, preview), showing);
+        let listing = async {
+            if !self.keeps_stations() {
+                return Vec::new();
+            }
+            let listed = tokio::time::timeout(STATIONS_DEADLINE, self.radio_stations()).await;
+            let listed = listed.unwrap_or_else(|late| Err(Error::Other(late.to_string())));
+            listed
+                .inspect_err(|error| tracing::warn!("no stations to search: {error}"))
+                .unwrap_or_default()
+        };
+        let search = self.api.search_with_preview(query, preview);
+        let (found, (), stations) = tokio::join!(search, showing, listing);
         let (found, trouble) = kept(found)?;
-        let mut results = self.ranked(query, &found, &mine);
+        let mut results = self.ranked(query, &found, &mine, &stations);
         let unpictured = results.artists.iter().filter(|a| a.picture.is_none());
         let portraits = self.portraits(unpictured.map(|a| a.id.clone()).collect());
         give_faces(&mut results.artists, &portraits.await, [&found, &mine]);
@@ -3483,7 +3502,13 @@ impl Session {
     /// What a search shows of what the service `found` and of what is
     /// `mine`, as Sonora ranks them: what is the listener's own first among
     /// equals. An artist without a page of their own is none to show.
-    fn ranked(&self, query: &str, found: &Catalog, mine: &Catalog) -> Results {
+    fn ranked(
+        &self,
+        query: &str,
+        found: &Catalog,
+        mine: &Catalog,
+        stations: &[music::RadioStation],
+    ) -> Results {
         use logic::search::{Hit, SearchRows};
         // A server or a folder of files holds nothing but the listener's own,
         // and its own search goes through all of it.
@@ -3501,7 +3526,9 @@ impl Session {
             playlists: &[&mine.playlists],
         };
         let kept = |id: &music::TrackId| held.contains(id);
-        let hits = logic::search::rank_kept(rows, &kept, &[], found, &Default::default(), query);
+        let kept_stations: Vec<_> = stations.iter().collect();
+        let faces = Default::default();
+        let hits = logic::search::rank_kept(rows, &kept, &kept_stations, found, &faces, query);
 
         let listed = |id: &music::ItemId| {
             let mut albums = mine.albums.iter().chain(&found.albums);
@@ -3509,6 +3536,7 @@ impl Session {
         };
         let (mut tracks, mut albums) = (Vec::new(), Vec::new());
         let (mut artists, mut playlists) = (Vec::new(), Vec::new());
+        let mut stations = Vec::new();
         // The first of them that is shown: a folder's index may list a file
         // deleted here a while longer.
         let shown = |hit: &&Hit| match hit {
@@ -3543,8 +3571,9 @@ impl Session {
                     let mut lists = mine.playlists.iter().chain(&found.playlists);
                     playlists.extend(lists.find(|p| p.id == hit.id).cloned());
                 }
-                // Neither is asked for here.
-                Hit::Radio(_) | Hit::Station(_) | Hit::Account(_) => {}
+                Hit::Radio(station) => stations.push(*station),
+                // Only a link finds these.
+                Hit::Station(_) | Hit::Account(_) => {}
             }
         }
         let id = |t: &music::Track| t.id.as_ref().map(ToString::to_string).unwrap_or_default();
@@ -3562,6 +3591,7 @@ impl Session {
             tracks: self.on_disk(self.tracks(tracks)),
             albums: albums.into_iter().map(album).collect(),
             playlists: playlists.into_iter().map(playlist).collect(),
+            stations,
             best,
         }
     }
@@ -6329,7 +6359,9 @@ mod tests {
             ..Default::default()
         };
         let session = super::Session::sample();
-        let mut shown = session.ranked("a", &found, &Default::default()).artists;
+        let mut shown = session
+            .ranked("a", &found, &Default::default(), &[])
+            .artists;
         let names = |shown: &[Artist]| -> Vec<String> {
             let names = shown.iter().map(|a| a.name.clone());
             names.collect()
@@ -6342,7 +6374,9 @@ mod tests {
             tracks: vec![eve],
             ..Default::default()
         };
-        let mut theirs = session.ranked("eve", &Default::default(), &mine).artists;
+        let mut theirs = session
+            .ranked("eve", &Default::default(), &mine, &[])
+            .artists;
         shown.append(&mut theirs);
         super::give_faces(&mut shown, &portraits, [&found, &mine]);
         let pictures: Vec<_> = shown.iter().map(|a| a.picture.as_deref()).collect();
@@ -6367,7 +6401,7 @@ mod tests {
             artists: vec![artist_named("John Lennon", None)],
             ..Default::default()
         };
-        let results = super::Session::sample().ranked("john", &found, &mine);
+        let results = super::Session::sample().ranked("john", &found, &mine, &[]);
         let last = results.artists.last().map(|artist| artist.name.as_str());
         assert_eq!((results.artists.len(), last), (21, Some("John Lennon")));
     }
@@ -6388,7 +6422,7 @@ mod tests {
             ..Default::default()
         };
         let session = super::Session::sample();
-        let results = session.ranked("blue", &found, &Default::default());
+        let results = session.ranked("blue", &found, &Default::default(), &[]);
         assert_eq!(titles(&results)[..3], ["Blue", "Song 0", "Song 1"]);
         assert_eq!(results.tracks.len(), 30, "past the twenty ranked too");
 
@@ -6423,7 +6457,7 @@ mod tests {
             playlists: vec![list("theirs", "Blue hits"), list("pl", "Blue nights")],
             ..found
         };
-        let results = session.ranked("blue", &found, &mine);
+        let results = session.ranked("blue", &found, &mine, &[]);
         let first = ["Blue in Green", "Kind of Blue", "Blue", "Song 0"];
         assert_eq!(titles(&results)[..4], first);
         assert_eq!(results.tracks.len(), 31, "each once");
@@ -6452,7 +6486,7 @@ mod tests {
             ..Default::default()
         };
         let session = super::Session::sample();
-        let results = session.ranked("yesterday", &found, &Default::default());
+        let results = session.ranked("yesterday", &found, &Default::default(), &[]);
         let titles: Vec<_> = results.tracks.iter().map(|t| &t.title[..]).collect();
         assert_eq!(titles, ["Yesterday Once More", "Yesterday"]);
         assert!(
@@ -6481,7 +6515,7 @@ mod tests {
         };
         let session = super::Session::sample();
         let best = |query: &str, found: &super::Catalog| {
-            let results = session.ranked(query, found, &Default::default());
+            let results = session.ranked(query, found, &Default::default(), &[]);
             results.best
         };
         for (query, kind) in [
@@ -6521,6 +6555,69 @@ mod tests {
         let (whole, _) = search.await.expect("found");
         assert!(!parts.is_empty() && parts.iter().all(Option::is_none));
         assert_eq!(whole.best, Some(Kind::Track));
+    }
+
+    /// A station the listener's server keeps, streamed from `host`.
+    fn station_at(name: &str, host: &str) -> music::RadioStation {
+        music::RadioStation {
+            id: name.into(),
+            name: name.into(),
+            address: format!("http://{host}/live"),
+            homepage: None,
+            cover: None,
+            server_cover: None,
+        }
+    }
+
+    #[test]
+    fn a_search_finds_the_listener_s_stations_by_name_or_host_and_one_can_be_the_best_match() {
+        use crate::search::Kind;
+        let kept = [
+            station_at("Jazz FM", "jazz.test"),
+            station_at("Talk", "voices.test"),
+        ];
+        let session = super::Session::sample();
+        for (query, names, best) in [
+            ("jazz", &["Jazz FM"][..], Some(Kind::Station)),
+            ("voices", &["Talk"], Some(Kind::Station)),
+            ("blue", &[], None),
+        ] {
+            let nothing = super::Catalog::default();
+            let results = session.ranked(query, &nothing, &nothing, &kept);
+            let found: Vec<_> = results.stations.iter().map(|s| &s.name[..]).collect();
+            assert_eq!((&found[..], results.best), (names, best), "{query}");
+            assert_eq!(
+                (results.total(), results.is_empty()),
+                (names.len(), names.is_empty())
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_that_cannot_list_its_stations_still_answers_a_search() {
+        for (name, found) in [("Blue FM", 1), ("down", 0), ("stalled", 0)] {
+            let shelf = crate::catalogue::Shelf {
+                all_tracks: Some(vec![song_of("s", "Blue in Green", "Miles", None)]),
+                stations: Some(vec![station_at(name, "blue.test")].into()),
+                ..Default::default()
+            };
+            let session = super::Session::sample_with(Arc::new(shelf));
+            let search = session.search("blue", drop);
+            let answer = tokio::time::timeout(Duration::from_secs(60), search).await;
+            let (results, trouble) = answer.expect("in time").expect("found");
+            assert_eq!((results.tracks.len(), results.stations.len()), (1, found));
+            assert_eq!(trouble, None, "nor is it said");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_search_of_a_service_without_stations_logs_no_trouble_listing_them() {
+        use crate::config::log;
+        let file = log::tests::Sink::default();
+        let _logged = tracing::subscriber::set_default(log::to(file.clone()));
+        let searched = super::Session::sample().search("blue", drop).await;
+        assert!(searched.is_ok());
+        assert!(!file.text().contains("stations"), "{}", file.text());
     }
 
     #[tokio::test]
@@ -6628,7 +6725,7 @@ mod tests {
         };
         let first = |session: &super::Session| {
             let mine = session.library_read();
-            let results = session.ranked("beatles yesterday", &found, &mine);
+            let results = session.ranked("beatles yesterday", &found, &mine, &[]);
             results.tracks[0].title.clone()
         };
         for (picked, read, best) in [
@@ -6664,7 +6761,7 @@ mod tests {
             ..Default::default()
         };
         let session = super::Session::sample();
-        let results = session.ranked("so what", &found, &Default::default());
+        let results = session.ranked("so what", &found, &Default::default(), &[]);
         let album = &results.albums[0];
         assert_eq!((&album.id[..], &album.title[..]), ("al", "Kind of Blue"));
         assert_eq!(album.artist, "Miles");

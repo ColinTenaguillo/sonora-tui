@@ -206,8 +206,9 @@ pub struct Shelf {
     /// The internet radio stations the server keeps, in its order: a shelf
     /// with some, even none, makes the service one that keeps them, as a
     /// Subsonic server does. Each listing is written down in `listed` as
-    /// "the stations"; it fails with one named "down" among them, and with
-    /// one named "refused" as a sign-in the service no longer takes.
+    /// "the stations"; it fails with one named "down" among them, with one
+    /// named "refused" as a sign-in the service no longer takes, and never
+    /// ends with one named "stalled".
     pub stations: Option<Mutex<Vec<RadioStation>>>,
     /// The rules each playlist is filled from, by its id: a shelf with
     /// some, even none, makes the service one that fills playlists from
@@ -1364,6 +1365,9 @@ impl RadioStations for Sample {
         }
         if named("refused") {
             return Err(music::SignInFailure(music::SignInProblem::Credentials).into());
+        }
+        if named("stalled") {
+            std::future::pending::<()>().await;
         }
         Ok(stations)
     }

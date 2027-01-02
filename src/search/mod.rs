@@ -10,6 +10,8 @@ pub enum Kind {
     Album,
     Artist,
     Playlist,
+    /// An internet radio station the listener's server keeps.
+    Station,
 }
 
 /// Everything one query turned up, the best of each kind first.
@@ -20,6 +22,7 @@ pub struct Results {
     pub albums: Vec<Album>,
     pub artists: Vec<Artist>,
     pub playlists: Vec<Playlist>,
+    pub stations: Vec<music::RadioStation>,
     /// The kind whose first row fits the query best of all.
     pub best: Option<Kind>,
 }
@@ -30,9 +33,11 @@ impl Results {
             && self.albums.is_empty()
             && self.artists.is_empty()
             && self.playlists.is_empty()
+            && self.stations.is_empty()
     }
 
     pub fn total(&self) -> usize {
-        self.tracks.len() + self.albums.len() + self.artists.len() + self.playlists.len()
+        let cards = self.albums.len() + self.artists.len() + self.playlists.len();
+        self.tracks.len() + cards + self.stations.len()
     }
 }

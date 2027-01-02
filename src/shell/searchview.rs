@@ -84,6 +84,7 @@ pub enum TopSection {
     Best,
     #[default]
     Tracks,
+    Stations,
     Artists,
     Albums,
     Playlists,
@@ -92,9 +93,10 @@ pub enum TopSection {
 impl TopSection {
     /// Every section, in the order they are drawn and declared, which is
     /// the place each has in an array of them.
-    pub const ALL: [TopSection; 5] = [
+    pub const ALL: [TopSection; 6] = [
         TopSection::Best,
         TopSection::Tracks,
+        TopSection::Stations,
         TopSection::Artists,
         TopSection::Albums,
         TopSection::Playlists,
@@ -115,16 +117,18 @@ impl TopSection {
         match self {
             TopSection::Best => "Best match",
             TopSection::Tracks => "Tracks",
+            TopSection::Stations => "Stations",
             TopSection::Artists => "Artists",
             TopSection::Albums => "Albums",
             TopSection::Playlists => "Playlists",
         }
     }
 
-    /// The tab that lists all of what the section shows some of.
+    /// The tab that lists all of what the section shows some of: none for
+    /// the stations, which Radio lists.
     pub fn listed_in(self) -> Option<Tab> {
         match self {
-            TopSection::Best => None,
+            TopSection::Best | TopSection::Stations => None,
             TopSection::Tracks => Some(Tab::Tracks),
             TopSection::Artists => Some(Tab::Artists),
             TopSection::Albums => Some(Tab::Albums),
@@ -145,14 +149,17 @@ pub fn above(results: &Results, kind: Kind) -> usize {
 
 /// The cards `section` of Top results shows, where it is a row of them.
 pub fn cards(results: &Results, section: TopSection) -> Vec<grid::Item<'_>> {
-    let (kind, tab) = match section {
+    let (kind, found) = match section {
         TopSection::Best | TopSection::Tracks => return Vec::new(),
-        TopSection::Artists => (Kind::Artist, Tab::Artists),
-        TopSection::Albums => (Kind::Album, Tab::Albums),
-        TopSection::Playlists => (Kind::Playlist, Tab::Playlists),
+        TopSection::Stations => {
+            let stations = results.stations.iter().map(grid::Item::Station);
+            (Kind::Station, stations.collect())
+        }
+        TopSection::Artists => (Kind::Artist, items(results, Tab::Artists)),
+        TopSection::Albums => (Kind::Album, items(results, Tab::Albums)),
+        TopSection::Playlists => (Kind::Playlist, items(results, Tab::Playlists)),
     };
-    let found = items(results, tab).into_iter();
-    found.skip(above(results, kind)).collect()
+    found.into_iter().skip(above(results, kind)).collect()
 }
 
 /// The card of the best match.
@@ -163,6 +170,7 @@ pub fn best(results: &Results) -> Option<carousel::Card> {
         Kind::Album => first(Tab::Albums),
         Kind::Artist => first(Tab::Artists),
         Kind::Playlist => first(Tab::Playlists),
+        Kind::Station => results.stations.first().map(carousel::station_card),
     }
 }
 
@@ -173,6 +181,7 @@ fn byline(kind: Kind, card: &carousel::Card) -> String {
         Kind::Album => "Album",
         Kind::Artist => "Artist",
         Kind::Playlist => "Playlist",
+        Kind::Station => "Station",
     };
     let by = [noun, &card.subtitle, &card.detail];
     let said = by.into_iter().filter(|part| !part.is_empty());
@@ -391,6 +400,7 @@ fn section_rows(results: &Results, section: TopSection) -> u16 {
             1 + track_rows(results, Tab::Top).len() as u16 * tracklist::ROW_HEIGHT
         }
         section => {
+            // A station has its name and where it streams from.
             let lines = section.listed_in().map_or(2, card_lines);
             artistview::HEADER_ROWS + carousel::card_height(lines)
         }
@@ -547,13 +557,13 @@ fn render_top_tracks<F>(
 
 /// Top results: a section of each kind, stacked.
 ///
-/// What fits best leads, then the tracks, and a row each of artists, albums
-/// and playlists, in the order of Sonora's page. Drawn as the artist page draws its
-/// sections: each a carousel or a track list, the one at the foot cut by the
-/// pane's edge, and the page scrolling by section so the selection stays on
-/// screen. Each section used to be budgeted into one screen instead, which
-/// dropped whole rows of covers and let the selection run off the bottom of
-/// the tracks.
+/// What fits best leads, then the tracks, and a row each of stations, artists,
+/// albums and playlists, in the order of Sonora's page. Drawn as the artist
+/// page draws its sections: each a carousel or a track list, the one at the
+/// foot cut by the pane's edge, and the page scrolling by section so the
+/// selection stays on screen. Each section used to be budgeted into one screen
+/// instead, which dropped whole rows of covers and let the selection run off
+/// the bottom of the tracks.
 fn render_top<F>(
     frame: &mut Frame,
     area: Rect,
@@ -726,6 +736,7 @@ mod tests {
                 })
                 .collect(),
             playlists: vec![crate::library::Playlist::sample("Essentials", 30)],
+            stations: Vec::new(),
             best: None,
         }
     }

@@ -436,6 +436,7 @@ fn some_results() -> crate::search::Results {
                 modified: None,
             })
             .collect(),
+        stations: Vec::new(),
         best: None,
     }
 }

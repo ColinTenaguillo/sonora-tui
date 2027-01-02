@@ -12,7 +12,21 @@ fn led_by(best: Kind) -> Results {
     results.albums[0].title = "Best album".into();
     results.artists[0].name = "Best artist".into();
     results.playlists[0].title = "Best playlist".into();
+    if best == Kind::Station {
+        results.stations = ["Best station", "Station 1"].map(station).into();
+    }
     results
+}
+
+fn station(name: &str) -> music::RadioStation {
+    music::RadioStation {
+        id: name.into(),
+        name: name.into(),
+        address: format!("http://{}.test/live", name.replace(' ', "")),
+        homepage: None,
+        cover: None,
+        server_cover: None,
+    }
 }
 
 fn searched(results: Results) -> App {
@@ -32,6 +46,7 @@ fn the_best_match_stands_above_the_rows_and_not_again_in_its_own() {
         (Kind::Album, "Best album", "Album · Daft Punk · 2001"),
         (Kind::Artist, "Best artist", "Artist"),
         (Kind::Playlist, "Best playlist", "Playlist · "),
+        (Kind::Station, "Best station", "Station · Beststation.test"),
     ] {
         let mut app = searched(led_by(kind));
         let screen = drawn_sized(&mut app, 120, 90);
@@ -356,6 +371,56 @@ fn the_songs_of_top_results_stay_best_first_whatever_the_tracks_tab_is_sorted_by
     // Nor do they sort the tab, which is out of sight.
     press(&mut app, KeyCode::Tab);
     assert_eq!(drawn_sized(&mut app, 120, 80), tab);
+}
+
+#[test]
+fn the_stations_found_stand_under_the_songs_and_a_low_window_scrolls_to_them() {
+    let mut app = searched(led_by(Kind::Station));
+    let screen = drawn_sized(&mut app, 120, 90);
+    let line = |text: &str| screen.lines().position(|line| line.contains(text));
+    let order = [
+        "Best match",
+        "Track 4",
+        "Stations",
+        "Station 1",
+        "Best artist",
+    ]
+    .map(line);
+    assert!(
+        order[0].is_some() && order.is_sorted(),
+        "{order:?}:\n{screen}"
+    );
+    down_to(&mut app, TopSection::Stations);
+    assert_eq!(lit(&app).as_deref(), Some("Station 1"));
+    let screen = drawn_sized(&mut app, 100, 30);
+    assert!(screen.contains("Station1.test"), "whole:\n{screen}");
+}
+
+#[test]
+fn the_cursor_shows_at_every_step_down_the_page_however_low_the_window() {
+    let _plain = crate::shell::icons::Fixed::at(false);
+    for (width, height) in [(80, 24), (100, 30), (140, 50)] {
+        let mut app = searched(led_by(Kind::Station));
+        // The best match, five songs and a row each of four kinds.
+        for step in 0..10 {
+            let backend = ratatui::backend::TestBackend::new(width, height);
+            let mut terminal = ratatui::Terminal::new(backend).expect("a terminal");
+            terminal.draw(|f| draw(f, &mut app)).expect("drawn");
+            let buf = terminal.backend().buffer();
+            // Past the sidebar, which shades the entry it is on, and from the
+            // gutter, where the shade of the first card starts.
+            let pane = width - app.last_main_width - 1;
+            let shaded = (0..height)
+                .flat_map(|y| (pane..width).map(move |x| (x, y)))
+                .filter(|&at| buf[at].bg == app.palette.selection)
+                .count();
+            let screen = geometry::text(buf);
+            // A card cut under its cover has a column each side of that.
+            assert!(shaded >= 16, "{width}x{height}, step {step}:\n{screen}");
+            press(&mut app, KeyCode::Char('j'));
+        }
+        assert_eq!(top(&app), TopSection::Playlists);
+    }
 }
 
 #[test]
