@@ -786,6 +786,9 @@ pub enum Action {
     /// Read a page of what the account played: the newest, or the one a
     /// cursor points at.
     LoadPlays(Option<String>),
+    /// A song read again for what signs in to its server in its cover, which
+    /// the covers put aside lack.
+    CoverSigned(Box<crate::domain::Track>),
     /// The playlists the service fills from rules, as cards, for the home
     /// page's row of stations.
     SmartLoaded(Vec<crate::domain::Card>),
@@ -2768,6 +2771,9 @@ pub struct App {
     /// Where the history is kept between runs. Set by `run` alone, so a
     /// test that plays a track writes nothing to the user's cache.
     pub history_file: Option<std::path::PathBuf>,
+    /// What signs in to the servers the covers of both are on, which their
+    /// files do not say.
+    pub cover_keys: crate::playback::CoverKeys,
     /// The same for the queue, and where the music was in it.
     pub queue_file: Option<std::path::PathBuf>,
     /// The entry of the queue the last run left the music on, by its uid,
@@ -3790,6 +3796,7 @@ impl App {
             last_main_height: kept.last_main_height,
             queue: kept.queue.emptied(),
             history_file: kept.history_file,
+            cover_keys: kept.cover_keys,
             queue_file: kept.queue_file,
             subsonic_kept_at: kept.subsonic_kept_at,
             plays: kept.plays,
@@ -4501,6 +4508,7 @@ impl App {
         let spotify = session.service() == Some(crate::config::ProviderKind::Spotify);
         self.wall_clock = spotify.then(std::time::SystemTime::now);
         self.opened_at = Some(tokio::time::Instant::now());
+        self.cover_keys.open(session.slug());
         self.session = Some(session);
         // The answer the last session owed of the account's plays is never
         // taken.
@@ -4588,9 +4596,8 @@ impl App {
         let mut any = false;
         let playing = self.now_playing.track.as_mut();
         for track in self.queue.copies().chain(playing) {
-            if track.cover.as_deref().is_some_and(left) {
-                track.cover = None;
-                any = true;
+            for cover in [&mut track.cover, &mut track.unsigned_cover] {
+                any |= cover.take_if(|cover| left(cover)).is_some();
             }
         }
         if any {
@@ -5867,6 +5874,7 @@ impl App {
             | Action::HomeLoaded(..)
             | Action::PlaysLoaded { .. }
             | Action::PlaysFailed { .. }
+            | Action::CoverSigned(..)
             | Action::SmartLoaded(..)
             | Action::LoadFailed { .. }
             | Action::FavouriteIdsLoaded(..)) => self.on_collection_action(a),
@@ -6574,6 +6582,12 @@ impl App {
                     let why = music::redact(&why);
                     self.say(format!("could not read older plays: {why}"));
                 }
+                None
+            }
+            Action::CoverSigned(song) => {
+                self.cover_keys.learn(&song);
+                self.sign_covers();
+                self.compose_home();
                 None
             }
             Action::SmartLoaded(cards) => {
@@ -7341,6 +7355,14 @@ impl App {
         tracing::warn!("session rejected — signing out");
         if let Some(provider) = &self.provider {
             provider.sign_out();
+            // The queue and the history stay, with covers the next sign-in
+            // signs its own way.
+            let slug = provider.slug();
+            self.cover_keys.forget(slug);
+            let playing = self.now_playing.track.as_mut();
+            for track in self.queue.copies().chain(playing) {
+                self.cover_keys.put_aside(slug, track);
+            }
         }
         self.end_session(EXPIRED)
     }
@@ -8813,11 +8835,38 @@ impl App {
 
     /// Writes what this app played to its file, where it keeps one: the
     /// service's own list of the account's plays is read again at each
-    /// sign-in, and is not this app's to keep.
-    pub(super) fn keep_history(&self) {
-        if let Some(path) = &self.history_file {
-            crate::playback::save_history(path, self.queue.played_here());
+    /// sign-in, and is not this app's to keep. The song just played can tell
+    /// what signs the covers of the others, unknown since a sign-out.
+    pub(super) fn keep_history(&mut self) {
+        let Some(path) = &self.history_file else {
+            return;
+        };
+        crate::playback::save_history(path, self.queue.played_here(), &self.cover_keys);
+        self.sign_covers();
+    }
+
+    /// The covers put aside signed, those whose server is known how to sign
+    /// in to.
+    fn sign_covers(&mut self) {
+        let playing = self.now_playing.track.as_mut();
+        let copies = self.queue.copies().chain(playing);
+        for track in copies.filter(|track| track.unsigned_cover.is_some()) {
+            self.cover_keys.sign(track);
         }
+    }
+
+    /// A song of the service signed in to whose cover is aside until what
+    /// signs it is known.
+    pub(super) fn unsigned_song(&self) -> Option<crate::domain::TrackId> {
+        let slug = self.session.as_ref()?.slug();
+        let queued = self.queue.entries().into_iter().map(|(track, _)| track);
+        let mut songs = self.queue.history().chain(queued);
+        // A station's logo is signed as well, but it is no song to ask for.
+        let lost = songs.find(|track| {
+            let station = crate::catalogue::Session::is_station(&track.id);
+            !station && self.cover_keys.lacks(slug, track)
+        })?;
+        Some(lost.id.clone())
     }
 
     /// Writes the queue and where the music is in it to the file of the
@@ -8837,7 +8886,7 @@ impl App {
             true => std::time::Duration::ZERO,
             false => self.along(),
         };
-        self.queue.save(path, of, at);
+        self.queue.save(path, of, at, &self.cover_keys);
     }
 
     /// The queue this account was left with, its track in the bar
@@ -8855,7 +8904,10 @@ impl App {
         let (Some(path), Some(session)) = (&self.queue_file, &self.session) else {
             return;
         };
-        let Some(at) = self.queue.restore(path, &session.signed_in_as()) else {
+        let Some(at) = self
+            .queue
+            .restore(path, &session.signed_in_as(), &self.cover_keys)
+        else {
             return;
         };
         self.forget_moved_covers();

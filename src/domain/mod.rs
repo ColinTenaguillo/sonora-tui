@@ -106,6 +106,11 @@ pub struct Track {
     pub album: String,
     pub duration: Duration,
     pub cover: Option<String>,
+    /// The cover's address without what signs in to its server, while that
+    /// is not known: nothing to draw, and the address again once it is. See
+    /// `playback::CoverKeys`.
+    #[serde(skip)]
+    pub unsigned_cover: Option<String>,
     /// The cover is on a server of the listener's own, whose address names
     /// the server and may sign in to it: drawn here, and given to no one
     /// else. Marked as the track is read from its service, as another may be
@@ -278,6 +283,7 @@ impl Track {
             album: String::new(),
             duration,
             cover: None,
+            unsigned_cover: None,
             private_art: false,
             tags: Vec::new(),
             added: None,

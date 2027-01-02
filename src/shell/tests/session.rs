@@ -1330,6 +1330,51 @@ fn a_server_moved_in_settings_offers_to_keep_the_password_it_was_signed_in_with(
 }
 
 #[test]
+fn a_cover_put_aside_is_back_on_the_home_page_once_a_song_read_again_tells_what_signs_it() {
+    let signed = |who: &str| format!("https://nd.test/rest/getCoverArt?u={who}&t={who}&s={who}");
+    let mut app = signed_in(sidebar::Section::Music);
+    app.home_feed = vec![crate::browse::HomeRow {
+        heading: "Mixes".into(),
+        kind: crate::browse::RowKind::Carousel,
+        cards: vec![crate::shell::carousel::Card::new("Mix", "")],
+        more: None,
+        own_played: false,
+        stations: false,
+    }];
+    let song = crate::domain::Track::sample("Song", "Someone", Duration::ZERO);
+    let slug = app.session.as_ref().expect("a session").slug();
+    app.queue.restore_history([crate::domain::Track {
+        unsigned_cover: Some(signed("")),
+        service: Some(slug.to_owned()),
+        ..song.clone()
+    }]);
+    app.update(Action::CoverSigned(Box::new(crate::domain::Track {
+        cover: Some(signed("me")),
+        ..song
+    })));
+    let rows = app.home.rows.iter();
+    let mut played = rows.filter(|row| row.heading == "Recently played");
+    let card = &played.next().expect("the row").cards[0];
+    assert_eq!(card.cover_url.as_deref(), Some(&*signed("me")));
+}
+
+#[test]
+fn a_cover_put_aside_is_let_go_of_too_once_its_server_has_moved() {
+    let blank = |at: &str| format!("{at}/rest/getCoverArt?u=&t=&s=&id=1");
+    let servers = ["http://old.example.org", "https://new.example.org"];
+    let mut app = App::default();
+    app.config.subsonic.server = servers[1].into();
+    app.queue.restore_history(servers.map(|at| {
+        let mut song = crate::domain::Track::sample("Song", "Someone", Duration::ZERO);
+        song.unsigned_cover = Some(blank(at));
+        song
+    }));
+    app.update(Action::SessionOpened(sample_session()));
+    let aside = app.queue.history().map(|song| song.unsigned_cover.clone());
+    assert!(aside.eq([None, Some(blank(servers[1]))]));
+}
+
+#[test]
 fn the_history_lets_go_of_the_covers_of_an_address_the_server_is_no_longer_at() {
     // A whole request, with what signs in to the account until its password
     // is changed: drawing the row sends it.
@@ -1346,14 +1391,16 @@ fn the_history_lets_go_of_the_covers_of_an_address_the_server_is_no_longer_at() 
             song.cover = Some(cover.into());
             song
         });
-        crate::playback::save_history(&file, played.iter());
+        let cover_keys = crate::playback::CoverKeys::default();
+        crate::playback::save_history(&file, played.iter(), &cover_keys);
+        let read = crate::playback::load_history(&file, &cover_keys);
         let mut app = App {
+            cover_keys,
             history_file: Some(file.clone()),
             subsonic_kept_at: kept.map(str::to_owned),
             ..App::default()
         };
         app.config.subsonic.server = server.into();
-        let read = crate::playback::load_history(&file);
         app.queue.restore_history(read);
         // Out of the way, to see whether it is written again: another copy
         // of the app may have added to it since, and would lose that.
@@ -1369,7 +1416,7 @@ fn the_history_lets_go_of_the_covers_of_an_address_the_server_is_no_longer_at() 
         let saved = std::fs::read_to_string(&file).ok();
         let shown = covers[0].is_some();
         // Written without that cover, or not at all.
-        let named = saved.map(|saved| saved.contains("s3cret"));
+        let named = saved.map(|saved| saved.contains("m.example.org"));
         assert_eq!(named, (!shown).then_some(false), "{server:?}: on disk");
         shown
     };
