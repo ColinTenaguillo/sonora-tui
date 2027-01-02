@@ -411,11 +411,12 @@ fn credit(hit: &music::LyricsHit) -> Vec<String> {
     lines
 }
 
-/// How long nothing is sung before a line for the wait to be a break, as
-/// in Sonora.
+/// How long nothing is sung, before a line or after the last one, for the
+/// wait to be a break, as in Sonora.
 const BREAK: Duration = Duration::from_secs(5);
 
-/// How long before the line after a break its last dot lights.
+/// How long before the line after a break, or the end of the song, its last
+/// dot lights.
 const LEAD: Duration = Duration::from_millis(500);
 
 /// A break's three dots, lit one by one from `from` to `until`, which are
@@ -427,9 +428,14 @@ fn dots(from: Duration, until: Duration, at: Duration) -> &'static str {
     LIT[lit.min(3) as usize]
 }
 
+/// How close to the end of its song a line may be closed to say nothing of
+/// when its words end: services round a song's length to the second.
+const CLOSED_WITH_SONG: Duration = Duration::from_secs(1);
+
 /// What a synced sheet draws, in turn. A break is one of them, so that the
 /// line sung before it is over once it starts. None follows a line the
-/// source gives no end for: it may be sung until the next.
+/// source gives no end for: it may be sung until the next, or until the
+/// song ends.
 #[derive(Default)]
 struct Cue<'a> {
     start: Duration,
@@ -442,19 +448,44 @@ struct Cue<'a> {
     backing: &'a [music::LyricsLane],
 }
 
-fn cues(lines: &[music::LyricsLine], at: Duration, reading: Reading) -> Vec<Cue<'_>> {
+/// When the last voice of a sheet falls silent in a song `total` long,
+/// where the sheet says.
+fn vocals_end(lines: &[music::LyricsLine], total: Duration) -> Option<Duration> {
+    let last = lines.last()?;
+    let closed = last.end.filter(|end| *end + CLOSED_WITH_SONG < total);
+    // A source that times only where the words start leaves the last open.
+    let open = |words: &Option<Vec<music::LyricsWord>>| {
+        let mut words = words.iter().flatten().rev();
+        let word = words.find(|word| !word.text.trim().is_empty());
+        word.is_none_or(|word| word.end <= word.start)
+    };
+    let left_open = open(&last.words) || last.secondary.iter().any(|lane| open(&lane.words));
+    let sung = last.sung_end().filter(|_| !left_open);
+    let end = sung.max(closed).filter(|end| *end > last.start)?;
+    // An earlier line may outlast it.
+    let ends = lines.iter().filter_map(music::LyricsLine::sung_end);
+    Some(ends.fold(end, Duration::max))
+}
+
+fn cues(
+    lines: &[music::LyricsLine],
+    total: Duration,
+    at: Duration,
+    reading: Reading,
+) -> Vec<Cue<'_>> {
+    let rest = |from: Option<Duration>, until: Duration| {
+        let from = from.filter(|from| until.saturating_sub(*from) >= BREAK)?;
+        Some(Cue {
+            start: from,
+            text: dots(from, until, at),
+            ..Default::default()
+        })
+    };
     let mut cues = Vec::with_capacity(lines.len());
     // When the last voice falls silent: a line may outlast the next.
     let mut silent = Some(Duration::ZERO);
     for line in lines {
-        let rest = silent.filter(|from| line.start.saturating_sub(*from) >= BREAK);
-        if let Some(from) = rest {
-            cues.push(Cue {
-                start: from,
-                text: dots(from, line.start, at),
-                ..Default::default()
-            });
-        }
+        cues.extend(rest(silent, line.start));
         let ends = line.sung_end();
         silent = ends.map(|end| end.max(silent.unwrap_or_default()));
         let read = reading.line(line);
@@ -470,6 +501,8 @@ fn cues(lines: &[music::LyricsLine], at: Duration, reading: Reading) -> Vec<Cue<
             backing: &line.secondary,
         });
     }
+    // A song of unknown length is zero long, which leaves no time for one.
+    cues.extend(rest(vocals_end(lines, total), total));
     cues
 }
 
@@ -479,12 +512,13 @@ fn cues(lines: &[music::LyricsLine], at: Duration, reading: Reading) -> Vec<Cue<
 /// answers on the right, whichever way their words read.
 fn synced_lines<'a>(
     lines: &'a [music::LyricsLine],
+    total: Duration,
     at: Duration,
     reading: Reading,
     palette: &Palette,
 ) -> (Vec<Line<'a>>, Option<usize>) {
     use std::cmp::Ordering;
-    let cues = cues(lines, at, reading);
+    let cues = cues(lines, total, at, reading);
     let active = cues.iter().rposition(|cue| cue.start <= at);
     let duet = lines.iter().any(|line| !line.voice.lead());
     let mut out = Vec::with_capacity(cues.len() * 2);
@@ -534,25 +568,29 @@ fn backing_lines<'a>(
     })
 }
 
-/// What the pane says of `found`, and the row of the line being sung.
+/// What the pane says of `found`, the lyrics of `track`, and the row of the
+/// line being sung.
 fn body<'a>(
     keymap: &Keymap,
     found: Option<&'a Found>,
-    playing: bool,
+    track: Option<&Track>,
     at: Duration,
     reading: Reading,
     palette: &Palette,
 ) -> (Vec<Line<'a>>, Option<usize>) {
     let say = |text: &str| (vec![Line::from(keymap.fill(text))], None);
     match found {
-        None if !playing => say("Nothing is playing."),
+        None if track.is_none() => say("Nothing is playing."),
         None | Some(Found::Searching) => say("Looking for the words…"),
         Some(Found::Nothing) => say("No lyrics found for this track."),
         Some(Found::Unanswered) => {
             say("No lyrics found, but a source did not answer. {L} twice asks again.")
         }
         Some(Found::Instrumental) => say("♪ Instrumental ♪"),
-        Some(Found::Sheet { lyrics, credit }) => sheet_lines(lyrics, credit, at, reading, palette),
+        Some(Found::Sheet { lyrics, credit }) => {
+            let total = track.map(|track| track.duration).unwrap_or_default();
+            sheet_lines(lyrics, credit, total, at, reading, palette)
+        }
     }
 }
 
@@ -562,6 +600,7 @@ fn body<'a>(
 fn sheet_lines<'a>(
     lyrics: &'a music::Lyrics,
     credit: &'a [String],
+    total: Duration,
     at: Duration,
     reading: Reading,
     palette: &Palette,
@@ -575,7 +614,7 @@ fn sheet_lines<'a>(
             });
             (read.collect(), None)
         }
-        music::Lyrics::Synced { lines } => synced_lines(lines, at, reading, palette),
+        music::Lyrics::Synced { lines } => synced_lines(lines, total, at, reading, palette),
     };
     lines.push(Line::from(""));
     let credit = credit
@@ -624,7 +663,7 @@ pub fn render(
     let inner = block.inner(modal);
     frame.render_widget(block, modal);
 
-    let words = body(keymap, found, track.is_some(), at, reading, palette);
+    let words = body(keymap, found, track, at, reading, palette);
     pane.scroll = draw_words(frame, inner, Alignment::Center, pane.by_hand(), words);
 }
 
@@ -642,7 +681,7 @@ pub fn render_bare(
     at: Duration,
     reading: Reading,
 ) {
-    let words = body(keymap, pane.held(track), true, at, reading, palette);
+    let words = body(keymap, pane.held(track), Some(track), at, reading, palette);
     let rows = wrapped(words.0.clone()).line_count(area.width);
     let spare = (area.height as usize).saturating_sub(rows) as u16;
     let area = Rect {
@@ -882,7 +921,8 @@ mod tests {
             unreachable!()
         };
         let (at, as_written) = (Duration::from_secs(12), Reading::default());
-        let (lines, active) = synced_lines(lines, at, as_written, &Palette::detect());
+        let (lines, active) =
+            synced_lines(lines, Duration::ZERO, at, as_written, &Palette::detect());
         assert_eq!(lines.len(), 3);
         assert_eq!(active, Some(1), "ten seconds in: the second line");
         let backs = lines.iter().map(|line| line.spans[0].style.bg);
@@ -1543,7 +1583,17 @@ mod tests {
 
     /// As `rows_at`, for a listener who reads lyrics as `reading` says.
     fn rows_read(pane: &Pane, at: f64, reading: Reading) -> Vec<(String, ratatui::style::Style)> {
-        let track = Track::sample("Song", "Someone", Duration::from_secs(60));
+        rows_in(pane, 0, at, reading)
+    }
+
+    /// As `rows_read`, in a song `total` seconds long, none being unknown.
+    fn rows_in(
+        pane: &Pane,
+        total: u64,
+        at: f64,
+        reading: Reading,
+    ) -> Vec<(String, ratatui::style::Style)> {
+        let track = Track::sample("Song", "Someone", Duration::from_secs(total));
         let at = Duration::from_secs_f64(at);
         let mut pane = Pane {
             found: pane.found.clone(),
@@ -1708,6 +1758,91 @@ mod tests {
             (16, None, "Third"),
         ]);
         assert_eq!(texts(&duet), ["First", "Second", "Third"]);
+    }
+
+    #[test]
+    fn what_follows_the_last_line_for_five_seconds_or_more_is_a_break_until_the_song_ends() {
+        let pane = sung(&[(1, Some(4), "First"), (5, Some(9), "Last")]);
+        let rows = |total, at| rows_in(&pane, total, at, Reading::default());
+        let texts = |total, at| -> Vec<String> {
+            let rows = rows(total, at).into_iter();
+            rows.map(|(text, _)| text).collect()
+        };
+        let lit = |at| -> Vec<String> {
+            let lit = rows(20, at).into_iter().filter(is_lit);
+            lit.map(|(text, _)| text).collect()
+        };
+        assert_eq!(texts(20, 2.0), ["First", "Last", "· · ·"]);
+        assert_eq!(lit(8.9), ["Last"]);
+        assert_eq!(lit(9.0), ["· · ·"], "the last line is over");
+        assert_eq!(lit(19.4), ["● ● ·"]);
+        assert_eq!(lit(19.5), ["● ● ●"]);
+        assert_eq!(lit(21.0), ["● ● ●"], "past the length it gives");
+        assert_eq!(texts(14, 2.0), ["First", "Last", "· · ·"]);
+        assert_eq!(texts(13, 2.0), ["First", "Last"], "four seconds");
+        assert_eq!(texts(0, 2.0), ["First", "Last"], "an unknown length");
+    }
+
+    #[test]
+    fn the_break_after_the_last_line_starts_where_the_sheet_says_its_singing_ends() {
+        let secs = Duration::from_secs;
+        // One line, closed at `closed`, whose one word runs to `word`.
+        let line = |closed: Option<u64>, word: Option<u64>| music::LyricsLine {
+            start: secs(2),
+            end: closed.map(secs),
+            text: "held".into(),
+            words: word.map(|end| {
+                let word = music::LyricsWord {
+                    start: secs(2),
+                    end: secs(end),
+                    text: "held".into(),
+                };
+                let blank = music::LyricsWord {
+                    end: secs(2),
+                    text: " ".into(),
+                    ..word.clone()
+                };
+                vec![word, blank]
+            }),
+            ..Default::default()
+        };
+        let starts = |last: music::LyricsLine, before: &[music::LyricsLine]| {
+            let lines = [before, &[last]].concat();
+            let cues = cues(&lines, secs(60), Duration::ZERO, Reading::default());
+            let dots = cues.last().filter(|cue| cue.text == "· · ·");
+            dots.map(|cue| cue.start.as_secs())
+        };
+        // Closed with the song, which its service rounds to the second, a
+        // line says nothing of its last word.
+        assert_eq!(starts(line(Some(60), Some(9)), &[]), Some(9));
+        assert_eq!(starts(line(Some(59), Some(9)), &[]), Some(9));
+        assert_eq!(starts(line(Some(12), Some(9)), &[]), Some(12));
+        // A word without an end has none of its own.
+        assert_eq!(starts(line(Some(12), Some(2)), &[]), Some(12));
+        assert_eq!(starts(line(Some(60), Some(2)), &[]), None);
+        assert_eq!(starts(line(None, Some(2)), &[]), None);
+        assert_eq!(starts(line(None, None), &[]), None);
+        assert_eq!(starts(line(Some(2), None), &[]), None);
+        // So has the last of a backing voice, and a main one with no words
+        // timed is not over as the backing is.
+        let backed = |closed, words: Option<u64>, backing: u64| {
+            let backing = music::LyricsLane {
+                start: secs(2),
+                words: line(None, Some(backing)).words,
+                ..Default::default()
+            };
+            music::LyricsLine {
+                secondary: vec![backing],
+                ..line(closed, words)
+            }
+        };
+        assert_eq!(starts(backed(None, Some(9), 11), &[]), Some(11));
+        assert_eq!(starts(backed(None, Some(9), 2), &[]), None);
+        assert_eq!(starts(backed(None, None, 11), &[]), None);
+        assert_eq!(starts(backed(Some(12), None, 11), &[]), Some(12));
+        // The voice of an earlier line may be the last to fall silent.
+        let earlier = line(Some(30), None);
+        assert_eq!(starts(line(Some(12), None), &[earlier]), Some(30));
     }
 
     #[test]
