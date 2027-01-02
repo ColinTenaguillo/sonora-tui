@@ -1,0 +1,128 @@
+[
+ {
+  "feature": "linux",
+  "name": "waits for the app",
+  "file": "src/shell/mediakeys_linux.rs",
+  "old": "        let _ = tokio::time::timeout(SETTLED, state.wait_for(done)).await;\n",
+  "new": "        let _ = (&mut state, done, SETTLED);\n"
+ },
+ {
+  "feature": "linux",
+  "name": "one id for all",
+  "file": "src/shell/mediakeys_linux.rs",
+  "old": "let id = self.ids.hash_one(track);",
+  "new": "let id = self.ids.hash_one(track.0.len() * 0);"
+ },
+ {
+  "feature": "linux",
+  "name": "loop none",
+  "file": "src/shell/mediakeys_linux.rs",
+  "old": "Repeat::Off => LoopStatus::None,",
+  "new": "Repeat::Off => LoopStatus::Playlist,"
+ },
+ {
+  "feature": "linux",
+  "name": "loop track",
+  "file": "src/shell/mediakeys_linux.rs",
+  "old": "Repeat::One => LoopStatus::Track,",
+  "new": "Repeat::One => LoopStatus::None,"
+ },
+ {
+  "feature": "linux",
+  "name": "back is ahead",
+  "file": "src/shell/mediakeys_linux.rs",
+  "old": "true => Asked::Back(by),",
+  "new": "true => Asked::Ahead(by),"
+ },
+ {
+  "feature": "linux",
+  "name": "past the end",
+  "file": "src/shell/mediakeys_linux.rs",
+  "old": "|| at.is_negative() || past {",
+  "new": "|| at.is_negative() {"
+ },
+ {
+  "feature": "linux",
+  "name": "before the start",
+  "file": "src/shell/mediakeys_linux.rs",
+  "old": "|| at.is_negative() || past {",
+  "new": "|| past {"
+ },
+ {
+  "feature": "linux",
+  "name": "another track",
+  "file": "src/shell/mediakeys_linux.rs",
+  "old": "if self.named(&playing.id) != Some(track) || at",
+  "new": "if at"
+ },
+ {
+  "feature": "linux",
+  "name": "can seek",
+  "file": "src/shell/mediakeys_linux.rs",
+  "old": "Ok(self.now().can_seek)",
+  "new": "Ok(true)"
+ },
+ {
+  "feature": "linux",
+  "name": "volume told",
+  "file": "src/shell/mediakeys_linux.rs",
+  "old": "Ok(self.now().volume.into())",
+  "new": "Ok(1.0)"
+ },
+ {
+  "feature": "linux",
+  "name": "shuffle told",
+  "file": "src/shell/mediakeys_linux.rs",
+  "old": "Ok(self.now().shuffled)",
+  "new": "Ok(false)"
+ },
+ {
+  "feature": "linux",
+  "name": "repeat told",
+  "file": "src/shell/mediakeys_linux.rs",
+  "old": "Ok(looped(self.now().repeat))",
+  "new": "Ok(LoopStatus::None)"
+ },
+ {
+  "feature": "linux",
+  "name": "sets off",
+  "file": "src/shell/mediakeys_linux.rs",
+  "old": "LoopStatus::None => Repeat::Off,",
+  "new": "LoopStatus::None => Repeat::All,"
+ },
+ {
+  "feature": "linux",
+  "name": "sets all",
+  "file": "src/shell/mediakeys_linux.rs",
+  "old": "LoopStatus::Playlist => Repeat::All,",
+  "new": "LoopStatus::Playlist => Repeat::One,"
+ },
+ {
+  "feature": "linux",
+  "name": "volume announced",
+  "file": "src/shell/mediakeys_linux.rs",
+  "old": "                    Property::Volume(now.volume.into()),\n",
+  "new": ""
+ },
+ {
+  "feature": "linux",
+  "name": "can seek announced",
+  "file": "src/shell/mediakeys_linux.rs",
+  "old": "                    Property::CanSeek(now.can_seek),\n",
+  "new": ""
+ },
+ {
+  "feature": "linux",
+  "name": "shuffle announced",
+  "file": "src/shell/mediakeys_linux.rs",
+  "old": "                    Property::Shuffle(now.shuffled),\n",
+  "new": ""
+ },
+ {
+  "feature": "linux",
+  "name": "repeat announced",
+  "file": "src/shell/mediakeys_linux.rs",
+  "old": "                    Property::LoopStatus(looped(now.repeat)),\n",
+  "new": ""
+ }
+]

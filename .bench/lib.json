@@ -1,0 +1,268 @@
+[
+ {
+  "feature": "media",
+  "name": "ahead",
+  "file": "src/shell/mod.rs",
+  "old": "self.along().saturating_add(by)",
+  "new": "by"
+ },
+ {
+  "feature": "media",
+  "name": "back",
+  "file": "src/shell/mod.rs",
+  "old": "self.along().saturating_sub(by)",
+  "new": "by"
+ },
+ {
+  "feature": "media",
+  "name": "nan",
+  "file": "src/shell/mod.rs",
+  "old": "            Asked::Volume(level) if level.is_nan() => return None,\n",
+  "new": ""
+ },
+ {
+  "feature": "media",
+  "name": "clamp",
+  "file": "src/shell/mod.rs",
+  "old": "(level.clamp(0.0, 1.0) * 100.0).round() / 100.0",
+  "new": "(level * 100.0).round() / 100.0"
+ },
+ {
+  "feature": "media",
+  "name": "hundredth",
+  "file": "src/shell/mod.rs",
+  "old": "(level.clamp(0.0, 1.0) * 100.0).round() / 100.0",
+  "new": "level.clamp(0.0, 1.0)"
+ },
+ {
+  "feature": "media",
+  "name": "volume kept",
+  "file": "src/shell/mod.rs",
+  "old": "                self.config.audio.volume = level;\n                self.save_config();",
+  "new": "                self.config.audio.volume = level;"
+ },
+ {
+  "feature": "media",
+  "name": "shuffle again",
+  "file": "src/shell/mod.rs",
+  "old": "            Asked::Shuffle(on) if on == self.queue.shuffled() => return None,\n",
+  "new": ""
+ },
+ {
+  "feature": "media",
+  "name": "repeat",
+  "file": "src/shell/mod.rs",
+  "old": "                self.set_repeat(repeat);\n                return None;",
+  "new": "                let _ = repeat;\n                return None;"
+ },
+ {
+  "feature": "media",
+  "name": "reachable",
+  "file": "src/shell/mod.rs",
+  "old": "        };\n        self.reachable(to).map(Action::PlayFrom)",
+  "new": "        };\n        Some(Action::PlayFrom(to))"
+ },
+ {
+  "feature": "media",
+  "name": "differs seek",
+  "file": "src/shell/mediakeys.rs",
+  "old": "            || self.can_seek != other.can_seek\n",
+  "new": ""
+ },
+ {
+  "feature": "media",
+  "name": "differs volume",
+  "file": "src/shell/mediakeys.rs",
+  "old": "            || self.volume != other.volume\n",
+  "new": ""
+ },
+ {
+  "feature": "media",
+  "name": "differs shuffle",
+  "file": "src/shell/mediakeys.rs",
+  "old": "            || self.shuffled != other.shuffled\n",
+  "new": ""
+ },
+ {
+  "feature": "media",
+  "name": "differs repeat",
+  "file": "src/shell/mediakeys.rs",
+  "old": "            || self.repeat != other.repeat\n",
+  "new": ""
+ },
+ {
+  "feature": "media",
+  "name": "state seek",
+  "file": "src/shell/run.rs",
+  "old": "can_seek: app.reachable(Duration::ZERO).is_some() &&",
+  "new": "can_seek: false &&"
+ },
+ {
+  "feature": "media",
+  "name": "state volume",
+  "file": "src/shell/run.rs",
+  "old": "volume: app.config.audio.volume,\n        shuffled",
+  "new": "volume: 0.0,\n        shuffled"
+ },
+ {
+  "feature": "media",
+  "name": "state shuffled",
+  "file": "src/shell/run.rs",
+  "old": "shuffled: app.queue.shuffled(),",
+  "new": "shuffled: false,"
+ },
+ {
+  "feature": "media",
+  "name": "state repeat",
+  "file": "src/shell/run.rs",
+  "old": "        repeat: app.queue.repeat,\n        seeks",
+  "new": "        repeat: Default::default(),\n        seeks"
+ },
+ {
+  "feature": "auto",
+  "name": "no radio",
+  "file": "src/shell/mod.rs",
+  "old": "            _ if !finds => Some(",
+  "new": "            _ if !finds && false => Some("
+ },
+ {
+  "feature": "auto",
+  "name": "station",
+  "file": "src/shell/mod.rs",
+  "old": "_ if station => Some(",
+  "new": "_ if station && false => Some("
+ },
+ {
+  "feature": "auto",
+  "name": "repeats",
+  "file": "src/shell/mod.rs",
+  "old": "crate::playback::Repeat::All => Some(\"the queue repeats",
+  "new": "crate::playback::Repeat::All if false => Some(\"the queue repeats"
+ },
+ {
+  "feature": "auto",
+  "name": "changes it",
+  "file": "src/shell/mod.rs",
+  "old": "        if let Some(why) = self.nothing_follows() {\n            self.say(why);\n            return None;",
+  "new": "        if let Some(why) = self.nothing_follows() {\n            self.say(why);"
+ },
+ {
+  "feature": "auto",
+  "name": "heading",
+  "file": "src/shell/draw.rs",
+  "old": "_ if app.nothing_follows().is_some() => \"Queue\",",
+  "new": "_ if false => \"Queue\","
+ },
+ {
+  "feature": "media",
+  "name": "volume set",
+  "file": "src/shell/mod.rs",
+  "old": "                self.config.audio.volume = level;\n                self.save_config();",
+  "new": "                self.save_config();"
+ },
+ {
+  "feature": "media",
+  "name": "volume unchanged",
+  "file": "src/shell/mod.rs",
+  "old": "if level == self.config.audio.volume {",
+  "new": "if false {"
+ },
+ {
+  "feature": "media",
+  "name": "state held",
+  "file": "src/shell/run.rs",
+  "old": ".is_some() && app.listening.held().is_none(),",
+  "new": ".is_some(),"
+ },
+ {
+  "feature": "media",
+  "name": "state seeks",
+  "file": "src/shell/run.rs",
+  "old": "        seeks: app.tally.seeks,",
+  "new": "        seeks: 0,"
+ },
+ {
+  "feature": "media",
+  "name": "differs seeks",
+  "file": "src/shell/mediakeys.rs",
+  "old": "            || self.seeks != other.seeks",
+  "new": ""
+ },
+ {
+  "feature": "auto",
+  "name": "station playing",
+  "file": "src/shell/mod.rs",
+  "old": "self.queue_end().or(self.now_playing.track.as_ref())",
+  "new": "self.queue_end()"
+ },
+ {
+  "feature": "auto",
+  "name": "repeat drops found",
+  "file": "src/shell/mod.rs",
+  "old": "            self.queue.forget_dead_ends();\n            self.leave_autoplay_out();",
+  "new": "            self.queue.forget_dead_ends();"
+ },
+ {
+  "feature": "auto",
+  "name": "repeat forgets",
+  "file": "src/shell/mod.rs",
+  "old": "            self.queue.forget_dead_ends();\n            self.leave_autoplay_out();",
+  "new": "            self.leave_autoplay_out();"
+ },
+ {
+  "feature": "auto",
+  "name": "radio answer wanted",
+  "file": "src/shell/mod.rs",
+  "old": "self.config.playback.autoplay && self.nothing_follows().is_none();",
+  "new": "self.config.playback.autoplay;"
+ },
+ {
+  "feature": "auto",
+  "name": "seed asks",
+  "file": "src/shell/mod.rs",
+  "old": "            || self.nothing_follows().is_some()\n",
+  "new": ""
+ },
+ {
+  "feature": "auto",
+  "name": "connect repeat",
+  "file": "src/shell/mod.rs",
+  "old": "self.set_repeat(mode.into());",
+  "new": "self.queue.repeat = mode.into();"
+ },
+ {
+  "feature": "sort",
+  "name": "deal again",
+  "file": "src/shell/mod.rs",
+  "old": "                self.dealt = Default::default();\n                sorting",
+  "new": "                sorting"
+ },
+ {
+  "feature": "sort",
+  "name": "stays reversed",
+  "file": "src/shell/mod.rs",
+  "old": "next.map(|column| Sorting::new(*column, sorting.is_some_and(|s| s.reversed())))",
+  "new": "next.map(|column| Sorting::new(*column, false))"
+ },
+ {
+  "feature": "sort",
+  "name": "not saved",
+  "file": "src/shell/mod.rs",
+  "old": "        self.state.keep_cards_sort(list, next);\n",
+  "new": "        let _ = (list, next);\n"
+ },
+ {
+  "feature": "sort",
+  "name": "sort kept though not offered",
+  "file": "src/shell/mod.rs",
+  "old": "offered.contains(&kept.column).then_some(kept)",
+  "new": "(offered.contains(&kept.column) || true).then_some(kept)"
+ },
+ {
+  "feature": "sort",
+  "name": "way drawn",
+  "file": "src/shell/draw.rs",
+  "old": "            Order::Ascending => '▲',",
+  "new": "            Order::Ascending => '▼',"
+ }
+]
