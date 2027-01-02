@@ -1123,6 +1123,8 @@ mod tests {
             cover: None,
             track_count: 10,
             explicit: false,
+            released: None,
+            added: None,
         };
         ArtistPage {
             id: (0).to_string(),
@@ -1151,6 +1153,7 @@ mod tests {
                     id: (i).to_string(),
                     name: format!("Artist {i}"),
                     picture: None,
+                    added: None,
                 })
                 .collect(),
             playlists: (0..3)
@@ -1401,6 +1404,8 @@ mod tests {
                 cover: None,
                 track_count: 1,
                 explicit: false,
+                released: None,
+                added: None,
             })
             .collect();
 
@@ -1890,6 +1895,8 @@ mod tests {
                     cover: None,
                     track_count: 10,
                     explicit: false,
+                    released: None,
+                    added: None,
                 })
                 .collect(),
             similar: (0..3)
@@ -1897,6 +1904,7 @@ mod tests {
                     id: (i).to_string(),
                     name: format!("Artist {i}"),
                     picture: None,
+                    added: None,
                 })
                 .collect(),
             ..Default::default()

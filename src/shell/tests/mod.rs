@@ -2,6 +2,7 @@ use super::*;
 
 mod account;
 mod artist;
+mod cardsorting;
 mod collections;
 mod compacthead;
 mod deletion;
@@ -329,6 +330,8 @@ fn with_albums(n: u64) -> App {
             cover: None,
             track_count: 10,
             explicit: false,
+            released: None,
+            added: None,
         })
         .collect();
     app
@@ -403,6 +406,8 @@ fn some_results() -> crate::search::Results {
                 cover: None,
                 track_count: 10,
                 explicit: false,
+                released: None,
+                added: None,
             })
             .collect(),
         artists: (0..8)
@@ -410,6 +415,7 @@ fn some_results() -> crate::search::Results {
                 id: (i).to_string(),
                 name: format!("Artist {i}"),
                 picture: None,
+                added: None,
             })
             .collect(),
         playlists: (0..8)
@@ -426,6 +432,7 @@ fn some_results() -> crate::search::Results {
                 takes_tracks: false,
                 smart: false,
                 public: Some(true),
+                modified: None,
             })
             .collect(),
     }
@@ -545,6 +552,8 @@ fn an_artist_page() -> crate::library::ArtistPage {
                 cover: None,
                 track_count: 10,
                 explicit: false,
+                released: None,
+                added: None,
             })
             .collect(),
         similar: (0..2)
@@ -552,6 +561,7 @@ fn an_artist_page() -> crate::library::ArtistPage {
                 id: (100 + i).to_string(),
                 name: format!("Similar {i}"),
                 picture: None,
+                added: None,
             })
             .collect(),
         ..Default::default()

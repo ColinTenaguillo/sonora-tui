@@ -1124,7 +1124,7 @@ fn refused(error: &anyhow::Error) -> bool {
 
 /// The ids a favourites listing holds, or none, with a word in the log,
 /// where it failed.
-fn ids<T>(kind: &str, listed: anyhow::Result<Vec<T>>, id: fn(T) -> String) -> Option<Vec<String>> {
+fn ids<T, I>(kind: &str, listed: anyhow::Result<Vec<T>>, id: impl Fn(T) -> I) -> Option<Vec<I>> {
     listed
         .inspect_err(|e| tracing::warn!("no favourite {kind}: {e:#}"))
         .ok()
@@ -1347,6 +1347,8 @@ fn album(a: music::Album) -> Album {
         cover: a.cover,
         track_count: a.track_count,
         explicit: a.explicit,
+        released: a.release_date,
+        added: a.added_at.map(iso_time),
     }
 }
 
@@ -1429,6 +1431,7 @@ fn artist(a: music::SavedArtist) -> Artist {
         id: a.id.to_string(),
         name: a.name,
         picture: a.cover.filter(|address| drawable(address, own_files)),
+        added: a.added_at.map(iso_time),
     }
 }
 
@@ -1478,6 +1481,7 @@ fn playlist(p: music::Playlist) -> Playlist {
         cover_origin: p.cover_origin,
         owned: p.owned,
         public,
+        modified: p.modified_at.map(iso_time),
     }
 }
 
@@ -1624,6 +1628,7 @@ fn pictured(
                 .or(b.cover),
             id: b.id,
             name: b.name,
+            added: None,
         })
         .collect()
 }
@@ -2896,12 +2901,25 @@ impl Session {
                 Ok(followed) => {
                     let listed: HashSet<_> = artists.iter().map(|a| a.id.clone()).collect();
                     let guests = followed.into_iter().filter(|a| !listed.contains(&a.id));
-                    artists.extend(guests);
+                    // Theirs is the day they were followed: the others have
+                    // the day they came to the library, or none.
+                    artists.extend(guests.map(|a| music::SavedArtist {
+                        added_at: None,
+                        ..a
+                    }));
                 }
                 Err(e) => tracing::warn!("no followed artists: {e:#}"),
             }
         }
         Ok(artists.into_iter().map(artist).collect())
+    }
+
+    /// Whether the service tells when something became a favourite. These
+    /// two say nothing of it: what they date a favourite by is the day its
+    /// file reached the library.
+    fn dates_likes(&self) -> bool {
+        use crate::config::ProviderKind::{Jellyfin, Plex};
+        !matches!(self.service(), Some(Jellyfin | Plex))
     }
 
     /// The Tracks section: the stars, or every track where the library is
@@ -2913,10 +2931,7 @@ impl Session {
     /// answer for them leaves them unread, and the hearts as they were,
     /// rather than no list. A session it no longer takes still signs out.
     pub async fn favourite_tracks(&self) -> Result<(Vec<Track>, Option<Vec<Loved>>)> {
-        // These two say nothing of it: what they date a favourite by is the
-        // day its file reached the library.
-        use crate::config::ProviderKind::{Jellyfin, Plex};
-        let dated = !matches!(self.service(), Some(Jellyfin | Plex));
+        let dated = self.dates_likes();
         if !self.whole() {
             let saved = read_and_kept(&self.saved.songs, self.api.saved_tracks());
             let saved = saved.await.map_err(error)?;
@@ -2986,9 +3001,10 @@ impl Session {
             self.api.saved_artists(),
             self.api.playlists()
         );
+        let day = |added: Option<i64>| added.filter(|_| self.dates_likes()).map(iso_time);
         FavouriteIds {
-            albums: ids("albums", albums, |a| a.id.to_string()),
-            artists: ids("artists", artists, |a| a.id.to_string()),
+            albums: ids("albums", albums, |a| (a.id.to_string(), day(a.added_at))),
+            artists: ids("artists", artists, |a| (a.id.to_string(), day(a.added_at))),
             playlists: ids("playlists", playlists, |p| p.id.to_string()),
             asked,
         }
@@ -3916,6 +3932,7 @@ mod tests {
             id: "a5".into(),
             name: "Artist 5".into(),
             picture: None,
+            added: None,
         };
         let read = session.new_releases(since, Some(vec![five])).await;
         let read = read.expect("read");
@@ -3936,6 +3953,7 @@ mod tests {
             id: "a5".into(),
             name: "Artist 5".into(),
             picture: None,
+            added: None,
         };
         let session = super::Session::sample_with(shelf);
         let refused = session.new_releases(since, Some(vec![five])).await;
@@ -5296,21 +5314,63 @@ mod tests {
 
     #[tokio::test]
     async fn a_favourites_listing_that_fails_leaves_its_kind_unread_and_no_other() {
+        // No starred albums on the shelf: asking for them fails.
+        let ids = with_a_followed_artist(None).favourite_ids().await;
+        assert_eq!(ids.albums, None);
+        let day = Some("2021-03-20T13:45:07".to_owned());
+        assert_eq!(ids.artists, Some(vec![("nina".to_owned(), day)]));
+        assert_eq!(ids.playlists, Some(Vec::new()));
+        // What these date it by is the day it reached the library.
+        for service in ["jellyfin", "plex"] {
+            let session = with_a_followed_artist(Some(service));
+            let artists = session.favourite_ids().await.artists;
+            assert_eq!(artists, Some(vec![("nina".to_owned(), None)]), "{service}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_guest_followed_has_no_day_added_among_the_artists_of_a_whole_library() {
+        // The day of the follow, the one date there, put the sort by date
+        // added on offer and the guest above everyone.
+        let artist = |id: &str| music::SavedArtist {
+            id: music::ItemId::provider(id),
+            added_at: Some(1_616_247_907),
+            ..Default::default()
+        };
+        let added = |shelf: crate::catalogue::Shelf| async {
+            let artists = super::Session::sample_with(shelf.into()).artists().await;
+            let artists = artists.expect("the artists").into_iter();
+            let days = artists.map(|a| (a.id, a.added.is_some()));
+            days.collect::<Vec<_>>()
+        };
+        let whole = crate::catalogue::Shelf {
+            all_tracks: Some(Vec::new()),
+            all_artists: vec![artist("own")],
+            saved_artists: vec![artist("own"), artist("guest")].into(),
+            ..Default::default()
+        };
+        let listed = [("own".to_owned(), true), ("guest".to_owned(), false)];
+        assert_eq!(added(whole).await, listed);
+        // Where the section is those followed, it is when each was.
+        let followed = crate::catalogue::Shelf {
+            saved_artists: vec![artist("own")].into(),
+            ..Default::default()
+        };
+        assert_eq!(added(followed).await, [("own".to_owned(), true)]);
+    }
+
+    fn with_a_followed_artist(service: Option<&'static str>) -> Arc<super::Session> {
         let shelf = crate::catalogue::Shelf {
             saved_artists: vec![music::SavedArtist {
                 id: music::ItemId::provider("nina"),
+                added_at: Some(1_616_247_907),
                 ..Default::default()
             }]
             .into(),
+            service,
             ..Default::default()
         };
-        // No starred albums on the shelf: asking for them fails.
-        let ids = super::Session::sample_with(shelf.into())
-            .favourite_ids()
-            .await;
-        assert_eq!(ids.albums, None);
-        assert_eq!(ids.artists, Some(vec!["nina".to_string()]));
-        assert_eq!(ids.playlists, Some(Vec::new()));
+        super::Session::sample_with(shelf.into())
     }
 
     /// A service that keeps a track's radio as a playlist.
@@ -6139,6 +6199,7 @@ mod tests {
             id: id.into(),
             name: id.to_uppercase(),
             picture: picture.map(Into::into),
+            added: None,
         };
         let seen = |id: &str, name: &str, cover: Option<&str>| super::ShownArtist {
             id: id.into(),

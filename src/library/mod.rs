@@ -42,6 +42,9 @@ pub struct Playlist {
     /// Whether others can find it, which only the owner can change, with
     /// `V`. `None` where there is nothing to change: a playlist on disk.
     pub public: Option<bool>,
+    /// When it was last changed, as a track's `added`, where the service
+    /// tells.
+    pub modified: Option<String>,
 }
 
 impl Playlist {
@@ -61,6 +64,7 @@ impl Playlist {
             takes_tracks: true,
             smart: false,
             public: Some(true),
+            modified: None,
         }
     }
 }
@@ -81,6 +85,10 @@ pub struct Album {
     /// Whether its lyrics are explicit: its card says so among the other
     /// versions of an album, where a clean one often has the same name.
     pub explicit: bool,
+    /// The day it came out, where the service tells more than the year.
+    pub released: Option<music::ReleaseDate>,
+    /// When it joined the library, as a track's `added`.
+    pub added: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -88,6 +96,8 @@ pub struct Artist {
     pub id: String,
     pub name: String,
     pub picture: Option<String>,
+    /// When they joined the library, as a track's `added`.
+    pub added: Option<String>,
 }
 
 /// The ids of everything the user has favourited, in one reply: albums,
@@ -97,9 +107,11 @@ pub struct Artist {
 /// an empty list would take every one of them off.
 #[derive(Debug, Clone, Default)]
 pub struct FavouriteIds {
-    pub albums: Option<Vec<String>>,
+    /// Each with when it was liked, where the service tells.
+    pub albums: Option<Vec<(String, Option<String>)>>,
     pub playlists: Option<Vec<String>>,
-    pub artists: Option<Vec<String>>,
+    /// As `albums`.
+    pub artists: Option<Vec<(String, Option<String>)>>,
     /// Its place among the readings: see `Session::ask`.
     pub asked: u64,
 }

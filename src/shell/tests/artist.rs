@@ -8,6 +8,7 @@ fn an_artist_card_opens_that_artists_page() {
         id: (1).to_string(),
         name: "2Pac".into(),
         picture: None,
+        added: None,
     }];
     assert!(matches!(
         app.selected_collection(),
@@ -26,6 +27,7 @@ fn opening_an_artist_waits_rather_than_drawing_a_stand_in_photo() {
         id: (1).to_string(),
         name: "13 Block".into(),
         picture: Some("https://example.invalid/a.jpg".into()),
+        added: None,
     }];
     app.update(Action::ActivateSelection);
 
@@ -58,6 +60,7 @@ fn opening_an_artist_never_asks_for_a_square_photo() {
         id: (1).to_string(),
         name: "13 Block".into(),
         picture: Some("https://example.invalid/a.jpg".into()),
+        added: None,
     }];
     app.update(Action::ActivateSelection);
 
@@ -320,6 +323,7 @@ fn the_artists_like_one_fill_their_page_when_they_come_wherever_it_is_held() {
         id: "ar-1".into(),
         name: "Miles Davis".into(),
         picture: None,
+        added: None,
     }];
     app.update(Action::ActivateSelection);
     let request = open_request(&app);
@@ -336,6 +340,7 @@ fn the_artists_like_one_fill_their_page_when_they_come_wherever_it_is_held() {
             id: "ar-9".into(),
             name: "John Coltrane".into(),
             picture: None,
+            added: None,
         }],
     };
     let shown = |app: &mut App| {
@@ -741,6 +746,7 @@ async fn singles_read_for_a_page_gone_back_from_are_on_it_on_the_way_forward() {
         id: "paged".into(),
         name: "Paged".into(),
         picture: None,
+        added: None,
     }];
     app.update(Action::ActivateSelection);
     let first = app.update(Action::ArtistLoaded {
@@ -1003,7 +1009,7 @@ fn an_artist_the_account_follows_opens_with_its_heart() {
     // and `F` there would follow again.
     let mut app = signed_in(sidebar::Section::Profiles);
     app.update(Action::FavouriteIdsLoaded(crate::library::FavouriteIds {
-        artists: Some(vec!["42".into()]),
+        artists: Some(vec![("42".into(), None)]),
         ..Default::default()
     }));
     app.open = Some(OpenCollection {
@@ -1171,6 +1177,7 @@ fn a_cut_row_of_profiles_shows_circles_without_names() {
             id: (i).to_string(),
             name: format!("Artist {i}"),
             picture: None,
+            added: None,
         })
         .collect();
     app.last_main_width = 100;
@@ -1296,6 +1303,7 @@ fn f_follows_the_artist_whose_card_is_selected() {
         id: (7).to_string(),
         name: "Kaaris".into(),
         picture: None,
+        added: None,
     }];
     assert_eq!(
         app.selected_favourable(),
@@ -1340,6 +1348,7 @@ fn an_album_page_takes_what_its_service_lists_under_its_songs_when_that_comes() 
             id: "ar-9".into(),
             name: "John Coltrane".into(),
             picture: None,
+            added: None,
         }],
     };
     let rail_of = |request| Action::AlbumRailRead {
@@ -1405,6 +1414,8 @@ fn an_album_page_lists_its_other_versions_and_marks_the_explicit_one() {
         cover: None,
         track_count: 12,
         explicit,
+        released: None,
+        added: None,
     };
     let page = crate::library::ArtistPage {
         kind: PageKind::Album,
@@ -1520,10 +1531,11 @@ fn the_reply_marks_the_artist_and_says_so() {
         id: (9).to_string(),
         name: "Prince".into(),
         picture: None,
+        added: None,
     }]));
     assert!(app.favourites.artists.is_empty(), "listed, not followed");
     let followed = |ids: &[&str]| crate::library::FavouriteIds {
-        artists: Some(ids.iter().map(|id| id.to_string()).collect()),
+        artists: Some(ids.iter().map(|id| (id.to_string(), None)).collect()),
         ..Default::default()
     };
     app.update(Action::FavouriteIdsLoaded(followed(&["9"])));

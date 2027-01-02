@@ -1882,6 +1882,7 @@ fn keys_pressed_while_a_search_lands_keep_their_place_in_the_rows_already_shown(
             id: "x".into(),
             name: "Artist X".into(),
             picture: None,
+            added: None,
         },
     );
     app.update(Action::SearchPreview(Box::new(ahead.clone())));

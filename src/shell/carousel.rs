@@ -1584,6 +1584,7 @@ mod tests {
             takes_tracks: false,
             smart: false,
             public: Some(true),
+            modified: None,
         };
         let card = playlist_card(&playlist);
         assert!(
@@ -1602,6 +1603,7 @@ mod tests {
             id: (1).to_string(),
             name: "An Artist".into(),
             picture: None,
+            added: None,
         };
         assert!(artist_card(&artist).round, "an artist is a round avatar");
         assert!(artist_card(&artist).subtitle.is_empty());
@@ -1615,6 +1617,8 @@ mod tests {
             cover: None,
             track_count: 10,
             explicit: false,
+            released: None,
+            added: None,
         };
         let card = album_card(&album);
         assert!(!card.round, "an album is a square cover");
