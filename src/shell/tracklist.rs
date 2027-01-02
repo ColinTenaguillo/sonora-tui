@@ -101,6 +101,14 @@ pub struct TrackListState {
     /// Added then goes by that order, and no date is shown. Set from what
     /// is on screen as it is drawn.
     pub arrival: Option<music::Arrival>,
+    /// Whether it can be put in the order its tracks were liked, or in
+    /// none at all, as Sonora offers on a playlist, an album and Tracks but
+    /// not on an artist's songs or what a search found. Set as it is drawn.
+    pub mixes: bool,
+    /// What each track's place in the random order is made with, so the
+    /// order holds still from one frame to the next, whatever is filtered
+    /// out of it. Another is made each time the list is opened.
+    pub(super) seed: std::hash::RandomState,
     /// Whether it holds no track at all, as one still to be read: that it
     /// then draws none is not the filter's doing. Set as it is drawn.
     pub empty: bool,
@@ -129,11 +137,11 @@ fn picks_of<'a>(rows: impl IntoIterator<Item = &'a Track>) -> Vec<Pick> {
 impl TrackListState {
     /// What the rows shown give the columns to say, kept for a filter
     /// that then finds nothing.
-    fn filled_by(&self, tracks: &[&Track]) -> Filled {
+    fn filled_by(&self, tracks: &[&Track], favourites: &super::Kept) -> Filled {
         let searched_in_vain = tracks.is_empty() && !self.filter.is_empty();
         let filled = match searched_in_vain {
             true => self.filled.get(),
-            false => Filled::by(tracks),
+            false => Filled::by(tracks, favourites),
         };
         let filled = Filled {
             dated: filled.dated && self.arrival.is_none(),
@@ -156,18 +164,31 @@ impl TrackListState {
     /// The columns the sort key walks: those on screen, as a sort by one
     /// that is not would look like a key that scrambles the list. Added
     /// too on a list drawn in the order its songs were added, which that
-    /// sort keeps or turns round.
+    /// sort keeps or turns round; and the two sorts no column stands for,
+    /// where the list has them.
     pub fn sortable(&self) -> Vec<Column> {
-        let mut drawn = self.drawn.get();
-        let at = Column::ALL.iter().position(|c| *c == Column::Added);
-        if let (Some(at), Some(_), true) = (at, self.arrival, drawn.contains(&true)) {
-            drawn[at] = true;
+        let drawn = self.drawn.get();
+        if !drawn.contains(&true) {
+            return Vec::new();
         }
-        Column::ALL
-            .into_iter()
-            .zip(drawn)
-            .filter_map(|(column, on)| on.then_some(column))
-            .collect()
+        let offered = |(column, drawn): &(Column, bool)| match column {
+            Column::Added => *drawn || self.arrival.is_some(),
+            Column::Liked => self.mixes && self.filled.get().liked,
+            Column::Random => self.mixes,
+            _ => *drawn,
+        };
+        let columns = Column::ALL.into_iter().zip(drawn).filter(offered);
+        columns.map(|(column, _)| column).collect()
+    }
+
+    /// Whether a heart given or taken back can move its rows.
+    pub(super) fn follows_hearts(&self) -> bool {
+        self.favourites_only || self.sort == Some(Column::Liked)
+    }
+
+    /// Put the rows in another random order.
+    pub fn deal_again(&mut self) {
+        self.seed = Default::default();
     }
 
     /// Order by the next of `available`, starting at the first and ending
@@ -215,7 +236,8 @@ impl TrackListState {
             return;
         }
         let drawn = self.sortable();
-        self.recalled = !drawn.is_empty();
+        let waits = kept.is_some_and(|k| k.column == Column::Liked) && !self.filled.get().hearted;
+        self.recalled = !drawn.is_empty() && !waits;
         let kept = kept.filter(|k| drawn.is_empty() || drawn.contains(&k.column));
         self.sort = kept.map(|k| k.column);
         if let Some(kept) = kept {
@@ -385,7 +407,7 @@ pub fn filter<'a>(tracks: &'a [Track], needle: &str) -> Vec<(usize, &'a Track)> 
 pub fn visible<'a>(
     tracks: &'a [Track],
     state: &TrackListState,
-    favourites: &std::collections::HashSet<crate::domain::TrackId>,
+    favourites: &super::Kept,
 ) -> Vec<&'a Track> {
     let mut kept = filter(tracks, &state.filter);
     if state.favourites_only {
@@ -410,6 +432,11 @@ pub fn visible<'a>(
                 t.released.map(music::ReleaseDate::parts)
             }),
             Column::Added => order_by(&mut kept, descends, |t| t.added.as_deref()),
+            Column::Liked => order_by(&mut kept, descends, |t| favourites.since(&t.id)),
+            Column::Random => {
+                use std::hash::BuildHasher;
+                kept.sort_by_cached_key(|(_, t)| state.seed.hash_one(&t.id));
+            }
             Column::Plays => order_by(&mut kept, descends, |t| t.plays),
             Column::Duration => order_by(&mut kept, descends, |t| t.duration),
         }
@@ -458,8 +485,10 @@ impl Columns {
             self.album,
             self.year,
             self.added,
+            0,
             self.plays,
             self.duration,
+            0,
         ];
         widths.map(|w| w > 0)
     }
@@ -540,13 +569,19 @@ pub(super) struct Filled {
     /// Not every row came out the same year, as those of one album do.
     released: bool,
     dated: bool,
+    /// A row is a favourite whose day is known, and not the very day ADDED
+    /// goes by, as on a list of the favourites themselves.
+    liked: bool,
+    /// Whether the favourites were read by then: until they are, a list has
+    /// no day to go by.
+    hearted: bool,
     /// The room the counts take, none when no row is counted.
     plays: u16,
     timed: bool,
 }
 
 impl Filled {
-    fn by(tracks: &[&Track]) -> Self {
+    fn by(tracks: &[&Track], favourites: &super::Kept) -> Self {
         Self {
             one_album: one_album(tracks),
             // A list with no rows keeps the column for the ones to come.
@@ -557,6 +592,11 @@ impl Filled {
                 one != next
             }),
             dated: any_added(tracks),
+            liked: tracks.iter().any(|t| {
+                let since = favourites.since(&t.id);
+                since.is_some() && since != t.added.as_deref()
+            }),
+            hearted: favourites.read,
             plays: plays_width(tracks),
             timed: any_timed(tracks),
         }
@@ -649,7 +689,7 @@ pub struct TrackList<'a> {
     /// A track reached through an album, a playlist or a search carries no
     /// `added` date of its own, so membership is the only thing that says
     /// whether it is one.
-    pub favourites: &'a std::collections::HashSet<crate::domain::TrackId>,
+    pub favourites: &'a super::Kept,
 }
 
 /// What the text columns after the title are headed: a track's artist and
@@ -744,7 +784,7 @@ pub fn render<F>(
     // and every track on it comes from a different record, so keying on the
     // banner dropped the one column that told them apart.
     let tracks = list.tracks;
-    let cols = columns(area.width, list.state.filled_by(tracks));
+    let cols = columns(area.width, list.state.filled_by(tracks, list.favourites));
     list.state.drawn.set(match tracks.is_empty() {
         true => [false; Column::ALL.len()],
         false => cols.drawn(),
@@ -998,7 +1038,8 @@ fn render_header(
     let style = palette.subtitle();
     // The sorted column says so, and which way.
     let label = |text: &str, column: Column| match state.sort {
-        Some(sorted) if sorted == column => {
+        // No order has no way round.
+        Some(sorted) if sorted == column && column != Column::Random => {
             format!("{text} {}", if state.descends(column) { '▼' } else { '▲' })
         }
         _ => text.to_string(),
@@ -1026,8 +1067,10 @@ fn render_header(
                 Column::Album => "ALBUM",
                 Column::Year => "YEAR",
                 Column::Added => "ADDED",
+                Column::Liked => "LIKED",
                 Column::Plays => "PLAYS",
                 Column::Duration => "TIME",
+                Column::Random => "RANDOM",
             };
             format!("TITLE · {}", label(name, column))
         }
@@ -1267,6 +1310,8 @@ mod tests {
             credited: true,
             released: false,
             dated,
+            liked: false,
+            hearted: true,
             plays,
             timed: true,
         }
@@ -1350,7 +1395,7 @@ mod tests {
             t.id = crate::domain::TrackId::from(i as u64);
             t.cover = Some("x".into());
         }
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let state = TrackListState::default();
         // A cell on which two columns a row would not be square.
         crate::shell::carousel::set_cell_size(19, 30);
@@ -1409,7 +1454,7 @@ mod tests {
         let mut all = tracks(2);
         all[1].unavailable = true;
         all[1].artist = "Someone Else".into();
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let state = TrackListState::default();
         let buf = crate::shell::geometry::draw(80, 12, |f, area, palette| {
             let refs: Vec<&Track> = all.iter().collect();
@@ -1458,7 +1503,7 @@ mod tests {
         // as each other, or the row reads as several.
         let mut all = tracks(1);
         all[0].cover = Some("x".into());
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let state = TrackListState::default();
         let buf = crate::shell::geometry::draw(80, 12, |f, area, palette| {
             let refs: Vec<&Track> = all.iter().collect();
@@ -1495,7 +1540,7 @@ mod tests {
         // hard-edged rectangle. A half block is inked over half its cell,
         // which softens each end into something nearer a rounded edge.
         let all = tracks(3);
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let state = TrackListState {
             selected: 1,
             ..Default::default()
@@ -1549,7 +1594,7 @@ mod tests {
         // row and the next; shading it made the highlight look like it had
         // spilled past the track it marks.
         let all = tracks(3);
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let state = TrackListState {
             selected: 1,
             ..Default::default()
@@ -1600,7 +1645,7 @@ mod tests {
         // rows: drawn against the whole pane it started at the heading and
         // measured something nobody scrolls.
         let all = tracks(30);
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let state = TrackListState::default();
         let refs: Vec<&Track> = all.iter().collect();
         let buf = crate::shell::geometry::draw(70, 20, move |f, area, palette| {
@@ -1645,7 +1690,7 @@ mod tests {
         // so counting both put the body a row below where the columns were
         // drawn — an opened album showed its cover and not one track.
         let all = tracks(3);
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let state = TrackListState::default();
         let refs: Vec<&Track> = all.iter().collect();
         // Tight: room for the banner, the filter box, the columns and one
@@ -1696,7 +1741,7 @@ mod tests {
         for (i, t) in all.iter_mut().enumerate() {
             t.album = format!("Record {i}");
         }
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let state = TrackListState::default();
         let refs: Vec<&Track> = all.iter().collect();
         // Tall enough for all three rows: the column is drawn per row, so
@@ -1743,7 +1788,7 @@ mod tests {
         // Nothing said whether a keystroke went into the box or drove the
         // list; the search box has had a caret for exactly that reason.
         let all = tracks(2);
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let state = TrackListState::default();
         let draw = |filtering: bool| {
             let refs: Vec<&Track> = all.iter().collect();
@@ -1792,7 +1837,7 @@ mod tests {
         // player. How many rows fit was worked out from a header of an
         // assumed shape -- one with a cover -- while the body started higher
         // when there was none, so six rows of pane went unused.
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let state = TrackListState::default();
         let all = tracks(40);
 
@@ -1865,7 +1910,7 @@ mod tests {
         // a picture that was never coming -- and the box reserved eight
         // rows of pane for it. The web heads these pages with their name
         // and nothing else.
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let state = TrackListState::default();
         let all = tracks(3);
         let buf = crate::shell::geometry::draw(80, 20, |f, area, palette| {
@@ -1929,7 +1974,7 @@ mod tests {
         let mut all = tracks(3);
         all[0].added = Some("2020-04-04T15:12:17.000+0000".into());
         let state = TrackListState::default();
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let buf = crate::shell::geometry::draw(100, 16, |f, area, palette| {
             let refs: Vec<&Track> = all.iter().collect();
             render(
@@ -1975,7 +2020,7 @@ mod tests {
         {
             t.added = Some(format!("{day}T00:00:00.000+0000"));
         }
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let drawn = |state: &TrackListState| {
             let refs = visible(&all, state, &favourites);
             let buf = crate::shell::geometry::draw(100, 16, |f, area, palette| {
@@ -2047,7 +2092,7 @@ mod tests {
             filter: "lve".into(),
             ..TrackListState::default()
         };
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let shown: Vec<&str> = visible(&all, &state, &favourites)
             .iter()
             .map(|t| t.title.as_str())
@@ -2088,7 +2133,7 @@ mod tests {
                 sort: Some(sort),
                 ..TrackListState::default()
             };
-            let favourites = std::collections::HashSet::new();
+            let favourites = crate::shell::Kept::default();
             let buf = crate::shell::geometry::draw(100, 16, |f, area, palette| {
                 let list = TrackList {
                     labels: Labels::TRACKS,
@@ -2123,7 +2168,7 @@ mod tests {
         // blanks would cost the title its room.
         let draw = |all: &[Track]| {
             let state = TrackListState::default();
-            let favourites = std::collections::HashSet::new();
+            let favourites = crate::shell::Kept::default();
             let buf = crate::shell::geometry::draw(100, 16, |f, area, palette| {
                 let refs: Vec<&Track> = all.iter().collect();
                 render(
@@ -2189,7 +2234,7 @@ mod tests {
         // carries both marks, the third the heart alone.
         all[0].explicit = true;
         all[1].explicit = true;
-        let favourites: std::collections::HashSet<_> =
+        let favourites: crate::shell::Kept =
             [all[1].id.clone(), all[2].id.clone()].into_iter().collect();
         let state = TrackListState::default();
         let buf = crate::shell::geometry::draw(100, 16, |f, area, palette| {
@@ -2249,8 +2294,7 @@ mod tests {
         }
         all[2].explicit = true;
         all[1].explicit = true;
-        let mut favourites = std::collections::HashSet::new();
-        favourites.insert(all[1].id.clone());
+        let favourites: crate::shell::Kept = [all[1].id.clone()].into_iter().collect();
         let state = TrackListState::default();
         let buf = crate::shell::geometry::draw(100, 16, |f, area, palette| {
             let refs: Vec<&Track> = all.iter().collect();
@@ -2444,7 +2488,7 @@ mod tests {
             sort: Some(Column::Year),
             ..TrackListState::default()
         };
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let order = |state: &TrackListState| -> Vec<&str> {
             let rows = visible(&all, state, &favourites).into_iter();
             rows.map(|t| days[all.iter().position(|a| a.id == t.id).unwrap()])
@@ -2540,8 +2584,7 @@ mod tests {
         use ratatui::Terminal;
 
         let palette = Palette::detect();
-        let favourites: std::collections::HashSet<crate::domain::TrackId> =
-            std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let all = tracks(30);
         let refs: Vec<&Track> = all.iter().collect();
         let state = TrackListState::default();
@@ -2578,8 +2621,7 @@ mod tests {
         use ratatui::Terminal;
 
         let palette = Palette::detect();
-        let favourites: std::collections::HashSet<crate::domain::TrackId> =
-            std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         // Told apart by id: `tracks` gives every sample the same one, and
         // with that every row was the playing row.
         let mut all = tracks(3);
@@ -2677,7 +2719,7 @@ mod tests {
         // handed a box wider than the pane it paints over whatever is
         // beside it, and on the protocols that refuse to scale it paints
         // nothing at all. A narrow pane has to drop the column instead.
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         for (width, height) in (1..46u16).flat_map(|w| (4..14u16).map(move |h| (w, h))) {
             let mut all = tracks(4);
             for t in all.iter_mut() {
@@ -2738,7 +2780,7 @@ mod tests {
         chrome: Chrome,
         banner: Option<Banner<'_>>,
     ) -> ratatui::buffer::Buffer {
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let state = TrackListState::default();
         let mut all = tracks(30);
         all[1].title = "A title long enough to be cut at any width here".into();
@@ -3021,8 +3063,10 @@ mod tests {
             Some(Column::Album),
             Some(Column::Year),
             Some(Column::Added),
+            Some(Column::Liked),
             Some(Column::Plays),
             Some(Column::Duration),
+            Some(Column::Random),
             None,
         ];
         for want in walk {
@@ -3120,7 +3164,7 @@ mod tests {
     #[test]
     fn the_header_marks_the_sorted_column_and_its_direction() {
         let all = tracks(2);
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let draw = |state: &TrackListState| {
             crate::shell::geometry::draw(80, 10, |f, area, palette| {
                 let refs: Vec<&Track> = all.iter().collect();
@@ -3200,7 +3244,11 @@ mod tests {
         mixed[0].added = Some("2020-01-01T00:00:00".into());
         mixed[1].plays = Some(0);
         mixed[1].released = Some(music::ReleaseDate::Year(1999));
-        assert_eq!(sortable(&mixed, 200), Column::ALL);
+        // Neither of the two no column stands for: the list has to offer
+        // them.
+        let every = Column::ALL.map(|c| (c != Column::Liked && c != Column::Random).then_some(c));
+        let every: Vec<Column> = every.into_iter().flatten().collect();
+        assert_eq!(sortable(&mixed, 200), every);
         // Seventy columns inside the ring, past the scrollbar's: room for
         // a date and a count, which take the album's. One fewer is not.
         let roomy = 1 + RING_WIDTH * 2 + 70;
@@ -3216,7 +3264,7 @@ mod tests {
         let from = (roomy..200).find(has_year).expect("a width with a year");
         let without = sortable(&mixed, from - 1);
         assert!(without.contains(&Column::Album), "{without:?}");
-        assert_eq!(sortable(&mixed, from), Column::ALL);
+        assert_eq!(sortable(&mixed, from), every);
 
         let cols = sortable(&one_album, 200);
         let mut s = TrackListState::default();

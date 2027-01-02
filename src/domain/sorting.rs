@@ -13,26 +13,34 @@ pub enum Column {
     Year,
     #[serde(rename = "added-at")]
     Added,
+    /// When the track was liked, which no column shows.
+    #[serde(rename = "liked-at")]
+    Liked,
     Plays,
     Duration,
+    /// No order at all, the same one until the list is opened again.
+    Random,
 }
 
 impl Column {
     /// Every column, in the order the sort key walks them.
-    pub const ALL: [Column; 7] = [
+    pub const ALL: [Column; 9] = [
         Column::Title,
         Column::Artist,
         Column::Album,
         Column::Year,
         Column::Added,
+        Column::Liked,
         Column::Plays,
         Column::Duration,
+        Column::Random,
     ];
 
     /// Whether O orders by it highest first, as Sonora's first click on a
-    /// column does: the day added reads best newest first.
+    /// column does: the day added reads best newest first, and so does the
+    /// day liked.
     pub fn descends(self) -> bool {
-        self == Column::Added
+        matches!(self, Column::Added | Column::Liked)
     }
 }
 
@@ -150,8 +158,11 @@ mod tests {
         let names = Column::ALL.map(|column| serde_json::to_string(&column).unwrap());
         assert_eq!(
             names,
-            ["title", "artists", "album", "year", "added-at", "plays", "duration"]
-                .map(|name| format!("\"{name}\""))
+            [
+                "title", "artists", "album", "year", "added-at", "liked-at", "plays", "duration",
+                "random"
+            ]
+            .map(|name| format!("\"{name}\""))
         );
         let keys = [
             SortKey::Playlist("7c1f".into()),

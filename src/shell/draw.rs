@@ -5,7 +5,7 @@ use super::*;
 /// Whether the account has what a card opens, for the heart on it.
 fn liked_in(
     target: &carousel::Target,
-    tracks: &std::collections::HashSet<crate::domain::TrackId>,
+    tracks: &Kept,
     followed: &std::collections::HashSet<String>,
     albums: &std::collections::HashSet<String>,
     playlists: &std::collections::HashSet<String>,
@@ -310,6 +310,7 @@ fn draw_artist(frame: &mut ratatui::Frame, app: &mut App, area: ratatui::layout:
     let Some(page) = app.artist.page.as_ref() else {
         return;
     };
+    app.artist.tracks.mixes = page.kind == crate::library::PageKind::Album;
     let liked = liked(&app.favourites);
     let mut art = app.artwork.take();
     artistview::render(
@@ -640,6 +641,8 @@ fn draw_records(
 
 fn draw_tracks(frame: &mut ratatui::Frame, app: &mut App, area: ratatui::layout::Rect) {
     app.tracklist.arrival = app.arrival();
+    let target = app.open.as_ref().and_then(|o| o.target.as_ref());
+    app.tracklist.mixes = !matches!(target, Some(Collection::ArtistTracks(_)));
     app.tracklist.empty = app.tracks.is_empty();
     // The section alone says how far its reading has got: a view opened over
     // it is drawn here too, and an expired session took its tracks away.

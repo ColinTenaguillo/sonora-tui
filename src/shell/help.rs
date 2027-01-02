@@ -76,11 +76,11 @@ const BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: "O",
-        what: "sort a track list by the next column: title, artist, album, year, date added newest first, plays, time",
+        what: "sort a track list by the next column: title, artist, album, year, date added or liked newest first, plays, time, at random",
     },
     Binding {
         keys: "I",
-        what: "reverse the sort of a track list: Z to A, oldest added first, most played first",
+        what: "reverse the sort of a track list: Z to A, oldest added first, most played first, another random order",
     },
     Binding {
         keys: "*",

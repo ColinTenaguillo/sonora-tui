@@ -23,7 +23,7 @@ use super::tracklist::{self, Chrome, TrackList, TrackListState};
 /// favourites.
 #[derive(Clone, Copy)]
 pub struct Marks<'a> {
-    pub favourites: &'a std::collections::HashSet<crate::domain::TrackId>,
+    pub favourites: &'a super::Kept,
     pub playing: Option<&'a crate::domain::TrackId>,
     pub tier: super::nowplaying::Tier,
 }
@@ -111,7 +111,7 @@ mod tests {
         };
         let tracks = vec![&a, &b];
         let state = TrackListState::default();
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let buf = super::super::geometry::draw(80, 12, |f, area, p| {
             render(
                 f,

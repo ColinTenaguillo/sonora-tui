@@ -12809,7 +12809,7 @@ mod tests {
         // A reading asked for since has the last word, a star given
         // elsewhere included.
         let asked = session.ask();
-        let starred = Some(vec![crate::domain::TrackId::from("2")]);
+        let starred = Some(vec![(crate::domain::TrackId::from("2"), None)]);
         let mut tracks = looped.app.tracks.clone();
         let mut third = tracks[0].clone();
         (third.id, third.title) = (crate::domain::TrackId::from("3"), "Song 3".into());
@@ -20489,8 +20489,8 @@ mod tests {
         assert!(!drawn.contains("Liked on"), "{drawn}");
         looped.press('A').await;
         let drawn = screen(&mut looped);
-        let session = looped.app.session.as_ref().expect("signed in");
-        let today = session.liked_on(&"a".into()).expect("just liked");
+        let today = looped.app.favourites.tracks.since(&"a".into());
+        let today = today.and_then(crate::library::Day::of).expect("just liked");
         assert!(
             today.year > 2021 && drawn.contains(&format!("Liked on {today}")),
             "{drawn}"

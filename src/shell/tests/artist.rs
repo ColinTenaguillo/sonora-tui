@@ -78,7 +78,7 @@ fn opening_an_artist_never_asks_for_a_square_photo() {
         liked: false,
     };
     let state = tracklist::TrackListState::default();
-    let favourites = std::collections::HashSet::new();
+    let favourites = crate::shell::Kept::default();
     geometry::draw(120, 30, |f, area, palette| {
         tracklist::render(
             f,
@@ -1644,13 +1644,15 @@ fn the_filter_narrows_an_album_page_and_o_walks_only_its_columns() {
     assert_eq!(first(&app), "Beta");
 
     // One album, no dates: the album and added columns are not drawn, so
-    // the walk goes title, artist, time and back.
+    // the walk goes title, artist, time, at random and back.
     drawn(&mut app);
     key(&mut app, KeyCode::Char('O'));
     key(&mut app, KeyCode::Char('O'));
     assert_eq!(app.artist.tracks.sort, Some(tracklist::Column::Artist));
     key(&mut app, KeyCode::Char('O'));
     assert_eq!(app.artist.tracks.sort, Some(tracklist::Column::Duration));
+    key(&mut app, KeyCode::Char('O'));
+    assert_eq!(app.artist.tracks.sort, Some(tracklist::Column::Random));
     key(&mut app, KeyCode::Char('O'));
     assert_eq!(app.artist.tracks.sort, None);
 }

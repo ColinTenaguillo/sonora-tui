@@ -76,7 +76,9 @@ fn on_a_whole_library() -> App {
 
 /// The library read, or read again: `tracks`, `hearts` its favourites.
 fn listing(app: &mut App, tracks: Vec<crate::domain::Track>, hearts: &[u64]) {
-    let hearts = hearts.iter().copied().map(crate::domain::TrackId::from);
+    let hearts = hearts
+        .iter()
+        .map(|id| (crate::domain::TrackId::from(*id), None));
     app.update(Action::TracksLoaded {
         tracks,
         favourites: Some(hearts.collect()),
@@ -576,10 +578,10 @@ fn a_list_kept_to_its_favourites_stays_drawn_as_they_go_from_its_end() {
 fn left_and_come_back_to(kept_to_favourites: bool) -> [(usize, usize); 2] {
     let asked = crate::catalogue::Session::last_asked();
     let read = |app: &mut App, after: u64| {
-        let favourites = (2..=60).map(crate::domain::TrackId::from).collect();
+        let favourites = (2..=60).map(|id| (crate::domain::TrackId::from(id), None));
         app.update(Action::TracksLoaded {
             tracks: numbered(60),
-            favourites: Some(favourites),
+            favourites: Some(favourites.collect()),
             asked: asked + after,
         });
     };

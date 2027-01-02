@@ -27,7 +27,7 @@ use crate::domain::{Card, Target};
 use crate::domain::{Credit, Track, TrackId};
 use crate::library::outline::Entry;
 use crate::library::{
-    AccountPage, Album, AlbumRail, Artist, ArtistPage, Day, FavouriteIds, Filed, Folder, Heard,
+    AccountPage, Album, AlbumRail, Artist, ArtistPage, FavouriteIds, Filed, Folder, Heard,
     PageKind, Playlist, Release, SongPage,
 };
 use crate::search::Results;
@@ -347,9 +347,6 @@ pub struct Session {
     /// first, as those pages go on reading them: they date the favourites
     /// among an artist's songs without their page being read again.
     feeds: std::sync::Mutex<Vec<(String, ReleaseFeed)>>,
-    /// The day each favourite was liked, as the service told it when its
-    /// favourites were read, or as it was liked here.
-    liked: std::sync::Mutex<HashMap<TrackId, Day>>,
     /// What the playlists of the account's own hold.
     memberships: Memberships,
     /// The saved songs and albums as last read, which the home page's mix
@@ -471,7 +468,6 @@ impl Session {
             similar: Default::default(),
             songs: Default::default(),
             feeds: Default::default(),
-            liked: Default::default(),
             memberships: Default::default(),
             saved: Default::default(),
             home_reads: Default::default(),
@@ -1956,11 +1952,15 @@ pub fn unix_now() -> i64 {
     now.unwrap_or_default().as_secs() as i64
 }
 
+/// A favourite, and when it was liked, as `iso_time` writes it, where the
+/// service tells.
+pub type Loved = (TrackId, Option<String>);
+
 /// `YYYY-MM-DDTHH:MM:SS` in UTC from unix seconds. The ADDED column shows
 /// the day and sorts to the second, as Sonora does, or the songs liked on
 /// one day would keep the service's order whichever way the column runs.
 /// Days to a civil date, after Howard Hinnant.
-fn iso_time(epoch: i64) -> String {
+pub fn iso_time(epoch: i64) -> String {
     let days = epoch.div_euclid(86_400);
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -2869,20 +2869,24 @@ impl Session {
     }
 
     /// The Tracks section: the stars, or every track where the library is
-    /// a server or a folder of files; and the ids of the favourites among
-    /// them. Every track says nothing of which ones are starred, so there
+    /// a server or a folder of files; and the favourites among them, each
+    /// with when it was liked where the service tells. Every track says nothing of which ones are starred, so there
     /// the stars are read apart: taken from the list, they would mark every
     /// track, and `A` would take a star off one that has none. They are
     /// extra there, as the rail under an album is: a service that cannot
     /// answer for them leaves them unread, and the hearts as they were,
     /// rather than no list. A session it no longer takes still signs out.
-    pub async fn favourite_tracks(&self) -> Result<(Vec<Track>, Option<Vec<TrackId>>)> {
-        let ids = |tracks: &[Track]| tracks.iter().map(|t| t.id.clone()).collect();
+    pub async fn favourite_tracks(&self) -> Result<(Vec<Track>, Option<Vec<Loved>>)> {
+        // These two say nothing of it: what they date a favourite by is the
+        // day its file reached the library.
+        use crate::config::ProviderKind::{Jellyfin, Plex};
+        let dated = !matches!(self.service(), Some(Jellyfin | Plex));
+        let loved = |t: &Track| (t.id.clone(), t.added.clone().filter(|_| dated));
+        let loved = |tracks: &[Track]| tracks.iter().map(loved).collect();
         if !self.whole() {
             let saved = read_and_kept(&self.saved.songs, self.api.saved_tracks());
             let saved = self.tracks(saved.await.map_err(error)?);
-            self.note_liked(&saved);
-            let favourites = Some(ids(&saved));
+            let favourites = Some(loved(&saved));
             return Ok((saved, favourites));
         }
         // The two song walks one after the other: on Apple Music each goes
@@ -2891,11 +2895,7 @@ impl Session {
         let all = self.api.all_tracks().await.map_err(error)?;
         let all = self.tracks(all);
         let saved = match self.api.saved_tracks().await.map_err(error) {
-            Ok(saved) => {
-                let saved = self.tracks(saved);
-                self.note_liked(&saved);
-                Some(ids(&saved))
-            }
+            Ok(saved) => Some(loved(&self.tracks(saved))),
             Err(Error::Unauthorized) => return Err(Error::Unauthorized),
             Err(e) => {
                 tracing::warn!("no favourite tracks: {e}");
@@ -2904,29 +2904,6 @@ impl Session {
         };
         // Last, so a file deleted while the stars were read is left out too.
         Ok((self.on_disk(all), saved))
-    }
-
-    /// The day each of the `favourites` was liked, for `liked_on`. The days
-    /// known stay: one liked here may not be listed yet.
-    fn note_liked(&self, favourites: &[Track]) {
-        let day = |track: &Track| {
-            let day = Day::of(track.added.as_deref()?)?;
-            Some((track.id.clone(), day))
-        };
-        self.liked().extend(favourites.iter().filter_map(day));
-    }
-
-    fn liked(&self) -> std::sync::MutexGuard<'_, HashMap<TrackId, Day>> {
-        self.liked
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// The day the track `id` was liked, where the service said it or it
-    /// was liked here. One unliked elsewhere keeps its day, which only its
-    /// missing heart hides.
-    pub fn liked_on(&self, id: &TrackId) -> Option<Day> {
-        self.liked().get(id).copied()
     }
 
     /// Those of `playlists` that hold the track `id`. Each is read the
@@ -3055,12 +3032,6 @@ impl Session {
         self.api.set_track_saved(&id.0, on).await.map_err(error)?;
         let hearted = &self.saved.hearted;
         hearted.store(true, std::sync::atomic::Ordering::SeqCst);
-        // Unliked, it loses its day: liked again elsewhere it has another,
-        // which not every service tells.
-        self.liked().remove(id);
-        if let Some(today) = Day::of(&iso_time(unix_now())).filter(|_| on) {
-            self.liked().insert(id.clone(), today);
-        }
         Ok(())
     }
 
@@ -5362,36 +5333,21 @@ mod tests {
                 all_tracks,
                 ..Default::default()
             }));
-            wait(client.favourite_tracks()).expect("the stars");
-            let day = client.liked_on(&TrackId::from("a")).expect("its day");
-            assert_eq!(day.to_string(), "Mar 20, 2021");
+            let (_, loved) = wait(client.favourite_tracks()).expect("the stars");
+            let day = Some("2021-03-20T13:45:07".to_owned());
+            assert_eq!(loved, Some(vec![(TrackId::from("a"), day)]));
         }
-    }
-
-    #[test]
-    fn the_day_a_song_was_liked_here_is_kept_until_a_reading_gives_its_own() {
-        let a = TrackId::from("a");
-        let liked_then_read = |listed: Vec<music::Track>| {
+        // What these date it by is the day its file reached the library.
+        for service in ["jellyfin", "plex"] {
             let client = Session::sample_with(Arc::new(crate::catalogue::Shelf {
-                saved_tracks: Some(listed),
+                saved_tracks: Some(vec![song.clone()]),
+                all_tracks: Some(Vec::new()),
+                service: Some(service),
                 ..Default::default()
             }));
-            wait(client.set_track_favourite(&a, true)).expect("liked");
-            wait(client.favourite_tracks()).expect("the stars");
-            client
-        };
-        let unlisted_yet = liked_then_read(Vec::new());
-        assert!(unlisted_yet.liked_on(&a).is_some(), "the day of the like");
-        wait(unlisted_yet.set_track_favourite(&a, false)).expect("unliked");
-        assert!(unlisted_yet.liked_on(&a).is_none(), "gone with the like");
-        let listed = music::Track {
-            id: Some("a".into()),
-            added_at: Some(1_616_247_907),
-            ..Default::default()
-        };
-        let day = liked_then_read(vec![listed]).liked_on(&a);
-        let day = day.expect("the service's");
-        assert_eq!(day.to_string(), "Mar 20, 2021");
+            let (_, loved) = wait(client.favourite_tracks()).expect("the stars");
+            assert_eq!(loved, Some(vec![(TrackId::from("a"), None)]), "{service}");
+        }
     }
 
     #[test]
