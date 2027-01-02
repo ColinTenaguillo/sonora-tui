@@ -10,14 +10,14 @@ use tracing_subscriber::EnvFilter;
 
 /// What is logged when `RUST_LOG` does not say. sonora's crates are in it
 /// at `warn`, each under its own name: the engine tells the shell only that
-/// a track could not play, and writes why here. A crate added to
-/// `Cargo.toml` from sonora's workspace goes here too, or what it warns of
+/// a track could not play, and writes why here. A crate of sonora's
+/// workspace that comes to be built in goes here too, or what it warns of
 /// is dropped: a test checks it.
 const DEFAULT_FILTER: &str = "sonora_tui=info,music=warn,storage=warn,webview=warn,rodio=warn,\
     engine=warn,sound=warn,soloist=warn,spotify=warn,spotiffi=warn,tidal=warn,apple=warn,\
     deezer=warn,soundcloud=warn,youtube=warn,jellyfin=warn,plex=warn,subsonic=warn,local=warn,\
     logic=warn,scrobble=warn,lyrics=warn,lyric_sources=warn,artwork=warn,widevine=warn,\
-    rooms=warn,agent=warn";
+    rooms=warn,agent=warn,tls=warn,ytmusic=warn";
 
 /// The log's name, in the cache folder.
 pub const FILE: &str = "sonora-tui.log";
@@ -219,32 +219,35 @@ pub(crate) mod tests {
 
     #[test]
     fn every_crate_taken_from_sonora_s_workspace_logs_its_warnings() {
-        let manifest = include_str!("../../Cargo.toml");
+        // The lockfile's, as one of them can bring another that Cargo.toml
+        // does not name.
+        let locked = include_str!("../../Cargo.lock").replace('\r', "");
         // By whole name: `lyrics=` holds `ics=` too.
         let filtered: Vec<&str> = DEFAULT_FILTER
             .split(',')
             .filter_map(|directive| directive.split('=').next())
             .map(str::trim)
             .collect();
-        let missing: Vec<String> = manifest
-            .lines()
-            // Its app's repository, or the one of the crates its apps share.
-            .filter(|line| {
-                let from = |repo: &str| line.contains(&format!("github.com/sonorahq/{repo}\""));
-                from("sonora") || from("sonora-core")
-            })
-            .map(|line| {
-                let named = line.split(" = ").next().unwrap_or(line);
-                // A crate renamed here logs under its own name.
-                let name = line
-                    .split("package = \"")
-                    .nth(1)
-                    .and_then(|rest| rest.split('"').next())
-                    .unwrap_or(named);
-                name.trim().replace('-', "_")
-            })
-            .filter(|name| !filtered.contains(&name.as_str()))
+        // Its app's repository, the one of the crates its apps share, or
+        // the one of what YouTube Music is asked through.
+        let ours = |package: &&str| {
+            let from = |repo: &str| package.contains(&format!("github.com/sonorahq/{repo}?rev="));
+            ["sonora", "sonora-core", "ytmusic-rs"]
+                .into_iter()
+                .any(from)
+        };
+        let named = |package: &str| {
+            let name = package.split("name = \"").nth(1)?.split('"').next()?;
+            Some(name.replace('-', "_"))
+        };
+        let crates: Vec<String> = locked
+            .split("[[package]]")
+            .filter(ours)
+            .filter_map(named)
             .collect();
+        assert!(crates.iter().any(|name| name == "music"), "{crates:?}");
+        let missing = crates.iter().filter(|name| !filtered.contains(&&***name));
+        let missing: Vec<&String> = missing.collect();
         assert!(missing.is_empty(), "not in the filter: {missing:?}");
     }
 

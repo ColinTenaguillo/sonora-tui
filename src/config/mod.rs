@@ -615,8 +615,7 @@ impl NetworkConfig {
 /// first, which `main` has already done and a test has not.
 pub fn http() -> reqwest::Client {
     install_tls_provider();
-    let builder = music::tls::preconfigure(reqwest::Client::builder());
-    builder.build().unwrap_or_default()
+    music::tls::builder().build().unwrap_or_default()
 }
 
 /// The most that is read of a picture, which is what sonora reads of one:

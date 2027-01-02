@@ -2601,6 +2601,8 @@ impl Session {
         keep_dates: bool,
     ) -> Result<()> {
         let files = self.feature::<dyn TagEditing>(NO_TAG_EDITING)?;
+        // The form has no line for the picture in the file.
+        let cover = || music::features::CoverChange::Keep;
         if new_year {
             // sonora writes the track's own file, then goes through the
             // others only where that one said another year. It says the new
@@ -2619,14 +2621,14 @@ impl Session {
                     album_artists: said.album_artists,
                     ..tags.clone()
                 };
-                let written = files.set_track_tags(&id.0, staying, keep_dates).await;
-                written.map_err(error)?;
+                let written = files.set_track_tags(&id.0, staying, cover(), keep_dates);
+                written.await.map_err(error)?;
                 // They have it, and its own file alone is left to write.
                 tags.date.pop();
             }
         }
         files
-            .set_track_tags(&id.0, tags, keep_dates)
+            .set_track_tags(&id.0, tags, cover(), keep_dates)
             .await
             .map_err(error)
     }
@@ -2842,12 +2844,27 @@ impl Session {
         Ok(albums.into_iter().map(album).collect())
     }
 
+    /// The Artists section: those followed, or every artist where the
+    /// library is a server or a folder of files. Such a library can list
+    /// only the artists its albums are by, and one followed who is but a
+    /// guest on a song comes after them, as in Sonora.
     pub async fn artists(&self) -> Result<Vec<Artist>> {
-        let artists = match self.whole() {
-            true => self.api.all_artists().await,
-            false => self.api.saved_artists().await,
+        if !self.whole() {
+            let followed = self.api.saved_artists().await.map_err(error)?;
+            return Ok(followed.into_iter().map(artist).collect());
         }
-        .map_err(error)?;
+        let mut artists = self.api.all_artists().await.map_err(error)?;
+        // Apple Music lists everyone, and would be walked once more for it.
+        if self.service() != Some(crate::config::ProviderKind::Apple) {
+            match self.api.saved_artists().await {
+                Ok(followed) => {
+                    let listed: HashSet<_> = artists.iter().map(|a| a.id.clone()).collect();
+                    let guests = followed.into_iter().filter(|a| !listed.contains(&a.id));
+                    artists.extend(guests);
+                }
+                Err(e) => tracing::warn!("no followed artists: {e:#}"),
+            }
+        }
         Ok(artists.into_iter().map(artist).collect())
     }
 

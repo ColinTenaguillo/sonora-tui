@@ -102,6 +102,9 @@ pub struct Shelf {
     /// Every artist the service holds, read where its library is all of
     /// it.
     pub all_artists: Vec<SavedArtist>,
+    /// The service it passes for, as one the config names, where what is
+    /// read goes by which it is.
+    pub service: Option<&'static str>,
     /// The portrait of each artist that has one, by id; none at all, and
     /// asking for them fails.
     pub portraits: HashMap<String, String>,
@@ -604,7 +607,8 @@ impl MusicProvider for Sample {
         "Sample"
     }
     fn slug(&self) -> &'static str {
-        "sample"
+        let service = self.shelf.as_ref().and_then(|shelf| shelf.service);
+        service.unwrap_or("sample")
     }
     fn soloist(&self) -> bool {
         self.shelf.as_ref().is_some_and(|shelf| shelf.soloist)
@@ -1534,18 +1538,32 @@ impl TagEditing for Sample {
         })
     }
 
-    async fn set_track_tags(&self, id: &str, tags: TrackTags, keep_dates: bool) -> Result<()> {
+    async fn set_track_tags(
+        &self,
+        id: &str,
+        tags: TrackTags,
+        cover: music::features::CoverChange,
+        keep_dates: bool,
+    ) -> Result<()> {
         let path = id.trim_start_matches(music::LOCAL_TRACK_PREFIX);
         if path.ends_with("locked.flac") {
             bail!("cannot write {path}: permission denied");
         }
         let dates = if keep_dates { ", dates kept" } else { "" };
-        self.note(format!("tags {id}: {}{dates}", tags.title))?;
+        let cover = match cover {
+            music::features::CoverChange::Keep => "",
+            _ => ", another cover",
+        };
+        self.note(format!("tags {id}: {}{dates}{cover}", tags.title))?;
         if let Some(shelf) = &self.shelf {
             let mut kept = shelf.tags.lock().unwrap_or_else(|e| e.into_inner());
             kept.insert(id.to_owned(), tags);
         }
         Ok(())
+    }
+
+    async fn embedded_track_cover(&self, _id: &str) -> Result<Option<String>> {
+        Ok(None)
     }
 }
 

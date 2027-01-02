@@ -78,6 +78,7 @@ fn join(
     let (link, sent) = Link::kept();
     listening.link = Some(link);
     listening.asking = true;
+    listening.new_place();
     let members = serde_json::json!([
         {"id": "me", "name": "Me", "host": hosting, "provider": "deezer", "features": ["cross-provider"]},
         {"id": "them", "name": "Them", "host": !hosting, "provider": "spotify", "features": ["cross-provider"]},
@@ -848,6 +849,57 @@ async fn a_connection_dropped_with_no_account_in_is_made_again_on_the_service_le
     let asked = listening.orders();
     assert!(matches!(asked[0], Order::Hear(_)), "{asked:?}");
     assert!(listening.reconnecting(), "until the server lets it back in");
+}
+
+#[tokio::test]
+async fn a_connection_made_again_takes_the_place_left_and_another_session_gets_its_own() {
+    // By the secret the place goes by, and as the member it was: told by
+    // the code alone, the others would see it come in once more beside the
+    // one that dropped.
+    let now = here("a", 30, &["b"]);
+    let me = || ("Me".to_owned(), None);
+    let server = || "ws://127.0.0.1:9/ws".to_owned();
+    let mut listening = Listening::default();
+    listening.join("123456", server(), me(), &now);
+    let place = listening.place.clone().expect("a place");
+    let asked = |listening: &Listening| match listening.rejoin(&now) {
+        Some(Request::Join { token, was, .. }) => (token, was),
+        other => panic!("{other:?}"),
+    };
+    let members = serde_json::json!([{"id": "me", "name": "Me", "host": false}]);
+    let joined = serde_json::json!({
+        "type": "joined", "code": "123456", "provider": "deezer", "needs": [],
+        "you": "me", "members": members, "state": null,
+    });
+    listening.heard(reply(joined), &now);
+    assert_eq!(asked(&listening), (place.token.clone(), Some("me".into())));
+    listening.heard(Heard::Lost, &now);
+    assert_eq!(asked(&listening), (place.token.clone(), Some("me".into())));
+
+    // The place is under another name: the answer to a join that took it
+    // back never came. Asked for once more, by its secret alone.
+    let moved = || reply(serde_json::json!({"type": "error", "reason": "moved"}));
+    listening.asking = true;
+    listening.heard(moved(), &now);
+    assert!(listening.reconnecting(), "the session goes on");
+    assert_eq!(asked(&listening), (place.token.clone(), None));
+    listening.orders();
+    listening.tick(&now);
+    let orders = listening.orders();
+    assert!(matches!(orders[..], [Order::Hear(_)]), "{orders:?}");
+    let mut over = Listening {
+        room: listening.room.clone(),
+        asking: true,
+        ..Listening::default()
+    };
+    over.heard(moved(), &now);
+    assert!(over.room().is_none(), "and only once");
+
+    listening.leave();
+    assert_eq!(listening.place, None, "gone with the session");
+    listening.start(server(), me(), &now);
+    let next = listening.place.clone().expect("a place");
+    assert!(!next.is_for(&place), "nobody there can take the next one");
 }
 
 #[test]
