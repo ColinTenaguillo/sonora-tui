@@ -21,6 +21,31 @@ pub enum Spot {
     Does(Action),
     /// Along the progress bar: the point of the track as far along it.
     Along,
+    /// The `n`th row of the list the keys move. A first click selects it,
+    /// one on the row selected opens or plays it, as a double click does
+    /// in Sonora.
+    Row(usize),
+    /// A card of the grid the keys move, or of the `row`th row of a page
+    /// of rows: opened, as one click opens a card in Sonora.
+    Card { row: Option<usize>, card: usize },
+    /// One card along a row of cards, to the right or the left.
+    Step { row: Option<usize>, right: bool },
+    /// What a row of cards has behind its edge, as "See all".
+    SeeAll { row: Option<usize> },
+}
+
+impl Spot {
+    /// The spot as one of the `at`th row of a page of rows, where the
+    /// card row drawing it did not know which it was.
+    fn in_row(self, at: usize) -> Spot {
+        let row = Some(at);
+        match self {
+            Spot::Card { card, .. } => Spot::Card { row, card },
+            Spot::Step { right, .. } => Spot::Step { row, right },
+            Spot::SeeAll { .. } => Spot::SeeAll { row },
+            other => other,
+        }
+    }
 }
 
 thread_local! {
@@ -49,6 +74,17 @@ pub fn marked_by(draw: impl FnOnce()) -> Vec<(Rect, Spot)> {
     let before = MARKED.take();
     draw();
     MARKED.replace(before)
+}
+
+/// What `draw` marks, as spots of the `at`th row of a page of rows.
+pub fn in_row(at: usize, draw: impl FnOnce()) {
+    let marked = marked_by(draw);
+    put_back(
+        marked
+            .into_iter()
+            .map(|(area, spot)| (area, spot.in_row(at)))
+            .collect(),
+    );
 }
 
 /// `spots` put back over what is marked now.

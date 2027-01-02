@@ -675,7 +675,8 @@ pub fn render<F>(
         let y = top + offset;
         let is_focused = focused && i == state.row;
 
-        match row.kind {
+        // A card row does not know which of the page's rows it is.
+        super::mouse::in_row(i, || match row.kind {
             // Page links: pills wrapped over as many lines as they need,
             // headed like any other row. They carry no artwork, so a
             // carousel drew them as empty grey squares -- eight rows of
@@ -733,7 +734,7 @@ pub fn render<F>(
                     &mut draw_cover,
                 );
             }
-        }
+        });
     }
 
     // Beside the rows, below the heading: it does not scroll, so a bar

@@ -10622,7 +10622,16 @@ impl App {
     /// bar is clicked at.
     fn on_click(&mut self, at: ratatui::layout::Position) -> Option<Action> {
         let (area, spot) = self.spots.at(at)?;
-        match spot.clone() {
+        let spot = spot.clone();
+        // A click on what the list shows lets go of the filter box, as
+        // Enter there does, the text kept.
+        if !matches!(
+            spot,
+            mouse::Spot::Covered | mouse::Spot::Does(_) | mouse::Spot::Along
+        ) {
+            self.filtering = false;
+        }
+        match spot {
             mouse::Spot::Covered => None,
             mouse::Spot::Does(action) => Some(action),
             mouse::Spot::Along => {
@@ -10632,6 +10641,80 @@ impl App {
                 let to = length.mul_f64(mouse::along(area, at.x));
                 self.reachable(to).map(Action::PlayFrom)
             }
+            mouse::Spot::Row(row) => self.click_row(row),
+            mouse::Spot::Card { row, card } => {
+                self.pick_card(row, card)?;
+                self.press(KeyCode::Enter)
+            }
+            mouse::Spot::Step { row, right } => {
+                self.pick_row(row)?;
+                self.move_horizontal(if right { Dir::Right } else { Dir::Left })
+            }
+            mouse::Spot::SeeAll { row } => {
+                self.pick_row(row)?;
+                Some(Action::SeeAll)
+            }
+        }
+    }
+
+    /// The key that does `code`'s default in this config, pressed: what a
+    /// click does is what that key does where it is.
+    fn press(&mut self, code: KeyCode) -> Option<Action> {
+        let key = self.keymap.pressed_for(code)?;
+        self.on_key(KeyEvent::from(key))
+    }
+
+    /// The `row`th row of the list showing selected, or, where it already
+    /// was, opened or played by the key that does it.
+    fn click_row(&mut self, row: usize) -> Option<Action> {
+        let section = self.sidebar.section();
+        let selected = match self.showing() {
+            Showing::Queue => &mut self.queue_list.selected,
+            Showing::History => &mut self.history_list.selected,
+            Showing::Tracks | Showing::Section(sidebar::Section::Tracks) => {
+                &mut self.tracklist.selected
+            }
+            // Their lists are among their other sections.
+            Showing::Search(_) | Showing::Artist | Showing::Song => return None,
+            // A grid drawn as a list of records.
+            _ if self.on_grid() => &mut self.grid_state_mut(section).selected,
+            _ => return None,
+        };
+        if std::mem::replace(selected, row) != row {
+            return None;
+        }
+        self.press(KeyCode::Enter)
+    }
+
+    /// The `row`th row of the page of rows showing selected; with none
+    /// named, the view showing has one row of cards, or none.
+    fn pick_row(&mut self, row: Option<usize>) -> Option<()> {
+        let Some(row) = row else {
+            return Some(());
+        };
+        if !self.on_home() {
+            return None;
+        }
+        let page = self.rows_on_screen_mut();
+        (row < page.rows.len()).then(|| page.row = row)
+    }
+
+    /// The `card`th card of the `row`th row, or of the grid, selected.
+    fn pick_card(&mut self, row: Option<usize>, card: usize) -> Option<()> {
+        self.pick_row(row)?;
+        if row.is_some() {
+            let row = self.rows_on_screen_mut().current_row_mut()?;
+            row.state.selected = card;
+            return Some(());
+        }
+        match self.showing() {
+            Showing::Search(_) | Showing::Artist => None,
+            _ if self.on_grid() => {
+                let section = self.sidebar.section();
+                self.grid_state_mut(section).selected = card;
+                Some(())
+            }
+            _ => None,
         }
     }
 
