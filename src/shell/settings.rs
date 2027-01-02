@@ -662,6 +662,11 @@ pub struct SettingsState {
     /// The output picked on its row, the same way: a device opened at every
     /// step would be taken from the other apps.
     pub output: Option<String>,
+    /// The Sessions server typed last, as it was, while it is looked for:
+    /// the config keeps the one in use until it answers.
+    pub server: Option<String>,
+    /// The last one typed that did not answer.
+    pub refused: Option<String>,
     /// The first row drawn. Set while drawing, since only the renderer
     /// knows how many rows the pane holds, and kept between frames so the
     /// window only moves when the selection leaves it: computed afresh each

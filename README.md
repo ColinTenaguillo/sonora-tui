@@ -964,7 +964,8 @@ not played here, and holds playback until the Session moves on.
 
 Sessions go through Sonora's own server. To use one of your own, name it
 in Settings or in the config; `SONORA_SESSION_SERVER` in the environment
-wins over both:
+wins over both. Settings keeps one only once `/health` on its host answers
+as a Sessions server does; the config takes any address:
 
 ```toml
 [sessions]

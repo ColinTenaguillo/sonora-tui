@@ -102,7 +102,7 @@ mod tests {
         let readers = [
             "config::log::tests::a_line_with_nothing_to_hide_is_written_as_it_is",
             "listening::link::tests::the_link_asks_hears_and_says_when_the_server_hangs_up",
-            "shell::tests::session::the_sessions_server_row_takes_an_address_and_refuses_what_is_not_one",
+            "shell::tests::session::the_sessions_server_row_keeps_an_address_that_answers_and_refuses_what_is_not_one",
         ];
         let run = std::process::Command::new(std::env::current_exe().expect("this binary"))
             .arg("--exact")

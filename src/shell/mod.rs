@@ -186,6 +186,10 @@ pub enum Action {
     },
     /// What was typed into a text setting's box, on Enter.
     SettingTyped(settings::Setting, String),
+    /// Ask whether a Sessions server answers at the address typed for one.
+    CheckSessionServer(String),
+    /// Whether one does, at that address as it was typed.
+    SessionServerChecked(String, bool),
     /// A setting changed, by key or by box, for whatever reads it live:
     /// the scrobblers link again, the Discord presence restarts, a folder
     /// of files is read again, the colours change.
@@ -5944,6 +5948,8 @@ impl App {
             | Action::PlaylistReordered { .. }
             | Action::FavouriteChanged { .. }) => self.on_library_action(a),
             a @ (Action::SettingTyped(..)
+            | Action::CheckSessionServer(..)
+            | Action::SessionServerChecked(..)
             | Action::SettingChanged(..)
             | Action::CycleSleep
             | Action::ToggleLyrics
@@ -7015,6 +7021,12 @@ impl App {
                 self.lyrics_wanted()
             }
             Action::SettingTyped(setting, text) => {
+                let server = setting == settings::Setting::SessionServer;
+                if server {
+                    // What is typed now is the one to keep, whatever the
+                    // last one answers.
+                    self.settings.server = None;
+                }
                 // Refused here rather than at the next start, which an
                 // address that is not one would stop.
                 if let Err(refusal) = settings::check_text(setting, &text) {
@@ -7027,14 +7039,44 @@ impl App {
                     });
                     return None;
                 }
-                settings::set_text(&mut self.config, setting, &text);
-                self.save_config();
-                Some(Action::SettingChanged(setting))
+                // Checked before it is kept: a wrong one would only fail as
+                // the next Session starts. Empty is Sonora's own.
+                let typed = text.trim();
+                let kept = typed.is_empty() || typed == self.config.sessions.server.trim();
+                if server && !kept {
+                    self.settings.server = Some(text.clone());
+                    self.say("Looking for a Sessions server there…");
+                    return Some(Action::CheckSessionServer(text));
+                }
+                self.keep_text(setting, &text)
+            }
+            // The loop asks.
+            Action::CheckSessionServer(_) => None,
+            Action::SessionServerChecked(typed, up) => {
+                // Another was typed since, or none.
+                self.settings.server.take_if(|last| *last == typed)?;
+                match up {
+                    true => self.say("Sessions server saved"),
+                    false => {
+                        let none = "No Sonora Sessions server answers at this address";
+                        self.say(format!("{none}, so it was not saved"));
+                        self.settings.refused = Some(typed);
+                        return None;
+                    }
+                }
+                self.keep_text(settings::Setting::SessionServer, &typed)
             }
             // What the shell itself reads live; the loop does the rest.
             Action::SettingChanged(setting) => self.on_setting_changed(setting),
             other => unreachable!("{other:?} is routed elsewhere by update"),
         }
+    }
+
+    /// Keep `text`, typed for `setting`, and have what reads it live told.
+    fn keep_text(&mut self, setting: settings::Setting, text: &str) -> Option<Action> {
+        settings::set_text(&mut self.config, setting, text);
+        self.save_config();
+        Some(Action::SettingChanged(setting))
     }
 
     /// What the Output and Library rows choose from, and the output chosen.
@@ -9968,9 +10010,13 @@ impl App {
             (settings::Setting::Library, _) => self.activate_library(),
             (settings::Setting::Channel, _) => self.activate_channel(),
             (_, settings::Kind::Text { .. } | settings::Kind::Folders) => {
+                // A Sessions server that did not answer is there again, for
+                // the letter to correct.
+                let server = which == settings::Setting::SessionServer;
+                let refused = server.then(|| self.settings.refused.take()).flatten();
                 self.setting_edit = Some(settings::Edit {
                     setting: which,
-                    typed: settings::text_of(&self.config, which),
+                    typed: refused.unwrap_or_else(|| settings::text_of(&self.config, which)),
                 });
                 None
             }
