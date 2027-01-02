@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use futures::{Stream, StreamExt as _};
+use futures::{FutureExt as _, Stream, StreamExt as _};
 use sonora_tui::domain::{Track, TrackId};
 use sonora_tui::shell::mediakeys::{State, StateSender};
 use zbus::OwnedVariant;
@@ -146,6 +146,10 @@ impl Desktop {
     /// What the app is asked to do when the desktop calls `method`.
     async fn asks(&mut self, method: &str) -> Vec<String> {
         self.player.call_method(method, &()).await.expect(method);
+        self.was_asked()
+    }
+
+    fn was_asked(&mut self) -> Vec<String> {
         std::iter::from_fn(|| self.asked.try_recv().ok())
             .map(|action| format!("{action:?}"))
             .collect()
@@ -181,6 +185,7 @@ fn playing(track: Track) -> State {
         position: Duration::from_secs(5),
         can_next: true,
         can_previous: true,
+        ..State::default()
     }
 }
 
@@ -222,6 +227,100 @@ async fn play_while_playing_and_pause_or_stop_while_paused_do_nothing() {
     assert_eq!(desktop.asks("Pause").await, nothing);
     assert_eq!(desktop.asks("Stop").await, nothing);
     assert_eq!(desktop.asks("Play").await, ["TogglePause"]);
+}
+
+#[tokio::test]
+async fn the_desktop_moves_the_song_and_sets_the_volume_shuffle_and_repeat() {
+    use sonora_tui::playback::Repeat;
+    let Some(mut desktop) = Desktop::finding(playing(a_track())).await else {
+        return;
+    };
+    let player = desktop.player.clone();
+    // What it shows, and follows as it changes.
+    let mut volume = player.receive_property_changed::<f64>("Volume").await;
+    let mut seeked = player.receive_signal("Seeked").await.expect("subscribed");
+    assert_eq!(next(&mut volume).await.get().await, Ok(0.0));
+    let can_seek = player.get_property::<bool>("CanSeek").await;
+    assert_eq!(can_seek, Ok(false));
+    desktop.plays(State {
+        can_seek: true,
+        volume: 0.5,
+        shuffled: true,
+        repeat: Repeat::One,
+        ..playing(a_track())
+    });
+    assert_eq!(next(&mut volume).await.get().await, Ok(0.5));
+    assert_eq!(player.get_property::<bool>("CanSeek").await, Ok(true));
+    assert_eq!(player.get_property::<bool>("Shuffle").await, Ok(true));
+    let repeat = player.get_property::<String>("LoopStatus").await;
+    assert_eq!(repeat.as_deref(), Ok("Track"));
+
+    // A seek of a second, which playing on would not be told from.
+    let position = next(&mut seeked).await.body().deserialize();
+    assert_eq!(position, Ok(5_000_000_i64), "as of any change");
+    let on = State {
+        can_seek: true,
+        volume: 0.5,
+        shuffled: true,
+        repeat: Repeat::One,
+        seeks: 1,
+        position: Duration::from_secs(6),
+        ..playing(a_track())
+    };
+    desktop.plays(on.clone());
+    let position = next(&mut seeked).await.body().deserialize();
+    assert_eq!(position, Ok(6_000_000_i64));
+
+    // What it asks. A place in another track, before the start or past the
+    // end is none.
+    let path = desktop.hears_of().await.remove("mpris:trackid");
+    let path = path.map(zbus::ObjectPath::try_from).expect("an id");
+    let path = path.expect("a path");
+    let other = zbus::ObjectPath::from_static_str_unchecked("/another");
+    let past = 200_000_001;
+    for (track, at) in [
+        (&path, 90_000_000_i64),
+        (&other, 1),
+        (&path, -1),
+        (&path, past),
+    ] {
+        let sent = player.call_method("SetPosition", &(track, at)).await;
+        sent.expect("SetPosition");
+    }
+    for by in [10_000_000_i64, -10_000_000] {
+        player.call_method("Seek", &by).await.expect("Seek");
+    }
+    assert_eq!(
+        desktop.was_asked(),
+        ["Asked(To(90s))", "Asked(Ahead(10s))", "Asked(Back(10s))"]
+    );
+    // The bus tells the new level alone, though the app takes a moment.
+    while volume.next().now_or_never().is_some() {}
+    let taken = async {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        desktop.plays(State { volume: 0.25, ..on });
+    };
+    let (set, ()) = tokio::join!(player.set_property("Volume", 0.25), taken);
+    set.expect("Volume");
+    assert_eq!(next(&mut volume).await.get().await, Ok(0.25));
+    player
+        .set_property("Shuffle", false)
+        .await
+        .expect("Shuffle");
+    for repeat in ["None", "Playlist", "Track"] {
+        let set = player.set_property("LoopStatus", repeat).await;
+        set.expect("LoopStatus");
+    }
+    assert_eq!(
+        desktop.was_asked(),
+        [
+            "Asked(Volume(0.25))",
+            "Asked(Shuffle(false))",
+            "Asked(Repeat(Off))",
+            "Asked(Repeat(All))",
+            "Asked(Repeat(One))",
+        ]
+    );
 }
 
 #[tokio::test]

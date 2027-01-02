@@ -1267,7 +1267,7 @@ pub async fn run(
 
     // The OS media keys. They reach the desktop, never the terminal, so the
     // app registers itself as a media player and the commands come back as
-    // the same actions the keyboard sends.
+    // actions.
     let (media_tx, media_rx) = mediakeys::channel();
     spawn_media_keys(action_tx.clone(), media_rx);
 
@@ -1410,6 +1410,12 @@ fn media_state(app: &App) -> mediakeys::State {
         position: app.along(),
         can_next: app.queue.has_next(),
         can_previous: app.queue.has_previous(),
+        // Nor in a song a Session holds here.
+        can_seek: app.reachable(Duration::ZERO).is_some() && app.listening.held().is_none(),
+        volume: app.config.audio.volume,
+        shuffled: app.queue.shuffled(),
+        repeat: app.queue.repeat,
+        seeks: app.tally.seeks,
     }
 }
 
@@ -4817,6 +4823,28 @@ mod tests {
         assert!(state.can_previous);
         app.queue.repeat = crate::playback::Repeat::All;
         assert!(media_state(&app).can_next, "the whole queue repeating");
+    }
+
+    #[test]
+    fn the_desktop_is_told_the_volume_shuffle_repeat_and_whether_it_can_seek() {
+        use crate::playback::Repeat;
+        let song = crate::domain::Track::sample("Song", "Someone", Duration::from_secs(240));
+        let mut app = App {
+            queue: crate::playback::Queue::new(vec![song.clone()], 0),
+            ..App::default()
+        };
+        app.config.audio.volume = 0.25;
+        let told = |app: &App| {
+            let state = media_state(app);
+            let (repeat, seeks) = (state.repeat, state.seeks);
+            (state.can_seek, state.volume, state.shuffled, repeat, seeks)
+        };
+        assert_eq!(told(&app), (false, 0.25, false, Repeat::Off, 0));
+        app.now_playing.track = Some(song);
+        app.queue.repeat = Repeat::One;
+        app.queue.set_shuffled(true, &mut |_| 0);
+        app.tally.seeks = 2;
+        assert_eq!(told(&app), (true, 0.25, true, Repeat::One, 2));
     }
 
     #[test]
@@ -14942,6 +14970,13 @@ mod tests {
             let held = "Waiting until the Session moves on from Gone";
             assert_eq!(looped.app.status.as_deref(), Some(held), "{key}");
         }
+        // Nor does the desktop offer a place in what played before.
+        let app = &mut looped.app;
+        let before = (app.now_playing.track.clone(), app.unloaded);
+        let song = crate::domain::Track::sample("Before", "Someone", Duration::from_secs(240));
+        (app.now_playing.track, app.unloaded) = (Some(song), false);
+        assert!(!media_state(app).can_seek);
+        (app.now_playing.track, app.unloaded) = before;
         assert!(looped.played().is_empty() && server.asked(0).await.is_empty());
 
         // The session moves on to a song this service has.

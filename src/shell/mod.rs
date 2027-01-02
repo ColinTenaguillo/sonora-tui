@@ -951,6 +951,8 @@ pub enum Action {
     /// player follows; the next position event settles any difference.
     SeekForward,
     SeekBack,
+    /// What the desktop's own player asks with a value of its own.
+    Asked(mediakeys::Asked),
     /// The engine could not play `id`. The service is asked whether that is
     /// the session's doing, before the track is given up on.
     AskWhyFailed {
@@ -3601,7 +3603,7 @@ impl App {
 
     /// `to` along the track playing, short of its end: nowhere while it is
     /// not loaded, nor in a live stream.
-    fn reachable(&self, to: std::time::Duration) -> Option<std::time::Duration> {
+    pub fn reachable(&self, to: std::time::Duration) -> Option<std::time::Duration> {
         let track = self.now_playing.track.as_ref().filter(|_| !self.unloaded)?;
         // A live stream has nowhere to seek to.
         if crate::catalogue::Session::is_station(&track.id) {
@@ -6077,6 +6079,7 @@ impl App {
             | Action::TogglePause
             | Action::SeekForward
             | Action::SeekBack
+            | Action::Asked(_)
             | Action::Playback(..)
             | Action::PlaybackFailed { .. }) => self.on_transport_action(a),
             a @ (Action::SkipsLoaded { .. }
@@ -6938,6 +6941,7 @@ impl App {
             Action::TogglePause => self.toggle_pause(),
             Action::SeekForward => self.seek(true),
             Action::SeekBack => self.seek(false),
+            Action::Asked(asked) => self.on_asked(asked),
             Action::Playback(event) => self.on_playback(event),
             other => unreachable!("{other:?} is routed elsewhere by update"),
         }
@@ -9592,6 +9596,38 @@ impl App {
             self.move_to(to);
         }
         None
+    }
+
+    /// What the desktop's player asks, done as the key or the setting for it
+    /// would.
+    fn on_asked(&mut self, asked: mediakeys::Asked) -> Option<Action> {
+        use mediakeys::Asked;
+        let to = match asked {
+            Asked::Ahead(by) => self.along().saturating_add(by),
+            Asked::Back(by) => self.along().saturating_sub(by),
+            Asked::To(at) => at,
+            // A desktop may send any number, and one that is none is no level.
+            Asked::Volume(level) if level.is_nan() => return None,
+            Asked::Volume(level) => {
+                // To the hundredth, which is what a slider shows of it.
+                let level = ((level.clamp(0.0, 1.0) * 100.0).round() / 100.0) as f32;
+                // A slider says it many times over on its way to the next.
+                if level == self.config.audio.volume {
+                    return None;
+                }
+                self.config.audio.volume = level;
+                self.save_config();
+                return Some(Action::SetVolume(level));
+            }
+            // Smart shuffle is one too, and is left as it is.
+            Asked::Shuffle(on) if on == self.queue.shuffled() => return None,
+            Asked::Shuffle(on) => return self.shuffle_as(on, false),
+            Asked::Repeat(repeat) => {
+                self.set_repeat(repeat);
+                return None;
+            }
+        };
+        self.reachable(to).map(Action::PlayFrom)
     }
 
     /// The track playing at `to`, as far as the bar and the services

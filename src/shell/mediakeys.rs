@@ -1,4 +1,6 @@
-//! The OS media keys: play/pause, next, previous.
+//! The OS media keys, play/pause, next and previous, and what else the
+//! desktop's own player asks: a place in the track, the volume, shuffle and
+//! repeat.
 //!
 //! A terminal application never sees these. The keys are captured by the
 //! desktop before any terminal gets them, and delivered only to whatever has
@@ -9,13 +11,14 @@
 //! on the main thread. The two share nothing but the idea, so they are two
 //! implementations behind one function.
 //!
-//! Both ends are already in the app: the commands become the same [`Action`]
-//! the keyboard sends, and the state comes over a watch channel rather than
+//! Both ends are already in the app: a command becomes the [`Action`] the
+//! keyboard sends, or does what its key would, and the state comes over a watch channel rather than
 //! from `App`, which is not shared across threads.
 
 use std::time::Duration;
 
 use crate::domain::{Track, TrackId};
+use crate::playback::Repeat;
 
 /// What the OS shows about the track, and what it needs to decide whether
 /// "next" is even offered.
@@ -30,6 +33,29 @@ pub struct State {
     /// Whether the queue has anything either side of the current track.
     pub can_next: bool,
     pub can_previous: bool,
+    /// Whether the track has places to go to: a live stream has none.
+    pub can_seek: bool,
+    /// The level set in the app, from 0 to 1.
+    pub volume: f32,
+    pub shuffled: bool,
+    pub repeat: Repeat,
+    /// How many seeks there were here. One of a second strays too little to
+    /// be told from playing on, and a desktop that asked for it waits.
+    pub seeks: u64,
+}
+
+/// What the desktop's player asks with a value of its own, which no key
+/// carries.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Asked {
+    /// So far on from where the track is, or back.
+    Ahead(Duration),
+    Back(Duration),
+    To(Duration),
+    /// From 0 to 1, though a desktop may ask for any number.
+    Volume(f64),
+    Shuffle(bool),
+    Repeat(Repeat),
 }
 
 impl State {
@@ -42,6 +68,11 @@ impl State {
         self.playing != other.playing
             || self.can_next != other.can_next
             || self.can_previous != other.can_previous
+            || self.can_seek != other.can_seek
+            || self.volume != other.volume
+            || self.shuffled != other.shuffled
+            || self.repeat != other.repeat
+            || self.seeks != other.seeks
             || self.track != other.track
     }
 
@@ -109,7 +140,7 @@ mod tests {
             playing: true,
             position: std::time::Duration::from_secs(5),
             can_next: true,
-            can_previous: false,
+            ..State::default()
         })
         .expect("the receiver is alive");
 
@@ -135,6 +166,7 @@ mod tests {
             position: std::time::Duration::from_secs(5),
             can_next: true,
             can_previous: true,
+            ..State::default()
         };
 
         let moved_on = State {
@@ -183,6 +215,19 @@ mod tests {
             base.differs_from(&ran_out),
             "the end of the queue is a change"
         );
+
+        let changes: [fn(&mut State); 5] = [
+            |state| state.can_seek = true,
+            |state| state.volume = 0.5,
+            |state| state.shuffled = true,
+            |state| state.repeat = Repeat::One,
+            |state| state.seeks = 1,
+        ];
+        for change in changes {
+            let mut changed = base.clone();
+            change(&mut changed);
+            assert!(base.differs_from(&changed), "{changed:?}");
+        }
     }
 
     #[test]

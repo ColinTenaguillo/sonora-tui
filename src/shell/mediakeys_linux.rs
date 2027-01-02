@@ -2,12 +2,12 @@
 //!
 //! Registering here is what makes the keyboard's play/pause and next keys
 //! reach this app, and what puts the track in the desktop's own player
-//! widget. The commands become the same [`Action`] the keyboard sends, so
-//! there is one path through the app however a command arrives.
+//! widget. A command becomes the [`Action`] the keyboard sends, or does what
+//! its key would, so there is one path through the app however it arrives.
 
 use std::hash::{BuildHasher as _, RandomState};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use futures::future::OptionFuture;
 use mpris_server::zbus::fdo;
@@ -16,9 +16,10 @@ use mpris_server::{
     Server, Signal, Time, TrackId, Volume,
 };
 
-use super::mediakeys::{jumped, State, StateReceiver};
+use super::mediakeys::{jumped, Asked, State, StateReceiver};
 use super::Action;
 use crate::notify::{picture_paths, write_first, COVER_WAIT};
+use crate::playback::Repeat;
 
 /// The name this appears under on D-Bus. The prefix is fixed by the spec,
 /// and a bus name takes no hyphen.
@@ -73,6 +74,43 @@ impl Player {
     fn send(&self, action: Action) -> fdo::Result<()> {
         let _ = self.actions.send(action);
         Ok(())
+    }
+
+    /// Have a property set, and wait until `done` says the app has it: the
+    /// bus tells at once what it reads back here, and a slider let go at
+    /// eighty would jump to the forty it came from. Not for long, as the app
+    /// may have none of it.
+    async fn set(
+        &self,
+        asked: Asked,
+        done: impl FnMut(&State) -> bool + Send,
+    ) -> mpris_server::zbus::Result<()> {
+        const SETTLED: Duration = Duration::from_millis(200);
+        self.send(Action::Asked(asked))?;
+        let mut state = self.state.clone();
+        let _ = tokio::time::timeout(SETTLED, state.wait_for(done)).await;
+        Ok(())
+    }
+
+    /// What the desktop calls `track`. The spec wants an object path, which
+    /// takes letters, digits and `_` alone: not a file's path, nor the hyphen
+    /// of a YouTube id. The hash of an id is as unique, and says nothing of a
+    /// station's, which is its address and may carry the listener's token.
+    fn named(&self, track: &crate::domain::TrackId) -> Option<TrackId> {
+        let id = self.ids.hash_one(track);
+        TrackId::try_from(format!("/dev/sonora_tui/track/{id:016x}")).ok()
+    }
+}
+
+fn time(at: Duration) -> Time {
+    Time::from_micros(at.as_micros().try_into().unwrap_or(i64::MAX))
+}
+
+fn looped(repeat: Repeat) -> LoopStatus {
+    match repeat {
+        Repeat::Off => LoopStatus::None,
+        Repeat::All => LoopStatus::Playlist,
+        Repeat::One => LoopStatus::Track,
     }
 }
 
@@ -151,11 +189,25 @@ impl PlayerInterface for Player {
         self.pause().await
     }
 
-    async fn seek(&self, _: Time) -> fdo::Result<()> {
-        Ok(())
+    async fn seek(&self, offset: Time) -> fdo::Result<()> {
+        let by = Duration::from_micros(offset.as_micros().unsigned_abs());
+        self.send(Action::Asked(match offset.is_negative() {
+            true => Asked::Back(by),
+            false => Asked::Ahead(by),
+        }))
     }
-    async fn set_position(&self, _: TrackId, _: Time) -> fdo::Result<()> {
-        Ok(())
+    /// One for another track was asked before that one ended, and the spec
+    /// has it dropped, as it has a place before the start or past the end.
+    async fn set_position(&self, track: TrackId, at: Time) -> fdo::Result<()> {
+        let Some(playing) = self.now().track else {
+            return Ok(());
+        };
+        let to = Duration::from_micros(at.as_micros().unsigned_abs());
+        let past = !playing.duration.is_zero() && to > playing.duration;
+        if self.named(&playing.id) != Some(track) || at.is_negative() || past {
+            return Ok(());
+        }
+        self.send(Action::Asked(Asked::To(to)))
     }
     async fn open_uri(&self, _: String) -> fdo::Result<()> {
         Ok(())
@@ -179,15 +231,9 @@ impl PlayerInterface for Player {
         metadata.set_title(Some(track.title));
         metadata.set_artist(Some(vec![track.artist]));
         metadata.set_album(Some(track.album));
-        metadata.set_length(Time::from_micros(track.duration.as_micros() as i64).into());
+        metadata.set_length(time(track.duration).into());
         metadata.set_art_url(track.cover.and_then(|cover| self.art_url(&cover)));
-        // The spec wants an object path, which takes letters, digits and `_`
-        // alone: not a file's path, nor the hyphen of a YouTube id. The hash
-        // of an id is as unique, and says nothing of a station's, which is
-        // its address and may carry the listener's token.
-        let id = self.ids.hash_one(&track.id);
-        let path = format!("/dev/sonora_tui/track/{id:016x}");
-        metadata.set_trackid(TrackId::try_from(path).ok());
+        metadata.set_trackid(self.named(&track.id));
         Ok(metadata)
     }
 
@@ -204,14 +250,14 @@ impl PlayerInterface for Player {
         Ok(self.now().track.is_some())
     }
     async fn can_seek(&self) -> fdo::Result<bool> {
-        Ok(false)
+        Ok(self.now().can_seek)
     }
     async fn can_control(&self) -> fdo::Result<bool> {
         Ok(true)
     }
 
     async fn position(&self) -> fdo::Result<Time> {
-        Ok(Time::from_micros(self.now().position.as_micros() as i64))
+        Ok(time(self.now().position))
     }
     async fn rate(&self) -> fdo::Result<PlaybackRate> {
         Ok(1.0)
@@ -226,22 +272,32 @@ impl PlayerInterface for Player {
         Ok(1.0)
     }
     async fn volume(&self) -> fdo::Result<Volume> {
-        Ok(1.0)
+        Ok(self.now().volume.into())
     }
-    async fn set_volume(&self, _: Volume) -> mpris_server::zbus::Result<()> {
-        Ok(())
+    async fn set_volume(&self, level: Volume) -> mpris_server::zbus::Result<()> {
+        // The app keeps it to the hundredth, from none to full.
+        let kept = level.clamp(0.0, 1.0);
+        let near = move |state: &State| (f64::from(state.volume) - kept).abs() < 0.01;
+        self.set(Asked::Volume(level), near).await
     }
     async fn shuffle(&self) -> fdo::Result<bool> {
-        Ok(false)
+        Ok(self.now().shuffled)
     }
-    async fn set_shuffle(&self, _: bool) -> mpris_server::zbus::Result<()> {
-        Ok(())
+    async fn set_shuffle(&self, on: bool) -> mpris_server::zbus::Result<()> {
+        self.set(Asked::Shuffle(on), move |state| state.shuffled == on)
+            .await
     }
     async fn loop_status(&self) -> fdo::Result<LoopStatus> {
-        Ok(LoopStatus::None)
+        Ok(looped(self.now().repeat))
     }
-    async fn set_loop_status(&self, _: LoopStatus) -> mpris_server::zbus::Result<()> {
-        Ok(())
+    async fn set_loop_status(&self, status: LoopStatus) -> mpris_server::zbus::Result<()> {
+        let repeat = match status {
+            LoopStatus::None => Repeat::Off,
+            LoopStatus::Playlist => Repeat::All,
+            LoopStatus::Track => Repeat::One,
+        };
+        self.set(Asked::Repeat(repeat), move |state| state.repeat == repeat)
+            .await
     }
 }
 
@@ -352,6 +408,10 @@ async fn announce(server: &Server<Player>, told: &mut (State, Instant), now: Sta
                     Property::CanGoPrevious(now.can_previous),
                     Property::CanPlay(now.track.is_some()),
                     Property::CanPause(now.track.is_some()),
+                    Property::CanSeek(now.can_seek),
+                    Property::Volume(now.volume.into()),
+                    Property::Shuffle(now.shuffled),
+                    Property::LoopStatus(looped(now.repeat)),
                 ])
                 .await;
         }
@@ -359,7 +419,7 @@ async fn announce(server: &Server<Player>, told: &mut (State, Instant), now: Sta
     // With every change too: no property announces the position, and a
     // desktop's own clock would add up the strays too short to be jumps.
     // Last, so that a new track is known before where it is.
-    let position = Time::from_micros(now.position.as_micros() as i64);
+    let position = time(now.position);
     let _ = server.emit(Signal::Seeked { position }).await;
     *told = (now, Instant::now());
 }
