@@ -371,6 +371,10 @@ pub fn give_back(path: &Path) {
     }
 }
 
+/// The most songs one answer adds to the queue, as in Sonora: a server may
+/// name any number of them.
+const LONGEST_STRETCH: usize = 500;
+
 /// How many played tracks to remember.
 ///
 /// Enough to answer "what was the one before last"; not so many that the
@@ -592,6 +596,7 @@ impl Queue {
         let known = || self.history.iter().chain(queued.clone());
         let mut ids: std::collections::HashSet<_> = known().map(|t| t.id.clone()).collect();
         tracks.retain(|track| ids.insert(track.id.clone()));
+        tracks.truncate(LONGEST_STRETCH);
         let playable = known().filter(|track| !track.unavailable);
         let held: Vec<_> = playable.map(shared_track).collect();
         let songs = unrepeated(tracks.iter().map(shared_track).collect(), &held);
@@ -2500,6 +2505,29 @@ mod tests {
         ]);
         let titles: Vec<&str> = q.entries().iter().map(|(t, _)| t.title.as_str()).collect();
         assert_eq!(titles, ["Track 0", "Track 1", "New"]);
+    }
+
+    #[test]
+    fn a_radio_answer_of_any_size_adds_five_hundred_songs_at_most() {
+        let mut q = Queue::new(tracks(1), 0);
+        // A server that pays no heed to how many it is asked for. Under one
+        // title, "Jaded", they are all to be told apart from one another.
+        let guest = |n| named(&format!("Jaded (feat. Guest {n})"), n);
+        let found = (1..=20_000).map(|n| Track {
+            duration: Duration::from_secs(n * 10),
+            ..guest(n)
+        });
+        q.append_autoplay(found.collect());
+        assert_eq!(q.entries().len(), 1 + 500);
+        // The ones held already, by their ids, are not counted among them.
+        q.append_autoplay(
+            (2..=20_000)
+                .map(|n| named(&format!("Song {n}"), n))
+                .collect(),
+        );
+        assert_eq!(q.entries().len(), 1 + 500 + 500);
+        let last = q.entries().last().map(|(track, _)| track.title.clone());
+        assert_eq!(last.as_deref(), Some("Song 1000"));
     }
 
     #[test]
