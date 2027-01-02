@@ -4122,6 +4122,88 @@ fn a_radio_asked_for_before_autoplay_was_turned_off_adds_nothing_and_starts_noth
     assert!(drawn(&mut app).contains("Radio"));
 }
 
+/// The station at `address`, as the queue holds one.
+fn on_air() -> crate::domain::Track {
+    let mut station = titled(&["On air"]).remove(0);
+    station.id = crate::domain::TrackId("station:http://jazz.test/live".into());
+    station
+}
+
+/// `tracks` queued from the first, which plays, with the queue on screen.
+fn queue_up(tracks: Vec<crate::domain::Track>) -> App {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.now_playing.track = tracks.first().cloned();
+    app.now_playing.playing = true;
+    app.queue = crate::playback::Queue::new(tracks, 0);
+    press(&mut app, KeyCode::Char('Q'));
+    app
+}
+
+#[test]
+fn i_says_why_and_changes_nothing_where_no_similar_song_can_follow_the_queue() {
+    let one = || titled(&["One"]).remove(0);
+    let without_radio: fn(&mut App) =
+        |app| app.session = Some(crate::catalogue::Session::sample_without_radio());
+    let repeating: fn(&mut App) = |app| press_through(app, KeyCode::Char('r'));
+    for (tracks, set_up, why) in [
+        (
+            vec![one()],
+            without_radio,
+            "this service finds no similar songs",
+        ),
+        (vec![on_air()], |_| {}, "a radio station has no end"),
+        // It is what the queue ends on that counts, not what plays.
+        (vec![one(), on_air()], |_| {}, "a radio station has no end"),
+        (vec![one()], repeating, "the queue repeats"),
+    ] {
+        for on in [true, false] {
+            let mut app = queue_up(tracks.clone());
+            app.config.playback.autoplay = on;
+            set_up(&mut app);
+            press(&mut app, KeyCode::Char('i'));
+            let screen = drawn(&mut app);
+            assert!(screen.contains(why), "{screen}");
+            assert!(!screen.contains("autoplay o"), "{screen}");
+            assert_eq!(app.config.playback.autoplay, on);
+        }
+    }
+    // A song queued behind a station does lead somewhere.
+    let mut app = queue_up(vec![on_air(), one()]);
+    press(&mut app, KeyCode::Char('i'));
+    assert!(drawn(&mut app).contains("Queue · autoplay off"));
+}
+
+#[test]
+fn a_queue_repeated_whole_lets_go_of_the_songs_autoplay_found_and_takes_no_more() {
+    // `i` has nothing to take out then, and they came round with the rest.
+    let mut app = queue_up(titled(&["One", "Two"]));
+    let radio = |title: &str| Action::QueueRadio {
+        seed: titled(&["One", "Two"])[1].id.clone(),
+        tracks: some_tracks(&[title]),
+    };
+    app.update(radio("Radio"));
+    for _ in 0..2 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    assert!(highlighted(&mut app).contains("Radio"));
+    let _ = app.take_repaint();
+    press_through(&mut app, KeyCode::Char('r'));
+    assert_eq!(app.queue.repeat, crate::playback::Repeat::All);
+    let screen = drawn(&mut app);
+    assert!(!screen.contains("Radio"), "{screen}");
+    assert!(highlighted(&mut app).contains("Two"));
+    assert!(app.take_repaint() == Repaint::Wipe, "its cover goes too");
+    // One asked for before that lands after it.
+    app.update(radio("Late"));
+    assert!(!drawn(&mut app).contains("Late"));
+
+    // On one song it can run out, and another radio follows.
+    press_through(&mut app, KeyCode::Char('r'));
+    assert_eq!(app.queue.repeat, crate::playback::Repeat::One);
+    app.update(radio("Again"));
+    assert!(drawn(&mut app).contains("Again"));
+}
+
 #[test]
 fn autoplay_turned_on_again_asks_about_an_end_that_led_nowhere_while_its_songs_were_queued() {
     // One's radio names Radio alone and Radio's names One alone: with both

@@ -737,10 +737,10 @@ fn draw_list(
     // The heading says whether the queue has an end: what follows the
     // last row is either silence or more of the same, and the list
     // itself cannot show which.
-    let queue_heading = if app.config.playback.autoplay {
-        "Queue · autoplay on"
-    } else {
-        "Queue · autoplay off"
+    let queue_heading = match app.config.playback.autoplay {
+        _ if app.nothing_follows().is_some() => "Queue",
+        true => "Queue · autoplay on",
+        false => "Queue · autoplay off",
     };
     // A song smart shuffle mixed in says so before its title, as on the
     // bar: the row is drawn from a copy that carries the star.
