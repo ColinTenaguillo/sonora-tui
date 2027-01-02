@@ -254,6 +254,11 @@ pub struct Queue {
     /// The uids of `list` as it was queued, where turning shuffle off left
     /// what had played out of that order: repeat starts it again in it.
     home: Vec<u64>,
+    /// The uids of the album's or the playlist's own entries in its order,
+    /// which `reset` puts back, whatever moved since.
+    laid: Vec<u64>,
+    /// Those of them taken out of `list` by hand.
+    out: Vec<Entry>,
     /// What has been played, newest first.
     ///
     /// Kept rather than dropped so the user can see what a track was --
@@ -306,6 +311,9 @@ struct Saved<T> {
     origin: Option<Context>,
     /// Whether the entry it is on had started.
     started: bool,
+    /// The places in `list` of what the queue was started with, in its order.
+    #[serde(default)]
+    laid: Vec<usize>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -387,10 +395,13 @@ impl Queue {
     /// Playing a track from a list queues the whole list, which is what
     /// makes an album play on rather than stopping after one track.
     pub fn new(tracks: Vec<Track>, start: usize) -> Self {
+        let list = queued(tracks, Source::Context);
         let mut q = Queue {
-            at: start.min(tracks.len().saturating_sub(1)),
-            order: (0..tracks.len()).collect(),
-            list: queued(tracks, Source::Context),
+            at: start.min(list.len().saturating_sub(1)),
+            order: (0..list.len()).collect(),
+            laid: list.iter().map(|entry| entry.uid).collect(),
+            out: Vec::new(),
+            list,
             shuffled: false,
             repeat: Repeat::Off,
             origin: None,
@@ -471,8 +482,10 @@ impl Queue {
         self.list = queued(tracks, Source::Context);
         // Its entries by name: they are numbered from a count every queue
         // shares, so another one filled meanwhile leaves gaps between them.
+        self.laid = self.list.iter().map(|e| e.uid).collect();
+        self.out.clear();
         self.whole = match &origin {
-            Some(Origin { whole: true, .. }) => self.list.iter().map(|e| e.uid).collect(),
+            Some(Origin { whole: true, .. }) => self.laid.clone(),
             _ => Vec::new(),
         };
         self.order = (0..self.list.len()).collect();
@@ -847,10 +860,15 @@ impl Queue {
             }
         }
         let mut i = 0;
-        self.list.retain(|_| {
+        let mut left = std::collections::HashSet::new();
+        self.list.retain(|entry| {
             i += 1;
+            if gone[i - 1] {
+                left.insert(entry.uid);
+            }
             !gone[i - 1]
         });
+        self.laid.retain(|uid| !left.contains(uid));
         self.order = self
             .order
             .iter()
@@ -887,6 +905,7 @@ impl Queue {
     /// track playing kept, and answer where the list's `row` now is: on
     /// its track, or on the one that took its place.
     pub fn leave_out(&mut self, ids: &std::collections::HashSet<TrackId>, row: usize) -> usize {
+        self.out.retain(|entry| !ids.contains(&entry.track.id));
         self.take_out(|entry| ids.contains(&entry.track.id), row)
     }
 
@@ -1122,7 +1141,8 @@ impl Queue {
     /// Every track queued or played, here or as the service lists it, each
     /// copy of it.
     pub fn copies(&mut self) -> impl Iterator<Item = &mut Track> {
-        let queued = self.list.iter_mut().map(|entry| &mut *entry.track);
+        let queued = self.list.iter_mut().chain(&mut self.out);
+        let queued = queued.map(|entry| &mut *entry.track);
         queued.chain(&mut self.history).chain(&mut self.elsewhere)
     }
 
@@ -1172,6 +1192,8 @@ impl Queue {
             whole: whole.contains(&entry.uid),
         });
         let playing = self.playing().map(|entry| entry.uid);
+        let places = self.list.iter().map(|entry| entry.uid).zip(0..);
+        let places: std::collections::HashMap<u64, usize> = places.collect();
         let saved = Saved {
             of: of.to_owned(),
             position,
@@ -1183,6 +1205,12 @@ impl Queue {
             repeat: self.repeat,
             origin: self.origin.clone(),
             started: playing.is_some() && playing == self.started,
+            laid: self
+                .laid
+                .iter()
+                .filter_map(|uid| places.get(uid))
+                .copied()
+                .collect(),
         };
         history::save(path, &saved);
     }
@@ -1211,6 +1239,9 @@ impl Queue {
             }
             self.list.push(entry);
         }
+        let laid = saved.laid.iter().filter_map(|i| self.list.get(*i));
+        self.laid = laid.map(|entry| entry.uid).collect();
+        self.out.clear();
         (self.at, self.order) = (saved.at, saved.order);
         (self.shuffled, self.smart) = (saved.shuffled, saved.smart);
         (self.repeat, self.origin) = (saved.repeat, saved.origin);
@@ -1275,6 +1306,8 @@ impl Queue {
         let elsewhere = |source: &Option<Source>| *source != Some(Source::Context);
         if sources.iter().any(elsewhere) {
             self.origin = None;
+            self.laid.clear();
+            self.out.clear();
         }
         let mut list: Vec<Option<Entry>> = self.list.drain(..).map(Some).collect();
         let played = match self.order.is_empty() {
@@ -1378,6 +1411,9 @@ impl Queue {
             let heard = self.playing().filter(|entry| entry.heard);
             self.started = heard.map(|entry| entry.uid);
         }
+        if self.laid.contains(&taken.entry.uid) {
+            self.out.push(taken.entry.clone());
+        }
         Some(taken)
     }
 
@@ -1407,6 +1443,7 @@ impl Queue {
                 false => place,
             };
             let behind = !self.order.is_empty() && place <= self.at;
+            self.out.retain(|entry| entry.uid != taken.entry.uid);
             self.list.insert(index, taken.entry);
             self.order
                 .iter_mut()
@@ -1691,6 +1728,60 @@ impl Queue {
             self.home = self.list.iter().map(|entry| entry.uid).collect();
         }
         self.lay_out_as_played();
+    }
+
+    /// Whether what plays is anything but the album or the playlist it was
+    /// started from, in its own order: what `reset` undoes.
+    pub fn reordered(&self) -> bool {
+        let rows = 0..self.order.len();
+        let uids = rows.filter_map(|row| Some(self.entry_at(row)?.uid));
+        !self.laid.is_empty() && self.playing().is_some() && !uids.eq(self.laid.iter().copied())
+    }
+
+    /// The album or the playlist as it was started, as Sonora's Reset puts
+    /// it back: in its own order, with what was taken out of it, and without
+    /// what was queued by hand or found since. The track playing plays on;
+    /// one that is not of the list stands after the last of it that played.
+    /// Shuffle stays, and mixes the list anew. Says whether there was
+    /// anything to put back.
+    pub fn reset(&mut self, rng: &mut impl FnMut(usize) -> usize) -> bool {
+        if !self.reordered() {
+            return false;
+        }
+        let uid = |row| self.entry_at(row).map(|entry| entry.uid);
+        let (playing, played) = (uid(self.at), (0..self.at).filter_map(uid));
+        let played: std::collections::HashSet<u64> = played.collect();
+        let known = self.list.drain(..).chain(self.out.drain(..));
+        let mut known: std::collections::HashMap<u64, Entry> =
+            known.map(|entry| (entry.uid, entry)).collect();
+        let own = self.laid.iter().filter_map(|uid| known.remove(uid));
+        self.list = own
+            .map(|entry| Entry {
+                source: Source::Context,
+                passed_over: false,
+                ..entry
+            })
+            .collect();
+        let at = |list: &[Entry]| list.iter().position(|entry| Some(entry.uid) == playing);
+        self.at = at(&self.list).unwrap_or_else(|| {
+            let last = self
+                .list
+                .iter()
+                .rposition(|entry| played.contains(&entry.uid));
+            let after = last.map_or(0, |at| at + 1);
+            let playing = playing.and_then(|uid| known.remove(&uid));
+            self.list.splice(after..after, playing);
+            after
+        });
+        self.order = (0..self.list.len()).collect();
+        self.home.clear();
+        // What autoplay found left with the rest: it may ask again.
+        self.forget_dead_ends();
+        self.forget_recommendations();
+        if std::mem::take(&mut self.shuffled) {
+            self.mix(|_| true, rng);
+        }
+        true
     }
 }
 
@@ -2011,6 +2102,131 @@ mod tests {
         // Track 0, Track 3 and Track 5 are left; a row whose song went
         // lands on the one that took its place.
         assert_eq!([0, 1, 3, 4, 5, 9].map(row_after), [0, 1, 1, 2, 2, 2]);
+    }
+
+    /// The titles in play order, the one playing between brackets.
+    fn lined_up(q: &Queue) -> String {
+        let title = |(row, (track, _)): (usize, &(&Track, Source))| {
+            let title = track.title.trim_start_matches("Track ");
+            match row == q.position() {
+                true => format!("[{title}]"),
+                false => title.to_owned(),
+            }
+        };
+        let titles = q
+            .entries()
+            .iter()
+            .enumerate()
+            .map(title)
+            .collect::<Vec<_>>();
+        titles.join(" ")
+    }
+
+    #[test]
+    fn a_queue_put_back_is_the_album_in_its_order_and_nothing_else() {
+        let never = &mut |_: usize| panic!("nothing to shuffle");
+        let mut q = Queue::default();
+        assert!(!q.reset(never), "nothing queued");
+        q.start_context(tracks(5), 1, None);
+        assert!(!q.reset(never), "as it was started");
+
+        q.play_next(named("By hand", 50));
+        q.append_autoplay(vec![named("Found", 51)]);
+        q.move_rows(&[5], 3);
+        q.take(4);
+        assert_eq!(lined_up(&q), "0 [1] By hand 4 3 Found");
+        assert!(q.reset(never));
+        assert_eq!(lined_up(&q), "0 [1] 2 3 4");
+        let listed = |(_, source): &(&Track, Source)| *source == Source::Context;
+        assert!(q.entries().iter().all(listed));
+        assert!(!q.reset(never), "and once is enough");
+
+        // One moved up to play next is the album's all the same, and one
+        // put back by Undo is there once.
+        q.move_rows(&[4], 2);
+        let taken = q.take(3).expect("a track");
+        q.put_back(vec![taken]);
+        assert_eq!(lined_up(&q), "0 [1] 4 2 3");
+        assert!(q.reset(never));
+        assert_eq!(lined_up(&q), "0 [1] 2 3 4");
+    }
+
+    #[test]
+    fn a_track_that_is_not_the_album_s_plays_on_after_the_last_of_it_that_played() {
+        let never = &mut |_: usize| panic!("nothing to shuffle");
+        let mut q = Queue::default();
+        q.start_context(tracks(4), 0, None);
+        q.next();
+        q.play_next(named("By hand", 50));
+        q.play_last(named("Later", 51));
+        q.next();
+        assert_eq!(lined_up(&q), "0 1 [By hand] 2 3 Later");
+        assert!(q.reset(never));
+        assert_eq!(lined_up(&q), "0 1 [By hand] 2 3");
+        assert_eq!(q.entries()[2].1, Source::User);
+
+        // Taken out with the track playing, the whole album is back.
+        for _ in 0..2 {
+            q.take(3);
+        }
+        q.take(0);
+        q.take(0);
+        assert_eq!(lined_up(&q), "[By hand]");
+        assert!(q.reset(never));
+        assert_eq!(lined_up(&q), "[By hand] 0 1 2 3");
+        while q.take(0).is_some() {}
+        assert!(!q.reset(never), "nothing plays");
+    }
+
+    #[test]
+    fn a_shuffled_queue_put_back_stays_shuffled_over_the_whole_album() {
+        let mut q = Queue::default();
+        q.start_context(tracks(4), 1, None);
+        q.set_shuffled(true, &mut fixed(vec![0, 0, 0]));
+        q.play_next(named("By hand", 50));
+        assert!(q.reset(&mut fixed(vec![0, 0, 0])));
+        assert!(q.shuffled());
+        let mut titles: Vec<_> = q.entries().iter().map(|(t, _)| &t.title[6..]).collect();
+        assert_eq!(titles.remove(0), "1", "still playing, and first");
+        assert_ne!(titles, ["0", "2", "3"], "mixed anew");
+        titles.sort_unstable();
+        assert_eq!(titles, ["0", "2", "3"]);
+    }
+
+    #[test]
+    fn a_track_whose_file_is_gone_does_not_come_back_with_the_album() {
+        let never = &mut |_: usize| panic!("nothing to shuffle");
+        let mut q = Queue::default();
+        q.start_context(tracks(5), 0, None);
+        q.take(4);
+        q.leave_out(&[2, 4].map(TrackId::from).into(), 0);
+        assert!(!q.reset(never), "what is left is in its order");
+        q.play_next(named("By hand", 50));
+        assert!(q.reset(never));
+        assert_eq!(lined_up(&q), "[0] 1 3");
+    }
+
+    #[test]
+    fn a_queue_of_another_run_is_put_back_and_one_a_session_replaced_is_not() {
+        let never = &mut |_: usize| panic!("nothing to shuffle");
+        let dir = std::env::temp_dir().join(format!("sonora-tui-laid-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let file = dir.join("queue.json");
+        let mut q = Queue::default();
+        q.start_context(tracks(4), 0, None);
+        q.move_rows(&[3], 1);
+        q.play_last(named("By hand", 50));
+        q.save(&file, "tidal", Duration::ZERO);
+        let mut again = Queue::default();
+        again.restore(&file, "tidal").expect("saved");
+        std::fs::remove_dir_all(&dir).expect("removed");
+        assert_eq!(lined_up(&again), "[0] 3 1 2 By hand");
+        assert!(again.reset(never));
+        assert_eq!(lined_up(&again), "[0] 1 2 3");
+
+        let theirs = (named("Theirs", 60), false);
+        q.follow(Some((named("Now", 61), None)), vec![theirs]);
+        assert!(!q.reset(never), "the album here is not what plays");
     }
 
     #[test]

@@ -250,6 +250,10 @@ const BINDINGS: &[Binding] = &[
         what: "in the queue: autoplay on or off",
     },
     Binding {
+        keys: "O",
+        what: "in the queue: put the album or playlist back in its own order, without what was queued by hand or found since",
+    },
+    Binding {
         keys: "e",
         what: "play next: add the selected track, those picked, the album or the playlist to the queue",
     },
