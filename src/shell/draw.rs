@@ -71,6 +71,9 @@ fn notice(
 /// A preview that assembles the layout itself drifts from the real one, and
 /// then it is checking its own copy rather than the UI.
 pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
+    // Not this frame's: what a renderer marked outside one, as a test's
+    // own drawing does.
+    drop(mouse::take());
     let showing = app.showing();
     let regions = match (showing == Showing::Zen, app.state.sidebar_hidden) {
         (true, _) => layout::without_sidebar(frame.area(), 0),
@@ -123,6 +126,7 @@ pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
             draw_main(frame, app, showing, regions.main);
             draw_bar(frame, app, showing, regions.now_playing);
             if let Some((at, said)) = message {
+                mouse::cover(at);
                 frame.render_widget(ratatui::widgets::Clear, at);
                 frame.render_widget(said, at);
             }
@@ -134,9 +138,11 @@ pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
     }
     // Over everything, as it takes the keys of everything under it.
     if let Some(tag) = release {
+        mouse::cover(frame.area());
         releaseview::render(frame, &palette, &tag);
     }
     app.artwork = covers.or(app.artwork.take());
+    app.spots = mouse::take();
 }
 
 /// Draw `under`, then `over` above it.
@@ -155,7 +161,7 @@ fn draw_layers(
     let bare = Cell::new("\0");
     let sheet = Buffer::filled(frame.area(), bare.clone());
     let page = std::mem::replace(frame.buffer_mut(), sheet);
-    over(frame, app);
+    let spots = mouse::marked_by(|| over(frame, app));
     let sheet = std::mem::replace(frame.buffer_mut(), page);
     let cells = sheet.area.positions().zip(sheet.content);
     let above: Vec<_> = cells.filter(|(_, cell)| *cell != bare).collect();
@@ -163,6 +169,8 @@ fn draw_layers(
         art.taken = above.iter().map(|(at, _)| *at).collect();
     }
     under(frame, app);
+    // A click lands on it too, as its cells go over the page's.
+    mouse::put_back(spots);
     for (at, cell) in above {
         frame.buffer_mut()[at] = cell;
     }
@@ -861,6 +869,7 @@ fn status_box(
 fn draw_overlays(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layout::Rect) {
     draw_panes(frame, app, main);
     if app.cdm.shown() {
+        mouse::cover(frame.area());
         drmview::render(frame, frame.area(), &app.palette, &mut app.cdm);
     }
     // Tags read late come up over the list of playlists, which has covers.
@@ -876,6 +885,7 @@ fn draw_panes(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layout::
     let palette = app.palette;
     // Not under the question about a release, which stands in its place.
     if app.session.is_none() && app.release_asked_about().is_none() {
+        mouse::cover(frame.area());
         login::render(
             frame,
             frame.area(),
@@ -894,6 +904,7 @@ fn draw_panes(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layout::
         ..main
     };
     if app.lyrics.open && !app.words_within_zen() {
+        mouse::cover(across);
         lyricsview::render(
             frame,
             across,
@@ -907,6 +918,7 @@ fn draw_panes(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layout::
     }
 
     if app.comments.open {
+        mouse::cover(across);
         commentsview::render(
             frame,
             across,
@@ -918,6 +930,7 @@ fn draw_panes(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layout::
     }
 
     if app.showing_help {
+        mouse::cover(frame.area());
         app.help_scroll = help::render(
             frame,
             frame.area(),
@@ -933,6 +946,7 @@ fn draw_panes(frame: &mut ratatui::Frame, app: &mut App, main: ratatui::layout::
 fn draw_prompt(frame: &mut ratatui::Frame, app: &mut App) {
     let palette = app.palette;
     if let Some(prompt) = &app.prompt {
+        mouse::cover(frame.area());
         let takers = app.playlists_taking_tracks();
         let mut art = app.artwork.take();
         playlistedit::render(frame, frame.area(), &palette, prompt, &takers, art.as_mut());
@@ -944,18 +958,23 @@ fn draw_prompt(frame: &mut ratatui::Frame, app: &mut App) {
 fn draw_boxes(frame: &mut ratatui::Frame, app: &mut App) {
     let palette = app.palette;
     if let Some(pick) = &app.artist_pick {
+        mouse::cover(frame.area());
         artistpick::render(frame, frame.area(), &palette, pick);
     }
     if let Some(pick) = &app.library_pick {
+        mouse::cover(frame.area());
         super::librarypick::render(frame, frame.area(), &palette, pick);
     }
     if let Some(pick) = &app.channel_pick {
+        mouse::cover(frame.area());
         super::channelpick::render(frame, frame.area(), &palette, pick);
     }
     if let Some(edit) = &app.setting_edit {
+        mouse::cover(frame.area());
         settings::render_edit(frame, frame.area(), &palette, edit);
     }
     if let Some(open) = &app.session_box {
+        mouse::cover(frame.area());
         super::sessionview::render(
             frame,
             frame.area(),
@@ -967,12 +986,15 @@ fn draw_boxes(frame: &mut ratatui::Frame, app: &mut App) {
     }
     // Over the boxes, as it takes the keys first.
     if let Some(form) = &app.tag_form {
+        mouse::cover(frame.area());
         super::form::render(frame, frame.area(), &palette, form);
     }
     if let Some(form) = &app.station_form {
+        mouse::cover(frame.area());
         super::form::render(frame, frame.area(), &palette, form);
     }
     if let Some(form) = &app.smart_form {
+        mouse::cover(frame.area());
         super::smartedit::render(frame, frame.area(), &palette, form);
     }
 }

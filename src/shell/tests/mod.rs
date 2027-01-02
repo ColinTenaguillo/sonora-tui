@@ -11,6 +11,7 @@ mod favouritesonly;
 mod folders;
 mod keys;
 mod misc;
+mod mouse;
 mod navigation;
 mod picks;
 mod playback;

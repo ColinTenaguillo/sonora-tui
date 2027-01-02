@@ -544,6 +544,15 @@ Press `?` in the app for the full list.
 
 `Esc` steps back rather than quitting: only `q` leaves the app.
 
+### The mouse
+
+A click on a nav entry goes to it. On the bar, a click on shuffle, play or
+repeat does what its key does, and one along the progress bar plays the song
+from there. The wheel scrolls as `↓` and `↑` do. While the app has the
+mouse, the terminal selects text with Shift held (Option in iTerm2); on the
+sign-in screen the mouse is left to the terminal, so a drag copies the
+address to authorise at.
+
 ### Rebinding
 
 Any of the command keys can be moved, by action name, in the config:
