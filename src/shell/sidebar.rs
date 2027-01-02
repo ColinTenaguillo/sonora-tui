@@ -161,6 +161,14 @@ pub fn render(
         // The number that reaches this entry is written at the end of it:
         // the key is no use to anyone who cannot see which is which.
         let number = keymap.named(&(at + 1).to_string());
+        let row = Rect {
+            y: area.y + lines.len() as u16,
+            height: 1,
+            ..area
+        };
+        let go = super::mouse::Spot::Does(super::Action::GoToSection(section));
+        // Past the pane's bottom, where it is not drawn, it is no cell.
+        super::mouse::mark(row.intersection(area), go);
         lines.push(Line::styled(
             format!(
                 "  {} {:width$}{number} ",

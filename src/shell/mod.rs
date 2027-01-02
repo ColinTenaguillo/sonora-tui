@@ -31,6 +31,7 @@ pub mod mediakeys;
 mod mediakeys_linux;
 #[cfg(target_os = "macos")]
 pub mod mediakeys_macos;
+pub mod mouse;
 pub mod queueview;
 pub mod releaseview;
 mod run;
@@ -97,6 +98,8 @@ pub enum Action {
     /// A read ahead ended, so the page that waited is read next.
     ReadAheadDone,
     Key(KeyEvent),
+    /// The left button pressed on this cell.
+    Click(ratatui::layout::Position),
     Error(String),
     /// A terminal attached to the tmux session the app runs in. It holds
     /// none of the covers sent before it came, so they are sent again.
@@ -901,7 +904,8 @@ pub enum Action {
     },
     /// Jump to here in the track playing, past what was marked.
     SkipTo(std::time::Duration),
-    /// Play the song playing from here: the moment a comment was left at.
+    /// Play the song playing from here: the moment a comment was left at,
+    /// or where the progress bar was clicked.
     PlayFrom(std::time::Duration),
     /// The same from the song's own page, which also starts it again where
     /// it is paused, as Sonora's does and its comments panel does not.
@@ -2809,6 +2813,8 @@ pub struct App {
     /// many cards or rows fit, which only the renderer can measure.
     pub last_main_width: u16,
     pub last_main_height: u16,
+    /// What a click does where the last frame drew it.
+    pub spots: mouse::Spots,
     /// While typing in a view's filter box, keys are text rather than
     /// commands — otherwise "q" quits instead of filtering.
     pub filtering: bool,
@@ -5743,6 +5749,7 @@ impl App {
         match action {
             a @ (Action::Quit
             | Action::Key(..)
+            | Action::Click(..)
             | Action::Error(..)
             | Action::Tick
             | Action::LargerCovers { .. }
@@ -6045,6 +6052,7 @@ impl App {
                 None
             }
             Action::Key(key) => self.on_key(key),
+            Action::Click(at) => self.on_click(at),
             Action::Error(message) => self.on_error(message),
             Action::Tick => {
                 let now = tokio::time::Instant::now();
@@ -10581,6 +10589,24 @@ impl App {
             self.let_picks_go();
         }
         Some(asked)
+    }
+
+    /// A click on the cell `at`, on what the last frame drew there: what
+    /// the key drawn there does, or the point of the track the progress
+    /// bar is clicked at.
+    fn on_click(&mut self, at: ratatui::layout::Position) -> Option<Action> {
+        let (area, spot) = self.spots.at(at)?;
+        match spot.clone() {
+            mouse::Spot::Covered => None,
+            mouse::Spot::Does(action) => Some(action),
+            mouse::Spot::Along => {
+                // Of a length not known yet, every point would be the start.
+                let track = self.now_playing.track.as_ref();
+                let length = track.map(|t| t.duration).filter(|d| !d.is_zero())?;
+                let to = length.mul_f64(mouse::along(area, at.x));
+                self.reachable(to).map(Action::PlayFrom)
+            }
+        }
     }
 
     /// Whatever has the keyboard is asked first, in this order; each takes

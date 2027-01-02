@@ -556,7 +556,9 @@ fn render_transport(
     };
     // Where the centred row ends, rounded as ratatui rounds it.
     let buttons_w = transport.width() as u16;
-    let buttons_end = (row.width / 2).saturating_sub(buttons_w / 2) + buttons_w;
+    let buttons_start = (row.width / 2).saturating_sub(buttons_w / 2);
+    let buttons_end = buttons_start + buttons_w;
+    mark_buttons(&transport, row, row.x + buttons_start);
     frame.render_widget(
         Paragraph::new(transport).alignment(ratatui::layout::Alignment::Center),
         row,
@@ -639,14 +641,16 @@ fn render_transport(
             height: 1,
         },
     );
+    let bar = Rect {
+        x: bar_x,
+        y,
+        width: bar_w,
+        height: 1,
+    };
+    super::mouse::mark(bar, super::mouse::Spot::Along);
     render_progress(
         frame,
-        Rect {
-            x: bar_x,
-            y,
-            width: bar_w,
-            height: 1,
-        },
+        bar,
         palette,
         progress(state.position, track.duration),
     );
@@ -659,6 +663,31 @@ fn render_transport(
             height: 1,
         },
     );
+}
+
+/// Shuffle, play or pause and repeat, the second to fourth of the
+/// `transport` spans, marked on `row` where they are drawn from `x` on:
+/// the play mark with a cell either side, as its padding is no button.
+fn mark_buttons(transport: &ratatui::text::Line, row: Rect, mut x: u16) {
+    use super::mouse::{mark, Spot};
+    use super::Action;
+    let presses = [
+        None,
+        Some(Action::ToggleShuffle),
+        Some(Action::TogglePause),
+        Some(Action::CycleRepeat),
+    ];
+    for (span, press) in transport.spans.iter().zip(presses) {
+        let width = span.width() as u16;
+        let button = match press {
+            Some(Action::TogglePause) => Rect::new((x + width / 2).saturating_sub(1), row.y, 3, 1),
+            _ => Rect::new(x, row.y, width, 1),
+        };
+        if let Some(press) = press {
+            mark(button.intersection(row), Spot::Does(press));
+        }
+        x += width;
+    }
 }
 
 /// The partial blocks, in eighths of a cell.

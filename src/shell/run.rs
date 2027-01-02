@@ -1069,7 +1069,18 @@ impl Inputs {
             Some(action) = self.action_rx.recv() => Some(action),
             Some(event) = self.playback_rx.recv() => Some(Action::Playback(event)),
             Some(loaded) = self.art_rx.recv() => cover_loaded(app, loaded),
-            maybe_event = self.events.next() => terminal_action(maybe_event),
+            action = next_terminal_action(&mut self.events) => Some(action),
+        }
+    }
+}
+
+/// The next event of the terminal that is an action; its end is `Quit`.
+/// Those that are none, a move of the pointer or a key let go, are passed
+/// over here: each woke the loop for a frame it changed nothing in.
+async fn next_terminal_action(events: &mut EventStream) -> Action {
+    loop {
+        if let Some(action) = terminal_action(events.next().await) {
+            return action;
         }
     }
 }
@@ -1147,9 +1158,40 @@ fn terminal_action(maybe_event: Option<std::io::Result<Event>>) -> Option<Action
         // every keystroke counts twice.
         Some(Ok(Event::Key(key))) if key.is_press() => Some(Action::Key(key)),
         Some(Ok(Event::Resize(..))) => Some(Action::Resized),
+        Some(Ok(Event::Mouse(mouse))) => mouse_action(mouse),
         Some(Ok(_)) => None,
         Some(Err(e)) => Some(Action::Error(e.to_string())),
         None => Some(Action::Quit),
+    }
+}
+
+/// The mouse asked of the terminal once the app is signed in, and given
+/// back when it is not, `captured` saying which the terminal was last
+/// told: on the sign-in screen a drag copies the address to authorise at,
+/// which can be the only way to the page.
+fn follow_mouse(out: &mut impl std::io::Write, app: &App, captured: &mut bool) {
+    let wanted = app.session.is_some();
+    if *captured == wanted {
+        return;
+    }
+    *captured = wanted;
+    if let Err(error) = screen::capture_mouse(out, wanted) {
+        tracing::warn!("could not ask the terminal for the mouse: {error}");
+    }
+}
+
+/// A click of the left button, or the wheel as the arrow keys, which
+/// terminals send for it while they keep the mouse.
+fn mouse_action(mouse: crossterm::event::MouseEvent) -> Option<Action> {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let arrow = |code: KeyCode| Some(Action::Key(code.into()));
+    match mouse.kind {
+        MouseEventKind::Down(MouseButton::Left) => Some(Action::Click(
+            ratatui::layout::Position::new(mouse.column, mouse.row),
+        )),
+        MouseEventKind::ScrollDown => arrow(KeyCode::Down),
+        MouseEventKind::ScrollUp => arrow(KeyCode::Up),
+        _ => None,
     }
 }
 
@@ -1275,6 +1317,7 @@ async fn run_loop(
     let mut cover_search: Option<tokio::task::JoinHandle<()>> = None;
     let mut portrait_lookup: Option<tokio::task::JoinHandle<()>> = None;
     let mut held = None;
+    let mut mouse = false;
     while !app.should_quit {
         // A modal that covered the artwork leaves its text there: the image
         // cells are marked `Skip`, so the next frame writes nothing over
@@ -1288,6 +1331,7 @@ async fn run_loop(
 
         repaint(terminal, app.take_repaint())?;
         screen::draw(terminal, |frame| draw(frame, app))?;
+        follow_mouse(terminal.backend_mut(), app, &mut mouse);
 
         let next = async |app: &mut App| inputs.next(app).await;
         held = take_waiting(app, held, next, |app, action| {
@@ -5105,6 +5149,55 @@ mod tests {
         };
         assert!(matches!(space(KeyEventKind::Press), Some(Action::Key(_))));
         assert!(space(KeyEventKind::Release).is_none());
+    }
+
+    // On Windows the console is told through its API, not in the output.
+    #[cfg(not(windows))]
+    #[test]
+    fn the_mouse_is_asked_for_once_signed_in_and_given_back_at_sign_out() {
+        let mut app = App::default();
+        let (mut out, mut captured) = (Vec::new(), false);
+        let mut told = |app: &App| {
+            out.clear();
+            super::follow_mouse(&mut out, app, &mut captured);
+            String::from_utf8_lossy(&out).into_owned()
+        };
+        assert_eq!(told(&app), "", "the sign-in screen's");
+        app.session = Some(crate::catalogue::Session::sample());
+        assert!(told(&app).contains("[?1000h"));
+        assert_eq!(told(&app), "", "told once");
+        app.session = None;
+        assert!(told(&app).contains("[?1000l"));
+    }
+
+    #[test]
+    fn the_left_button_clicks_the_wheel_is_the_arrows_and_the_rest_is_nothing() {
+        use crossterm::event::{Event, MouseButton, MouseEvent, MouseEventKind};
+        let mouse = |kind| {
+            let (column, row, modifiers) = (7, 3, KeyModifiers::NONE);
+            let event = MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers,
+            };
+            super::terminal_action(Some(Ok(Event::Mouse(event))))
+        };
+        let clicked = mouse(MouseEventKind::Down(MouseButton::Left));
+        let at = ratatui::layout::Position::new(7, 3);
+        assert!(matches!(clicked, Some(Action::Click(p)) if p == at));
+        let arrow = |action| match action {
+            Some(Action::Key(key)) => Some(key.code),
+            _ => None,
+        };
+        assert_eq!(
+            arrow(mouse(MouseEventKind::ScrollDown)),
+            Some(KeyCode::Down)
+        );
+        assert_eq!(arrow(mouse(MouseEventKind::ScrollUp)), Some(KeyCode::Up));
+        assert!(mouse(MouseEventKind::Up(MouseButton::Left)).is_none());
+        assert!(mouse(MouseEventKind::Down(MouseButton::Right)).is_none());
+        assert!(mouse(MouseEventKind::Moved).is_none());
     }
 
     #[test]

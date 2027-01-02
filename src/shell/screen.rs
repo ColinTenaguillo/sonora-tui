@@ -1,6 +1,6 @@
 //! What is sent to the terminal around an emoji of several characters,
 //! which terminals draw in as many widths as they have ways of joining
-//! its characters.
+//! its characters, and whether it reports the mouse.
 
 use std::borrow::Cow;
 use std::io::Stdout;
@@ -19,8 +19,55 @@ pub fn init() -> std::io::Result<Terminal> {
     // try_init enters the alternate screen and restores it on a panic; the
     // terminal it returns is the plain one, and is not kept.
     ratatui::try_init()?;
-    Terminal::new(Screen::new(CrosstermBackend::new(std::io::stdout())))
-        .inspect_err(|_| ratatui::restore())
+    Terminal::new(Screen::new(CrosstermBackend::new(std::io::stdout()))).inspect_err(|_| restore())
+}
+
+/// The terminal given back as the app found it, the mouse included: left
+/// reporting clicks, the shell after it gets their escapes as text.
+pub fn restore() {
+    release_mouse();
+    ratatui::restore();
+}
+
+/// The mouse left to the terminal, whether or not the app had it: on a
+/// panic there is no telling.
+pub fn release_mouse() {
+    let _ = capture_mouse(&mut std::io::stdout(), false);
+}
+
+/// Whether the terminal reports the mouse's presses, releases and wheel
+/// to the app or keeps them for itself, as for selecting text.
+pub fn capture_mouse(out: &mut impl std::io::Write, on: bool) -> std::io::Result<()> {
+    crossterm::execute!(out, Clicks(on))
+}
+
+/// crossterm's `EnableMouseCapture` asks for every move of the pointer as
+/// well, and each would wake the loop for a frame it changes nothing in.
+/// Windows' console reports the moves all the same: the loop passes them.
+struct Clicks(bool);
+
+impl crossterm::Command for Clicks {
+    fn write_ansi(&self, f: &mut impl std::fmt::Write) -> std::fmt::Result {
+        // Presses and releases, the wheel among them, in SGR's form, which
+        // places a click past the 223rd column.
+        f.write_str(match self.0 {
+            true => "\x1b[?1000h\x1b[?1006h",
+            false => "\x1b[?1006l\x1b[?1000l",
+        })
+    }
+
+    #[cfg(windows)]
+    fn execute_winapi(&self) -> std::io::Result<()> {
+        match self.0 {
+            true => crossterm::event::EnableMouseCapture.execute_winapi(),
+            false => crossterm::event::DisableMouseCapture.execute_winapi(),
+        }
+    }
+
+    #[cfg(windows)]
+    fn is_ansi_code_supported(&self) -> bool {
+        false
+    }
 }
 
 /// A frame drawn by `render`, with the cells an emoji's parts may draw

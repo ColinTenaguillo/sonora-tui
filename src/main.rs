@@ -172,6 +172,7 @@ fn app() -> anyhow::Result<()> {
         if let Some(diverted) = diverted {
             diverted.restore();
         }
+        sonora_tui::shell::screen::release_mouse();
         restore_then_exit(info);
         std::process::exit(1);
     }));
@@ -181,7 +182,7 @@ fn app() -> anyhow::Result<()> {
     // its start again another time: the shell's prompt would wait for all of
     // them otherwise.
     music::progress::cancel();
-    ratatui::restore();
+    sonora_tui::shell::screen::restore();
     // While stderr goes to the log: it prints there as it is let go of if
     // its terminal was closed, and panics where that is where stderr goes.
     drop(terminal);
