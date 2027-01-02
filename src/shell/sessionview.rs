@@ -207,7 +207,7 @@ fn in_room(room: &Room, listening: &Listening) -> (String, Option<String>) {
     }
     let detail = listening
         .held()
-        .unwrap_or_else(|| match room.cross_provider() {
+        .unwrap_or_else(|| match room.takes_any_provider() {
             true => "Anyone can join with this code, whichever service they listen on".to_owned(),
             false => format!(
                 "Anyone signed in to {} can join with this code",
@@ -272,6 +272,41 @@ mod tests {
         let reply = serde_json::from_value(joined).expect("a reply");
         listening.heard(Heard::said(reply), &Here::default());
         listening
+    }
+
+    #[test]
+    fn the_code_is_for_anyone_once_every_member_s_app_finds_the_others_songs() {
+        let said = |needs: &[&str], features: [&[&str]; 2]| {
+            let mut listening = Listening::default();
+            // A session just started asks nothing of its members yet.
+            let joined = serde_json::json!({
+                "type": "joined", "code": "123456", "provider": "deezer", "you": "me",
+                "needs": needs,
+                "members": [
+                    {"id": "me", "name": "Sam", "host": true, "features": features[0]},
+                    {"id": "kim", "name": "Kim", "host": false, "features": features[1]},
+                ],
+            });
+            let reply = serde_json::from_value(joined).expect("a reply");
+            listening.heard(Heard::said(reply), &Here::default());
+            let open = SessionBox::new(&listening);
+            let buf = crate::shell::geometry::draw(100, 20, |f, area, p| {
+                render(f, area, p, &open, &listening, "x")
+            });
+            crate::shell::geometry::text(&buf)
+        };
+        let finds: &[&str] = &["cross-provider"];
+        let anyone = "Anyone can join with this code, whichever service they listen on";
+        let drawn = said(&[], [finds, finds]);
+        assert!(drawn.contains(anyone), "{drawn}");
+        // An older app tells nothing of what it can do.
+        let drawn = said(finds, [&[], &[]]);
+        assert!(drawn.contains(anyone), "already on several: {drawn}");
+        let drawn = said(&[], [finds, &[]]);
+        assert!(
+            drawn.contains("Anyone signed in to Deezer can join"),
+            "{drawn}"
+        );
     }
 
     fn pressed(open: &mut SessionBox, listening: &Listening, keys: &[KeyCode]) -> Vec<Outcome> {

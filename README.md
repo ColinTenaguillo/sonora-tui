@@ -956,7 +956,8 @@ Plex, Jellyfin or Subsonic server, is looked for on yours, by its ISRC
 or its title, artists and length, and one yours lacks holds playback
 here until the Session moves on. Local files are not shared: changing
 Service to them leaves the Session, and ends it for everyone when you
-host it. A radio station of your own network, or one whose address
+host it, as changing to any other service does until someone in it listens
+on a second one. A radio station of your own network, or one whose address
 carries a name and password, is not shared either: it plays here alone,
 and one waiting in your queue is left there, behind the Session's songs,
 when the Session's queue changes. One a member shares all the same is
