@@ -245,7 +245,7 @@ mod tests {
         let path = scratch("later");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let later = r#"{"cards": "list", "sorting": {
-            "songs": {"column": "genre", "order": "ascending"},
+            "songs": {"column": "tempo", "order": "ascending"},
             "mix:1": {"column": "title", "order": "ascending"},
             "album": {"column": "title", "order": "descending"}}}"#;
         std::fs::write(&path, later).unwrap();

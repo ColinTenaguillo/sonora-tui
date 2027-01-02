@@ -1186,6 +1186,7 @@ pub(super) fn track(t: music::Track) -> Track {
         track_number: (t.track_number > 0).then_some(t.track_number),
         disc_number: (t.disc_number > 0).then_some(t.disc_number),
         album_artist: t.album_artist.to_string(),
+        genres: t.genres,
         plays: t.meta.playcount,
         service: None,
         musicbrainz: crate::domain::MusicBrainz {
@@ -5318,6 +5319,16 @@ mod tests {
         let twice = async { tokio::join!(client.holding(&a, &lists), client.holding(&a, &lists)) };
         wait(twice);
         assert_eq!(read(), 1, "again, and once for the two");
+    }
+
+    #[test]
+    fn a_song_keeps_the_genres_its_service_files_it_under() {
+        let genres = vec!["Synth-pop".to_owned(), "New wave".to_owned()];
+        let song = music::Track {
+            genres: genres.clone(),
+            ..Default::default()
+        };
+        assert_eq!(track(song).genres, genres);
     }
 
     #[test]
