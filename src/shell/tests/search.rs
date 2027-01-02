@@ -1002,12 +1002,15 @@ fn h_and_l_run_along_a_top_results_card_row() {
 
     app.update(Action::SearchRight);
     assert_eq!(
-        app.search.as_ref().unwrap().top_artists.selected,
+        app.search.as_ref().unwrap().top_rows[searchview::TopSection::Artists as usize].selected,
         1,
         "l moves along the artist row"
     );
     app.update(Action::SearchLeft);
-    assert_eq!(app.search.as_ref().unwrap().top_artists.selected, 0);
+    assert_eq!(
+        app.search.as_ref().unwrap().top_rows[searchview::TopSection::Artists as usize].selected,
+        0
+    );
 }
 
 #[test]
@@ -1904,6 +1907,7 @@ fn keys_pressed_while_a_search_lands_keep_their_place_in_the_rows_already_shown(
 
 #[test]
 fn a_place_stays_on_its_row_as_others_land_around_it_and_on_the_first_where_it_was() {
+    use searchview::TopSection;
     let mut app = signed_in(sidebar::Section::Music);
     app.update(Action::BeginSearch);
     for c in "daft punk".chars() {
@@ -1926,14 +1930,15 @@ fn a_place_stays_on_its_row_as_others_land_around_it_and_on_the_first_where_it_w
         state.albums.selected,
         state.artists.selected,
     ) = (1, 2, 3);
-    (state.playlists.selected, state.top_albums.selected) = (1, 2);
-    state.top_artists.selected = 3;
+    let [artists, albums] = [TopSection::Artists, TopSection::Albums].map(|s| s as usize);
+    (state.playlists.selected, state.top_rows[albums].selected) = (1, 2);
+    state.top_rows[artists].selected = 3;
     state.top = searchview::TopSection::Tracks;
     let places = |app: &App| {
         let s = app.search.as_ref().unwrap();
         let rows = [s.tracks.selected, s.albums.selected, s.artists.selected];
-        let cards = [s.playlists.selected, s.top_albums.selected];
-        (s.top, rows, cards, s.top_artists.selected)
+        let cards = [s.playlists.selected, s.top_rows[albums].selected];
+        (s.top, rows, cards, s.top_rows[artists].selected)
     };
     // Every kind grows behind the rows shown: every place stands, in Top
     // results' tracks too.
@@ -2009,7 +2014,7 @@ fn a_place_the_keys_left_on_the_first_section_follows_the_sections_landing_above
         let state = app.search.as_mut().unwrap();
         if let Some(row) = moved {
             state.tracks.selected = row;
-            state.top_albums.selected = row;
+            state.top_rows[searchview::TopSection::Albums as usize].selected = row;
         }
         app.update(Action::SearchPreview(Box::new(some_results())));
         let top = app.search.as_ref().unwrap().top;

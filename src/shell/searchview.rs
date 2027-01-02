@@ -89,21 +89,23 @@ pub enum TopSection {
 }
 
 impl TopSection {
-    /// The sections in the order they are drawn, skipping the ones this
-    /// result set has nothing for.
+    /// Every section, in the order they are drawn and declared, which is
+    /// the place each has in an array of them.
+    pub const ALL: [TopSection; 4] = [
+        TopSection::Best,
+        TopSection::Artists,
+        TopSection::Albums,
+        TopSection::Tracks,
+    ];
+
+    /// The sections drawn: those this result set has something for.
     pub fn present(results: &Results) -> Vec<TopSection> {
-        let sections = [
-            TopSection::Best,
-            TopSection::Artists,
-            TopSection::Albums,
-            TopSection::Tracks,
-        ];
         let filled = |section: &TopSection| match section {
             TopSection::Best => best(results).is_some(),
             TopSection::Tracks => !results.tracks.is_empty(),
             section => !cards(results, *section).is_empty(),
         };
-        sections.into_iter().filter(filled).collect()
+        Self::ALL.into_iter().filter(filled).collect()
     }
 
     /// The tab that lists all of a row of cards, and the kind they are.
@@ -201,15 +203,15 @@ pub struct View<'a> {
     /// The state of whichever view this tab reuses.
     pub tracks: &'a tracklist::TrackListState,
     pub grid: &'a grid::GridState,
-    /// Top results draws several sections at once, so it needs the state of
-    /// the card rows as well and which section holds the selection.
+    /// The row of cards of each section of Top results, by its place in
+    /// [`TopSection::ALL`]: the page draws several at once.
     ///
     /// Carousels, not grids, as the artist page's sections are: one row of
     /// covers that scrolls sideways and is cut at the pane's edge. As a
     /// grid, each row drew a scrollbar beside its single row and dropped
     /// the card that did not fit across rather than cutting it.
-    pub artists: &'a carousel::CarouselState,
-    pub albums: &'a carousel::CarouselState,
+    pub rows: &'a [carousel::CarouselState],
+    /// Which of them holds the selection.
     pub top: TopSection,
     /// The first section drawn. The page scrolls by section, as the artist
     /// page does, so the selection is kept on screen rather than running
@@ -570,7 +572,7 @@ fn render_top<F>(
             break;
         }
         let focused = view.top == section;
-        let (label, state) = match section {
+        let label = match section {
             TopSection::Best => {
                 let height = BEST_ROWS + artistview::HEADER_ROWS;
                 let area = Rect { y, height, ..area };
@@ -582,8 +584,8 @@ fn render_top<F>(
                 y += height + SECTION_GAP;
                 continue;
             }
-            TopSection::Artists => ("Artists", view.artists),
-            TopSection::Albums => ("Albums", view.albums),
+            TopSection::Artists => "Artists",
+            TopSection::Albums => "Albums",
             TopSection::Tracks => {
                 // A TRACKS heading with nothing under it is worse than no
                 // section: it reads as a list that failed to load.
@@ -627,7 +629,7 @@ fn render_top<F>(
             carousel::Row {
                 heading: label,
                 cards: &(cards(results, section).iter().map(grid::Item::card)).collect::<Vec<_>>(),
-                state,
+                state: &view.rows[section as usize],
                 focused,
                 // "See all" only when cards run past the edge: it opens the
                 // section's own tab, which is the whole of what was found.
@@ -746,7 +748,7 @@ mod tests {
         let r = results();
         let tracks = tracklist::TrackListState::default();
         let g = grid::GridState::default();
-        let c = carousel::CarouselState::default();
+        let c = <[carousel::CarouselState; TopSection::ALL.len()]>::default();
         let favourites = crate::shell::Kept::default();
         geometry::draw(100, 30, move |f, area, p| {
             render(
@@ -762,8 +764,7 @@ mod tests {
                     tracks: &tracks,
                     grid: &g,
                     liked: &carousel::nobody,
-                    artists: &c,
-                    albums: &c,
+                    rows: &c,
                     top: TopSection::default(),
                     scroll: 0,
                     favourites: &favourites,
@@ -811,7 +812,7 @@ mod tests {
         let full = results();
         let tracks = tracklist::TrackListState::default();
         let g = grid::GridState::default();
-        let c = carousel::CarouselState::default();
+        let c = <[carousel::CarouselState; TopSection::ALL.len()]>::default();
         let favourites = crate::shell::Kept::default();
         let draw = |r: &Results, pending: bool| {
             // The pane of an 80-column terminal, which the tabs all but fill.
@@ -829,8 +830,7 @@ mod tests {
                         tracks: &tracks,
                         grid: &g,
                         liked: &carousel::nobody,
-                        artists: &c,
-                        albums: &c,
+                        rows: &c,
                         top: TopSection::default(),
                         scroll: 0,
                         favourites: &favourites,
@@ -899,7 +899,7 @@ mod tests {
                 let r = results();
                 let tracks = tracklist::TrackListState::default();
                 let g = grid::GridState::default();
-                let c = carousel::CarouselState::default();
+                let c = <[carousel::CarouselState; TopSection::ALL.len()]>::default();
                 let favourites = crate::shell::Kept::default();
                 let buf = geometry::draw(100, height, move |f, area, p| {
                     render(
@@ -915,8 +915,7 @@ mod tests {
                             tracks: &tracks,
                             grid: &g,
                             liked: &carousel::nobody,
-                            artists: &c,
-                            albums: &c,
+                            rows: &c,
                             top: TopSection::default(),
                             scroll: 0,
                             favourites: &favourites,
@@ -946,7 +945,7 @@ mod tests {
         let r = results();
         let tracks = tracklist::TrackListState::default();
         let g = grid::GridState::default();
-        let c = carousel::CarouselState::default();
+        let c = <[carousel::CarouselState; TopSection::ALL.len()]>::default();
         let favourites = crate::shell::Kept::default();
         geometry::draw(100, height, move |f, area, p| {
             render(
@@ -962,8 +961,7 @@ mod tests {
                     tracks: &tracks,
                     grid: &g,
                     liked: &carousel::nobody,
-                    artists: &c,
-                    albums: &c,
+                    rows: &c,
                     top: TopSection::default(),
                     scroll: 0,
                     favourites: &favourites,
@@ -991,6 +989,9 @@ mod tests {
         let artist = section_at(&draw_at(0, 40), "Artists").unwrap();
         let albums = section_at(&draw_at(0, 40), "Albums").unwrap();
         let tracks = section_at(&draw_at(0, 40), "Tracks").unwrap();
+        for (at, section) in TopSection::ALL.into_iter().enumerate() {
+            assert_eq!(section as usize, at, "{section:?}'s place in View::rows");
+        }
         assert!(artist.row < albums.row, "in that order");
         assert!(albums.row < tracks.row);
     }
@@ -1053,7 +1054,7 @@ mod tests {
         let r = results();
         let tracks = tracklist::TrackListState::default();
         let g = grid::GridState::default();
-        let c = carousel::CarouselState::default();
+        let c = <[carousel::CarouselState; TopSection::ALL.len()]>::default();
         let favourites = crate::shell::Kept::default();
         geometry::draw(width, height + below, move |f, area, p| {
             render(
@@ -1069,8 +1070,7 @@ mod tests {
                     tracks: &tracks,
                     grid: &g,
                     liked: &carousel::nobody,
-                    artists: &c,
-                    albums: &c,
+                    rows: &c,
                     top: TopSection::default(),
                     scroll,
                     favourites: &favourites,
@@ -1243,7 +1243,7 @@ mod tests {
         let r = results();
         let tracks = tracklist::TrackListState::default();
         let g = grid::GridState::default();
-        let c = carousel::CarouselState::default();
+        let c = <[carousel::CarouselState; TopSection::ALL.len()]>::default();
         let favourites = crate::shell::Kept::default();
         geometry::draw(64, 20, move |f, area, p| {
             render(
@@ -1259,8 +1259,7 @@ mod tests {
                     tracks: &tracks,
                     grid: &g,
                     liked: &carousel::nobody,
-                    artists: &c,
-                    albums: &c,
+                    rows: &c,
                     top: TopSection::default(),
                     scroll: 0,
                     favourites: &favourites,
@@ -1368,7 +1367,7 @@ mod tests {
         };
         let tracks = tracklist::TrackListState::default();
         let g = grid::GridState::default();
-        let c = carousel::CarouselState::default();
+        let c = <[carousel::CarouselState; TopSection::ALL.len()]>::default();
         let favourites = crate::shell::Kept::default();
         let buf = geometry::draw(100, 30, move |f, area, p| {
             render(
@@ -1384,8 +1383,7 @@ mod tests {
                     tab: 0,
                     tracks: &tracks,
                     grid: &g,
-                    artists: &c,
-                    albums: &c,
+                    rows: &c,
                     top: TopSection::default(),
                     scroll: 0,
                     favourites: &favourites,
@@ -1402,7 +1400,7 @@ mod tests {
     fn before_any_search_the_pane_is_quiet() {
         let tracks = tracklist::TrackListState::default();
         let g = grid::GridState::default();
-        let c = carousel::CarouselState::default();
+        let c = <[carousel::CarouselState; TopSection::ALL.len()]>::default();
         let favourites = crate::shell::Kept::default();
         let buf = geometry::draw(100, 30, move |f, area, p| {
             render(
@@ -1418,8 +1416,7 @@ mod tests {
                     tab: 0,
                     tracks: &tracks,
                     grid: &g,
-                    artists: &c,
-                    albums: &c,
+                    rows: &c,
                     top: TopSection::default(),
                     scroll: 0,
                     favourites: &favourites,
@@ -1442,7 +1439,7 @@ mod tests {
             let r = results();
             let tracks = tracklist::TrackListState::default();
             let g = grid::GridState::default();
-            let c = carousel::CarouselState::default();
+            let c = <[carousel::CarouselState; TopSection::ALL.len()]>::default();
             let favourites = crate::shell::Kept::default();
             let _ = geometry::draw(w, h, move |f, area, p| {
                 render(
@@ -1458,8 +1455,7 @@ mod tests {
                         tab: 0,
                         tracks: &tracks,
                         grid: &g,
-                        artists: &c,
-                        albums: &c,
+                        rows: &c,
                         top: TopSection::default(),
                         scroll: 0,
                         favourites: &favourites,

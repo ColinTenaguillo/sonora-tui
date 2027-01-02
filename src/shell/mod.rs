@@ -1002,11 +1002,11 @@ pub struct SearchState {
     /// shows several at once, so moving down has to walk out of one
     /// section and into the next rather than stopping at the first.
     pub top: searchview::TopSection,
-    /// Top results' own card rows. Carousels rather than the tabs' grids:
-    /// a grid scrolls by whole rows, so a section of one row could never
-    /// scroll, and it drew a scrollbar beside itself to say so.
-    pub top_artists: carousel::CarouselState,
-    pub top_albums: carousel::CarouselState,
+    /// Top results' own card rows, by section. Carousels rather than the
+    /// tabs' grids: a grid scrolls by whole rows, so a section of one row
+    /// could never scroll, and it drew a scrollbar beside itself to say so.
+    /// A section with no cards leaves its own unused.
+    pub top_rows: [carousel::CarouselState; searchview::TopSection::ALL.len()],
     /// The first Top results section drawn, so the selected one is on
     /// screen. Scrolled by section, as the artist page is.
     pub top_scroll: usize,
@@ -1020,8 +1020,7 @@ impl SearchState {
         self.albums = grid::GridState::default();
         self.artists = grid::GridState::default();
         self.playlists = grid::GridState::default();
-        self.top_artists = carousel::CarouselState::default();
-        self.top_albums = carousel::CarouselState::default();
+        self.top_rows = Default::default();
         // On the first section drawn, which the page opens scrolled to. It
         // was the tracks, the last of them, often below the fold: the keys
         // moved a selection no one could see, and Enter played it.
@@ -1052,10 +1051,7 @@ impl SearchState {
         *at = found_again(*at, &shown.artists, &now.artists, |a| a.id.clone());
         let at = &mut self.playlists.selected;
         *at = found_again(*at, &shown.playlists, &now.playlists, |p| p.uuid.clone());
-        for (section, row) in [
-            (TopSection::Artists, &mut self.top_artists),
-            (TopSection::Albums, &mut self.top_albums),
-        ] {
+        for (section, row) in TopSection::ALL.into_iter().zip(&mut self.top_rows) {
             let [before, after] = [shown, now].map(|results| searchview::cards(results, section));
             row.selected = found_again(row.selected, &before, &after, |item| item.card().target);
         }
@@ -1074,14 +1070,11 @@ impl SearchState {
     /// The card the place in Top results is on, of those `results` show:
     /// none in the tracks, which are rows.
     fn lit_in_top(&self, results: &crate::search::Results) -> Option<carousel::Card> {
-        use searchview::TopSection;
-        let row = match self.top {
-            TopSection::Best => return searchview::best(results),
-            TopSection::Artists => &self.top_artists,
-            TopSection::Albums => &self.top_albums,
-            TopSection::Tracks => return None,
-        };
+        if self.top == searchview::TopSection::Best {
+            return searchview::best(results);
+        }
         let cards = searchview::cards(results, self.top);
+        let row = &self.top_rows[self.top as usize];
         cards.get(row.selected).map(grid::Item::card)
     }
 
@@ -1107,10 +1100,8 @@ impl SearchState {
     /// Whether the place in Top results is on the first row of its section.
     fn top_at_start(&self) -> bool {
         match self.top {
-            searchview::TopSection::Best => true,
-            searchview::TopSection::Artists => self.top_artists.selected == 0,
-            searchview::TopSection::Albums => self.top_albums.selected == 0,
             searchview::TopSection::Tracks => self.tracks.selected == 0,
+            section => self.top_rows[section as usize].selected == 0,
         }
     }
 
@@ -1510,11 +1501,7 @@ impl App {
         );
         let tracks_len = searchview::track_rows(&state.results, searchview::Tab::Top).len();
         let len = searchview::cards(&state.results, present[at]).len();
-        let row = match present[at] {
-            TopSection::Artists => Some((&mut state.top_artists, len)),
-            TopSection::Albums => Some((&mut state.top_albums, len)),
-            TopSection::Best | TopSection::Tracks => None,
-        };
+        let row = &mut state.top_rows[present[at] as usize];
         let moved = Self::move_in_stack(
             Stacked {
                 count: present.len(),
@@ -1523,7 +1510,7 @@ impl App {
                     .iter()
                     .position(|s| *s == TopSection::Tracks)
                     .map(|i| (i, &mut state.tracks, tracks_len, tracks_visible)),
-                row: row.map(|(r, len)| (r, len, carousel::cards_to_land_in(width))),
+                row: Some((row, len, carousel::cards_to_land_in(width))),
                 scroll: &mut state.top_scroll,
                 // Worked out below, against what fits.
                 visible: usize::MAX,
