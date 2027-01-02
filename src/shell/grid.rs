@@ -200,10 +200,10 @@ impl GridState {
     }
 }
 
-/// The cards the filter box keeps: title or subtitle, matched as
-/// [`super::fuzzy::rank`] matches -- without case or accents, a word at
-/// a time. The best match is first, unless they are `sorted`: they stay in
-/// that order then, as the tracks of a list do.
+/// The cards the filter box keeps: title, subtitle or an album's year,
+/// matched as [`super::fuzzy::rank`] matches -- without case or accents, a
+/// word at a time. The best match is first, unless they are `sorted`: they
+/// stay in that order then, as the tracks of a list do.
 pub fn filter<'a>(cards: &'a [Card], needle: &str, sorted: bool) -> Vec<&'a Card> {
     filter_indices(cards, needle, sorted)
         .into_iter()
@@ -228,9 +228,16 @@ pub fn kept<'a>(items: Vec<Item<'a>>, needle: &str, sorted: bool) -> Vec<Item<'a
 /// to map a selection back to the item behind it use this rather than
 /// searching the filtered list.
 fn filter_indices(cards: &[Card], needle: &str, sorted: bool) -> Vec<usize> {
+    let typed = needle.trim();
     let ranked = super::fuzzy::ranked(cards.iter().enumerate(), needle, |c| {
         let mut fields = vec![c.title.as_str(), c.subtitle.as_str()];
         fields.extend(c.inside.iter().map(String::as_str));
+        // An album's year, where all that is typed is in it: a word at a
+        // time, the 2 of "Volume 2" would be in every year since 2000. A
+        // playlist's count or the day of a release is no year.
+        if c.detail.contains(typed) && c.detail.parse::<u16>().is_ok() {
+            fields.push(&c.detail);
+        }
         fields
     });
     let mut kept: Vec<usize> = ranked.into_iter().map(|(i, _)| i).collect();
