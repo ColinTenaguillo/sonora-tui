@@ -172,21 +172,29 @@ pub fn status(seen: Seen<'_>, options: &DiscordConfig, now: SystemTime) -> Prese
 }
 
 /// The buttons the config asks for, as Sonora's status offers them: the
-/// song on its service, but for one with no page there or while hidden
+/// song on sono.rs, but for one with no page on a service or while hidden
 /// details would give the song away, and the application's own page.
 fn buttons(options: &DiscordConfig, seen: &Seen<'_>) -> Vec<Button> {
     let wanted = options.service_button && !options.hide_details;
     let page = seen.page.filter(|url| wanted && openable(url));
-    let song = page.zip(seen.source);
-    let listen = song.map(|(url, source)| Button {
-        label: format!("Listen on {}", source.name),
-        url: url.to_owned(),
+    let page = page.filter(|_| seen.source.is_some());
+    let song = page.and_then(anywhere).map(|url| Button {
+        label: "Open on sono.rs".to_owned(),
+        url,
     });
     let app = options.app_button.then(|| Button {
         label: format!("Get {APP}"),
         url: HOME.to_owned(),
     });
-    listen.into_iter().chain(app).collect()
+    song.into_iter().chain(app).collect()
+}
+
+/// The page of sono.rs that finds the song at `page` on every service, so
+/// a friend opens it on theirs. It looks the song up once it is opened:
+/// nothing is sent there while music plays.
+fn anywhere(page: &str) -> Option<String> {
+    let url = reqwest::Url::parse_with_params(SONG_FINDER, [("url", page)]).ok()?;
+    openable(url.as_str()).then(|| url.into())
 }
 
 /// The small picture `choice` asks for, as Sonora's status picks it. The
@@ -292,6 +300,8 @@ const ANONYMOUS: &str = "Listening to music";
 const APP: &str = "sonora-tui";
 /// Where the application's button takes a friend who presses it.
 const HOME: &str = "https://github.com/ColinTenaguillo/sonora-tui";
+/// Where sono.rs finds a song from its page on any service.
+const SONG_FINDER: &str = "https://sono.rs/t";
 
 /// How long before a status Discord could not be given is offered again. A
 /// newer one does not wait for that.
@@ -736,13 +746,16 @@ mod tests {
     }
 
     #[test]
-    fn the_buttons_open_the_song_on_its_service_and_the_applications_page_as_the_config_asks() {
+    fn the_buttons_open_the_song_on_sono_rs_and_the_applications_page_as_the_config_asks() {
         let track = so_what();
         let labels = |options: DiscordConfig, seen: Seen<'_>| -> serde_json::Value {
             sent(&status(seen, &options, at_noon()))["buttons"].clone()
         };
         let both = serde_json::json!([
-            { "label": "Listen on Spotify", "url": "https://open.spotify.com/track/so-what" },
+            {
+                "label": "Open on sono.rs",
+                "url": "https://sono.rs/t?url=https%3A%2F%2Fopen.spotify.com%2Ftrack%2Fso-what",
+            },
             { "label": "Get sonora-tui", "url": "https://github.com/ColinTenaguillo/sonora-tui" },
         ]);
         assert_eq!(
@@ -761,24 +774,34 @@ mod tests {
             ..paged(&track)
         };
         assert_eq!(labels(DiscordConfig::default(), unpaged), app, "no page");
-        let long = format!("https://open.spotify.com/track/{}", "a".repeat(482));
-        for refused in ["http://open.spotify.com/track/so-what", long.as_str()] {
+        // Too long for Discord in the address of sono.rs, where a "/" takes
+        // three characters.
+        let long = format!("https://open.spotify.com/track/{}", "a".repeat(450));
+        let slashes = format!("https://open.spotify.com/track/{}", "/".repeat(150));
+        for refused in ["http://open.spotify.com/track/so-what", &long, &slashes] {
             let refused = Seen {
                 page: Some(refused),
                 ..paged(&track)
             };
             assert_eq!(labels(DiscordConfig::default(), refused), app, "refused");
         }
-        let longest = format!("https://open.spotify.com/track/{}", "a".repeat(481));
-        assert_eq!(longest.encode_utf16().count(), 512);
-        let taken = Seen {
-            page: Some(&longest),
-            ..paged(&track)
-        };
-        assert_eq!(
-            labels(DiscordConfig::default(), taken)[0]["url"],
-            longest.as_str()
-        );
+        let (song, spotify) = ("a".repeat(449), "https%3A%2F%2Fopen.spotify.com%2Ftrack%2F");
+        let longest = format!("https://open.spotify.com/track/{song}");
+        let query = "https://music.youtube.com/watch?v=abc&list=RD+1";
+        for (page, whole) in [
+            (&*longest, format!("https://sono.rs/t?url={spotify}{song}")),
+            (
+                query,
+                "https://sono.rs/t?url=https%3A%2F%2Fmusic.youtube.com%2Fwatch%3Fv%3Dabc%26list%3DRD%2B1"
+                    .to_owned(),
+            ),
+        ] {
+            let taken = Seen {
+                page: Some(page),
+                ..paged(&track)
+            };
+            assert_eq!(labels(DiscordConfig::default(), taken)[0]["url"], whole);
+        }
         let station = Seen {
             source: None,
             ..paged(&track)
