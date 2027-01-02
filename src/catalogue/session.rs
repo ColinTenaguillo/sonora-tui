@@ -10,6 +10,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use logic::search::Catalog;
 use logic::station::Next;
 use music::features::{
     AccountFollows, AiMarks, Circles, CollectionRadio, Comments, EditorsPicks, FileDeletion,
@@ -360,7 +361,7 @@ pub struct Session {
     smart_reads: std::sync::atomic::AtomicU64,
 }
 
-/// The saved songs and the saved albums as last read. Each is a walk of
+/// The saved songs, albums and playlists as last read. Each is a walk of
 /// the whole library on some services, and two walks of one list at once
 /// can run into Apple Music's rate limit: a list is locked while it is
 /// read, so the mix waits for a reading under way and takes what it read.
@@ -368,12 +369,25 @@ pub struct Session {
 struct Saved {
     songs: tokio::sync::Mutex<Option<Vec<music::Track>>>,
     albums: tokio::sync::Mutex<Option<Vec<music::Album>>>,
+    /// Every song and album of a library picked out of a bigger catalogue,
+    /// Apple Music's, where those above are its favourites.
+    all_songs: tokio::sync::Mutex<Option<Vec<music::Track>>>,
+    all_albums: tokio::sync::Mutex<Option<Vec<music::Album>>>,
+    playlists: tokio::sync::Mutex<Option<Vec<music::Playlist>>>,
     /// Whether a song was liked or unliked here since the songs were read.
     /// Said without waiting for a reading under way, which holds its list.
     hearted: std::sync::atomic::AtomicBool,
 }
 
-/// What `read` gives, kept in `kept` for the mix.
+/// Those `gone` names out of `kept`, which is otherwise read again only as
+/// its section is. A reading under way leaves them out by itself.
+fn let_go<T>(kept: &tokio::sync::Mutex<Option<Vec<T>>>, gone: impl Fn(&T) -> bool) {
+    if let Some(rows) = kept.try_lock().ok().as_mut().and_then(|kept| kept.as_mut()) {
+        rows.retain(|row| !gone(row));
+    }
+}
+
+/// What `read` gives, kept in `kept` for the mix and for a search.
 async fn read_and_kept<T: Clone>(
     kept: &tokio::sync::Mutex<Option<Vec<T>>>,
     read: impl Future<Output = anyhow::Result<Vec<T>>>,
@@ -1484,59 +1498,13 @@ fn playlist(p: music::Playlist) -> Playlist {
     }
 }
 
-/// At most this many artists a search shows, the service's own and the
-/// ones behind the tracks and albums it found together.
-const ARTISTS_SHOWN: usize = 20;
-
-/// An artist a search may show: one the service's own search named, with
-/// its picture, or one read off the tracks and albums it found.
-#[derive(Debug, PartialEq, Eq)]
-struct ShownArtist {
-    id: String,
-    name: String,
-    /// The service's own picture, for an artist its search named.
-    picture: Option<String>,
-    /// The cover of the first track or album they were seen on: what the
-    /// card shows when the service has no portrait to give for the id.
-    cover: Option<String>,
-}
-
-/// What a search keeps of what the service found, kind by kind.
-#[derive(Clone, Default)]
-struct Kept {
-    tracks: Vec<music::Track>,
-    albums: Vec<music::Album>,
-    playlists: Vec<music::Playlist>,
-    artists: Vec<music::SavedArtist>,
-    /// What the first kind that failed said.
-    trouble: Option<String>,
-}
-
-impl Kept {
-    /// A kind landed ahead of the others, in place of what it held.
-    fn put(&mut self, part: music::SearchPart) {
-        match part {
-            music::SearchPart::Tracks(rows) => self.tracks = rows,
-            music::SearchPart::Albums(rows) => self.albums = rows,
-            music::SearchPart::Playlists(rows) => self.playlists = rows,
-            music::SearchPart::Artists(rows) => self.artists = rows,
-        }
-    }
-}
-
-/// The artists a search shows of the kinds found: see `merge_artists`.
-fn shown_artists(found: &Kept) -> Vec<ShownArtist> {
-    let named = found.artists.iter().cloned().map(artist).collect();
-    merge_artists(named, artists_behind(&found.tracks, &found.albums))
-}
-
 /// A kind the search failed for is none, and the others still show, with
 /// the first failure said: an empty kind is otherwise taken for nothing
-/// found. For artists, the ones behind the tracks and albums found stand
-/// in. The search fails only when every kind did, or when any was refused
+/// found. For artists, the ones behind the tracks found stand in. The
+/// search fails only when every kind did, or when any was refused
 /// the session, which sends the listener back to sign in as any other
 /// request would.
-fn kept(found: music::Found) -> Result<Kept> {
+fn kept(found: music::Found) -> Result<(Catalog, Option<String>)> {
     let failures = [
         ("track", found.tracks.as_ref().err()),
         ("album", found.albums.as_ref().err()),
@@ -1556,80 +1524,40 @@ fn kept(found: music::Found) -> Result<Kept> {
     let trouble = failures
         .first()
         .map(|(kind, error)| format!("the {kind} search failed: {error:#}"));
-    Ok(Kept {
+    let found = Catalog {
         tracks: found.tracks.unwrap_or_default(),
         albums: found.albums.unwrap_or_default(),
         playlists: found.playlists.unwrap_or_default(),
         artists: found.artists.unwrap_or_default(),
-        trouble,
-    })
+        // A kind that failed has no place in it, and only without it are the
+        // artists behind the songs drawn in.
+        mixed: found.mixed.filter(|_| trouble.is_none()),
+    };
+    Ok((found, trouble))
 }
 
-/// The artists a search shows: the service's own first, as it ranked
-/// them, each once, then the ones behind the tracks and albums it found
-/// that it did not name. Those keep up to half the row, or a broad query
-/// would fill it with name matches and hide them. Matched by id alone: two
-/// artists can share a name, and hiding the one behind the tracks found is
-/// worse than one artist showing twice under two ids.
-fn merge_artists(found: Vec<Artist>, behind: Vec<ShownArtist>) -> Vec<ShownArtist> {
-    let covers: std::collections::HashMap<String, Option<String>> = behind
-        .iter()
-        .map(|b| (b.id.clone(), b.cover.clone()))
-        .collect();
-    let mut ids = std::collections::HashSet::new();
-    let mut named = Vec::new();
-    for artist in found {
-        if !ids.insert(artist.id.clone()) {
-            continue;
-        }
-        named.push(ShownArtist {
-            cover: covers.get(&artist.id).cloned().flatten(),
-            id: artist.id,
-            name: artist.name,
-            picture: artist.picture,
-        });
-    }
-    let behind: Vec<ShownArtist> = behind
-        .into_iter()
-        .filter(|b| !ids.contains(&b.id))
-        .collect();
-    let kept_for_behind = behind.len().min(ARTISTS_SHOWN / 2);
-    named
-        .into_iter()
-        .take(ARTISTS_SHOWN - kept_for_behind)
-        .chain(behind)
-        .take(ARTISTS_SHOWN)
-        .collect()
-}
-
-/// The artists shown without a picture of their own: the only ones worth
-/// asking the service for a portrait.
-fn unpictured(shown: &[ShownArtist]) -> Vec<String> {
-    shown
-        .iter()
-        .filter(|s| s.picture.is_none())
-        .map(|s| s.id.clone())
-        .collect()
-}
-
-/// The artists as drawn: the service's picture, else a portrait, else a
-/// cover they were seen on.
-fn pictured(
-    shown: Vec<ShownArtist>,
+/// Give each artist a search shows without a picture the portrait the
+/// service has for them, else a cover they were seen on in what it found,
+/// or in the library.
+fn give_faces(
+    shown: &mut [Artist],
     portraits: &std::collections::HashMap<String, String>,
-) -> Vec<Artist> {
-    shown
-        .into_iter()
-        .map(|b| Artist {
-            picture: b
-                .picture
-                .or_else(|| portraits.get(&b.id).cloned())
-                .or(b.cover),
-            id: b.id,
-            name: b.name,
-            added: None,
-        })
-        .collect()
+    of: [&Catalog; 2],
+) {
+    let covers = of.map(|catalog| seen_on(&catalog.tracks, &catalog.albums));
+    for artist in shown.iter_mut().filter(|a| a.picture.is_none()) {
+        let cover = || covers.iter().find_map(|seen| seen.get(artist.id.as_str()));
+        let cover = || cover().copied().map(str::to_owned);
+        artist.picture = portraits.get(&artist.id).cloned().or_else(cover);
+    }
+}
+
+/// After those `ranked`, which are the best twenty, the rest of what was
+/// `found`, each once, as the service had them.
+fn and_the_rest<T>(mut ranked: Vec<T>, found: Vec<T>, id: impl Fn(&T) -> String) -> Vec<T> {
+    let mut listed: HashSet<String> = ranked.iter().map(&id).collect();
+    ranked.extend(found.into_iter().filter(|row| listed.insert(id(row))));
+    ranked
 }
 
 /// The artists a page shows with no picture of their own.
@@ -1662,41 +1590,27 @@ fn portrayed(
     sections
 }
 
-/// The artists behind what a search found: each once, the most frequent
-/// first. A video channel credited in an artist's place is not one.
-fn artists_behind(tracks: &[music::Track], albums: &[music::Album]) -> Vec<ShownArtist> {
-    let mut seen: Vec<(ShownArtist, usize)> = Vec::new();
-    let refs = tracks
+/// A cover each artist behind what a search found was seen on, by their id:
+/// the first one that has any.
+fn seen_on<'a>(
+    tracks: &'a [music::Track],
+    albums: &'a [music::Album],
+) -> std::collections::HashMap<&'a str, &'a str> {
+    let on_tracks = tracks
         .iter()
-        .flat_map(|t| t.artist_refs.iter().map(move |a| (a, t.cover.as_deref())))
-        .chain(
-            albums
-                .iter()
-                .flat_map(|al| al.artist_refs.iter().map(move |a| (a, al.cover.as_deref()))),
-        );
-    for (artist, cover) in refs.filter(|(artist, _)| !artist.channel) {
-        let Some(id) = &artist.id else { continue };
-        match seen.iter_mut().find(|(b, _)| b.id == id.as_str()) {
-            Some(entry) => {
-                entry.1 += 1;
-                if entry.0.cover.is_none() {
-                    entry.0.cover = cover.map(str::to_owned);
-                }
-            }
-            None => seen.push((
-                ShownArtist {
-                    id: id.to_string(),
-                    name: artist.name.clone(),
-                    picture: None,
-                    cover: cover.map(str::to_owned),
-                },
-                1,
-            )),
+        .map(|t| (&t.artist_refs[..], t.cover.as_deref()));
+    let on_albums = albums
+        .iter()
+        .map(|a| (&a.artist_refs[..], a.cover.as_deref()));
+    let mut covers = std::collections::HashMap::new();
+    for (artists, cover) in on_tracks.chain(on_albums) {
+        let ids = artists.iter().filter_map(|artist| artist.id.as_ref());
+        let Some(cover) = cover else { continue };
+        for id in ids {
+            covers.entry(id.as_str()).or_insert(cover);
         }
     }
-    seen.sort_by_key(|entry| std::cmp::Reverse(entry.1));
-    seen.truncate(ARTISTS_SHOWN);
-    seen.into_iter().map(|(b, _)| b).collect()
+    covers
 }
 
 /// The heading of the deck a home page opens with.
@@ -2034,7 +1948,9 @@ impl Session {
 
     pub async fn delete_playlist(&self, uuid: &str) -> Result<()> {
         let delete = async { self.api.delete_playlist(uuid).await.map_err(error) };
-        self.changing(uuid, delete).await
+        self.changing(uuid, delete).await?;
+        let_go(&self.saved.playlists, |list| list.id.as_str() == uuid);
+        Ok(())
     }
 
     /// The page of `track` on this service, where anyone may open it: a
@@ -2814,7 +2730,8 @@ impl Session {
     }
 
     pub async fn playlists(&self) -> Result<Vec<Playlist>> {
-        let lists = self.api.playlists().await.map_err(error)?;
+        let lists = read_and_kept(&self.saved.playlists, self.api.playlists());
+        let lists = lists.await.map_err(error)?;
         Ok(lists.into_iter().map(playlist).collect())
     }
 
@@ -2877,6 +2794,9 @@ impl Session {
 
     pub async fn albums(&self) -> Result<Vec<Album>> {
         let albums = match self.whole() {
+            true if self.shape.editable() => {
+                read_and_kept(&self.saved.all_albums, self.api.all_albums()).await
+            }
             true => self.api.all_albums().await,
             false => read_and_kept(&self.saved.albums, self.api.saved_albums()).await,
         }
@@ -2940,8 +2860,11 @@ impl Session {
         // The two song walks one after the other: on Apple Music each goes
         // through the whole library, and both at once can run into its rate
         // limit, which would drop the stars.
-        let all = self.api.all_tracks().await.map_err(error)?;
-        let all = self.tracks(all);
+        let all = match self.shape.editable() {
+            true => read_and_kept(&self.saved.all_songs, self.api.all_tracks()).await,
+            false => self.api.all_tracks().await,
+        };
+        let all = self.tracks(all.map_err(error)?);
         let saved = match self.api.saved_tracks().await.map_err(error) {
             Ok(saved) => Some(loved(&saved, dated)),
             Err(Error::Unauthorized) => return Err(Error::Unauthorized),
@@ -3081,6 +3004,10 @@ impl Session {
         self.api.set_track_saved(&id.0, on).await.map_err(error)?;
         let hearted = &self.saved.hearted;
         hearted.store(true, std::sync::atomic::Ordering::SeqCst);
+        if !on {
+            let id = music::TrackId::from(id.as_str());
+            let_go(&self.saved.songs, |song| song.id.as_ref() == Some(&id));
+        }
         Ok(())
     }
 
@@ -3094,7 +3021,17 @@ impl Session {
                 false => api.remove_playlist_from_library(id).await,
             },
         }
-        .map_err(error)
+        .map_err(error)?;
+        match what {
+            Favourable::Album(id) if !on => {
+                let_go(&self.saved.albums, |album| album.id.as_str() == id);
+            }
+            Favourable::Playlist(id) if !on => {
+                let_go(&self.saved.playlists, |list| list.id.as_str() == id);
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     pub async fn playlist_tracks(&self, uuid: &str) -> Result<Vec<Track>> {
@@ -3463,9 +3400,10 @@ impl Session {
         found
     }
 
-    /// Tracks, albums, playlists, and artists: the ones the service found by
-    /// name first, then the ones behind the tracks and albums it found.
-    /// Asked in one go, which a service that can answers in one request.
+    /// Tracks, albums, playlists and artists, the best first: what the
+    /// service found and what of the library fits, ranked as on Sonora's
+    /// search page. Asked in one go, which a service that can answers in
+    /// one request.
     /// Each kind is handed to `show` with the ones before it as it lands,
     /// so a quick kind shows while a slow one is still on its way, as on
     /// Sonora's search page; the portraits wait for the whole answer.
@@ -3475,34 +3413,122 @@ impl Session {
         query: &str,
         mut show: impl FnMut(Results),
     ) -> Result<(Results, Option<String>)> {
+        let mine = self.library_read();
         let (preview, mut parts) = tokio::sync::mpsc::channel(4);
-        let mut landed = Kept::default();
+        let mut landed = Catalog::default();
         let showing = async {
             while let Some(part) = parts.recv().await {
                 landed.put(part);
-                show(self.results(query, landed.clone(), &Default::default()));
+                let mut results = self.ranked(query, &landed, &mine);
+                give_faces(&mut results.artists, &Default::default(), [&landed, &mine]);
+                show(results);
             }
         };
         let (found, ()) = tokio::join!(self.api.search_with_preview(query, preview), showing);
-        let mut found = kept(found)?;
-        let portraits = self.portraits(unpictured(&shown_artists(&found))).await;
-        let trouble = found.trouble.take();
-        Ok((self.results(query, found, &portraits), trouble))
+        let (found, trouble) = kept(found)?;
+        let mut results = self.ranked(query, &found, &mine);
+        let unpictured = results.artists.iter().filter(|a| a.picture.is_none());
+        let portraits = self.portraits(unpictured.map(|a| a.id.clone()).collect());
+        give_faces(&mut results.artists, &portraits.await, [&found, &mine]);
+        Ok((results, trouble))
     }
 
-    /// What a search shows of the kinds it found.
-    fn results(
-        &self,
-        query: &str,
-        found: Kept,
-        portraits: &std::collections::HashMap<String, String>,
-    ) -> Results {
+    /// What of the library was read so far, for a search to rank beside what
+    /// the service finds: a list being read again is left out rather than
+    /// waited for.
+    fn library_read(&self) -> Catalog {
+        fn read<T: Clone>(kept: &tokio::sync::Mutex<Option<Vec<T>>>) -> Vec<T> {
+            let kept = kept.try_lock().ok();
+            kept.and_then(|kept| kept.clone()).unwrap_or_default()
+        }
+        let saved = &self.saved;
+        let (songs, albums) = match self.whole() {
+            true => (&saved.all_songs, &saved.all_albums),
+            false => (&saved.songs, &saved.albums),
+        };
+        Catalog {
+            tracks: read(songs),
+            albums: read(albums),
+            playlists: read(&saved.playlists),
+            ..Default::default()
+        }
+    }
+
+    /// What a search shows of what the service `found` and of what is
+    /// `mine`, as Sonora ranks them: what is the listener's own first among
+    /// equals. An artist without a page of their own is none to show.
+    fn ranked(&self, query: &str, found: &Catalog, mine: &Catalog) -> Results {
+        use logic::search::{Hit, SearchRows};
+        // A server or a folder of files holds nothing but the listener's own,
+        // and its own search goes through all of it.
+        let mine = match self.whole() && !self.shape.editable() {
+            true => found,
+            false => mine,
+        };
+        // Under every id it goes by, as a video on YouTube and its song.
+        let ids = mine.tracks.iter();
+        let ids = ids.flat_map(|song| song.id.iter().chain(&song.meta.aliases));
+        let held: HashSet<&music::TrackId> = ids.collect();
+        let rows = SearchRows {
+            tracks: &[&mine.tracks],
+            albums: &[&mine.albums],
+            playlists: &[&mine.playlists],
+        };
+        let kept = |id: &music::TrackId| held.contains(id);
+        let hits = logic::search::rank_kept(rows, &kept, &[], found, &Default::default(), query);
+
+        let listed = |id: &music::ItemId| {
+            let mut albums = mine.albums.iter().chain(&found.albums);
+            albums.find(|a| a.id == *id).cloned()
+        };
+        let (mut tracks, mut albums) = (Vec::new(), Vec::new());
+        let (mut artists, mut playlists) = (Vec::new(), Vec::new());
+        for hit in hits {
+            match hit {
+                Hit::Song(track) => tracks.push(*track),
+                // One that only a song names has no more than the song says.
+                Hit::Album(hit) => {
+                    albums.push(listed(&hit.id).unwrap_or_else(|| music::Album {
+                        id: hit.id,
+                        name: hit.name,
+                        artists: hit.artists,
+                        artist_refs: hit.artist_refs.into(),
+                        cover: hit.cover,
+                        year: hit.year,
+                        ..Default::default()
+                    }));
+                }
+                Hit::Artist(hit) => artists.extend(hit.id.map(|id| {
+                    artist(music::SavedArtist {
+                        id,
+                        name: hit.name,
+                        cover: hit.cover,
+                        ..Default::default()
+                    })
+                })),
+                Hit::Playlist(hit) => {
+                    let mut lists = mine.playlists.iter().chain(&found.playlists);
+                    playlists.extend(lists.find(|p| p.id == hit.id).cloned());
+                }
+                // Neither is asked for here.
+                Hit::Radio(_) | Hit::Station(_) | Hit::Account(_) => {}
+            }
+        }
+        let id = |t: &music::Track| t.id.as_ref().map(ToString::to_string).unwrap_or_default();
+        let mut tracks = and_the_rest(tracks, found.tracks.clone(), id);
+        // The library's copy says when it was added, which would give the
+        // list a column for that alone.
+        tracks.iter_mut().for_each(|track| track.added_at = None);
+        let albums = and_the_rest(albums, found.albums.clone(), |a| a.id.to_string());
+        let playlists = and_the_rest(playlists, found.playlists.clone(), |p| p.id.to_string());
+        let named = found.artists.iter().cloned().map(artist).collect();
+        let artists = and_the_rest(artists, named, |a| a.id.clone());
         Results {
             query: query.to_owned(),
-            artists: pictured(shown_artists(&found), portraits),
-            tracks: self.on_disk(self.tracks(found.tracks)),
-            albums: found.albums.into_iter().map(album).collect(),
-            playlists: found.playlists.into_iter().map(playlist).collect(),
+            artists,
+            tracks: self.on_disk(self.tracks(tracks)),
+            albums: albums.into_iter().map(album).collect(),
+            playlists: playlists.into_iter().map(playlist).collect(),
         }
     }
 
@@ -5228,8 +5254,8 @@ mod tests {
         let shelf = |all_tracks| super::super::Shelf {
             all_tracks,
             all_albums: vec![music::Album {
-                id: provider("al-1"),
-                name: "Kind of Blue".into(),
+                id: provider("al-2"),
+                name: "Milestones".into(),
                 ..Default::default()
             }],
             playlists: vec![music::Playlist {
@@ -5271,20 +5297,21 @@ mod tests {
             .map(str::to_owned)
         };
         let cover = "https://x/c.jpg";
-        // The albums never answer: the rest shows all the same, the artist
-        // behind the track with its cover.
+        // The albums never answer: the rest shows all the same, the album
+        // and the artist behind the track with its cover.
         let mut seen = Vec::new();
         let search = session.search("stalled", |r| seen.push(kinds(&r)));
         let late = tokio::time::timeout(Duration::from_secs(60), search).await;
         assert!(late.is_err());
-        assert_eq!(seen.last(), Some(&shown("stalled", "", cover)));
+        assert_eq!(seen.last(), Some(&shown("stalled", "Kind of Blue", cover)));
         // Every kind answered, the portraits come with the whole answer.
+        let albums = "Milestones, Kind of Blue";
         let mut seen = Vec::new();
         let search = session.search("so what", |r| seen.push(kinds(&r)));
         let (found, trouble) = search.await.expect("found");
         assert_eq!(trouble, None);
-        assert_eq!(seen.last(), Some(&shown("so what", "Kind of Blue", cover)));
-        assert_eq!(kinds(&found), shown("so what", "Kind of Blue", "miles.jpg"));
+        assert_eq!(seen.last(), Some(&shown("so what", albums, cover)));
+        assert_eq!(kinds(&found), shown("so what", albums, "miles.jpg"));
         // A kind that failed is none, and what it said comes with the rest.
         let session = super::Session::sample_with(Arc::new(shelf(None)));
         let (found, trouble) = session.search("so what", drop).await.expect("found");
@@ -6187,94 +6214,334 @@ mod tests {
         assert_eq!(deck, wanted);
     }
 
-    #[test]
-    fn the_services_artists_lead_and_the_ones_behind_follow() {
-        // What the service found by name comes first, as it ranked them;
-        // the artists behind the tracks and albums follow, once each, so a
-        // narrow match by name does not hide them. Pictures come from the
-        // service, then a portrait, then a cover they were seen on --
-        // asked for only for the artists shown without one, once each.
-        let named = |id: &str, picture: Option<&str>| Artist {
-            id: id.into(),
-            name: id.to_uppercase(),
-            picture: picture.map(Into::into),
-            added: None,
+    /// A song of `artist`, whose id is their name, on no album.
+    fn song_of(id: &str, name: &str, artist: &str, cover: Option<&str>) -> music::Track {
+        let credit = |channel| {
+            Arc::from([music::ArtistRef {
+                name: artist.into(),
+                id: Some(music::ItemId::provider(artist)),
+                channel,
+                ..Default::default()
+            }])
         };
-        let seen = |id: &str, name: &str, cover: Option<&str>| super::ShownArtist {
-            id: id.into(),
+        music::Track {
+            id: Some(id.into()),
             name: name.into(),
-            picture: None,
+            artists: artist.into(),
+            artist_refs: credit(artist.ends_with("uploads")),
             cover: cover.map(Into::into),
-        };
+            ..Default::default()
+        }
+    }
+
+    fn artist_named(name: &str, cover: Option<&str>) -> music::SavedArtist {
+        music::SavedArtist {
+            id: music::ItemId::provider(name),
+            name: name.into(),
+            cover: cover.map(Into::into),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_search_shows_each_artist_once_with_their_picture_a_portrait_or_a_cover() {
         // A service may name one artist twice -- YouTube's top result and
-        // its artists shelf -- and it is shown once.
-        let found = vec![
-            named("a", Some("https://x/a")),
-            named("b", None),
-            named("a", Some("https://x/a")),
-            named("e", None),
-        ];
-        let behind = vec![
-            seen("a", "A", None),
-            // Another artist who shares a name with one the service found
-            // is still the one behind those tracks: both are shown.
-            seen("b2", "b", None),
-            seen("e", "E", Some("https://cover/e")),
-            seen("c", "C", Some("https://cover/c")),
-            seen("d", "D", None),
-        ];
-        let shown = super::merge_artists(found, behind);
-        let ids: Vec<&str> = shown.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            ["a", "b", "e", "b2", "c", "d"],
-            "found first, each once"
-        );
-        assert_eq!(super::unpictured(&shown), ["b", "e", "b2", "c", "d"]);
-
-        let portraits: std::collections::HashMap<String, String> = [
-            ("b".to_string(), "https://face/b".to_string()),
-            ("d".to_string(), "https://face/d".to_string()),
-        ]
-        .into();
-        let artists = super::pictured(shown, &portraits);
-        let pictures: Vec<Option<&str>> = artists.iter().map(|a| a.picture.as_deref()).collect();
-        assert_eq!(
-            pictures,
-            [
-                Some("https://x/a"),
-                Some("https://face/b"),
-                Some("https://cover/e"),
-                None,
-                Some("https://cover/c"),
-                Some("https://face/d"),
+        // its artists shelf -- and a song's may be one it named.
+        let found = super::Catalog {
+            artists: vec![
+                artist_named("Ann", Some("https://x/ann")),
+                artist_named("Bob", None),
+                artist_named("Ann", Some("https://x/ann")),
             ],
-            "the service's, a portrait, else a cover -- for a named one too"
-        );
+            tracks: vec![
+                song_of("1", "One", "Bob", Some("https://cover/1")),
+                song_of("2", "Two", "Cid", None),
+                song_of("3", "Three", "Cid", Some("https://cover/3")),
+                song_of("4", "Four", "Dee", Some("https://cover/4")),
+                // A plain video channel has no page to open.
+                song_of("5", "Five", "Fan uploads", None),
+            ],
+            ..Default::default()
+        };
+        let session = super::Session::sample();
+        let mut shown = session.ranked("a", &found, &Default::default()).artists;
+        let names = |shown: &[Artist]| -> Vec<String> {
+            let names = shown.iter().map(|a| a.name.clone());
+            names.collect()
+        };
+        assert_eq!(names(&shown), ["Ann", "Bob", "Cid", "Dee"]);
+        let portraits = [("Dee".to_owned(), "https://face/dee".to_owned())].into();
+        // One who is only in the library has a cover there.
+        let eve = song_of("6", "Six", "Eve", Some("https://cover/6"));
+        let mine = super::Catalog {
+            tracks: vec![eve],
+            ..Default::default()
+        };
+        let mut theirs = session.ranked("eve", &Default::default(), &mine).artists;
+        shown.append(&mut theirs);
+        super::give_faces(&mut shown, &portraits, [&found, &mine]);
+        let pictures: Vec<_> = shown.iter().map(|a| a.picture.as_deref()).collect();
+        let wanted = [
+            "https://x/ann",
+            "https://cover/1",
+            "https://cover/3",
+            "https://face/dee",
+            "https://cover/6",
+        ];
+        assert_eq!(pictures, wanted.map(Some));
+    }
 
-        // A broad query fills the row with name matches; the artists behind
-        // the results keep up to half of it.
-        let many: Vec<Artist> = (0..25)
-            .map(|i| named(&format!("n{i}"), Some("p")))
+    #[test]
+    fn an_artist_the_service_found_is_shown_behind_twenty_of_the_library() {
+        let of_mine = |i: usize| song_of(&format!("s{i}"), "Song", &format!("John {i}"), None);
+        let mine = super::Catalog {
+            tracks: (0..20).map(of_mine).collect(),
+            ..Default::default()
+        };
+        let found = super::Catalog {
+            artists: vec![artist_named("John Lennon", None)],
+            ..Default::default()
+        };
+        let results = super::Session::sample().ranked("john", &found, &mine);
+        let last = results.artists.last().map(|artist| artist.name.as_str());
+        assert_eq!((results.artists.len(), last), (21, Some("John Lennon")));
+    }
+
+    #[test]
+    fn a_search_puts_what_fits_best_first_the_listener_s_own_ahead_and_leaves_nothing_out() {
+        let titles = |r: &crate::search::Results| -> Vec<String> {
+            r.tracks.iter().map(|t| t.title.clone()).collect()
+        };
+        // The service's own order, but for a song it put low whose name is
+        // the very one asked for.
+        let mut tracks: Vec<_> = (0..30)
+            .map(|i| song_of(&format!("s{i}"), &format!("Song {i}"), "Someone", None))
             .collect();
-        let five: Vec<super::ShownArtist> = (0..5)
-            .map(|i| seen(&format!("b{i}"), &format!("ShownArtist {i}"), None))
+        tracks[24].name = "Blue".into();
+        let found = super::Catalog {
+            tracks,
+            ..Default::default()
+        };
+        let session = super::Session::sample();
+        let results = session.ranked("blue", &found, &Default::default());
+        assert_eq!(titles(&results)[..3], ["Blue", "Song 0", "Song 1"]);
+        assert_eq!(results.tracks.len(), 30, "past the twenty ranked too");
+
+        // What the library holds and the service did not find, or found
+        // further down, comes before it all.
+        let mut low = found.tracks[20].clone();
+        low.name = "Blue in Green".into();
+        low.added_at = Some(1_616_247_907);
+        let album = |id: &str, name: &str, count| music::Album {
+            id: music::ItemId::provider(id),
+            name: name.into(),
+            track_count: count,
+            ..Default::default()
+        };
+        let list = |id: &str, name: &str| music::Playlist {
+            id: music::ItemId::provider(id),
+            name: name.into(),
+            ..Default::default()
+        };
+        let mine = super::Catalog {
+            tracks: vec![
+                song_of("own", "Kind of Blue", "Miles", None),
+                low,
+                song_of("other", "Red", "Miles", None),
+            ],
+            albums: vec![album("al", "Blue Train", 5), album("x", "Giant Steps", 7)],
+            playlists: vec![list("pl", "Blue nights"), list("y", "Work")],
+            ..Default::default()
+        };
+        let found = super::Catalog {
+            albums: vec![album("found", "Blue", 9)],
+            playlists: vec![list("theirs", "Blue hits"), list("pl", "Blue nights")],
+            ..found
+        };
+        let results = session.ranked("blue", &found, &mine);
+        let first = ["Blue in Green", "Kind of Blue", "Blue", "Song 0"];
+        assert_eq!(titles(&results)[..4], first);
+        assert_eq!(results.tracks.len(), 31, "each once");
+        // The day one was added would give the list a column for it alone.
+        assert!(results.tracks.iter().all(|track| track.added.is_none()));
+        let albums: Vec<_> = (results.albums.iter())
+            .map(|a| (a.title.as_str(), a.track_count))
             .collect();
-        let shown = super::merge_artists(many.clone(), five);
-        assert_eq!(shown.len(), super::ARTISTS_SHOWN);
+        assert_eq!(albums, [("Blue Train", 5), ("Blue", 9)]);
+        let lists: Vec<_> = results.playlists.iter().map(|p| &p.title[..]).collect();
+        assert_eq!(lists, ["Blue nights", "Blue hits"]);
+    }
+
+    #[test]
+    fn a_search_keeps_the_order_of_a_service_that_ranks_every_kind_together() {
+        // YouTube Music puts first what most people look for.
+        let found = super::Catalog {
+            tracks: vec![
+                song_of("1", "Yesterday Once More", "Carpenters", None),
+                song_of("2", "Yesterday", "The Beatles", None),
+            ],
+            mixed: Some(music::Mixed {
+                tracks: vec![0, 1],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let session = super::Session::sample();
+        let results = session.ranked("yesterday", &found, &Default::default());
+        let titles: Vec<_> = results.tracks.iter().map(|t| &t.title[..]).collect();
+        assert_eq!(titles, ["Yesterday Once More", "Yesterday"]);
         assert!(
-            shown[15..].iter().all(|s| s.id.starts_with('b')),
-            "five behind, last"
+            results.artists.is_empty(),
+            "nor is any drawn from its songs"
         );
-        assert_eq!(
-            super::merge_artists(many, Vec::new()).len(),
-            super::ARTISTS_SHOWN
-        );
-        assert!(super::unpictured(&super::merge_artists(
-            vec![named("p", Some("p"))],
-            Vec::new()
-        ))
-        .is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_search_goes_through_the_library_read_and_waits_for_none() {
+        let shelf = |all_tracks| crate::catalogue::Shelf {
+            all_tracks,
+            playlists: vec![music::Playlist {
+                name: "Mine".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let session = super::Session::sample_with(Arc::new(shelf(None)));
+        assert!(session.library_read().playlists.is_empty(), "not read yet");
+        session.playlists().await.expect("the playlists");
+        assert_eq!(session.library_read().playlists.len(), 1);
+        let reading = session.saved.playlists.lock().await;
+        assert!(session.library_read().playlists.is_empty(), "read again");
+        drop(reading);
+
+        // The starred songs and albums come up, though the service fails to
+        // search its own.
+        let blue = || music::Album {
+            id: music::ItemId::provider("al"),
+            name: "Blue Train".into(),
+            ..Default::default()
+        };
+        let starred = crate::catalogue::Shelf {
+            saved_tracks: Some(vec![song_of("s", "Kind of Blue", "Miles", None)]),
+            saved_albums: Some(std::sync::Mutex::new(vec![blue()])),
+            ..shelf(None)
+        };
+        let session = super::Session::sample_with(Arc::new(starred));
+        session.favourite_tracks().await.expect("the stars");
+        session.albums().await.expect("the albums");
+        let (results, _) = session.search("blue", drop).await.expect("found");
+        let names = (&results.tracks[0].title[..], &results.albums[0].title[..]);
+        assert_eq!(names, ("Kind of Blue", "Blue Train"));
+    }
+
+    #[tokio::test]
+    async fn what_is_let_go_of_comes_up_in_no_search_as_the_listener_s_own() {
+        use crate::catalogue::Favourable;
+        let named = |id: &str| music::Playlist {
+            id: music::ItemId::provider(id),
+            ..Default::default()
+        };
+        let album = |id: &str| music::Album {
+            id: music::ItemId::provider(id),
+            ..Default::default()
+        };
+        let songs = ["s1", "s2"].map(|id| song_of(id, "Song", "Miles", None));
+        let albums = ["al1", "al2"].map(album);
+        let session = super::Session::sample_with(Arc::new(crate::catalogue::Shelf {
+            saved_tracks: Some(songs.into()),
+            saved_albums: Some(std::sync::Mutex::new(albums.into())),
+            playlists: ["pl1", "pl2", "pl3"].map(named).into(),
+            ..Default::default()
+        }));
+        session.favourite_tracks().await.expect("the stars");
+        session.albums().await.expect("the albums");
+        session.playlists().await.expect("the playlists");
+        let kept = || {
+            let read = session.library_read();
+            let songs = read.tracks.iter().filter_map(|t| t.id.as_ref());
+            let songs = songs.map(ToString::to_string);
+            let albums = read.albums.iter().map(|a| a.id.to_string());
+            let lists = read.playlists.iter().map(|p| p.id.to_string());
+            songs.chain(albums).chain(lists).collect::<Vec<_>>()
+        };
+        // Liked again, they stay.
+        for on in [true, false] {
+            let song = super::TrackId("s1".into());
+            let liked = session.set_track_favourite(&song, on).await;
+            liked.expect("the song");
+            for what in [
+                Favourable::Album("al1".into()),
+                Favourable::Playlist("pl1".into()),
+            ] {
+                session.set_favourite(&what, on).await.expect("the rest");
+            }
+            let left = kept();
+            match on {
+                true => assert_eq!(left.len(), 7, "{left:?}"),
+                false => assert_eq!(left, ["s2", "al2", "pl2", "pl3"]),
+            }
+        }
+        session.delete_playlist("pl2").await.expect("deleted");
+        assert_eq!(kept(), ["s2", "al2", "pl3"]);
+    }
+
+    #[tokio::test]
+    async fn a_library_picked_out_of_a_catalogue_ranks_ahead_of_it_and_a_server_is_all_of_its_own()
+    {
+        let songs = || {
+            vec![
+                song_of("1", "Yesterday", "The Beatles", None),
+                song_of("2", "Something", "The Beatles", None),
+                song_of("3", "Beatles Yesterday Medley", "Someone", None),
+            ]
+        };
+        let found = super::Catalog {
+            tracks: songs(),
+            ..Default::default()
+        };
+        let first = |session: &super::Session| {
+            let mine = session.library_read();
+            let results = session.ranked("beatles yesterday", &found, &mine);
+            results.tracks[0].title.clone()
+        };
+        for (picked, read, best) in [
+            // Apple Music searches its whole catalogue, in an order that counts.
+            (true, 0, "Yesterday"),
+            (true, 1, "Beatles Yesterday Medley"),
+            // A server searches the listener's own alone: the best name wins.
+            (false, 0, "Beatles Yesterday Medley"),
+        ] {
+            let library = songs().split_off(3 - read);
+            let session = super::Session::sample_with(Arc::new(crate::catalogue::Shelf {
+                all_tracks: Some(library),
+                all_albums: vec![music::Album::default()],
+                picked,
+                ..Default::default()
+            }));
+            session.favourite_tracks().await.expect("the tracks");
+            session.albums().await.expect("the albums");
+            let kept = session.library_read();
+            let wanted = (read, usize::from(picked));
+            assert_eq!((kept.tracks.len(), kept.albums.len()), wanted, "{picked}");
+            assert_eq!(first(&session), best, "{picked} {read}");
+        }
+    }
+
+    #[test]
+    fn an_album_only_a_song_names_is_shown_with_what_the_song_says() {
+        let mut song = song_of("1", "So What", "Miles", Some("https://cover/1"));
+        song.album = "Kind of Blue".into();
+        song.album_id = Some(music::ItemId::provider("al"));
+        let found = super::Catalog {
+            tracks: vec![song],
+            ..Default::default()
+        };
+        let session = super::Session::sample();
+        let results = session.ranked("so what", &found, &Default::default());
+        let album = &results.albums[0];
+        assert_eq!((&album.id[..], &album.title[..]), ("al", "Kind of Blue"));
+        assert_eq!(album.artist, "Miles");
+        assert_eq!(album.cover.as_deref(), Some("https://cover/1"));
     }
 
     fn found(
@@ -6314,18 +6581,27 @@ mod tests {
             id: Some("t".into()),
             ..Default::default()
         };
-        let kept = super::kept(found(Ok(vec![one]), Err(anyhow::anyhow!("down"))))
+        let (kept, trouble) = super::kept(found(Ok(vec![one]), Err(anyhow::anyhow!("down"))))
             .expect("the tracks still show");
         assert_eq!(kept.tracks.len(), 1);
         assert!(kept.albums.is_empty() && kept.artists.is_empty());
         assert_eq!(
-            kept.trouble.as_deref(),
+            trouble.as_deref(),
             Some("the album search failed: rate limited"),
             "said, so an empty kind is not taken for nothing found"
         );
         let mut whole = found(Ok(Vec::new()), Ok(Vec::new()));
         whole.albums = Ok(Vec::new());
-        assert_eq!(super::kept(whole).expect("found").trouble, None);
+        assert_eq!(super::kept(whole).expect("found").1, None);
+        // An order of every kind has no place for one that failed: the
+        // artists behind the songs then stand in.
+        for albums in [Ok(Vec::new()), Err(anyhow::anyhow!("rate limited"))] {
+            let whole = albums.is_ok();
+            let mut found = found(Ok(Vec::new()), Ok(Vec::new()));
+            (found.albums, found.mixed) = (albums, Some(music::Mixed::default()));
+            let (kept, _) = super::kept(found).expect("found");
+            assert_eq!(kept.mixed.is_some(), whole);
+        }
     }
 
     #[test]
@@ -6342,48 +6618,6 @@ mod tests {
             matches!(super::kept(down), Err(super::Error::Unauthorized)),
             "refused on any kind, whatever the tracks said"
         );
-    }
-
-    #[test]
-    fn the_artists_behind_a_search_come_once_each_most_frequent_first() {
-        let track = |artists: &[(&str, Option<&str>)]| {
-            let mut t = music::Track {
-                id: Some("t".into()),
-                ..Default::default()
-            };
-            t.artist_refs = artists
-                .iter()
-                .map(|(name, id)| music::ArtistRef {
-                    name: (*name).into(),
-                    id: id.map(music::ItemId::provider),
-                    ..Default::default()
-                })
-                .collect();
-            t
-        };
-        let mut tracks = vec![
-            track(&[("Jul", Some("j"))]),
-            track(&[("SCH", Some("s")), ("Jul", Some("j"))]),
-            track(&[("Unknown", None)]),
-        ];
-        tracks[1].cover = Some("https://x/sch.jpg".into());
-        // A fan upload on YouTube credits a plain video channel, which has
-        // no artist page to open.
-        let mut upload = track(&[("Fan uploads", Some("c"))]);
-        upload.artist_refs = Arc::from([music::ArtistRef {
-            channel: true,
-            ..upload.artist_refs[0].clone()
-        }]);
-        tracks.push(upload);
-        let found = super::artists_behind(&tracks, &[]);
-        let names: Vec<(&str, &str)> = found
-            .iter()
-            .map(|b| (b.id.as_str(), b.name.as_str()))
-            .collect();
-        assert_eq!(names, [("j", "Jul"), ("s", "SCH")]);
-        // The first cover seen stands in for a portrait: Jul's first track
-        // had none, the second had one.
-        assert_eq!(found[0].cover.as_deref(), Some("https://x/sch.jpg"));
     }
 
     #[test]
