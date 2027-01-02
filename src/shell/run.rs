@@ -1417,7 +1417,7 @@ fn media_state(app: &App) -> mediakeys::State {
         can_previous: app.queue.has_previous(),
         // Nor in a song a Session holds here.
         can_seek: app.reachable(Duration::ZERO).is_some() && app.listening.held().is_none(),
-        volume: app.config.audio.volume,
+        volume: app.volume(),
         shuffled: app.queue.shuffled(),
         repeat: app.queue.repeat,
         seeks: app.tally.seeks,
@@ -7462,6 +7462,27 @@ mod tests {
         looped.app.settings.selected = at.expect("the row");
         looped.press('h').await;
         assert_eq!(told(&looped), ["volume 0.95"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn minus_and_zero_are_heard_on_the_song_playing_from_any_view() {
+        let mut looped = playing(&["1", "2"]).await;
+        for (key, heard) in [('-', 0.95), ('0', 0.0), ('0', 0.95), ('+', 1.0)] {
+            looped.press(key).await;
+            assert_eq!(told(&looped), [format!("volume {heard}")], "{key}");
+            let shown = super::media_state(&looped.app).volume;
+            assert_eq!(shown, heard, "{key}: what the desktop shows");
+        }
+        // The queue and the lyrics have keys of their own.
+        for view in ['Q', 'L'] {
+            // The queue opens with nothing left to carry out.
+            if let Some(action) = looped.app.on_key(KeyCode::Char(view).into()) {
+                looped.carry_out(action).await;
+            }
+            let _ = told(&looped);
+            looped.press('0').await;
+            assert_eq!(told(&looped).len(), 1, "{view}");
+        }
     }
 
     /// The engine gives up on the song `id`.

@@ -829,6 +829,7 @@ fn draw_bar(
         recommended: app.plays_recommended(),
         repeat: app.queue.repeat,
         sleep: app.sleep_mark(),
+        muted: app.muted,
         // Only while something plays: a paused track's last frame
         // frozen under the badge read as the music still going.
         spectrum: match (&app.spectrum, app.now_playing.playing) {

@@ -2679,6 +2679,9 @@ pub struct App {
     pub equalizer: Equaliser,
     /// The sleep timer, when one is set.
     pub sleep: Option<Sleep>,
+    /// Whether `0` silenced the music. The config keeps the level it comes
+    /// back to, which the next start plays at.
+    pub muted: bool,
     /// Nothing is loaded behind the bar, as the end of the queue leaves the
     /// last track, the end-of-track sleep timer the next, a pause a radio
     /// station, or a load that failed the one asked for: play loads it, and
@@ -3881,7 +3884,10 @@ impl App {
                 self.say_picked_service();
                 None
             }
-            settings::Setting::Volume => Some(Action::SetVolume(self.config.audio.volume)),
+            settings::Setting::Volume => {
+                self.muted = false;
+                Some(Action::SetVolume(self.volume()))
+            }
             // Heard now: the engine keeps reading the shared equaliser.
             settings::Setting::Equalizer | settings::Setting::Limiter => {
                 self.apply_equalizer();
@@ -9755,6 +9761,37 @@ impl App {
         None
     }
 
+    /// The level the music is heard at.
+    pub fn volume(&self) -> f32 {
+        match self.muted {
+            true => 0.0,
+            false => self.config.audio.volume,
+        }
+    }
+
+    /// The volume a step up or down, as on its row of Settings, or nothing
+    /// heard until the next key for it.
+    fn volume_key(&mut self, code: KeyCode) -> Option<Action> {
+        let kept = match code {
+            KeyCode::Char('0') => {
+                self.muted = !self.muted;
+                true
+            }
+            _ => {
+                self.muted = false;
+                self.step_setting(settings::Setting::Volume, code == KeyCode::Char('+'));
+                self.save_config()
+            }
+        };
+        if kept {
+            self.say(match self.muted {
+                true => "muted".to_owned(),
+                false => format!("volume {:.0}%", self.volume() * 100.0),
+            });
+        }
+        Some(Action::SetVolume(self.volume()))
+    }
+
     /// What the desktop's player asks, done as the key or the setting for it
     /// would.
     fn on_asked(&mut self, asked: mediakeys::Asked) -> Option<Action> {
@@ -9769,9 +9806,10 @@ impl App {
                 // To the hundredth, which is what a slider shows of it.
                 let level = ((level.clamp(0.0, 1.0) * 100.0).round() / 100.0) as f32;
                 // A slider says it many times over on its way to the next.
-                if level == self.config.audio.volume {
+                if level == self.volume() {
                     return None;
                 }
+                self.muted = false;
                 self.config.audio.volume = level;
                 self.save_config();
                 return Some(Action::SetVolume(level));
@@ -13671,6 +13709,7 @@ impl App {
             KeyCode::Char('z') => Some(Action::ToggleShuffle),
             KeyCode::Char('r') => Some(Action::CycleRepeat),
             KeyCode::Char('S') => Some(Action::CycleSleep),
+            KeyCode::Char('+') | KeyCode::Char('-') | KeyCode::Char('0') => self.volume_key(code),
             KeyCode::Char('U') => Some(Action::ToggleSession),
             // Shift-J/K reach the sidebar without moving focus first. Kept
             // alongside the focus-aware j/k rather than replaced by them:

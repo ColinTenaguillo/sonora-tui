@@ -238,6 +238,14 @@ const BINDINGS: &[Binding] = &[
         what: "seek ten seconds forward or back in the track",
     },
     Binding {
+        keys: "+ -",
+        what: "turn the volume up or down",
+    },
+    Binding {
+        keys: "0",
+        what: "mute, and again to hear it as loud as before",
+    },
+    Binding {
         keys: "Q",
         what: "the queue: what is playing next",
     },
