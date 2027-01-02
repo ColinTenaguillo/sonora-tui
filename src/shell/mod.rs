@@ -2937,8 +2937,9 @@ pub struct App {
     /// The search for the module, or its download and install, to stop when
     /// the service is left: what it says would be taken for the next one's.
     pub cdm_task: Option<tokio::task::AbortHandle>,
-    /// Whether Playlists is kept to those the service fills from rules.
-    pub smart_only: bool,
+    /// The sections `*` keeps to some of their cards: Playlists to those the
+    /// service fills from rules, Albums and Profiles to the favourites.
+    pub sieved: std::collections::HashSet<sidebar::Section>,
     /// Which list is open over the pane, if one is.
     pub list: Option<List>,
     /// Where in the queue the user is. The selection is set to what is
@@ -3075,7 +3076,7 @@ impl App {
         use grid::Item;
         match section {
             sidebar::Section::Playlists => {
-                if self.smart_only {
+                if self.sieved.contains(&section) {
                     // Wherever they are filed: a folder says nothing of it.
                     let smart = self.playlists_kept(|p| p.smart).into_iter();
                     return smart.map(|(p, pin)| Item::Playlist(p, pin)).collect();
@@ -3086,11 +3087,15 @@ impl App {
                 items
             }
             sidebar::Section::Albums => {
-                let albums = self.listed_albums().into_iter();
+                let hearts = &self.favourites.albums;
+                let albums =
+                    self.kept_by_star(section, self.listed_albums(), |a| hearts.contains(&a.id));
                 albums.map(|(a, pinned)| Item::Album(a, pinned)).collect()
             }
             sidebar::Section::Profiles => {
-                let artists = self.listed_artists().into_iter();
+                let hearts = &self.favourites.artists;
+                let artists =
+                    self.kept_by_star(section, self.listed_artists(), |a| hearts.contains(&a.id));
                 artists.map(|(a, pinned)| Item::Artist(a, pinned)).collect()
             }
             sidebar::Section::Radio => self.stations.iter().map(Item::Station).collect(),
@@ -3160,6 +3165,18 @@ impl App {
             &self.artists,
             |a, pin| matches!(pin, Favourable::Artist(id) if *id == a.id),
         )
+    }
+
+    /// What of `listed` the section shows: all of it, or what `hearted` keeps
+    /// where `*` is on there.
+    fn kept_by_star<'a, T>(
+        &self,
+        section: sidebar::Section,
+        listed: Vec<(&'a T, bool)>,
+        hearted: impl Fn(&T) -> bool,
+    ) -> impl Iterator<Item = (&'a T, bool)> {
+        let all = !self.sieved.contains(&section);
+        (listed.into_iter()).filter(move |(item, _)| all || hearted(item))
     }
 
     /// `items` with those pinned first, in the order of the pins, and the
@@ -4440,7 +4457,7 @@ impl App {
     /// What one account was told or keeps is not the next one's.
     fn forget_account(&mut self) {
         self.readings.clear();
-        self.smart_only = false;
+        self.sieved.clear();
         // Each account's picks are its country's.
         self.picks = Default::default();
         self.releases = Default::default();
@@ -8347,7 +8364,7 @@ impl App {
     }
 
     fn on_favourite_ids(&mut self, ids: crate::library::FavouriteIds) -> Option<Action> {
-        self.favourites.read(ids);
+        self.keep_lit(|app| app.favourites.read(ids));
         None
     }
 
@@ -8591,7 +8608,7 @@ impl App {
     /// Make `change`, the selection of each library grid, and of the folder
     /// open, kept on the card it was on wherever the change moved it: see
     /// [`grid::GridState::follow`].
-    fn keep_lit(&mut self, change: impl FnOnce(&mut Self)) {
+    fn keep_lit<T>(&mut self, change: impl FnOnce(&mut Self) -> T) {
         use sidebar::Section::{Albums, Playlists, Profiles, Radio, Releases};
         let sections = [Playlists, Albums, Profiles, Radio, Releases];
         let listed = sections.map(|section| self.cards_by_id(section));
@@ -8669,8 +8686,10 @@ impl App {
             (_, false) => format!("Removed {name} from favourites"),
         };
         match &what {
-            Favourable::Artist(id) => self.artist_followed(id, following),
-            Favourable::Album(id) => self.favourites.albums.mark(id.clone(), following),
+            Favourable::Artist(id) => self.keep_lit(|app| app.artist_followed(id, following)),
+            Favourable::Album(id) => {
+                self.keep_lit(|app| app.favourites.albums.mark(id.clone(), following));
+            }
             Favourable::Playlist(uuid) => {
                 self.favourites.playlists.mark(uuid.clone(), following);
                 if !following {
@@ -8689,7 +8708,7 @@ impl App {
         self.favourites.artists.mark(id.to_owned(), following);
         // Another artist followed or not: New releases reads them all
         // again as it is gone to, and a reading under way is not taken.
-        self.keep_lit(|app| app.releases = Default::default());
+        self.releases = Default::default();
         self.releases_waiting = false;
         self.readings.remove(&sidebar::Section::Releases);
         // The account that artist also is says so too, where a page of it
@@ -12588,9 +12607,9 @@ impl App {
     /// says so, as Sonora leaves the filter out of its menu: on, it would
     /// say the list is kept to them and drop none.
     fn favourites_only_key(&mut self) -> Option<Action> {
-        let on_playlists = self.showing() == Showing::Section(sidebar::Section::Playlists);
-        if on_playlists && self.session.is_some() {
-            self.keep_smart();
+        use sidebar::Section::{Albums, Playlists, Profiles};
+        if let Showing::Section(section @ (Playlists | Albums | Profiles)) = self.showing() {
+            self.sieve(section);
             return None;
         }
         if !self.sieves_favourites() {
@@ -12625,14 +12644,40 @@ impl App {
         None
     }
 
-    /// Playlists kept to those the service fills from rules, or all of them
-    /// again. With none of those the key turns nothing on, as Sonora leaves
-    /// the filter out of its menu.
-    fn keep_smart(&mut self) {
-        if self.smart_only || self.playlists.iter().any(|p| p.smart) {
-            self.keep_lit(|app| app.smart_only = !app.smart_only);
-        } else if !self.playlists.is_empty() {
-            self.say("no playlist here is filled from rules");
+    /// Playlists kept to those the service fills from rules, Albums and
+    /// Profiles to the favourites where the library lists more than those,
+    /// or all of them again. With no playlist to keep, or no album or artist
+    /// to drop, the key turns nothing on, as Sonora leaves the filter out of
+    /// its menu.
+    fn sieve(&mut self, section: sidebar::Section) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let (albums, artists) = (&self.favourites.albums, &self.favourites.artists);
+        let (empty, offered, otherwise) = match section {
+            sidebar::Section::Playlists => (
+                self.playlists.is_empty(),
+                self.playlists.iter().any(|p| p.smart),
+                "no playlist here is filled from rules",
+            ),
+            _ if !session.whole() => return,
+            sidebar::Section::Albums => (
+                self.albums.is_empty(),
+                self.albums.iter().any(|a| !albums.contains(&a.id)),
+                "every album here is a favourite already",
+            ),
+            _ => (
+                self.artists.is_empty(),
+                self.artists.iter().any(|a| !artists.contains(&a.id)),
+                "every artist here is a favourite already",
+            ),
+        };
+        if self.sieved.contains(&section) {
+            self.keep_lit(|app| app.sieved.remove(&section));
+        } else if offered {
+            self.keep_lit(|app| app.sieved.insert(section));
+        } else if !empty {
+            self.say(otherwise);
         }
     }
 

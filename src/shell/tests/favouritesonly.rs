@@ -704,3 +704,131 @@ fn a_list_gone_back_to_draws_its_cursor_s_row_though_it_was_scrolled_past_what_i
     let screen = drawn(&mut app);
     assert!(screen.contains("Track 02"), "{screen}");
 }
+
+/// The grid of `section`, on a library that lists every album and artist,
+/// with three cards: One, then Two and Three, of which Two is a favourite.
+fn on_three_cards(section: sidebar::Section) -> App {
+    let mut app = on_a_whole_library();
+    app.sidebar.select(section);
+    let album = |id: &str, title: &str| crate::library::Album {
+        id: id.into(),
+        title: title.into(),
+        artist: "Someone".into(),
+        artists: Vec::new(),
+        year: None,
+        cover: None,
+        track_count: 1,
+        explicit: false,
+    };
+    app.update(Action::AlbumsLoaded(vec![
+        album("1", "One"),
+        album("2", "Two"),
+        album("3", "Three"),
+    ]));
+    let artist = |id: &str, name: &str| crate::library::Artist {
+        id: id.into(),
+        name: name.into(),
+        picture: None,
+    };
+    app.update(Action::ArtistsLoaded(vec![
+        artist("1", "One"),
+        artist("2", "Two"),
+        artist("3", "Three"),
+    ]));
+    favour(&mut app, &["2"]);
+    app
+}
+
+/// The favourite albums and artists read again: `ids`.
+fn favour(app: &mut App, ids: &[&str]) {
+    let ids: Vec<String> = ids.iter().map(|id| (*id).to_owned()).collect();
+    app.update(Action::FavouriteIdsLoaded(crate::library::FavouriteIds {
+        albums: Some(ids.clone()),
+        artists: Some(ids),
+        asked: crate::catalogue::Session::last_asked() + 1,
+        ..Default::default()
+    }));
+}
+
+#[test]
+fn star_keeps_albums_and_profiles_to_the_favourites_where_the_library_lists_them_all() {
+    for (section, heading) in [
+        (sidebar::Section::Albums, "Albums · favourites only"),
+        (sidebar::Section::Profiles, "Profiles · favourites only"),
+    ] {
+        let mut app = on_three_cards(section);
+        press(&mut app, KeyCode::Char('l'));
+        press(&mut app, KeyCode::Char('*'));
+        let screen = drawn(&mut app);
+        assert!(screen.contains(heading), "{screen}");
+        assert!(
+            !screen.contains("One") && screen.contains("Two"),
+            "{screen}"
+        );
+        let lit = |app: &App| app.selected_card().map(|c| c.title);
+        assert_eq!(lit(&app).as_deref(), Some("Two"), "the cursor stays");
+
+        // One read since comes in above the cursor, which stays.
+        favour(&mut app, &["1", "2", "3"]);
+        assert!(drawn(&mut app).contains("One"));
+        assert_eq!(lit(&app).as_deref(), Some("Two"));
+        press(&mut app, KeyCode::Char('l'));
+        // One taken back leaves at once.
+        let what = match section {
+            sidebar::Section::Albums => Favourable::Album("1".into()),
+            _ => Favourable::Artist("1".into()),
+        };
+        app.update(Action::FollowChanged {
+            what,
+            name: "the first".into(),
+            following: false,
+        });
+        assert!(!drawn(&mut app).contains("One"));
+        assert_eq!(lit(&app).as_deref(), Some("Three"));
+        // With none left the page says what shows them all.
+        favour(&mut app, &[]);
+        app.status = None;
+        let screen = drawn(&mut app);
+        assert!(screen.contains("No favourites here"), "{screen}");
+        assert!(screen.contains("* shows them all"), "{screen}");
+
+        press(&mut app, KeyCode::Char('*'));
+        let screen = drawn(&mut app);
+        assert!(
+            screen.contains("One") && !screen.contains(heading),
+            "{screen}"
+        );
+    }
+}
+
+#[test]
+fn star_turns_nothing_on_over_albums_or_profiles_that_are_all_favourites() {
+    for section in [sidebar::Section::Albums, sidebar::Section::Profiles] {
+        let mut app = on_three_cards(section);
+        favour(&mut app, &["1", "2", "3"]);
+        press(&mut app, KeyCode::Char('*'));
+        let screen = drawn(&mut app);
+        assert!(!screen.contains(MARK), "{screen}");
+        assert!(screen.contains("is a favourite already"), "{screen}");
+
+        // Nor where the section lists the favourites alone.
+        let mut app = on_three_cards(section);
+        app.session = Some(crate::catalogue::Session::sample());
+        press(&mut app, KeyCode::Char('*'));
+        let screen = drawn(&mut app);
+        assert!(screen.contains("One") && !screen.contains(MARK), "{screen}");
+    }
+}
+
+#[test]
+fn each_section_is_kept_by_star_on_its_own_and_none_for_the_next_account() {
+    let mut app = on_three_cards(sidebar::Section::Albums);
+    press(&mut app, KeyCode::Char('*'));
+    app.sidebar.select(sidebar::Section::Profiles);
+    let screen = drawn(&mut app);
+    assert!(screen.contains("One") && !screen.contains(MARK), "{screen}");
+    app.sidebar.select(sidebar::Section::Albums);
+    assert!(drawn(&mut app).contains(MARK));
+    app.update(Action::SessionOpened(sample_session()));
+    assert!(!drawn(&mut app).contains(MARK));
+}

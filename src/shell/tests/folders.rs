@@ -140,16 +140,16 @@ fn star_on_playlists_keeps_the_smart_ones_in_a_folder_or_not_and_star_again_show
     press(&mut app, star);
     assert!(drawn(&mut app).contains("Road"));
     // Nor is it the next account's, or turned on behind the sign-in screen.
-    app.smart_only = true;
+    app.sieved.insert(sidebar::Section::Playlists);
     app.update(Action::SessionOpened(sample_session()));
-    assert!(!app.smart_only);
+    assert!(app.sieved.is_empty());
     app.playlists = vec![crate::library::Playlist {
         smart: true,
         ..playlist("p6", "Rules")
     }];
     app.session = None;
     press(&mut app, star);
-    assert!(!app.smart_only);
+    assert!(app.sieved.is_empty());
 }
 
 #[test]

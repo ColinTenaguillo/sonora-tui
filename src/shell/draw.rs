@@ -435,9 +435,12 @@ fn empty_notice(app: &App, section: sidebar::Section, reading: Option<&Reading>)
         Some(Reading::Read) if section == sidebar::Section::Releases => {
             vec![releases_said(&app.releases, &app.keymap)]
         }
-        Some(Reading::Read) if section == sidebar::Section::Playlists && app.smart_only => {
-            let none = "No playlist here is filled from rules any more.".to_owned();
-            vec![none, app.keymap.fill("{*} shows them all.")]
+        Some(Reading::Read) if app.sieved.contains(&section) => {
+            let none = match section {
+                sidebar::Section::Playlists => "No playlist here is filled from rules any more.",
+                _ => "No favourites here.",
+            };
+            vec![none.to_owned(), app.keymap.fill("{*} shows them all.")]
         }
         Some(Reading::Read) => {
             let none = format!("{} has nothing to show here yet.", app.service_name());
@@ -559,10 +562,11 @@ fn draw_empty_grid(
 
 /// A collection section's heading and its filter box's hint.
 fn section_heading(app: &App, section: sidebar::Section) -> (&'static str, &'static str) {
+    let kept = app.sieved.contains(&section);
     match section {
-        sidebar::Section::Playlists if app.smart_only => {
-            ("Playlists · smart only", "Filter playlists")
-        }
+        sidebar::Section::Playlists if kept => ("Playlists · smart only", "Filter playlists"),
+        sidebar::Section::Albums if kept => ("Albums · favourites only", "Filter albums"),
+        sidebar::Section::Profiles if kept => ("Profiles · favourites only", "Filter profiles"),
         sidebar::Section::Playlists => ("Playlists", "Filter playlists"),
         sidebar::Section::Albums => ("Albums", "Filter albums"),
         sidebar::Section::Radio => ("Radio", "Filter stations"),
