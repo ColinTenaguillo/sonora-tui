@@ -538,6 +538,9 @@ pub enum Action {
     },
     /// Turn autoplay on or off and save it, from the queue view.
     ToggleAutoplay,
+    /// Put the queue back as the album or the playlist it was started from
+    /// has it.
+    ResetQueue,
     /// Half a screen down or up, as vim's ctrl-d and ctrl-u: the same
     /// step `j` or `k` takes, repeated for half of what is drawn.
     HalfPage {
@@ -4913,6 +4916,22 @@ impl App {
         self.recommendations_wanted()
     }
 
+    /// The queue as the album or the playlist it was started from has it,
+    /// its list staying on the song it was on.
+    fn reset_queue(&mut self) -> Option<Action> {
+        let lit = self.queue.uid_at(self.queue_list.selected);
+        if !self.queue.reset(&mut crate::playback::clock_rng()) {
+            self.say("nothing to put back in the queue");
+            return None;
+        }
+        self.let_picks_go();
+        // Rows may be gone from under the last of it.
+        self.repaint = self.repaint.max(Repaint::Redraw);
+        self.follow_queue_cursor(lit, self.queue.position());
+        self.say("the queue is back as it was started");
+        self.recommendations_wanted()
+    }
+
     /// Whether the service signed in to has songs for smart shuffle, and
     /// the queue a list to mix them into.
     fn can_recommend(&self) -> bool {
@@ -6150,6 +6169,7 @@ impl App {
             | Action::AutoplayFailed(..)
             | Action::Recommended { .. }
             | Action::ToggleAutoplay
+            | Action::ResetQueue
             | Action::PutBackQueued
             | Action::QueueRadio { .. }
             | Action::QueueTrackNext
@@ -7045,6 +7065,7 @@ impl App {
                 self.next_autoplay_seed()
             }
             Action::ToggleAutoplay => self.toggle_autoplay(),
+            Action::ResetQueue => self.reset_queue(),
             Action::PutBackQueued => {
                 self.put_back_taken_out();
                 None
@@ -11717,6 +11738,8 @@ impl App {
             // switch at the top of its Playing Next list: the place
             // you look when wondering what comes after the last row.
             KeyCode::Char('i') => Some(Some(Action::ToggleAutoplay)),
+            // Sonora's Reset, by the key that puts any other list in order.
+            KeyCode::Char('O') => Some(Some(Action::ResetQueue)),
             KeyCode::Char('u') => Some(self.undo_key()),
             // The key that opened it closes it, which is a step back:
             // the queue is a view of its own. Escape and `[` reach the

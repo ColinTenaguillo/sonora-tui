@@ -8117,6 +8117,12 @@ mod tests {
         super::remove_queued(&mut app, &[at], &cmd_tx);
         assert_eq!(told(), ["5"]);
         assert_eq!(played(&app).as_deref(), Some("Song 5"));
+
+        // The list put back in its order has that one, not the deleted one.
+        assert!(app.queue.reset(&mut |_| 0));
+        let listed = app.queue.entries().into_iter();
+        let listed: Vec<String> = listed.map(|(track, _)| track.id.to_string()).collect();
+        assert_eq!(listed, ["2", "3", "4", "5"]);
     }
 
     #[test]

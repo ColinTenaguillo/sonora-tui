@@ -250,6 +250,10 @@ const BINDINGS: &[Binding] = &[
         what: "in the queue: autoplay on or off",
     },
     Binding {
+        keys: "O",
+        what: "in the queue: put the album or playlist back in its own order, without what was queued by hand or found since",
+    },
+    Binding {
         keys: "e",
         what: "play next: add the selected track, those picked, the album or the playlist to the queue",
     },
@@ -641,9 +645,10 @@ mod tests {
                     }
                 }
                 for (keys, what) in visible("", &keymap).iter().filter(|(k, _)| !k.is_empty()) {
-                    let drawn = read.iter().find(|(k, ..)| k == keys);
-                    let drawn = drawn.map(|(_, what, _)| what);
-                    assert_eq!(drawn, Some(what), "{keys} on {width} columns:\n{text}");
+                    // A key has a row for each view it means something in.
+                    let mut drawn = read.iter().filter(|(k, ..)| k == keys);
+                    let whole = drawn.any(|(_, drawn, _)| drawn == what);
+                    assert!(whole, "{keys}, {what:?} on {width} columns:\n{text}");
                 }
             }
         }
