@@ -339,13 +339,8 @@ pub fn played<'a>(plays: impl Iterator<Item = &'a crate::domain::Track>) -> Vec<
         .filter_map(|track| {
             let album = (track.album_id.as_ref()).filter(|_| !track.album.trim().is_empty());
             let Some(id) = album else {
-                return seen.insert((false, &track.id.0)).then(|| Card {
-                    title: track.title.clone(),
-                    subtitle: track.artist.clone(),
-                    cover_url: track.cover.clone(),
-                    target: Some(crate::domain::Target::Track(Box::new(track.clone()))),
-                    ..Card::default()
-                });
+                let new = seen.insert((false, &track.id.0));
+                return new.then(|| carousel::track_card(track));
             };
             // Credited to others than the song, as a compilation is, the
             // album is not the song's artists' to open.

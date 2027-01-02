@@ -3,7 +3,16 @@
 use crate::domain::Track;
 use crate::library::{Album, Artist, Playlist};
 
-/// Everything one query turned up.
+/// What a search looks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Track,
+    Album,
+    Artist,
+    Playlist,
+}
+
+/// Everything one query turned up, the best of each kind first.
 #[derive(Debug, Default, Clone)]
 pub struct Results {
     pub query: String,
@@ -11,6 +20,8 @@ pub struct Results {
     pub albums: Vec<Album>,
     pub artists: Vec<Artist>,
     pub playlists: Vec<Playlist>,
+    /// The kind whose first row fits the query best of all.
+    pub best: Option<Kind>,
 }
 
 impl Results {

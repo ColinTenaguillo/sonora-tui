@@ -12,14 +12,15 @@
 //! heading and a search box of its own.
 
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Block, Paragraph};
 use ratatui::Frame;
 
 use super::theme::Palette;
 use super::{artistview, carousel, grid, tracklist};
 use crate::domain::Track;
-use crate::search::Results;
+use crate::search::{Kind, Results};
 
 /// The heading, a blank, the box's three rows, a blank, the tabs, a blank.
 pub const HEADER_ROWS: u16 = super::inputbox::HEADED_ROWS + 2;
@@ -72,7 +73,7 @@ impl Tab {
 
 /// Which stacked section of Top results has the selection.
 ///
-/// The tab draws an artist row, an album row and a track list at once, so a
+/// The tab draws what fits best, rows of cards and a track list at once, so a
 /// single index cannot say where the cursor is; moving down off the end of
 /// one section steps into the next. Results start it on the first section
 /// they draw, which the page opens scrolled to; the default stands only for
@@ -80,6 +81,7 @@ impl Tab {
 /// grid's.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum TopSection {
+    Best,
     Artists,
     Albums,
     #[default]
@@ -90,18 +92,63 @@ impl TopSection {
     /// The sections in the order they are drawn, skipping the ones this
     /// result set has nothing for.
     pub fn present(results: &Results) -> Vec<TopSection> {
-        let mut out = Vec::new();
-        if !results.artists.is_empty() {
-            out.push(TopSection::Artists);
-        }
-        if !results.albums.is_empty() {
-            out.push(TopSection::Albums);
-        }
-        if !results.tracks.is_empty() {
-            out.push(TopSection::Tracks);
-        }
-        out
+        let sections = [
+            TopSection::Best,
+            TopSection::Artists,
+            TopSection::Albums,
+            TopSection::Tracks,
+        ];
+        let filled = |section: &TopSection| match section {
+            TopSection::Best => best(results).is_some(),
+            TopSection::Tracks => !results.tracks.is_empty(),
+            section => !cards(results, *section).is_empty(),
+        };
+        sections.into_iter().filter(filled).collect()
     }
+
+    /// The tab that lists all of a row of cards, and the kind they are.
+    pub fn listed_in(self) -> Option<(Tab, Kind)> {
+        match self {
+            TopSection::Artists => Some((Tab::Artists, Kind::Artist)),
+            TopSection::Albums => Some((Tab::Albums, Kind::Album)),
+            TopSection::Best | TopSection::Tracks => None,
+        }
+    }
+}
+
+/// The cards `section` of Top results shows: the best match stands above
+/// them, and not again among its own kind, as in Sonora. The tracks have it
+/// still: they are the list of their own tab, place and all.
+pub fn cards(results: &Results, section: TopSection) -> Vec<grid::Item<'_>> {
+    let Some((tab, kind)) = section.listed_in() else {
+        return Vec::new();
+    };
+    let above = usize::from(results.best == Some(kind));
+    items(results, tab).into_iter().skip(above).collect()
+}
+
+/// The card of the best match.
+pub fn best(results: &Results) -> Option<carousel::Card> {
+    let first = |tab| items(results, tab).first().map(grid::Item::card);
+    match results.best? {
+        Kind::Track => results.tracks.first().map(carousel::track_card),
+        Kind::Album => first(Tab::Albums),
+        Kind::Artist => first(Tab::Artists),
+        Kind::Playlist => first(Tab::Playlists),
+    }
+}
+
+/// What the best match is, and by whom: an artist has no more to say.
+fn byline(kind: Kind, card: &carousel::Card) -> String {
+    let noun = match kind {
+        Kind::Track => "Song",
+        Kind::Album => "Album",
+        Kind::Artist => "Artist",
+        Kind::Playlist => "Playlist",
+    };
+    let by = [noun, &card.subtitle, &card.detail];
+    let said = by.into_iter().filter(|part| !part.is_empty());
+    said.collect::<Vec<_>>().join(" · ")
 }
 
 /// The tracks a tab shows.
@@ -154,7 +201,7 @@ pub struct View<'a> {
     /// The state of whichever view this tab reuses.
     pub tracks: &'a tracklist::TrackListState,
     pub grid: &'a grid::GridState,
-    /// Top results draws three sections at once, so it needs the state of
+    /// Top results draws several sections at once, so it needs the state of
     /// the card rows as well and which section holds the selection.
     ///
     /// Carousels, not grids, as the artist page's sections are: one row of
@@ -299,12 +346,17 @@ pub fn render<F>(
 /// Rows a card section takes: the heading, the blank under it, the cards,
 /// and the clear line before the next section.
 fn card_section_rows(section: TopSection) -> u16 {
-    let lines = match section {
-        TopSection::Artists => card_lines(Tab::Artists),
-        _ => card_lines(Tab::Albums),
+    let card = match section.listed_in() {
+        Some((tab, _)) => carousel::card_height(card_lines(tab)),
+        None => BEST_ROWS,
     };
-    artistview::HEADER_ROWS + carousel::card_height(lines) + SECTION_GAP
+    artistview::HEADER_ROWS + card + SECTION_GAP
 }
+
+/// The best match is one wide card, its name beside its cover rather than
+/// under it: as tall as a row of covers, it would leave the rest of the page
+/// half the room.
+const BEST_ROWS: u16 = 3;
 
 /// The clear line between one section and the next.
 const SECTION_GAP: u16 = 1;
@@ -375,6 +427,66 @@ pub fn tracks_height(results: &Results, scroll: usize, body: u16) -> u16 {
     body.saturating_sub(above + 1)
 }
 
+/// The best match under its heading: its cover, its name, and what it is.
+fn render_best<F>(
+    frame: &mut Frame,
+    area: Rect,
+    palette: &Palette,
+    view: &View<'_>,
+    focused: bool,
+    draw_cover: &mut F,
+) where
+    F: FnMut(&mut Frame, Rect, &str, super::artwork::Shape) -> bool,
+{
+    let Some((kind, card)) = view.results.best.zip(best(view.results)) else {
+        return;
+    };
+    let heading = Rect { height: 1, ..area };
+    carousel::render_heading(frame, heading, palette, "Best match", focused, false, false);
+    let row = Rect {
+        y: area.y + artistview::HEADER_ROWS,
+        height: BEST_ROWS,
+        ..area
+    };
+    if focused {
+        // The whole of what Enter opens, as a selected card is shaded.
+        let shade = Rect {
+            x: row.x.saturating_sub(1),
+            width: row.width + 1,
+            ..row
+        };
+        frame.render_widget(
+            Block::default().style(Style::default().bg(palette.selection)),
+            shade,
+        );
+    }
+    let cover = Rect {
+        width: carousel::square_width(BEST_ROWS).min(row.width),
+        ..row
+    };
+    carousel::cover_or_stand_in(
+        frame,
+        cover,
+        palette,
+        card.cover_url.as_deref(),
+        card.round,
+        Some(&card.title),
+        draw_cover,
+    );
+    let beside = cover.width + 2;
+    let text = Rect {
+        x: row.x + beside,
+        width: row.width.saturating_sub(beside + 1),
+        height: 2,
+        ..row
+    };
+    let heart = carousel::heart(card.target.as_ref().is_some_and(view.liked));
+    let title = carousel::marked_title(&card.title, &heart, text.width, palette.title(), palette);
+    let byline = carousel::truncate(&byline(kind, &card), text.width);
+    let lines = vec![title, Line::styled(byline, palette.subtitle())];
+    frame.render_widget(Paragraph::new(lines), text);
+}
+
 /// Top results: a section of each kind, stacked.
 ///
 /// The tracks at the foot of the top results: a heading over the list,
@@ -426,7 +538,7 @@ fn render_top_tracks<F>(
     );
 }
 
-/// The web client leads with the best artist, then a row of albums, then the
+/// What fits best leads, then a row of artists, one of albums, and the
 /// tracks. Drawn as the artist page draws its sections: each a carousel or
 /// the track list, the one at the foot cut by the pane's edge, and the page
 /// scrolling by section so the selection stays on screen. Each section used
@@ -444,7 +556,7 @@ fn render_top<F>(
     let results = view.results;
     let present = TopSection::present(results);
     // Nothing of a kind this tab draws reads as on any other tab, whatever
-    // the others found: Top draws no playlists.
+    // the others found: Top draws no row of playlists.
     if present.is_empty() {
         render_empty(frame, area, palette, results, view.pending);
         return;
@@ -458,9 +570,20 @@ fn render_top<F>(
             break;
         }
         let focused = view.top == section;
-        let (label, found, state) = match section {
-            TopSection::Artists => ("Artists", items(results, Tab::Artists), view.artists),
-            TopSection::Albums => ("Albums", items(results, Tab::Albums), view.albums),
+        let (label, state) = match section {
+            TopSection::Best => {
+                let height = BEST_ROWS + artistview::HEADER_ROWS;
+                let area = Rect { y, height, ..area };
+                // Whole or not at all: it is three rows.
+                if y + height > bottom {
+                    break;
+                }
+                render_best(frame, area, palette, view, focused, draw_cover);
+                y += height + SECTION_GAP;
+                continue;
+            }
+            TopSection::Artists => ("Artists", view.artists),
+            TopSection::Albums => ("Albums", view.albums),
             TopSection::Tracks => {
                 // A TRACKS heading with nothing under it is worse than no
                 // section: it reads as a list that failed to load.
@@ -503,7 +626,7 @@ fn render_top<F>(
             palette,
             carousel::Row {
                 heading: label,
-                cards: &found.iter().map(grid::Item::card).collect::<Vec<_>>(),
+                cards: &(cards(results, section).iter().map(grid::Item::card)).collect::<Vec<_>>(),
                 state,
                 focused,
                 // "See all" only when cards run past the edge: it opens the
@@ -615,6 +738,7 @@ mod tests {
                 })
                 .collect(),
             playlists: vec![crate::library::Playlist::sample("Essentials", 30)],
+            best: None,
         }
     }
 
