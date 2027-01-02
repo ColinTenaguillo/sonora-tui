@@ -1276,6 +1276,9 @@ fn f_and_the_pin_key_act_on_the_result_lit_not_on_the_page_under_the_search() {
     let mut app = with_artist_open();
     app.artist.page.as_mut().expect("open").id = "42".into();
     search_over(&mut app, some_results(), searchview::Tab::Top);
+    for _ in 0..5 {
+        press(&mut app, KeyCode::Char('j'));
+    }
     assert_eq!(
         app.selected_favourable(),
         Some((Favourable::Artist("0".into()), "Artist 0".to_string()))

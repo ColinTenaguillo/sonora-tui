@@ -177,6 +177,7 @@ fn found_and_on_an_artist_s_page(tracks: &[crate::domain::Track]) -> App {
     });
     if let Some(search) = app.search.as_mut() {
         search.tracks.selected = 1;
+        search.top_tracks.selected = 1;
     }
     app
 }
@@ -216,7 +217,8 @@ fn a_deleted_file_leaves_the_search_results_and_the_artist_page_held() {
     };
     let search = app.search.as_ref().expect("the search");
     assert_eq!(titles(&search.results.tracks), ["Alpha"]);
-    assert_eq!(search.tracks.selected, 0, "on what is left");
+    let places = [search.tracks.selected, search.top_tracks.selected];
+    assert_eq!(places, [0, 0], "on what is left");
     app.update(Action::GoBack);
     let page = app.artist.page.as_ref().expect("the artist page");
     assert_eq!(titles(&page.top_tracks), ["Alpha"]);

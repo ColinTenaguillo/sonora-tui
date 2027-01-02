@@ -129,6 +129,8 @@ pub enum Chrome {
     /// Only what the caller cannot draw for it — a list's column headers,
     /// nothing at all for a grid.
     Bare,
+    /// The items alone, under a heading the caller drew.
+    Rows,
 }
 
 /// A box of the given size centred inside `area`, clamped so it always

@@ -777,6 +777,7 @@ pub fn banner_rows(has_cover: bool) -> u16 {
 /// opened album or playlist heads the list.
 pub fn header_rows_of(banner: Option<bool>, chrome: Chrome) -> u16 {
     match (chrome, banner) {
+        (Chrome::Rows, _) => 0,
         (Chrome::Bare, _) => BARE_HEADER_ROWS,
         // The banner stands in for the heading rather than sitting above
         // it, so it costs one row less than its own height. Counting both
@@ -821,7 +822,7 @@ pub fn render<F>(
         false => cols.drawn(),
     });
     let columns_y = render_heading(frame, area, palette, &list, &mut draw_cover);
-    if columns_y < bottom {
+    if columns_y < bottom && list.chrome != Chrome::Rows {
         render_header(
             frame,
             area,
@@ -869,7 +870,7 @@ where
 {
     let (filter, filtering) = (&list.state.filter, list.filtering);
     match (list.chrome, &list.banner) {
-        (Chrome::Bare, _) => area.y,
+        (Chrome::Bare | Chrome::Rows, _) => area.y,
         (Chrome::Full, Some(b)) if list.state.compact => {
             let head = super::compacthead::Head {
                 cover: b.cover,
@@ -933,14 +934,9 @@ fn render_rows<F>(
     // Only a key scrolls the list, and since the last one it may have lost
     // rows, or room, or taken the place of a grid of covers: the window is
     // put over the cursor as it is drawn, no further down than the last page.
-    // Only where the cursor shows: the tracks of a search's top results have
-    // the one of its Tracks tab, and would scroll to it with the keys on the
-    // artists above them.
     let whole = super::cursor::landable(fits);
     let mut offset = state.offset;
-    if list.focused {
-        super::cursor::scroll_into_view(&mut offset, state.selected, whole);
-    }
+    super::cursor::scroll_into_view(&mut offset, state.selected, whole);
     offset = offset.min(tracks.len().saturating_sub(whole));
 
     // Beside the rows themselves, not the whole pane: the bar marks how far
@@ -2924,6 +2920,7 @@ mod tests {
         // The pane is one of several on screen: past its bottom is the
         // player, past its right the edge or another pane.
         let shapes = [
+            (Chrome::Rows, None),
             (Chrome::Bare, None),
             (Chrome::Full, None),
             (Chrome::Full, Some(true)),

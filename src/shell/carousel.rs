@@ -717,9 +717,8 @@ pub(crate) fn render_heading(
     palette: &Palette,
     heading: &str,
     focused: bool,
-    // Whether this section has more behind it. Search's own sections do
-    // not: they are the whole of what was found, and offering to show the
-    // rest would point at a key that does nothing there.
+    // Whether this section has more behind it: where it has not, offering
+    // to show the rest would point at a key that does nothing there.
     more: bool,
     // Whether the row scrolls sideways, which is what the arrows mean. A
     // grid does not: its rest is behind "See all" alone, and arrows over

@@ -111,7 +111,7 @@ pub fn columns(width: u16) -> usize {
 /// that were never drawn.
 pub fn header_rows_with(chrome: Chrome) -> u16 {
     match chrome {
-        Chrome::Bare => 0,
+        Chrome::Bare | Chrome::Rows => 0,
         Chrome::Full => super::inputbox::HEADED_ROWS,
     }
 }
@@ -361,7 +361,7 @@ pub fn render<F>(
 /// under them for the items; nothing when they took it all.
 fn draw_chrome(frame: &mut Frame, area: Rect, palette: &Palette, grid: &Grid<'_>) -> Option<Rect> {
     let body_y = match grid.chrome {
-        Chrome::Bare => area.y,
+        Chrome::Bare | Chrome::Rows => area.y,
         Chrome::Full => {
             area.y
                 + super::inputbox::render_headed(

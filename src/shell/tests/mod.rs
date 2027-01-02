@@ -461,6 +461,17 @@ fn search_over(app: &mut App, results: crate::search::Results, tab: searchview::
     assert_eq!(app.showing(), Showing::Search(tab));
 }
 
+/// `j` until the cursor is in `section` of a search's Top results.
+fn down_to(app: &mut App, section: searchview::TopSection) {
+    for _ in 0..20 {
+        if app.search.as_ref().is_some_and(|s| s.top == section) {
+            return;
+        }
+        press(app, KeyCode::Char('j'));
+    }
+    panic!("{section:?} is never reached");
+}
+
 /// A card for the track `id`, named as the card is.
 fn track_card(title: &str, subtitle: &str, id: &str) -> carousel::Card {
     let track = crate::domain::Track {

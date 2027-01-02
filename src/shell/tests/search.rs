@@ -21,7 +21,6 @@ fn enter_opens_the_artist_and_album_rows_of_top_results() {
         "search opens on Top"
     );
 
-    // The artist row is drawn first, so that is where the selection is.
     app.search.as_mut().unwrap().top = searchview::TopSection::Artists;
     assert!(
         matches!(app.selected_collection(), Some(Collection::Artist(_))),
@@ -53,25 +52,24 @@ fn enter_opens_the_artist_and_album_rows_of_top_results() {
 fn top_results_start_on_the_first_section_drawn() {
     // Reported: after a search nothing was highlighted, j and k seemed to
     // do nothing, and Enter played a track nobody could see. The selection
-    // started in the tracks, the last of three sections, on a page that
-    // shows two from the top.
+    // started in a section below the fold.
     let cases = [
-        (true, true, "Artist 0"),
-        (false, true, "Album 0"),
-        (false, false, "Track 0"),
+        (true, true, "Track 0"),
+        (false, true, "Artist 0"),
+        (false, false, "Album 0"),
     ];
-    for (artists, albums, first) in cases {
+    for (tracks, artists, first) in cases {
         let mut app = signed_in(sidebar::Section::Music);
         app.update(Action::BeginSearch);
         for c in "daft punk".chars() {
             key(&mut app, KeyCode::Char(c));
         }
         let mut results = some_results();
+        if !tracks {
+            results.tracks.clear();
+        }
         if !artists {
             results.artists.clear();
-        }
-        if !albums {
-            results.albums.clear();
         }
         key(&mut app, KeyCode::Enter);
         app.update(Action::SearchLoaded(Box::new(results)));
@@ -91,44 +89,22 @@ fn enter_plays_the_search_row_the_sort_put_under_the_selection() {
     // Enter queued the results in the order they came, at the place the
     // sorted list had the selection: the queue stood on another track
     // than the one lit, and the next key played the results' next.
-    // Top's tracks are two sections down; the Tracks tab is the next tab.
-    for (tab, keys) in [
-        ("Top", vec![KeyCode::Char('j'), KeyCode::Char('j')]),
-        ("Tracks", vec![KeyCode::Tab]),
-    ] {
-        let mut app = signed_in(sidebar::Section::Music);
-        app.update(Action::BeginSearch);
-        for c in "daft punk".chars() {
-            key(&mut app, KeyCode::Char(c));
-        }
-        key(&mut app, KeyCode::Enter);
-        app.update(Action::SearchLoaded(Box::new(some_results())));
-        drawn(&mut app);
-        for k in keys {
-            press(&mut app, k);
-        }
-        press(&mut app, KeyCode::Char('I'));
-        let screen = drawn(&mut app);
-        let rows: Vec<&str> = screen.lines().filter(|l| l.contains("Track ")).collect();
-        let lit = rows
-            .iter()
-            .position(|l| l.contains('▐'))
-            .unwrap_or_else(|| panic!("{tab}: a lit row:\n{screen}"));
-        let title = |row: &str| row.find("Track ").map(|i| row[i..i + 7].to_string());
-        let (list, at) = app.selected_list();
-        let queued = |i: usize| Some(list[i].title.clone());
-        assert_eq!(
-            queued(at),
-            title(rows[lit]),
-            "{tab}: from the lit row:\n{screen}"
-        );
-        assert_eq!(
-            queued(at + 1),
-            title(rows[lit + 1]),
-            "{tab}: then the next:\n{screen}"
-        );
-        assert_eq!(list[at].title, "Track 5", "{tab}: sorted Z to A");
-    }
+    let mut app = searched();
+    drawn(&mut app);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('I'));
+    let screen = drawn(&mut app);
+    let rows: Vec<&str> = screen.lines().filter(|l| l.contains("Track ")).collect();
+    let lit = rows
+        .iter()
+        .position(|l| l.contains('▐'))
+        .unwrap_or_else(|| panic!("a lit row:\n{screen}"));
+    let title = |row: &str| row.find("Track ").map(|i| row[i..i + 7].to_string());
+    let (list, at) = app.selected_list();
+    let queued = |i: usize| Some(list[i].title.clone());
+    assert_eq!(queued(at), title(rows[lit]), "from the lit row:\n{screen}");
+    assert_eq!(queued(at + 1), title(rows[lit + 1]), "the next:\n{screen}");
+    assert_eq!(list[at].title, "Track 5", "sorted Z to A");
 }
 
 #[test]
@@ -356,15 +332,20 @@ fn j_and_k_reach_the_search_list_through_the_keys() {
         Some(Action::TrackPrevious)
     ));
 
-    // And the action actually moves the search selection: down out of the
-    // artists, where Top results starts, into the albums, the tracks, and
-    // along them.
+    // And the action actually moves the search selection: along the tracks,
+    // where Top results starts, and out of them into the artists.
     app.last_main_width = 100;
-    for (section, track) in [("Albums", 0), ("Tracks", 0), ("Tracks", 1)] {
+    for (section, track) in [
+        ("Tracks", 1),
+        ("Tracks", 2),
+        ("Tracks", 3),
+        ("Tracks", 4),
+        ("Artists", 4),
+    ] {
         app.update(Action::TrackNext);
         let state = app.search.as_ref().unwrap();
         assert_eq!(format!("{:?}", state.top), section);
-        assert_eq!(state.tracks.selected, track, "in {section}");
+        assert_eq!(state.top_tracks.selected, track, "in {section}");
     }
 }
 
@@ -578,7 +559,7 @@ fn the_search_selection_stays_inside_the_rows_that_are_drawn() {
 #[test]
 fn moving_down_top_results_walks_out_of_one_section_into_the_next() {
     // Every section was drawn but only the tracks took the keys, so the
-    // cursor could never reach the artists or albums above them.
+    // cursor could never reach the artists or albums.
     use searchview::TopSection;
     let mut app = signed_in(sidebar::Section::Music);
     app.update(Action::BeginSearch);
@@ -592,59 +573,45 @@ fn moving_down_top_results_walks_out_of_one_section_into_the_next() {
     // Top results is tab 0, where the selection starts.
     assert_eq!(app.search.as_ref().unwrap().tab, 0);
 
-    // Starts in the artists, the first section drawn.
-    app.search.as_mut().unwrap().top = TopSection::Artists;
-    app.update(Action::TrackNext);
-    assert_eq!(
-        app.search.as_ref().unwrap().top,
-        TopSection::Albums,
-        "down out of the artists lands in the albums"
-    );
-    app.update(Action::TrackNext);
-    assert_eq!(
-        app.search.as_ref().unwrap().top,
-        TopSection::Tracks,
-        "and again into the tracks"
-    );
+    let mut step = |action| {
+        app.update(action);
+        app.search.as_ref().unwrap().top
+    };
+    // Down the five tracks, then out of them and along.
+    for _ in 1..5 {
+        assert_eq!(step(Action::TrackNext), TopSection::Tracks);
+    }
+    assert_eq!(step(Action::TrackNext), TopSection::Artists);
+    assert_eq!(step(Action::TrackNext), TopSection::Albums);
 
-    // Back up through them.
-    app.update(Action::TrackPrevious);
-    assert_eq!(
-        app.search.as_ref().unwrap().top,
-        TopSection::Albums,
-        "up off the first track returns to the albums"
-    );
-    app.update(Action::TrackPrevious);
-    assert_eq!(app.search.as_ref().unwrap().top, TopSection::Artists);
+    // Back up through them, onto the last track.
+    assert_eq!(step(Action::TrackPrevious), TopSection::Artists);
+    assert_eq!(step(Action::TrackPrevious), TopSection::Tracks);
+    let lit = app.selected_track().map(|track| track.title);
+    assert_eq!(lit.as_deref(), Some("Track 4"));
 }
 
 #[test]
 fn moving_into_top_results_scrolls_each_section_into_a_short_window() {
     // The page was taken to show two sections whatever its height: in a
-    // window of thirty rows the albums filled it, and j moved into tracks
-    // drawn below the bar.
-    let mut app = signed_in(sidebar::Section::Music);
-    app.update(Action::BeginSearch);
-    for c in "daft punk".chars() {
-        key(&mut app, KeyCode::Char(c));
-    }
-    key(&mut app, KeyCode::Enter);
-    app.update(Action::SearchLoaded(Box::new(some_results())));
+    // window of thirty rows one filled it, and j moved into cards drawn
+    // below the bar.
+    let mut app = searched();
     drawn(&mut app);
-    for (section, name) in [("Albums", "Album 0"), ("Tracks", "Track 0")] {
+    for _ in 0..4 {
         press(&mut app, KeyCode::Char('j'));
-        let screen = drawn(&mut app);
-        assert!(
-            screen.contains(section),
-            "{section} is on screen:\n{screen}"
-        );
-        assert!(screen.contains(name), "{name} is on screen:\n{screen}");
     }
     let screen = drawn(&mut app);
-    let lit = screen
-        .lines()
-        .find(|l| l.contains('\u{2590}') && l.contains("Track "));
-    assert!(lit.is_some_and(|l| l.contains("Track 0")), "{screen}");
+    assert!(
+        lit_track(&screen).is_some_and(|l| l.contains("Track 4")),
+        "{screen}"
+    );
+    for (section, name) in [("Artists", "Artist 0"), ("Albums", "2001")] {
+        press(&mut app, KeyCode::Char('j'));
+        let screen = drawn(&mut app);
+        assert!(heading_drawn(&screen, section), "{section}:\n{screen}");
+        assert!(screen.contains(name), "{name} is on screen:\n{screen}");
+    }
 }
 
 /// The search page drawn in a window `height` rows high.
@@ -686,80 +653,56 @@ fn lit_track(screen: &str) -> Option<&str> {
 #[test]
 fn a_window_resized_under_top_results_keeps_the_selection_drawn_and_brings_back_what_fits() {
     // The page was scrolled only on a key: shrunk under a selection in the
-    // tracks, it went on showing the artists and albums, and Enter played
-    // a track off screen. Then it only ever scrolled down: made taller
-    // again, it left the artists off the top over empty rows.
+    // last section, it went on showing the first ones, and Enter opened a
+    // card off screen. Then it only ever scrolled down: made taller again,
+    // it left the first ones off the top over empty rows.
     let mut app = searched();
     drawn_at(&mut app, 70);
-    press(&mut app, KeyCode::Char('j'));
-    let tall = drawn_at(&mut app, 70);
-    assert!(heading_drawn(&tall, "Artists"), "all of it fits:\n{tall}");
-    let short = drawn_at(&mut app, 30);
-    assert!(!heading_drawn(&short, "Artists"), "{short}");
-    assert!(short.contains("Album 0"), "the albums whole:\n{short}");
-    let tall = drawn_at(&mut app, 70);
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    let short = drawn_at(&mut app, 24);
     assert!(
-        heading_drawn(&tall, "Artists"),
-        "back with the room:\n{tall}"
-    );
-    press(&mut app, KeyCode::Char('j'));
-    drawn_at(&mut app, 70);
-    let short = drawn_at(&mut app, 30);
-    assert!(
-        lit_track(&short).is_some_and(|l| l.contains("Track 0")),
+        lit_track(&short).is_some_and(|l| l.contains("Track 3")),
         "{short}"
     );
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    let tall = drawn_at(&mut app, 70);
+    assert!(heading_drawn(&tall, "Tracks"), "all of it fits:\n{tall}");
+    let short = drawn_at(&mut app, 30);
+    assert!(!heading_drawn(&short, "Tracks"), "{short}");
+    assert!(short.contains("2001"), "the albums whole:\n{short}");
+    let tall = drawn_at(&mut app, 70);
+    assert!(
+        heading_drawn(&tall, "Tracks"),
+        "back with the room:\n{tall}"
+    );
 }
 
 #[test]
-fn a_track_picked_down_the_tracks_tab_is_drawn_lit_when_top_results_moves_into_them() {
-    // Top's tracks share their selection with the Tracks tab, whose taller
-    // list can leave it below the few rows Top draws: j into them lit a
-    // track no one could see, and Enter played it.
-    for height in 30..=70 {
-        let mut app = searched();
-        drawn_at(&mut app, height);
-        press(&mut app, KeyCode::Tab);
-        for _ in 0..5 {
-            press(&mut app, KeyCode::Char('j'));
+fn top_results_and_the_tracks_tab_each_keep_their_own_place_in_the_tracks() {
+    // One place for both had the keys of one move the other, out of sight.
+    let mut app = searched();
+    let tab = |app: &mut App, times: usize| {
+        for _ in 0..times {
+            press(app, KeyCode::Tab);
         }
-        drawn_at(&mut app, height);
-        for _ in 1..searchview::Tab::ALL.len() {
-            press(&mut app, KeyCode::Tab);
-        }
+        drawn_at(app, 50)
+    };
+    let lit = |screen: &str, title: &str| lit_track(screen).is_some_and(|l| l.contains(title));
+    drawn_at(&mut app, 50);
+    press(&mut app, KeyCode::Char('j'));
+    let tracks = tab(&mut app, 1);
+    assert!(lit(&tracks, "Track 0"), "{tracks}");
+    for _ in 0..5 {
         press(&mut app, KeyCode::Char('j'));
-        press(&mut app, KeyCode::Char('j'));
-        let screen = drawn_at(&mut app, height);
-        let lit = lit_track(&screen);
-        assert!(
-            lit.is_some_and(|l| l.contains("Track 5")),
-            "{height} rows:\n{screen}"
-        );
     }
-}
-
-#[test]
-fn the_tracks_tab_keeps_its_own_room_after_the_selection_was_in_top_results_tracks() {
-    // The list is scrolled to the selection as Top results draws it, in
-    // the few rows Top leaves it; the Tracks tab, sharing the list, was
-    // scrolled the same way and hid its first tracks with room to spare.
-    for height in 30..=70 {
-        let tracks_tab = |through_top: bool| {
-            let mut app = searched();
-            drawn_at(&mut app, height);
-            if through_top {
-                press(&mut app, KeyCode::Char('j'));
-                press(&mut app, KeyCode::Char('j'));
-                drawn_at(&mut app, height);
-            }
-            press(&mut app, KeyCode::Tab);
-            for _ in 0..5 {
-                press(&mut app, KeyCode::Char('j'));
-            }
-            drawn_at(&mut app, height)
-        };
-        assert_eq!(tracks_tab(true), tracks_tab(false), "{height} rows");
-    }
+    let top = tab(&mut app, searchview::Tab::ALL.len() - 1);
+    assert!(lit(&top, "Track 1"), "{top}");
+    let tracks = tab(&mut app, 1);
+    assert!(lit(&tracks, "Track 5"), "{tracks}");
 }
 
 #[test]
@@ -780,25 +723,6 @@ fn a_window_made_shorter_keeps_the_selected_track_of_the_tracks_tab_drawn() {
         lit_track(&short).is_some_and(|l| l.contains("Track 12 ")),
         "{short}"
     );
-}
-
-#[test]
-fn the_tracks_of_top_results_do_not_scroll_to_the_cursor_of_the_tracks_tab() {
-    // They share it, but the keys are on the artists here, and the few rows
-    // under those are for the best tracks found.
-    let mut app = searched();
-    drawn_at(&mut app, 50);
-    press(&mut app, KeyCode::Tab);
-    for _ in 0..5 {
-        press(&mut app, KeyCode::Char('j'));
-    }
-    drawn_at(&mut app, 50);
-    for _ in 1..searchview::Tab::ALL.len() {
-        press(&mut app, KeyCode::Tab);
-    }
-    let top = drawn_at(&mut app, 50);
-    assert!(!top.contains("Track 5"), "only a few fit:\n{top}");
-    assert!(top.contains("Track 0"), "{top}");
 }
 
 /// The search for "daft punk" with nothing but playlists found.
@@ -874,116 +798,47 @@ fn a_tab_with_nothing_of_its_kind_says_searching_once_while_older_results_are_up
 }
 
 #[test]
-fn moving_into_top_results_tracks_gives_them_the_room_they_have_under_the_albums_alone() {
-    // Counted on as soon as a row of them fit, the tracks could be left a
-    // single line under the artists and the albums.
-    let tracks = |screen: &str| screen.lines().filter(|l| l.contains("Track ")).count();
-    let mut kept = Vec::new();
-    for height in 30..=70 {
-        // The page with the selection in the tracks.
-        let page = |artists: bool| {
-            let mut app = signed_in(sidebar::Section::Music);
-            app.update(Action::BeginSearch);
-            for c in "daft punk".chars() {
-                key(&mut app, KeyCode::Char(c));
-            }
-            key(&mut app, KeyCode::Enter);
-            let mut results = some_results();
-            if !artists {
-                results.artists.clear();
-            }
-            app.update(Action::SearchLoaded(Box::new(results)));
-            drawn_at(&mut app, height);
-            for _ in 0..1 + usize::from(artists) {
-                press(&mut app, KeyCode::Char('j'));
-            }
-            let screen = drawn_at(&mut app, height);
-            assert!(
-                lit_track(&screen).is_some_and(|l| l.contains("Track 0")),
-                "{height} rows:\n{screen}"
-            );
-            screen
-        };
-        let screen = page(true);
-        assert_eq!(
-            tracks(&screen),
-            tracks(&page(false)),
-            "{height} rows:\n{screen}"
-        );
-        // The artists stay in view where the tracks lose nothing to them.
-        let artists = heading_drawn(&screen, "Artists");
-        assert!(!artists || tracks(&screen) == 6, "{height} rows:\n{screen}");
-        kept.push(artists);
-    }
-    assert!(
-        kept.is_sorted() && kept[kept.len() - 1],
-        "kept from some height on: {kept:?}"
-    );
-}
-
-#[test]
-fn moving_down_the_top_results_tracks_keeps_the_selection_on_screen() {
-    // Reported: the selection ran below the pane instead of the list
-    // scrolling to keep it in view. The list was scrolled against the
-    // whole body, but it starts under two rows of covers.
-    use searchview::TopSection;
-    let mut app = signed_in(sidebar::Section::Music);
-    app.update(Action::BeginSearch);
-    for c in "daft punk".chars() {
-        key(&mut app, KeyCode::Char(c));
-    }
-    app.update(Action::SearchLoaded(Box::new(some_results())));
-    app.search.as_mut().unwrap().typing = false;
-    app.last_main_width = 100;
-    app.last_main_height = 30;
-    app.search.as_mut().unwrap().top = TopSection::Albums;
-
-    // Into the tracks: the page scrolls so they are on screen.
-    app.update(Action::TrackNext);
-    let state = app.search.as_ref().unwrap();
-    assert_eq!(state.top, TopSection::Tracks);
-    assert_eq!(state.top_scroll, 1, "the artists scroll off to make room");
-
-    let body = app.search_body_height();
-    let visible = tracklist::visible_rows_of(
-        searchview::tracks_height(&state.results, state.top_scroll, body),
-        None,
-        tracklist::Chrome::Bare,
-    );
-    assert!(
-        visible < some_results().tracks.len(),
-        "the list has to scroll"
-    );
-    for _ in 0..some_results().tracks.len() {
-        app.update(Action::TrackNext);
-        let t = &app.search.as_ref().unwrap().tracks;
-        assert!(
-            t.selected >= t.offset && t.selected < t.offset + visible,
-            "track {} is drawn: offset {} with {visible} visible",
-            t.selected,
-            t.offset
-        );
-    }
-}
-
-#[test]
 fn see_all_on_a_top_results_row_opens_that_kinds_tab() {
-    // The row's heading offers it when the cards run past the edge, and
-    // the whole of what was found is on the kind's own tab.
-    use searchview::TopSection;
-    let mut app = signed_in(sidebar::Section::Music);
-    app.update(Action::BeginSearch);
-    for c in "daft punk".chars() {
-        key(&mut app, KeyCode::Char(c));
+    // The row's heading offers it when there is more than the row shows,
+    // and the whole of what was found is on the kind's own tab.
+    use searchview::Tab;
+    for (down, tab) in [(0, Tab::Tracks), (5, Tab::Artists), (6, Tab::Albums)] {
+        let mut app = searched();
+        for _ in 0..down {
+            press(&mut app, KeyCode::Char('j'));
+        }
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(app.showing(), Showing::Search(tab));
     }
-    app.update(Action::SearchLoaded(Box::new(some_results())));
-    app.search.as_mut().unwrap().typing = false;
-    app.search.as_mut().unwrap().top = TopSection::Albums;
-    app.update(Action::SeeAll);
-    assert_eq!(
-        searchview::Tab::from_index(app.search.as_ref().unwrap().tab),
-        searchview::Tab::Albums
-    );
+}
+
+#[test]
+fn v_on_top_results_picks_the_song_lit() {
+    // The best song is among those found and not among those listed: a pick
+    // counted from it would be of the song above.
+    let mut results = some_results();
+    for (i, track) in results.tracks.iter_mut().enumerate() {
+        track.id = crate::domain::TrackId::from(i as u64 + 1);
+    }
+    results.best = Some(crate::search::Kind::Track);
+    let mut app = signed_in(sidebar::Section::Music);
+    search_over(&mut app, results, searchview::Tab::Top);
+    // On the best match, which is a card, there is no row to pick.
+    press(&mut app, KeyCode::Char('v'));
+    assert!(!app.search.as_ref().unwrap().top_tracks.has_picks());
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('v'));
+    let lit = app.selected_track().map(|track| track.title);
+    assert_eq!(lit.as_deref(), Some("Track 2"), "on to the next");
+    let picked = app.picked_or_selected().into_iter().map(|t| t.title);
+    assert_eq!(picked.collect::<Vec<_>>(), ["Track 1"]);
+    // On the last one listed, the cursor stays among them.
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    press(&mut app, KeyCode::Char('v'));
+    let lit = app.selected_track().map(|track| track.title);
+    assert_eq!(lit.as_deref(), Some("Track 5"));
 }
 
 #[test]
@@ -1024,18 +879,19 @@ fn a_top_section_with_no_results_is_skipped_rather_than_entered() {
         key(&mut app, KeyCode::Char(c));
     }
     let mut results = some_results();
-    results.albums.clear();
+    results.artists.clear();
     app.update(Action::SearchLoaded(Box::new(results)));
     app.search.as_mut().unwrap().typing = false;
     app.last_main_width = 100;
     app.last_main_height = 40;
-    app.search.as_mut().unwrap().top = TopSection::Artists;
 
-    app.update(Action::TrackNext);
+    for _ in 0..5 {
+        app.update(Action::TrackNext);
+    }
     assert_eq!(
         app.search.as_ref().unwrap().top,
-        TopSection::Tracks,
-        "with no albums, down from the artists reaches the tracks"
+        TopSection::Albums,
+        "with no artists, down from the tracks reaches the albums"
     );
 }
 
@@ -1431,15 +1287,17 @@ fn new_results_start_every_tab_from_its_first_row() {
 
     app.search.as_mut().unwrap().top = searchview::TopSection::Tracks;
     app.search.as_mut().unwrap().top_scroll = 2;
+    app.search.as_mut().unwrap().top_tracks.selected = 3;
 
     // The same query sent again, with fresh results.
     app.update(Action::RunSearch("daft punk".into()));
     app.update(Action::SearchLoaded(Box::new(some_results())));
     let state = app.search.as_ref().unwrap();
     assert_eq!(state.tracks.selected, 0);
+    assert_eq!(state.top_tracks.selected, 0);
     assert_eq!(
         state.top,
-        searchview::TopSection::Artists,
+        searchview::TopSection::Tracks,
         "Top results starts where a first search does, on its first section"
     );
     assert_eq!(state.top_scroll, 0, "scrolled to its top");
@@ -1582,7 +1440,7 @@ fn a_kind_a_search_failed_for_is_said_beside_the_results_it_still_shows() {
         "the playlist search failed: rate limited".into(),
     ));
     let screen = drawn(&mut app);
-    assert!(screen.contains("Artist 0"), "the results stay:\n{screen}");
+    assert!(screen.contains("Track 0"), "the results stay:\n{screen}");
     assert!(
         screen.contains("the playlist search failed: rate limited"),
         "and the failure is said:\n{screen}"
@@ -1696,8 +1554,9 @@ fn what_a_search_found_shows_as_it_lands_and_its_whole_answer_keeps_the_place_re
         screen.contains("Searching"),
         "and more is on its way:\n{screen}"
     );
-    // The rest lands: the place starts on the first section drawn.
+    // The rest lands.
     app.update(Action::SearchPreview(Box::new(some_results())));
+    down_to(&mut app, searchview::TopSection::Artists);
     let lit = |app: &App| app.selected_card().map(|c| c.title);
     assert_eq!(lit(&app).as_deref(), Some("Artist 0"));
     press(&mut app, KeyCode::Char('l'));
@@ -1713,6 +1572,7 @@ fn what_a_search_found_shows_as_it_lands_and_its_whole_answer_keeps_the_place_re
     press(&mut app, KeyCode::Char('l'));
     app.update(Action::RunSearch("daft punk".into()));
     app.update(Action::SearchLoaded(Box::new(some_results())));
+    down_to(&mut app, searchview::TopSection::Artists);
     assert_eq!(lit(&app).as_deref(), Some("Artist 0"));
 }
 
@@ -1725,6 +1585,7 @@ fn the_place_starts_over_in_rows_not_shown_before_their_whole_answer() {
     }
     let lit = |app: &App| app.selected_card().map(|c| c.title);
     let moved = |app: &mut App| {
+        down_to(app, searchview::TopSection::Artists);
         press(app, KeyCode::Char('l'));
         assert_eq!(lit(app).as_deref(), Some("Artist 1"));
     };
@@ -1738,6 +1599,7 @@ fn the_place_starts_over_in_rows_not_shown_before_their_whole_answer() {
     });
     app.update(Action::RunSearch("daft punk".into()));
     app.update(Action::SearchLoaded(Box::new(some_results())));
+    down_to(&mut app, searchview::TopSection::Artists);
     assert_eq!(lit(&app).as_deref(), Some("Artist 0"));
     // A second whole answer, as a query sent twice brings, has rows of its
     // own.
@@ -1757,6 +1619,7 @@ fn left_for_an_artist_found() -> App {
     first.albums.clear();
     first.playlists.clear();
     app.update(Action::SearchPreview(Box::new(first)));
+    down_to(&mut app, searchview::TopSection::Artists);
     press(&mut app, KeyCode::Char('l'));
     press(&mut app, KeyCode::Enter);
     assert!(app.open.is_some() && app.search.is_none(), "the artist's");
@@ -1790,7 +1653,7 @@ fn a_search_left_before_anything_landed_shows_what_it_found_once_come_back_to() 
         app.update(Action::SearchLoaded(Box::new(some_results())));
         press(&mut app, KeyCode::Char(back));
         let screen = drawn(&mut app);
-        assert!(screen.contains("Artist 0"), "with {back}:\n{screen}");
+        assert!(screen.contains("Track 0"), "with {back}:\n{screen}");
         assert!(!screen.contains("Searching"), "with {back}:\n{screen}");
     }
 }
@@ -1845,6 +1708,7 @@ fn an_unrelated_error_does_not_end_the_wait_of_a_search() {
 #[test]
 fn the_first_kinds_a_search_finds_do_not_empty_a_finished_one_of_the_same_words() {
     let mut app = searched();
+    down_to(&mut app, searchview::TopSection::Artists);
     press(&mut app, KeyCode::Enter);
     // Searched for again over the artist opened from the first.
     send_search(&mut app, "daft punk");
@@ -1871,6 +1735,7 @@ fn keys_pressed_while_a_search_lands_keep_their_place_in_the_rows_already_shown(
     let mut first = some_results();
     first.albums.clear();
     app.update(Action::SearchPreview(Box::new(first)));
+    down_to(&mut app, searchview::TopSection::Artists);
     press(&mut app, KeyCode::Char('l'));
     assert_eq!(lit(&app).as_deref(), Some("Artist 1"));
     // The albums land; the artists drawn are the same ones.
@@ -1930,6 +1795,7 @@ fn a_place_stays_on_its_row_as_others_land_around_it_and_on_the_first_where_it_w
         state.albums.selected,
         state.artists.selected,
     ) = (1, 2, 3);
+    state.top_tracks.selected = 2;
     let [artists, albums] = [TopSection::Artists, TopSection::Albums].map(|s| s as usize);
     (state.playlists.selected, state.top_rows[albums].selected) = (1, 2);
     state.top_rows[artists].selected = 3;
@@ -1938,13 +1804,14 @@ fn a_place_stays_on_its_row_as_others_land_around_it_and_on_the_first_where_it_w
         let s = app.search.as_ref().unwrap();
         let rows = [s.tracks.selected, s.albums.selected, s.artists.selected];
         let cards = [s.playlists.selected, s.top_rows[albums].selected];
-        (s.top, rows, cards, s.top_rows[artists].selected)
+        let top = [s.top_rows[artists].selected, s.top_tracks.selected];
+        (s.top, rows, cards, top)
     };
     // Every kind grows behind the rows shown: every place stands, in Top
     // results' tracks too.
     app.update(Action::SearchPreview(Box::new(whole.clone())));
     let tracks = searchview::TopSection::Tracks;
-    assert_eq!(places(&app), (tracks, [1, 2, 3], [1, 2], 3));
+    assert_eq!(places(&app), (tracks, [1, 2, 3], [1, 2], [3, 2]));
     // A row lands ahead of the ones shown in every kind: each place is a
     // row further, on the one it was on.
     let turn = |results: &mut crate::search::Results, by: usize| {
@@ -1955,8 +1822,9 @@ fn a_place_stays_on_its_row_as_others_land_around_it_and_on_the_first_where_it_w
     };
     turn(&mut whole, 1);
     app.update(Action::SearchPreview(Box::new(whole.clone())));
-    assert_eq!(places(&app), (tracks, [2, 3, 4], [2, 3], 4));
-    // Sorted by O, it is on its song there as well.
+    assert_eq!(places(&app), (tracks, [2, 3, 4], [2, 3], [4, 3]));
+    // Sorted by O on the Tracks tab, it is on its song there as well.
+    press(&mut app, KeyCode::Tab);
     let state = app.search.as_mut().unwrap();
     state.tracks.sort = Some(tracklist::Column::Title);
     let lit = |app: &App| app.selected_track().map(|track| track.title);
@@ -1973,13 +1841,13 @@ fn a_place_stays_on_its_row_as_others_land_around_it_and_on_the_first_where_it_w
     whole.artists.clear();
     whole.playlists.truncate(1);
     app.update(Action::SearchLoaded(Box::new(whole)));
-    let (_, rows, cards, artist) = places(&app);
+    let (_, rows, cards, [artist, _]) = places(&app);
     assert_eq!((rows, cards[0], artist), ([0, 0, 0], 0, 0));
 }
 
 #[test]
 fn a_place_the_keys_left_on_the_first_section_follows_the_sections_landing_above_it() {
-    use searchview::TopSection::{Albums, Artists, Tracks};
+    use searchview::TopSection::{Albums, Tracks};
     let only = |kind: &str| {
         let mut results = some_results();
         if kind != "tracks" {
@@ -1997,10 +1865,10 @@ fn a_place_the_keys_left_on_the_first_section_follows_the_sections_landing_above
     // What landed first, the row the keys took the place to in Top
     // results, and the section it is in once the rest has landed.
     let cases = [
-        ("playlists", None, Artists),
-        ("tracks", None, Artists),
+        ("playlists", None, Tracks),
+        ("tracks", None, Tracks),
         ("tracks", Some(1), Tracks),
-        ("albums", None, Artists),
+        ("albums", None, Tracks),
         ("albums", Some(1), Albums),
     ];
     for (first, moved, ends_in) in cases {
@@ -2013,7 +1881,7 @@ fn a_place_the_keys_left_on_the_first_section_follows_the_sections_landing_above
         app.update(Action::SearchPreview(Box::new(only(first))));
         let state = app.search.as_mut().unwrap();
         if let Some(row) = moved {
-            state.tracks.selected = row;
+            state.top_tracks.selected = row;
             state.top_rows[searchview::TopSection::Albums as usize].selected = row;
         }
         app.update(Action::SearchPreview(Box::new(some_results())));
@@ -2032,11 +1900,17 @@ fn a_place_in_a_section_no_longer_drawn_goes_to_the_first_one_drawn() {
     }
     press(&mut app, KeyCode::Enter);
     app.update(Action::SearchLoaded(Box::new(some_results())));
+    for _ in 0..5 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    press(&mut app, KeyCode::Char('l'));
+    let lit = app.selected_card().map(|c| c.title);
+    assert_eq!(lit.as_deref(), Some("Artist 1"));
     let mut no_artists = some_results();
     no_artists.artists.clear();
     app.update(Action::SearchLoaded(Box::new(no_artists)));
-    let lit = app.selected_card().map(|c| c.title);
-    assert_eq!(lit.as_deref(), Some("Album 0"));
+    assert_eq!(app.selected_card().map(|c| c.title), None);
+    assert!(app.selected_track().is_some(), "on the tracks");
 }
 
 #[test]
