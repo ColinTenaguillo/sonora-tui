@@ -336,6 +336,34 @@ fn the_filter_keeps_a_section_in_the_sort_its_heading_says_and_the_cursor_on_its
 }
 
 #[test]
+fn the_filter_finds_albums_by_their_year_but_not_by_a_number_beside_a_word() {
+    let filtered = |app: &mut App, text: &str| {
+        for c in format!("/{text}").chars() {
+            press(app, KeyCode::Char(c));
+        }
+        order(app).0
+    };
+    for cards in [
+        crate::state::CardLayout::Grid,
+        crate::state::CardLayout::List,
+    ] {
+        for (text, kept) in [
+            ("2001", "DA"),
+            // Part of a year, its digits together: 2001 has them apart.
+            ("201", "C"),
+            ("99", "B"),
+            ("delta 2", ""),
+        ] {
+            let mut app = albums();
+            app.state.cards = cards;
+            assert_eq!(filtered(&mut app, text), kept, "{text}");
+        }
+    }
+    // Bravo has 12 tracks, which its card says where an album says its year.
+    assert_eq!(filtered(&mut playlists(), "12"), "");
+}
+
+#[test]
 fn a_track_out_of_a_playlist_leaves_the_cursor_on_it_where_that_moves_it() {
     let mut app = playlists();
     sorted_on(&mut app, "by number of tracks", "Alpha");
