@@ -19,6 +19,8 @@ fn every_card_a_grid_counts_as_visible_is_drawn() {
                 cover: None,
                 track_count: 0,
                 explicit: false,
+                released: None,
+                added: None,
             })
             .collect(),
     ));
@@ -128,6 +130,7 @@ fn v_shows_the_albums_and_playlists_as_a_list_and_back() {
         takes_tracks: false,
         smart: false,
         public: Some(true),
+        modified: None,
     };
     app.playlists = vec![playlist("Road trip", 12), playlist("Focus", 30)];
     press(&mut app, '3');
@@ -379,6 +382,8 @@ fn an_album(name: &str) -> crate::library::Album {
         cover: None,
         track_count: 1,
         explicit: false,
+        released: None,
+        added: None,
     }
 }
 
@@ -409,6 +414,7 @@ pub(super) fn heard(
             id: artist.into(),
             name: artist.into(),
             picture: None,
+            added: None,
         },
         releases: records.iter().map(release).collect(),
         older: false,
@@ -448,6 +454,7 @@ fn read(app: &mut App, section: sidebar::Section, names: &[&str]) {
         id: (*name).into(),
         name: (*name).into(),
         picture: None,
+        added: None,
     };
     let each = names.iter();
     let action = match section {
@@ -951,6 +958,7 @@ fn a_selected_cards_shade_stays_out_of_the_sidebar() {
             takes_tracks: false,
             smart: false,
             public: Some(true),
+            modified: None,
         })
         .collect();
 
@@ -1022,6 +1030,8 @@ fn each_grid_keeps_its_own_place() {
             cover: None,
             track_count: 10,
             explicit: false,
+            released: None,
+            added: None,
         })
         .collect();
 

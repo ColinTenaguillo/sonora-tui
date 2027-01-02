@@ -228,6 +228,7 @@ fn a_click_on_see_all_or_an_arrow_of_a_row_of_an_artist_page_does_nothing() {
             id: n.to_string(),
             name: format!("Followed {n}"),
             picture: None,
+            added: None,
         })
         .collect();
     let buf = geometry::draw(100, 80, |f, _, _| draw(f, &mut app));

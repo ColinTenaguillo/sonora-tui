@@ -76,6 +76,8 @@ fn an_artist() -> sonora_tui::library::ArtistPage {
         cover: None,
         track_count: 10,
         explicit: false,
+        released: None,
+        added: None,
     };
     // As the live page comes back, with the four or five top tracks TIDAL
     // returns.
