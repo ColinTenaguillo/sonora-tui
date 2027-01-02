@@ -530,7 +530,7 @@ Press `?` in the app for the full list.
 | `n` / `p` | Next / previous in the queue |
 | `.` / `,` | Ten seconds forward / back in the track |
 | `e` / `E` | Queue the selected track, the tracks picked with `v`, or a whole album or playlist, next or after the rest, ahead of what autoplay found |
-| `Q` | What is playing next — `j`/`k` to move, `x` to remove, enter to play, `i` to switch autoplay off or on, where similar songs can follow: not on a service that finds none, under a radio station, or while the queue repeats |
+| `Q` | What is playing next — `j`/`k` to move, `x` to remove, enter to play, `O` to put the album or playlist back in its own order, `i` to switch autoplay off or on, where similar songs can follow: not on a service that finds none, under a radio station, or while the queue repeats |
 | `H` | What has been played; Enter queues the song next, and `n` goes to it. After what was played here comes what the service in use lists of the account's plays on any device, as in Sonora's history: Apple Music, Deezer and SoundCloud keep such a list, and so do Jellyfin, Plex and the Subsonic servers that date each play. It is read at sign-in and each time the history opens, a page further back from its last row, and never kept in the history file. One played on another service than the one in use stays listed, and `Y` still finds a link to it; the other keys that act on a track say where it was played instead, as its id there may be another song's here |
 | `z` | Shuffle what is to come in the queue; again, over a playlist or your saved songs, smart shuffle: a song the service recommends (marked ✦) after every three of the list's; again, off: the list goes on in its order after its last track played, and those it passed over come back with the next shuffle. In a folder, play the tracks of every playlist in it, however deep, shuffled |
 | `r` | Repeat: off, all, one |
@@ -628,6 +628,12 @@ queued none, is queued from then on, and one moved out from among them is
 the album's again; a track you asked for goes no further down than where
 autoplay's begin, and an autoplay track moved up among them is kept as the
 album's.
+
+`O` in the queue is Sonora's Reset: the album or playlist it was started
+from, back in its own order, with the tracks you took out of it and without
+what you queued by hand or autoplay found. What plays goes on playing.
+Shuffled, it is shuffled anew. The tracks taken out can be brought back until
+the app is closed.
 
 The keyboard's media keys work too — play/pause, next, previous — and they
 reach the app whether or not the terminal has focus, since the desktop
