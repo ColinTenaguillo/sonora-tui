@@ -169,7 +169,7 @@ pub struct View<'a> {
     /// under the now-playing bar.
     pub scroll: usize,
     /// The user's favourites, for the mark at the end of a track row.
-    pub favourites: &'a std::collections::HashSet<crate::domain::TrackId>,
+    pub favourites: &'a super::Kept,
     pub playing: Option<crate::domain::TrackId>,
     pub tier: super::nowplaying::Tier,
 }
@@ -620,8 +620,7 @@ mod tests {
         let tracks = tracklist::TrackListState::default();
         let g = grid::GridState::default();
         let c = carousel::CarouselState::default();
-        let favourites: std::collections::HashSet<crate::domain::TrackId> =
-            std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         geometry::draw(100, 30, move |f, area, p| {
             render(
                 f,
@@ -686,8 +685,7 @@ mod tests {
         let tracks = tracklist::TrackListState::default();
         let g = grid::GridState::default();
         let c = carousel::CarouselState::default();
-        let favourites: std::collections::HashSet<crate::domain::TrackId> =
-            std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let draw = |r: &Results, pending: bool| {
             // The pane of an 80-column terminal, which the tabs all but fill.
             let buf = geometry::draw(52, 30, |f, area, p| {
@@ -775,8 +773,7 @@ mod tests {
                 let tracks = tracklist::TrackListState::default();
                 let g = grid::GridState::default();
                 let c = carousel::CarouselState::default();
-                let favourites: std::collections::HashSet<crate::domain::TrackId> =
-                    std::collections::HashSet::new();
+                let favourites = crate::shell::Kept::default();
                 let buf = geometry::draw(100, height, move |f, area, p| {
                     render(
                         f,
@@ -823,8 +820,7 @@ mod tests {
         let tracks = tracklist::TrackListState::default();
         let g = grid::GridState::default();
         let c = carousel::CarouselState::default();
-        let favourites: std::collections::HashSet<crate::domain::TrackId> =
-            std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         geometry::draw(100, height, move |f, area, p| {
             render(
                 f,
@@ -931,8 +927,7 @@ mod tests {
         let tracks = tracklist::TrackListState::default();
         let g = grid::GridState::default();
         let c = carousel::CarouselState::default();
-        let favourites: std::collections::HashSet<crate::domain::TrackId> =
-            std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         geometry::draw(width, height + below, move |f, area, p| {
             render(
                 f,
@@ -1122,8 +1117,7 @@ mod tests {
         let tracks = tracklist::TrackListState::default();
         let g = grid::GridState::default();
         let c = carousel::CarouselState::default();
-        let favourites: std::collections::HashSet<crate::domain::TrackId> =
-            std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         geometry::draw(64, 20, move |f, area, p| {
             render(
                 f,
@@ -1248,8 +1242,7 @@ mod tests {
         let tracks = tracklist::TrackListState::default();
         let g = grid::GridState::default();
         let c = carousel::CarouselState::default();
-        let favourites: std::collections::HashSet<crate::domain::TrackId> =
-            std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let buf = geometry::draw(100, 30, move |f, area, p| {
             render(
                 f,
@@ -1283,8 +1276,7 @@ mod tests {
         let tracks = tracklist::TrackListState::default();
         let g = grid::GridState::default();
         let c = carousel::CarouselState::default();
-        let favourites: std::collections::HashSet<crate::domain::TrackId> =
-            std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let buf = geometry::draw(100, 30, move |f, area, p| {
             render(
                 f,
@@ -1324,8 +1316,7 @@ mod tests {
             let tracks = tracklist::TrackListState::default();
             let g = grid::GridState::default();
             let c = carousel::CarouselState::default();
-            let favourites: std::collections::HashSet<crate::domain::TrackId> =
-                std::collections::HashSet::new();
+            let favourites = crate::shell::Kept::default();
             let _ = geometry::draw(w, h, move |f, area, p| {
                 render(
                     f,

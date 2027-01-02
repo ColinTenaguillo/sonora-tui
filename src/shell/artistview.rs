@@ -690,7 +690,7 @@ pub struct View<'a> {
     /// How many lines of the open blurb are scrolled off the top: the
     /// longest run to a page and a half, which no pane holds at once.
     pub bio_scroll: u16,
-    pub favourites: &'a std::collections::HashSet<crate::domain::TrackId>,
+    pub favourites: &'a super::Kept,
     pub playing: Option<crate::domain::TrackId>,
     pub tier: super::nowplaying::Tier,
 }
@@ -1209,7 +1209,7 @@ mod tests {
         let p = full_page();
         let tracks = tracklist::TrackListState::default();
         let g: [carousel::CarouselState; Section::ALL.len()] = Default::default();
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let buf = geometry::draw(120, 100, move |f, area, palette| {
             render(
                 f,
@@ -1269,7 +1269,7 @@ mod tests {
         let p = full_page();
         let tracks = tracklist::TrackListState::default();
         let g: [carousel::CarouselState; Section::ALL.len()] = Default::default();
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let asked = std::cell::RefCell::new(Vec::<(u16, super::super::artwork::Shape)>::new());
         let buf = geometry::draw(120, 60, |f, area, palette| {
             render(
@@ -1324,7 +1324,7 @@ mod tests {
         let p = full_page();
         let tracks = super::tracklist::TrackListState::default();
         let g: [carousel::CarouselState; Section::ALL.len()] = Default::default();
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let buf = geometry::draw(80, 24, |f, area, palette| {
             render(
                 f,
@@ -1416,7 +1416,7 @@ mod tests {
         );
 
         let tracks = tracklist::TrackListState::default();
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let buf = geometry::draw(60, 60, move |f, area, palette| {
             render(
                 f,
@@ -1455,7 +1455,7 @@ mod tests {
         let p = full_page();
         let tracks = tracklist::TrackListState::default();
         let g: [carousel::CarouselState; Section::ALL.len()] = Default::default();
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let buf = geometry::draw(120, 100, move |f, area, palette| {
             render(
                 f,
@@ -1499,7 +1499,7 @@ mod tests {
             let p = full_page();
             let tracks = tracklist::TrackListState::default();
             let g: [carousel::CarouselState; Section::ALL.len()] = Default::default();
-            let favourites = std::collections::HashSet::new();
+            let favourites = crate::shell::Kept::default();
             let buf = geometry::draw(120, height, move |f, area, palette| {
                 render(
                     f,
@@ -1552,7 +1552,7 @@ mod tests {
         let p = full_page();
         let tracks = tracklist::TrackListState::default();
         let g: [carousel::CarouselState; Section::ALL.len()] = Default::default();
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let buf = geometry::draw(120, 44, move |f, area, palette| {
             render(
                 f,
@@ -1600,7 +1600,7 @@ mod tests {
         p.bio = Some(long.clone().into());
         let tracks = tracklist::TrackListState::default();
         let g: [carousel::CarouselState; Section::ALL.len()] = Default::default();
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
 
         let shown = |open: bool| {
             let p = &p;
@@ -1651,7 +1651,7 @@ mod tests {
         p.bio = Some(format!("Two words.{}", "\n".repeat(9)).into());
         let tracks = tracklist::TrackListState::default();
         let g: [carousel::CarouselState; Section::ALL.len()] = Default::default();
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let buf = geometry::draw(120, 44, move |f, area, palette| {
             render(
                 f,
@@ -1835,7 +1835,7 @@ mod tests {
         p.bio = None;
         let tracks = tracklist::TrackListState::default();
         let g: [carousel::CarouselState; Section::ALL.len()] = Default::default();
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let buf = geometry::draw(120, 60, move |f, area, palette| {
             render(
                 f,
@@ -1914,7 +1914,7 @@ mod tests {
     fn draw_headed(p: &ArtistPage, head: Head, height: u16) -> ratatui::buffer::Buffer {
         let tracks = tracklist::TrackListState::default();
         let g: [carousel::CarouselState; Section::ALL.len()] = Default::default();
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         geometry::draw(100, height, move |f, area, palette| {
             render(
                 f,
@@ -1991,7 +1991,7 @@ mod tests {
         let p = full_page();
         let tracks = tracklist::TrackListState::default();
         let g: [carousel::CarouselState; Section::ALL.len()] = Default::default();
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let buf = geometry::draw(100, 44, move |f, area, palette| {
             render(
                 f,
@@ -2062,7 +2062,7 @@ mod tests {
         let p = full_page();
         let tracks = tracklist::TrackListState::default();
         let g: [carousel::CarouselState; Section::ALL.len()] = Default::default();
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
 
         let mut seen = std::collections::HashSet::new();
         for scroll in 0..Section::ALL.len() {
@@ -2201,7 +2201,7 @@ mod tests {
         // blank.
         let p = full_page();
         let g: [carousel::CarouselState; Section::ALL.len()] = Default::default();
-        let favourites = std::collections::HashSet::new();
+        let favourites = crate::shell::Kept::default();
         let draw = |tracks: &tracklist::TrackListState, filtering: bool| {
             geometry::draw(120, 80, |f, area, palette| {
                 render(

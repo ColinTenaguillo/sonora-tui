@@ -577,7 +577,7 @@ pub enum Action {
     /// None when the service could not say which.
     TracksLoaded {
         tracks: Vec<crate::domain::Track>,
-        favourites: Option<Vec<crate::domain::TrackId>>,
+        favourites: Option<Vec<crate::catalogue::Loved>>,
         /// The reading's place among the readings: see `Session::ask`.
         asked: u64,
     },
@@ -1608,9 +1608,15 @@ impl Favourites {
 /// can list a change only a while after taking it, as Apple Music does:
 /// taken as it came, the listing would undo the change on screen, and the
 /// next key would send it again.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Hearts<T> {
     marked: std::collections::HashSet<T>,
+    /// When each was given, as a track's `added`, where a listing told it
+    /// or it was given here. One taken back elsewhere keeps its own, which
+    /// `since` leaves out.
+    since: std::collections::HashMap<T, String>,
+    /// Whether any listing was read.
+    read: bool,
     /// Each change made here that no listing has shown yet.
     pending: std::collections::HashMap<T, Change>,
     /// The place of the listing read last among the readings.
@@ -1625,7 +1631,7 @@ pub struct Hearts<T> {
 /// several can come and go meanwhile. One that still leaves it out once
 /// `PATIENCE` has passed has the last word: the change has been undone
 /// elsewhere, or is listed under another id.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Change {
     on: bool,
     /// The last reading asked for when it was made: one asked for before
@@ -1651,8 +1657,21 @@ impl<T> Default for Hearts<T> {
     fn default() -> Self {
         Self {
             marked: Default::default(),
+            since: Default::default(),
+            read: false,
             pending: Default::default(),
             seen: 0,
+        }
+    }
+}
+
+/// Hearts no service listed, each given on no day: those of rows that are
+/// not tracks, drawn as if they were.
+impl<T: Eq + std::hash::Hash> FromIterator<T> for Hearts<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(ids: I) -> Self {
+        Self {
+            marked: ids.into_iter().collect(),
+            ..Self::default()
         }
     }
 }
@@ -1677,7 +1696,31 @@ impl<T: Eq + std::hash::Hash + Clone> Hearts<T> {
             made: std::time::Instant::now(),
         };
         self.pending.insert(id.clone(), change);
+        // Taken back, it loses its day: given again elsewhere it has
+        // another, which not every service tells.
+        self.since.remove(&id);
+        if on {
+            let now = crate::catalogue::iso_time(crate::catalogue::unix_now());
+            self.since.insert(id.clone(), now);
+        }
         Self::lay(&mut self.marked, id, on);
+    }
+
+    /// When `id` was given its heart, where that is known.
+    pub fn since(&self, id: &T) -> Option<&str> {
+        self.since.get(self.marked.get(id)?).map(String::as_str)
+    }
+
+    /// A listing that tells when each was given, where its service does.
+    /// The days known stay: one given here may not be listed yet, or be
+    /// listed as it was before by a reading asked for earlier.
+    fn read_dated(&mut self, listed: Vec<(T, Option<String>)>, asked: u64) {
+        let pending = &self.pending;
+        let newer = |id: &T| pending.get(id).is_none_or(|change| asked > change.since);
+        let dated = listed.iter().filter(|(id, _)| newer(id)).cloned();
+        self.since
+            .extend(dated.filter_map(|(id, day)| Some((id, day?))));
+        self.read(listed.into_iter().map(|(id, _)| id), asked);
     }
 
     /// A listing of the whole kind: the hearts, with each change made here
@@ -1687,6 +1730,7 @@ impl<T: Eq + std::hash::Hash + Clone> Hearts<T> {
             return;
         }
         self.seen = asked;
+        self.read = true;
         self.marked = listed.into_iter().collect();
         let marked = &mut self.marked;
         self.pending.retain(|id, change| {
@@ -2161,7 +2205,7 @@ fn copies(list: &[&crate::domain::Track], id: &crate::domain::TrackId) -> usize 
 }
 
 /// The favourite tracks, as a list of tracks reads them.
-type Kept = std::collections::HashSet<crate::domain::TrackId>;
+type Kept = Hearts<crate::domain::TrackId>;
 
 /// The track under the cursor of `list` over `tracks`, as they are shown.
 fn lit_in(
@@ -2214,19 +2258,19 @@ fn follow(
     }
 }
 
-/// The cursor of `list`, kept to the favourites among `tracks`, on its row
-/// as they go from `before` to `hearts`, or on the next one left where that
-/// one goes. The very row: a playlist may hold a song twice. Where none
-/// showed or none is left, as on a new session until they are read, on its
-/// number.
+/// The cursor of `list`, kept to the favourites among `tracks` or in the
+/// order they were liked, on its row as they go from `before` to `hearts`,
+/// or on the next one left where that one goes. The very row: a playlist may
+/// hold a song twice. Where none showed or none is left, as on a new session
+/// until they are read, on its number.
 fn stay(
     tracks: &[crate::domain::Track],
     list: &mut tracklist::TrackListState,
     before: &Kept,
     hearts: &Kept,
 ) {
-    // One that shows every track has the same rows whatever they are.
-    if !list.favourites_only {
+    // Any other has the same rows whatever they are.
+    if !list.follows_hearts() {
         return;
     }
     let was = tracklist::visible(tracks, list, before);
@@ -7409,7 +7453,7 @@ impl App {
     fn on_tracks_loaded(
         &mut self,
         tracks: Vec<crate::domain::Track>,
-        favourites: Option<Vec<crate::domain::TrackId>>,
+        favourites: Option<Vec<crate::catalogue::Loved>>,
         asked: u64,
     ) -> Option<Action> {
         // One asked for before the last read has nothing newer to say, of
@@ -7420,7 +7464,7 @@ impl App {
         // The favourites are remembered whether or not they are on screen:
         // nothing else says which tracks are one.
         if let Some(favourites) = favourites {
-            self.change_hearts(|hearts| hearts.read(favourites, asked));
+            self.change_hearts(|hearts| hearts.read_dated(favourites, asked));
         }
         self.reading_over(sidebar::Section::Tracks, Reading::Read);
         // The section's tracks only fill the Tracks view. Writing them in
@@ -11946,13 +11990,11 @@ impl App {
         let Some((id, session)) = song.zip(self.session.as_ref()) else {
             return Default::default();
         };
-        // A reading older than a star taken off since still has its day.
-        let starred = self.favourites.tracks.contains(id);
         let held = |p: &&crate::library::Playlist| self.song.holding.contains(&p.uuid);
         let held = self.playlists.iter().filter(held);
         crate::library::Yours {
             plays: self.plays.of(session.slug(), id),
-            liked: session.liked_on(id).filter(|_| starred),
+            liked: (self.favourites.tracks.since(id)).and_then(crate::library::Day::of),
             playlists: held.map(|p| (p.uuid.clone(), p.title.clone())).collect(),
         }
     }
@@ -12570,7 +12612,7 @@ impl App {
     /// cursor of every list stays on its track, or on the next one left
     /// where that one goes, and the window of those on screen over it.
     fn change_hearts(&mut self, change: impl FnOnce(&mut Hearts<crate::domain::TrackId>)) {
-        let before = self.favourites.tracks.marked.clone();
+        let before = self.favourites.tracks.clone();
         change(&mut self.favourites.tracks);
         let hearts = &self.favourites.tracks;
         stay(&self.tracks, &mut self.tracklist, &before, hearts);
@@ -12590,9 +12632,9 @@ impl App {
                 stay(own, &mut level.tracklist, &before, &self.favourites.tracks);
             }
         }
-        // One that shows every track has lost none, and its window is
-        // the page's to move: scrolled off the page, it has no row.
-        if self.artist.tracks.favourites_only {
+        // Any other has lost no row and moved none, and its window is the
+        // page's to move: scrolled off the page, it has no row.
+        if self.artist.tracks.follows_hearts() {
             self.settle_page_list();
         }
     }
@@ -12623,6 +12665,8 @@ impl App {
         let list = self.sort_target()?;
         let columns = list.sortable();
         match reverse {
+            // Turned round, a random order is another as random.
+            true if list.sort == Some(tracklist::Column::Random) => list.deal_again(),
             true => list.reverse_sort(),
             // None is drawn, as under a filter that finds nothing: there is
             // no next one, and the sort it is in is not to be forgotten.
@@ -12668,11 +12712,27 @@ impl App {
     /// each sort as they make it, so a list already showing is left as it
     /// is.
     fn recall_sort(&mut self) {
+        // Taken up late, once the hearts are read, it leaves a cursor that
+        // was moved meanwhile on its track.
+        let moved = |list: &tracklist::TrackListState| !list.recalled && list.selected > 0;
         if let Some(key) = self.list_kept_as() {
+            let lit = moved(&self.tracklist).then(|| self.lit()).flatten();
             self.tracklist.recall(self.state.sort_of(&key));
+            if lit.is_some() {
+                self.find_again(lit);
+            }
         }
-        if let Some(key) = self.page_kept_as() {
-            self.artist.tracks.recall(self.state.sort_of(&key));
+        if let (Some(key), Some(page)) = (self.page_kept_as(), self.artist.page.as_ref()) {
+            let (list, hearts) = (&mut self.artist.tracks, &self.favourites.tracks);
+            let lit = match moved(list) {
+                true => lit_in(&page.top_tracks, list, hearts),
+                false => None,
+            };
+            list.recall(self.state.sort_of(&key));
+            if lit.is_some() {
+                follow(&page.top_tracks, list, lit, hearts);
+                self.settle_page_list();
+            }
         }
     }
 

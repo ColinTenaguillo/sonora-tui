@@ -27,10 +27,10 @@ pub use carried::tidal_sign_in as carry_tidal_sign_in_over;
 #[doc(hidden)]
 pub use sample::Shelf;
 pub use session::{
-    session_track, shared_track, unix_now, unrepeated, CommentFeed, Context, Discography,
-    PeopleFeed, RailOf, ReleaseFeed, Session, Streamed, Waveform, NO_ACCOUNTS, NO_FILE_DELETION,
-    NO_FOLDER_EDITS, NO_PINS, NO_PLAYLIST_COVERS, NO_PLAYLIST_FILES, NO_RADIO, NO_RELEASES,
-    NO_SMART_PLAYLISTS, NO_TAG_EDITING,
+    iso_time, session_track, shared_track, unix_now, unrepeated, CommentFeed, Context, Discography,
+    Loved, PeopleFeed, RailOf, ReleaseFeed, Session, Streamed, Waveform, NO_ACCOUNTS,
+    NO_FILE_DELETION, NO_FOLDER_EDITS, NO_PINS, NO_PLAYLIST_COVERS, NO_PLAYLIST_FILES, NO_RADIO,
+    NO_RELEASES, NO_SMART_PLAYLISTS, NO_TAG_EDITING,
 };
 
 /// What a request to the service can fail with, as the shell tells them

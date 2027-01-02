@@ -151,6 +151,334 @@ fn every_album_opens_in_the_sort_the_last_was_left_in_and_an_artist_in_its_own()
     assert!(!open(&mut app, PageKind::Artist), "an artist in its own");
 }
 
+/// `titles` as songs of their own, each the id of its place.
+fn songs(titles: &[&str]) -> Vec<crate::domain::Track> {
+    let mut songs = some_tracks(titles);
+    for (i, song) in songs.iter_mut().enumerate() {
+        song.id = crate::domain::TrackId::from(i as u64);
+    }
+    songs
+}
+
+/// A playlist of `titles` opened and drawn wide, `liked` of them, by their
+/// places, having been given their hearts on the days told.
+fn playlist_of(titles: &[&str], liked: &[(u64, Option<&str>)]) -> App {
+    let mut app = signed_in(sidebar::Section::Playlists);
+    app.state.cards = crate::state::CardLayout::List;
+    app.playlists = vec![owned_playlist("road", "Road", true)];
+    let loved = |(id, day): &(u64, Option<&str>)| {
+        (crate::domain::TrackId::from(*id), day.map(str::to_owned))
+    };
+    app.update(Action::TracksLoaded {
+        tracks: Vec::new(),
+        favourites: Some(liked.iter().map(loved).collect()),
+        asked: crate::catalogue::Session::last_asked() + 1,
+    });
+    open_road(&mut app, titles);
+    app
+}
+
+fn open_road(app: &mut App, titles: &[&str]) {
+    app.update(Action::ActivateSelection);
+    let request = open_request(app);
+    let tracks = songs(titles);
+    app.update(Action::CollectionLoaded { request, tracks });
+    settled(app);
+}
+
+/// Drawn wide, with the sort kept for the list taken up.
+fn settled(app: &mut App) -> String {
+    drawn_at(app, 140);
+    app.update(Action::Tick);
+    drawn_at(app, 140)
+}
+
+/// The titles of the open list in the order they stand on screen.
+fn rows(app: &App) -> Vec<String> {
+    let shown = tracklist::visible(&app.tracks, &app.tracklist, &app.favourites.tracks);
+    shown.iter().map(|t| t.title.clone()).collect()
+}
+
+/// O until the list is in the order of `column`, or back in its own.
+fn sort_by(app: &mut App, column: Column) {
+    for _ in Column::ALL {
+        act(app, KeyCode::Char('O'));
+        if app.tracklist.sort.is_none() || app.tracklist.sort == Some(column) {
+            return;
+        }
+    }
+}
+
+const FIVE: [&str; 5] = ["Alpha", "Beta", "Gamma", "Delta", "Epsilon"];
+
+#[test]
+fn o_puts_a_playlist_in_the_order_its_songs_were_liked_the_last_first() {
+    let liked = [
+        (1, Some("2021-03-20T13:45:07")),
+        (2, None),
+        (3, Some("2024-01-02T00:00:00")),
+        (4, Some("2021-03-20T13:45:08")),
+    ];
+    let mut app = playlist_of(&FIVE, &liked);
+    sort_by(&mut app, Column::Liked);
+    let screen = drawn_at(&mut app, 140);
+    assert!(screen.contains("TITLE · LIKED ▼"), "{screen}");
+    // Two liked the same day by the second, and those with no day as they
+    // stood, a favourite whose day nobody told among them.
+    let last_first = ["Delta", "Epsilon", "Beta", "Alpha", "Gamma"];
+    assert_eq!(rows(&app), last_first);
+    act(&mut app, KeyCode::Char('I'));
+    let screen = drawn_at(&mut app, 140);
+    assert!(screen.contains("TITLE · LIKED ▲"), "{screen}");
+    assert_eq!(rows(&app), ["Alpha", "Gamma", "Beta", "Epsilon", "Delta"]);
+
+    // Kept for the playlist, under Sonora's name for it.
+    let kept = app.state.sort_of(&SortKey::Playlist("road".into()));
+    assert_eq!(kept, Some(&Sorting::new(Column::Liked, true)));
+}
+
+#[test]
+fn a_song_liked_with_its_playlist_in_that_order_goes_on_top_and_the_cursor_stays_on_its_own() {
+    let mut app = playlist_of(&FIVE, &[(3, Some("2024-01-02T00:00:00"))]);
+    sort_by(&mut app, Column::Liked);
+    act(&mut app, KeyCode::Char('j'));
+    assert_eq!(app.selected_track().expect("a track").title, "Alpha");
+    let track = app.tracks[4].clone();
+    app.update(Action::FavouriteChanged {
+        track: Box::new(track),
+        favourite: true,
+    });
+    assert_eq!(rows(&app), ["Epsilon", "Delta", "Alpha", "Beta", "Gamma"]);
+    assert_eq!(app.selected_track().expect("a track").title, "Alpha");
+}
+
+#[test]
+fn the_order_songs_were_liked_in_is_offered_only_where_it_says_something() {
+    // Nothing liked, or liked on no day known.
+    for liked in [&[][..], &[(1, None)][..]] {
+        let app = playlist_of(&FIVE, liked);
+        assert!(!app.tracklist.sortable().contains(&Column::Liked));
+    }
+    // The favourites themselves: ADDED is the day each was liked.
+    let day = "2024-01-02T00:00:00";
+    let mut app = playlist_of(&FIVE, &[(0, Some(day))]);
+    assert!(app.tracklist.sortable().contains(&Column::Liked));
+    app.tracks.truncate(1);
+    app.tracks[0].added = Some(day.into());
+    drawn_at(&mut app, 140);
+    assert!(!app.tracklist.sortable().contains(&Column::Liked));
+}
+
+#[test]
+fn a_playlist_kept_in_the_order_it_was_liked_waits_for_the_hearts_to_be_read() {
+    // At a start the list can land before they do.
+    let mut app = signed_in(sidebar::Section::Playlists);
+    app.state.cards = crate::state::CardLayout::List;
+    app.playlists = vec![owned_playlist("road", "Road", true)];
+    let (key, newest) = (
+        SortKey::Playlist("road".into()),
+        Sorting::new(Column::Liked, false),
+    );
+    app.state.keep_sort(key, Some(newest));
+    open_road(&mut app, &FIVE);
+    assert_eq!(rows(&app), FIVE, "in its own order until then");
+    let day = Some("2024-01-02T00:00:00".to_owned());
+    app.update(Action::TracksLoaded {
+        tracks: Vec::new(),
+        favourites: Some(vec![(crate::domain::TrackId::from(3), day)]),
+        asked: crate::catalogue::Session::last_asked() + 1,
+    });
+    let screen = settled(&mut app);
+    assert!(screen.contains("TITLE · LIKED ▼"), "{screen}");
+    assert_eq!(rows(&app)[0], "Delta");
+}
+
+#[test]
+fn a_kept_order_taken_up_once_the_hearts_are_read_leaves_the_cursor_on_its_track() {
+    let newest = Sorting::new(Column::Liked, false);
+    let liked = |id: crate::domain::TrackId| Action::TracksLoaded {
+        tracks: Vec::new(),
+        favourites: Some(vec![(id, Some("2024-01-02T00:00:00".to_owned()))]),
+        asked: crate::catalogue::Session::last_asked() + 1,
+    };
+    let mut app = signed_in(sidebar::Section::Playlists);
+    app.state.cards = crate::state::CardLayout::List;
+    app.playlists = vec![owned_playlist("road", "Road", true)];
+    let key = SortKey::Playlist("road".into());
+    app.state.keep_sort(key, Some(newest));
+    open_road(&mut app, &FIVE);
+    act(&mut app, KeyCode::Char('j'));
+    app.update(liked(crate::domain::TrackId::from(3)));
+    settled(&mut app);
+    assert_eq!(rows(&app)[0], "Delta");
+    assert_eq!(app.selected_track().expect("a track").title, "Beta");
+
+    // An album's page too.
+    let mut app = with_albums(1);
+    app.state.keep_sort(SortKey::Album, Some(newest));
+    app.update(Action::ActivateSelection);
+    let mut page = crate::library::ArtistPage {
+        kind: PageKind::Album,
+        ..an_artist_page()
+    };
+    // Two songs, where the sample ones are copies of one.
+    page.top_tracks[1].id = crate::domain::TrackId::from(3);
+    app.update(Action::ArtistLoaded {
+        request: open_request(&app),
+        page: Box::new(page),
+    });
+    drawn(&mut app);
+    app.update(Action::TrackNext);
+    let titles = |app: &App| {
+        let page = app.artist.page.as_ref().expect("a page");
+        let hearts = &app.favourites.tracks;
+        let shown = tracklist::visible(&page.top_tracks, &app.artist.tracks, hearts);
+        shown.iter().map(|t| t.title.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(titles(&app), ["One More Time", "Aerodynamic"]);
+    app.update(liked(crate::domain::TrackId::from(3)));
+    drawn(&mut app);
+    app.update(Action::Tick);
+    drawn(&mut app);
+    assert_eq!(app.artist.tracks.sort, Some(Column::Liked));
+    assert_eq!(titles(&app), ["Aerodynamic", "One More Time"]);
+    let on = app.selected_track().expect("a track").title;
+    assert_eq!(on, "Aerodynamic");
+}
+
+#[test]
+fn a_song_liked_in_a_list_nobody_had_liked_from_does_not_reorder_it() {
+    // Kept in the order it was liked, every album is, one with no song
+    // liked too: its rows are under the cursor by then.
+    let mut app = playlist_of(&FIVE, &[]);
+    let (key, newest) = (
+        SortKey::Playlist("road".into()),
+        Sorting::new(Column::Liked, false),
+    );
+    app.state.keep_sort(key, Some(newest));
+    act(&mut app, KeyCode::Esc);
+    open_road(&mut app, &FIVE);
+    act(&mut app, KeyCode::Char('j'));
+    let track = app.tracks[1].clone();
+    app.update(Action::FavouriteChanged {
+        track: Box::new(track),
+        favourite: true,
+    });
+    settled(&mut app);
+    assert_eq!(rows(&app), FIVE);
+}
+
+#[test]
+fn o_puts_a_playlist_in_a_random_order_that_holds_still_and_i_deals_another() {
+    let titles: Vec<String> = (0..40).map(|i| format!("Song {i:02}")).collect();
+    let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+    let mut app = playlist_of(&titles, &[]);
+    sort_by(&mut app, Column::Random);
+    let screen = drawn_at(&mut app, 140);
+    let header = screen.lines().find(|l| l.contains("TITLE · RANDOM"));
+    let header = header.unwrap_or_else(|| panic!("{screen}"));
+    assert!(!header.contains('▲') && !header.contains('▼'), "{header}");
+    let dealt = rows(&app);
+    assert_ne!(dealt, titles, "one in forty factorial");
+    let mut every = dealt.clone();
+    every.sort();
+    assert_eq!(every, titles, "each once");
+    settled(&mut app);
+    assert_eq!(rows(&app), dealt, "the same from one frame to the next");
+
+    // Filtered, those left keep the order they were in.
+    app.tracklist.filter = "1".into();
+    let left = dealt.iter().filter(|t| t.contains('1'));
+    assert_eq!(rows(&app), left.cloned().collect::<Vec<_>>());
+    app.tracklist.filter.clear();
+
+    act(&mut app, KeyCode::Char('I'));
+    let again = rows(&app);
+    assert_ne!(again, dealt);
+    assert!(!app.tracklist.reversed, "the next column is as O orders it");
+    // Opened again it is in another.
+    act(&mut app, KeyCode::Esc);
+    open_road(&mut app, &titles);
+    assert!(drawn_at(&mut app, 140).contains("TITLE · RANDOM"));
+    assert_ne!(rows(&app), again);
+}
+
+#[test]
+fn an_album_can_be_mixed_but_not_an_artists_songs_nor_what_a_search_found() {
+    let day = || Some("2024-01-02T00:00:00".to_owned());
+    for (kind, offered) in [(PageKind::Album, true), (PageKind::Artist, false)] {
+        let mut app = with_albums(1);
+        app.update(Action::ActivateSelection);
+        let page = crate::library::ArtistPage {
+            kind,
+            ..an_artist_page()
+        };
+        let first = page.top_tracks[0].id.clone();
+        app.update(Action::ArtistLoaded {
+            request: open_request(&app),
+            page: Box::new(page),
+        });
+        app.change_hearts(|hearts| hearts.read_dated(vec![(first, day())], u64::MAX));
+        drawn(&mut app);
+        let sorts = app.artist.tracks.sortable();
+        for column in [Column::Liked, Column::Random] {
+            assert_eq!(sorts.contains(&column), offered, "{kind:?} {column:?}");
+        }
+    }
+    let app = on_search_results_in_tracks();
+    let found = app.search.as_ref().expect("open").tracks.sortable();
+    assert!(found.contains(&Column::Title) && !found.contains(&Column::Random));
+
+    let mut app = playlist_of(&FIVE, &[(0, Some("2024-01-02T00:00:00"))]);
+    assert!(app.tracklist.sortable().contains(&Column::Random));
+    app.open.as_mut().expect("open").target = Some(Collection::ArtistTracks("7".into()));
+    drawn_at(&mut app, 140);
+    let sorts = app.tracklist.sortable();
+    assert!(!sorts.contains(&Column::Random) && !sorts.contains(&Column::Liked));
+}
+
+#[test]
+fn a_heart_given_here_keeps_its_day_until_a_listing_tells_its_own() {
+    let a = || crate::domain::TrackId::from("a");
+    let day = "2021-03-20T13:45:07";
+    let listed = |day: Option<&str>| vec![(a(), day.map(str::to_owned))];
+    let asked = || crate::catalogue::Session::last_asked() + 1;
+    let mut hearts = Kept::default();
+    hearts.mark(a(), true);
+    let given = hearts.since(&a()).expect("the day it was given").to_owned();
+    assert!(given.as_str() > "2026", "{given}");
+    // Not listed yet, then listed with no day, as some services do.
+    hearts.read_dated(Vec::new(), asked());
+    assert_eq!(hearts.since(&a()), Some(&*given));
+    hearts.read_dated(listed(None), asked());
+    assert_eq!(hearts.since(&a()), Some(&*given));
+    hearts.read_dated(listed(Some(day)), asked());
+    assert_eq!(hearts.since(&a()), Some(day));
+    // Given anew here while a reading that still has the old one is out.
+    let before = asked();
+    hearts.mark(a(), false);
+    hearts.mark(a(), true);
+    let anew = hearts.since(&a()).expect("the day it was given").to_owned();
+    hearts.read_dated(listed(Some(day)), before - 1);
+    assert_eq!(hearts.since(&a()), Some(&*anew));
+    hearts.read_dated(listed(Some(day)), asked());
+    assert_eq!(hearts.since(&a()), Some(day));
+    // Taken back elsewhere, then here.
+    let elsewhere = {
+        let mut hearts = hearts.clone();
+        hearts.read_dated(Vec::new(), asked());
+        hearts
+    };
+    assert_eq!(elsewhere.since(&a()), None);
+    hearts.mark(a(), false);
+    assert_eq!(hearts.since(&a()), None);
+    hearts.read_dated(Vec::new(), asked());
+    // Given again elsewhere, where no day is told.
+    hearts.read_dated(listed(None), asked());
+    assert!(hearts.contains(&a()));
+    assert_eq!(hearts.since(&a()), None, "its day went with it");
+}
+
 /// Tracks, newest first kept for it, drawn first at `width` and then at
 /// `then`, the cursor moved down one in between: what is drawn at each,
 /// and the track under the cursor at the end.
