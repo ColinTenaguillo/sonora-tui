@@ -438,6 +438,43 @@ fn an_album_can_be_mixed_but_not_an_artists_songs_nor_what_a_search_found() {
 }
 
 #[test]
+fn a_list_is_put_in_the_order_of_its_genres_where_one_of_its_songs_has_any() {
+    let mut app = playlist_of(&["Alpha", "Bravo", "Coco", "Delta"], &[]);
+    assert!(!app.tracklist.sortable().contains(&Column::Genre));
+    for (track, genres) in [
+        (0, &["soul"][..]),
+        (1, &["Jazz", "Soul"]),
+        (3, &["jazz", "Bop"]),
+    ] {
+        app.tracks[track].genres = genres.iter().map(|g| (*g).to_owned()).collect();
+    }
+    drawn_at(&mut app, 140);
+    assert!(app.tracklist.sortable().contains(&Column::Genre));
+    // All of one genre, it has nothing to order.
+    let filed: Vec<_> = app.tracks.iter().map(|t| t.genres.clone()).collect();
+    app.tracks
+        .iter_mut()
+        .for_each(|t| t.genres = vec!["Jazz".to_owned()]);
+    drawn_at(&mut app, 140);
+    assert!(!app.tracklist.sortable().contains(&Column::Genre));
+    let back = app.tracks.iter_mut().zip(filed);
+    back.for_each(|(track, genres)| track.genres = genres);
+    drawn_at(&mut app, 140);
+    sort_by(&mut app, Column::Genre);
+    let screen = drawn_at(&mut app, 140);
+    assert!(screen.contains("TITLE · GENRE ▲"), "{screen}");
+    // One with none first, then by the first genre and the next, whatever
+    // their case.
+    assert_eq!(rows(&app), ["Coco", "Delta", "Bravo", "Alpha"]);
+    act(&mut app, KeyCode::Char('I'));
+    assert_eq!(rows(&app), ["Alpha", "Bravo", "Delta", "Coco"]);
+    // Not an artist's songs, as in Sonora.
+    app.open.as_mut().expect("open").target = Some(Collection::ArtistTracks("7".into()));
+    drawn_at(&mut app, 140);
+    assert!(!app.tracklist.sortable().contains(&Column::Genre));
+}
+
+#[test]
 fn a_heart_given_here_keeps_its_day_until_a_listing_tells_its_own() {
     let a = || crate::domain::TrackId::from("a");
     let day = "2021-03-20T13:45:07";

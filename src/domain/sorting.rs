@@ -10,6 +10,8 @@ pub enum Column {
     #[serde(rename = "artists")]
     Artist,
     Album,
+    /// The genres the track is filed under, which no column shows.
+    Genre,
     Year,
     #[serde(rename = "added-at")]
     Added,
@@ -24,10 +26,11 @@ pub enum Column {
 
 impl Column {
     /// Every column, in the order the sort key walks them.
-    pub const ALL: [Column; 9] = [
+    pub const ALL: [Column; 10] = [
         Column::Title,
         Column::Artist,
         Column::Album,
+        Column::Genre,
         Column::Year,
         Column::Added,
         Column::Liked,
@@ -159,8 +162,8 @@ mod tests {
         assert_eq!(
             names,
             [
-                "title", "artists", "album", "year", "added-at", "liked-at", "plays", "duration",
-                "random"
+                "title", "artists", "album", "genre", "year", "added-at", "liked-at", "plays",
+                "duration", "random"
             ]
             .map(|name| format!("\"{name}\""))
         );

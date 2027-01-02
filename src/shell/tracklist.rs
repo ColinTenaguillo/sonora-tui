@@ -101,9 +101,10 @@ pub struct TrackListState {
     /// Added then goes by that order, and no date is shown. Set from what
     /// is on screen as it is drawn.
     pub arrival: Option<music::Arrival>,
-    /// Whether it can be put in the order its tracks were liked, or in
-    /// none at all, as Sonora offers on a playlist, an album and Tracks but
-    /// not on an artist's songs or what a search found. Set as it is drawn.
+    /// Whether it can be put in the order of its genres, in the one its
+    /// tracks were liked in, or in none at all, as Sonora offers on a
+    /// playlist, an album and Tracks but not on an artist's songs or what a
+    /// search found. Set as it is drawn.
     pub mixes: bool,
     /// What each track's place in the random order is made with, so the
     /// order holds still from one frame to the next, whatever is filtered
@@ -164,7 +165,7 @@ impl TrackListState {
     /// The columns the sort key walks: those on screen, as a sort by one
     /// that is not would look like a key that scrambles the list. Added
     /// too on a list drawn in the order its songs were added, which that
-    /// sort keeps or turns round; and the two sorts no column stands for,
+    /// sort keeps or turns round; and the three sorts no column stands for,
     /// where the list has them.
     pub fn sortable(&self) -> Vec<Column> {
         let drawn = self.drawn.get();
@@ -175,6 +176,7 @@ impl TrackListState {
             Column::Added => *drawn || self.arrival.is_some(),
             Column::Liked => self.mixes && self.filled.get().liked,
             Column::Random => self.mixes,
+            Column::Genre => self.mixes && self.filled.get().genred,
             _ => *drawn,
         };
         let columns = Column::ALL.into_iter().zip(drawn).filter(offered);
@@ -428,6 +430,9 @@ pub fn visible<'a>(
             Column::Title => order_by(&mut kept, descends, |t| fold(&t.title)),
             Column::Artist => order_by(&mut kept, descends, |t| fold(&t.artist)),
             Column::Album => order_by(&mut kept, descends, |t| fold(&t.album)),
+            Column::Genre => order_by(&mut kept, descends, |t| {
+                t.genres.iter().map(|g| fold(g)).collect::<Vec<_>>()
+            }),
             Column::Year => order_by(&mut kept, descends, |t| {
                 t.released.map(music::ReleaseDate::parts)
             }),
@@ -483,6 +488,7 @@ impl Columns {
             self.title,
             self.artist,
             self.album,
+            0,
             self.year,
             self.added,
             0,
@@ -566,6 +572,8 @@ pub(super) struct Filled {
     /// Every row is of the same album, which the heading names.
     one_album: bool,
     credited: bool,
+    /// Not every row is filed under the same genres, as an album's are.
+    genred: bool,
     /// Not every row came out the same year, as those of one album do.
     released: bool,
     dated: bool,
@@ -586,6 +594,7 @@ impl Filled {
             one_album: one_album(tracks),
             // A list with no rows keeps the column for the ones to come.
             credited: tracks.is_empty() || tracks.iter().any(|t| !t.artist.is_empty()),
+            genred: tracks.windows(2).any(|two| two[0].genres != two[1].genres),
             released: tracks.windows(2).any(|two| {
                 let [one, next] =
                     [two[0], two[1]].map(|t| t.released.map(music::ReleaseDate::year));
@@ -1065,6 +1074,7 @@ fn render_header(
                 Column::Title => "TITLE",
                 Column::Artist => "ARTIST",
                 Column::Album => "ALBUM",
+                Column::Genre => "GENRE",
                 Column::Year => "YEAR",
                 Column::Added => "ADDED",
                 Column::Liked => "LIKED",
@@ -1308,6 +1318,7 @@ mod tests {
         Filled {
             one_album,
             credited: true,
+            genred: false,
             released: false,
             dated,
             liked: false,
@@ -3061,6 +3072,7 @@ mod tests {
             Some(Column::Title),
             Some(Column::Artist),
             Some(Column::Album),
+            Some(Column::Genre),
             Some(Column::Year),
             Some(Column::Added),
             Some(Column::Liked),
@@ -3244,10 +3256,12 @@ mod tests {
         mixed[0].added = Some("2020-01-01T00:00:00".into());
         mixed[1].plays = Some(0);
         mixed[1].released = Some(music::ReleaseDate::Year(1999));
-        // Neither of the two no column stands for: the list has to offer
+        mixed[0].genres = vec!["Jazz".into()];
+        // None of the three no column stands for: the list has to offer
         // them.
-        let every = Column::ALL.map(|c| (c != Column::Liked && c != Column::Random).then_some(c));
-        let every: Vec<Column> = every.into_iter().flatten().collect();
+        let hidden = [Column::Genre, Column::Liked, Column::Random];
+        let every = Column::ALL.into_iter().filter(|c| !hidden.contains(c));
+        let every: Vec<Column> = every.collect();
         assert_eq!(sortable(&mixed, 200), every);
         // Seventy columns inside the ring, past the scrollbar's: room for
         // a date and a count, which take the album's. One fewer is not.

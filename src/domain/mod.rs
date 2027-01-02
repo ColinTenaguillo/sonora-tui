@@ -177,6 +177,10 @@ pub struct Track {
     /// Discord status can be named after.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub album_artist: String,
+    /// The genres its service files it under, in its order. Left out of the
+    /// history, which is never put in the order of them.
+    #[serde(skip)]
+    pub genres: Vec<String>,
     /// How many times it was played, when the service counts: the user's
     /// own plays on a server of theirs, everyone's on Spotify. Left out of
     /// the history, where it would only go stale.
@@ -291,6 +295,7 @@ impl Track {
             album_artist: String::new(),
             plays: None,
             service: None,
+            genres: Vec::new(),
             musicbrainz: MusicBrainz::default(),
         }
     }
