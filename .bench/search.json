@@ -1,0 +1,436 @@
+[
+ {
+  "feature": "rank",
+  "name": "own catalogue",
+  "file": "src/catalogue/session.rs",
+  "old": "match self.whole() && !self.shape.editable() {",
+  "new": "match self.whole() {"
+ },
+ {
+  "feature": "rank",
+  "name": "server its own",
+  "file": "src/catalogue/session.rs",
+  "old": "match self.whole() && !self.shape.editable() {",
+  "new": "match false {"
+ },
+ {
+  "feature": "rank",
+  "name": "editable songs kept",
+  "file": "src/catalogue/session.rs",
+  "old": "true => read_and_kept(&self.saved.all_songs, self.api.all_tracks()).await,",
+  "new": "true => self.api.all_tracks().await,"
+ },
+ {
+  "feature": "rank",
+  "name": "editable albums kept",
+  "file": "src/catalogue/session.rs",
+  "old": "true if self.shape.editable() => {",
+  "new": "true if false => {"
+ },
+ {
+  "feature": "rank",
+  "name": "library songs",
+  "file": "src/catalogue/session.rs",
+  "old": "tracks: read(songs),",
+  "new": "tracks: Vec::new(),"
+ },
+ {
+  "feature": "rank",
+  "name": "library albums",
+  "file": "src/catalogue/session.rs",
+  "old": "albums: read(albums),",
+  "new": "albums: Vec::new(),"
+ },
+ {
+  "feature": "rank",
+  "name": "library lists",
+  "file": "src/catalogue/session.rs",
+  "old": "playlists: read(&saved.playlists),",
+  "new": "playlists: Vec::new(),"
+ },
+ {
+  "feature": "rank",
+  "name": "unlike",
+  "file": "src/catalogue/session.rs",
+  "old": "let_go(&self.saved.songs, |song| song.id.as_ref() == Some(&id));",
+  "new": "let _ = id;"
+ },
+ {
+  "feature": "rank",
+  "name": "unlike only off",
+  "file": "src/catalogue/session.rs",
+  "old": "        if !on {\n            let id = music::TrackId",
+  "new": "        if true {\n            let id = music::TrackId"
+ },
+ {
+  "feature": "rank",
+  "name": "album off",
+  "file": "src/catalogue/session.rs",
+  "old": "let_go(&self.saved.albums, |album| album.id.as_str() == id);",
+  "new": "let _ = id;"
+ },
+ {
+  "feature": "rank",
+  "name": "album only off",
+  "file": "src/catalogue/session.rs",
+  "old": "Favourable::Album(id) if !on =>",
+  "new": "Favourable::Album(id) =>"
+ },
+ {
+  "feature": "rank",
+  "name": "list off",
+  "file": "src/catalogue/session.rs",
+  "old": "let_go(&self.saved.playlists, |list| list.id.as_str() == id);",
+  "new": "let _ = id;"
+ },
+ {
+  "feature": "rank",
+  "name": "list deleted",
+  "file": "src/catalogue/session.rs",
+  "old": "let_go(&self.saved.playlists, |list| list.id.as_str() == uuid);\n",
+  "new": ""
+ },
+ {
+  "feature": "rank",
+  "name": "mixed with a failure",
+  "file": "src/catalogue/session.rs",
+  "old": "found.mixed.filter(|_| trouble.is_none())",
+  "new": "found.mixed"
+ },
+ {
+  "feature": "rank",
+  "name": "portrait",
+  "file": "src/catalogue/session.rs",
+  "old": "portraits.get(&artist.id).cloned().or_else(cover)",
+  "new": "cover()"
+ },
+ {
+  "feature": "rank",
+  "name": "cover",
+  "file": "src/catalogue/session.rs",
+  "old": "portraits.get(&artist.id).cloned().or_else(cover)",
+  "new": "portraits.get(&artist.id).cloned().or_else(|| cover().filter(|_| false))"
+ },
+ {
+  "feature": "rank",
+  "name": "cover of mine",
+  "file": "src/catalogue/session.rs",
+  "old": "[&found, &mine]);\n        Ok",
+  "new": "[&found, &found]);\n        Ok"
+ },
+ {
+  "feature": "rank",
+  "name": "rest each once",
+  "file": "src/catalogue/session.rs",
+  "old": ".filter(|row| listed.insert(id(row)))",
+  "new": ".filter(|row| !listed.contains(&id(row)))"
+ },
+ {
+  "feature": "rank",
+  "name": "rest of songs",
+  "file": "src/catalogue/session.rs",
+  "old": "and_the_rest(tracks, found.tracks.clone(), id)",
+  "new": "and_the_rest(tracks, Vec::new(), id)"
+ },
+ {
+  "feature": "rank",
+  "name": "rest of artists",
+  "file": "src/catalogue/session.rs",
+  "old": "and_the_rest(artists, named, |a| a.id.clone())",
+  "new": "{ let _: Vec<Artist> = named; artists }"
+ },
+ {
+  "feature": "rank",
+  "name": "no day added",
+  "file": "src/catalogue/session.rs",
+  "old": "tracks.iter_mut().for_each(|track| track.added_at = None);\n        let albums",
+  "new": "let _ = &mut tracks;\n        let albums"
+ },
+ {
+  "feature": "rank",
+  "name": "aliases",
+  "file": "src/catalogue/session.rs",
+  "old": "song.id.iter().chain(&song.meta.aliases)",
+  "new": "song.id.iter()"
+ },
+ {
+  "feature": "best",
+  "name": "cursor follows",
+  "file": "src/shell/mod.rs",
+  "old": "let again = rows.iter().position(|row| Some(id(row)) == lit);",
+  "new": "let again = rows.iter().position(|row| Some(id(row)) == lit).filter(|_| false);"
+ },
+ {
+  "feature": "best",
+  "name": "first stays first",
+  "file": "src/shell/mod.rs",
+  "old": "shown.get(at).filter(|_| at > 0).map(&id)",
+  "new": "shown.get(at).map(&id)"
+ },
+ {
+  "feature": "best",
+  "name": "best of a part",
+  "file": "src/catalogue/session.rs",
+  "old": "results.best = None;\n                give",
+  "new": "give"
+ },
+ {
+  "feature": "best",
+  "name": "deleted song",
+  "file": "src/catalogue/session.rs",
+  "old": "Hit::Song(song) => !self.on_disk",
+  "new": "Hit::Song(song) => true || !self.on_disk"
+ },
+ {
+  "feature": "best",
+  "name": "no page",
+  "file": "src/catalogue/session.rs",
+  "old": "            hit => hit.opens(),\n",
+  "new": "            _ => true,\n"
+ },
+ {
+  "feature": "best",
+  "name": "first of any kind",
+  "file": "src/catalogue/session.rs",
+  "old": "hits.iter().find(shown).and_then(kind_of)",
+  "new": "hits.iter().filter(shown).last().and_then(kind_of)"
+ },
+ {
+  "feature": "best",
+  "name": "own row again",
+  "file": "src/shell/searchview.rs",
+  "old": "let above = usize::from(results.best == Some(kind));",
+  "new": "let above = usize::from(false && results.best == Some(kind));"
+ },
+ {
+  "feature": "best",
+  "name": "lit follows to best",
+  "file": "src/shell/mod.rs",
+  "old": "        } else if lit.is_some() && lit == best {",
+  "new": "        } else if false && lit == best {"
+ },
+ {
+  "feature": "best",
+  "name": "never moved",
+  "file": "src/shell/mod.rs",
+  "old": "        if first {\n            self.top",
+  "new": "        if false && first {\n            self.top"
+ },
+ {
+  "feature": "best",
+  "name": "emptied row",
+  "file": "src/shell/mod.rs",
+  "old": "        self.stay_on_a_section();\n    }\n\n    /// The card the place",
+  "new": "    }\n\n    /// The card the place"
+ },
+ {
+  "feature": "best",
+  "name": "best deleted",
+  "file": "src/shell/mod.rs",
+  "old": "        if first && results.best == Some(crate::search::Kind::Track) {",
+  "new": "        if false && first {"
+ },
+ {
+  "feature": "best",
+  "name": "other deleted",
+  "file": "src/shell/mod.rs",
+  "old": "        if first && results.best == Some(crate::search::Kind::Track) {",
+  "new": "        if results.best == Some(crate::search::Kind::Track) {"
+ },
+ {
+  "feature": "best",
+  "name": "deleted alone",
+  "file": "src/shell/mod.rs",
+  "old": "        for search in self.searches() {\n            search.stay_on_a_section();\n        }\n",
+  "new": ""
+ },
+ {
+  "feature": "best",
+  "name": "plays from",
+  "file": "src/shell/mod.rs",
+  "old": "true => listed.iter().position(first).unwrap_or(0),",
+  "new": "true => 0,"
+ },
+ {
+  "feature": "best",
+  "name": "plays the list",
+  "file": "src/shell/mod.rs",
+  "old": "if in_tracks || best {",
+  "new": "if in_tracks {"
+ },
+ {
+  "feature": "best",
+  "name": "row by target",
+  "file": "src/shell/mod.rs",
+  "old": "found_again(row.selected, &before, &after, |item| item.card().target)",
+  "new": "{ let _ = (&before, &after); row.selected }"
+ },
+ {
+  "feature": "best",
+  "name": "kind said",
+  "file": "src/shell/searchview.rs",
+  "old": "Kind::Album => \"Album\",",
+  "new": "Kind::Album => \"\","
+ },
+ {
+  "feature": "best",
+  "name": "whole or not",
+  "file": "src/shell/searchview.rs",
+  "old": "if y + height > bottom {",
+  "new": "if false {"
+ },
+ {
+  "feature": "best",
+  "name": "shade",
+  "file": "src/shell/searchview.rs",
+  "old": "    if focused {\n        // The whole of what Enter opens",
+  "new": "    if false && focused {\n        // The whole of what Enter opens"
+ },
+ {
+  "feature": "reset",
+  "name": "out remembered",
+  "file": "src/playback/queue.rs",
+  "old": "            self.out.push(taken.entry.clone());",
+  "new": "            let _ = &taken;"
+ },
+ {
+  "feature": "reset",
+  "name": "out let go",
+  "file": "src/playback/queue.rs",
+  "old": "            self.out.retain(|entry| entry.uid != taken.entry.uid);\n",
+  "new": ""
+ },
+ {
+  "feature": "reset",
+  "name": "deleted stays out",
+  "file": "src/playback/queue.rs",
+  "old": "        self.out.retain(|entry| !ids.contains(&entry.track.id));\n",
+  "new": ""
+ },
+ {
+  "feature": "reset",
+  "name": "gone is not laid",
+  "file": "src/playback/queue.rs",
+  "old": "        self.laid.retain(|uid| !left.contains(uid));\n",
+  "new": "        let _ = &left;\n"
+ },
+ {
+  "feature": "reset",
+  "name": "source back",
+  "file": "src/playback/queue.rs",
+  "old": "                source: Source::Context,\n                passed_over: false,",
+  "new": "                passed_over: false,"
+ },
+ {
+  "feature": "reset",
+  "name": "passed over",
+  "file": "src/playback/queue.rs",
+  "old": "                source: Source::Context,\n                passed_over: false,",
+  "new": "                source: Source::Context,"
+ },
+ {
+  "feature": "reset",
+  "name": "after the last played",
+  "file": "src/playback/queue.rs",
+  "old": "let after = last.map_or(0, |at| at + 1);",
+  "new": "let after = last.map_or(0, |_| 0);"
+ },
+ {
+  "feature": "reset",
+  "name": "shuffled anew",
+  "file": "src/playback/queue.rs",
+  "old": "            self.mix(|_| true, rng);\n        }\n        true",
+  "new": "        }\n        let _ = rng;\n        true"
+ },
+ {
+  "feature": "reset",
+  "name": "nothing plays",
+  "file": "src/playback/queue.rs",
+  "old": "!self.laid.is_empty() && self.playing().is_some() && !uids",
+  "new": "!self.laid.is_empty() && !uids"
+ },
+ {
+  "feature": "reset",
+  "name": "nothing laid",
+  "file": "src/playback/queue.rs",
+  "old": "!self.laid.is_empty() && self.playing().is_some() && !uids",
+  "new": "self.playing().is_some() && !uids"
+ },
+ {
+  "feature": "reset",
+  "name": "session",
+  "file": "src/playback/queue.rs",
+  "old": "            self.laid.clear();\n            self.out.clear();\n        }\n        let mut list",
+  "new": "            self.out.clear();\n        }\n        let mut list"
+ },
+ {
+  "feature": "reset",
+  "name": "saved",
+  "file": "src/playback/queue.rs",
+  "old": "self.laid = laid.map(|entry| entry.uid).collect();",
+  "new": "self.laid = laid.map(|entry| entry.uid).take(0).collect();"
+ },
+ {
+  "feature": "reset",
+  "name": "dead ends",
+  "file": "src/playback/queue.rs",
+  "old": "        self.forget_dead_ends();\n        self.forget_recommendations();\n        if std::mem::take(&mut self.shuffled)",
+  "new": "        self.forget_recommendations();\n        if std::mem::take(&mut self.shuffled)"
+ },
+ {
+  "feature": "reset",
+  "name": "home",
+  "file": "src/playback/queue.rs",
+  "old": "        self.home.clear();\n        // What autoplay found",
+  "new": "        // What autoplay found"
+ },
+ {
+  "feature": "reset",
+  "name": "new list laid",
+  "file": "src/playback/queue.rs",
+  "old": "        self.laid = self.list.iter().map(|e| e.uid).collect();\n",
+  "new": ""
+ },
+ {
+  "feature": "reset",
+  "name": "new list out",
+  "file": "src/playback/queue.rs",
+  "old": "        self.laid = self.list.iter().map(|e| e.uid).collect();\n        self.out.clear();\n",
+  "new": "        self.laid = self.list.iter().map(|e| e.uid).collect();\n"
+ },
+ {
+  "feature": "reset",
+  "name": "tags of those out",
+  "file": "src/playback/queue.rs",
+  "old": "self.list.iter_mut().chain(&mut self.out)",
+  "new": "self.list.iter_mut()"
+ },
+ {
+  "feature": "reset",
+  "name": "cursor",
+  "file": "src/shell/mod.rs",
+  "old": "        self.follow_queue_cursor(lit, self.queue.position());\n        self.say(\"the queue is back",
+  "new": "        let _ = lit;\n        self.say(\"the queue is back"
+ },
+ {
+  "feature": "reset",
+  "name": "cursor of one gone",
+  "file": "src/shell/mod.rs",
+  "old": "self.follow_queue_cursor(lit, self.queue.position());\n        self.say(\"the queue is back",
+  "new": "self.follow_queue_cursor(lit, 0);\n        self.say(\"the queue is back"
+ },
+ {
+  "feature": "reset",
+  "name": "picks go",
+  "file": "src/shell/mod.rs",
+  "old": "        self.let_picks_go();\n        // Rows may be gone",
+  "new": "        // Rows may be gone"
+ },
+ {
+  "feature": "reset",
+  "name": "said",
+  "file": "src/shell/mod.rs",
+  "old": "            self.say(\"the queue is as it was started: nothing to put back\");\n",
+  "new": ""
+ }
+]
