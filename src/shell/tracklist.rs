@@ -165,8 +165,8 @@ impl TrackListState {
     /// The columns the sort key walks: those on screen, as a sort by one
     /// that is not would look like a key that scrambles the list. Added
     /// too on a list drawn in the order its songs were added, which that
-    /// sort keeps or turns round; and the three sorts no column stands for,
-    /// where the list has them.
+    /// sort keeps or turns round; and the sorts no column stands for, where
+    /// the list has them.
     pub fn sortable(&self) -> Vec<Column> {
         let drawn = self.drawn.get();
         if !drawn.contains(&true) {
@@ -177,6 +177,7 @@ impl TrackListState {
             Column::Liked => self.mixes && self.filled.get().liked,
             Column::Random => self.mixes,
             Column::Genre => self.mixes && self.filled.get().genred,
+            Column::AddedBy => self.filled.get().shared,
             _ => *drawn,
         };
         let columns = Column::ALL.into_iter().zip(drawn).filter(offered);
@@ -394,11 +395,16 @@ pub fn visible_rows_of(height: u16, banner: Option<bool>, chrome: Chrome) -> usi
 }
 
 /// The tracks the filter box keeps, each with where it stands in the
-/// list: title, artist or album, matched as [`super::fuzzy::rank`]
-/// matches -- without case or accents, a word at a time.
+/// list: title, artist, album or who added it, matched as
+/// [`super::fuzzy::rank`] matches -- without case or accents, a word at a
+/// time.
 pub fn filter<'a>(tracks: &'a [Track], needle: &str) -> Vec<(usize, &'a Track)> {
     super::fuzzy::ranked(tracks.iter().enumerate(), needle, |t| {
-        vec![&t.title, &t.artist, &t.album]
+        let by = t.added_by.iter().map(String::as_str);
+        [&*t.title, &t.artist, &t.album]
+            .into_iter()
+            .chain(by)
+            .collect()
     })
 }
 
@@ -437,6 +443,7 @@ pub fn visible<'a>(
                 t.released.map(music::ReleaseDate::parts)
             }),
             Column::Added => order_by(&mut kept, descends, |t| t.added.as_deref()),
+            Column::AddedBy => order_by(&mut kept, descends, |t| t.added_by.as_deref().map(fold)),
             Column::Liked => order_by(&mut kept, descends, |t| favourites.since(&t.id)),
             Column::Random => {
                 use std::hash::BuildHasher;
@@ -477,6 +484,8 @@ struct Columns {
     album: u16,
     year: u16,
     added: u16,
+    /// Who added it, where no day is drawn to name them under.
+    added_by: u16,
     plays: u16,
     duration: u16,
 }
@@ -491,6 +500,7 @@ impl Columns {
             0,
             self.year,
             self.added,
+            self.added_by,
             0,
             self.plays,
             self.duration,
@@ -577,6 +587,10 @@ pub(super) struct Filled {
     /// Not every row came out the same year, as those of one album do.
     released: bool,
     dated: bool,
+    /// A row names who added it.
+    named: bool,
+    /// Not every row was added by the same person, as in a shared playlist.
+    shared: bool,
     /// A row is a favourite whose day is known, and not the very day ADDED
     /// goes by, as on a list of the favourites themselves.
     liked: bool,
@@ -601,6 +615,8 @@ impl Filled {
                 one != next
             }),
             dated: any_added(tracks),
+            named: tracks.iter().any(|t| t.added_by.is_some()),
+            shared: (tracks.windows(2)).any(|two| two[0].added_by != two[1].added_by),
             liked: tracks.iter().any(|t| {
                 let since = favourites.since(&t.id);
                 since.is_some() && since != t.added.as_deref()
@@ -648,8 +664,13 @@ fn columns(width: u16, filled: Filled) -> Columns {
     // count in a narrow pane, where the title needs the room more.
     let roomy = width >= 70;
     let added = if filled.dated && roomy { 12 } else { 0 };
+    let added_by = if filled.named && !filled.dated && roomy {
+        12
+    } else {
+        0
+    };
     let plays = if roomy { filled.plays } else { 0 };
-    let fixed = number + thumb_width() + duration + added + plays;
+    let fixed = number + thumb_width() + duration + added + added_by + plays;
     let flexible = width.saturating_sub(fixed);
     // A year and the gap after it, or its sorted header. The first to go:
     // only where the three text columns keep their room.
@@ -668,6 +689,7 @@ fn columns(width: u16, filled: Filled) -> Columns {
         album,
         year,
         added,
+        added_by,
         plays,
         duration,
     }
@@ -1077,6 +1099,7 @@ fn render_header(
                 Column::Genre => "GENRE",
                 Column::Year => "YEAR",
                 Column::Added => "ADDED",
+                Column::AddedBy => "ADDED BY",
                 Column::Liked => "LIKED",
                 Column::Plays => "PLAYS",
                 Column::Duration => "TIME",
@@ -1101,6 +1124,8 @@ fn render_header(
     put(frame, &label(labels.album, Column::Album), cols.album, left);
     put(frame, &label("YEAR", Column::Year), cols.year, left);
     put(frame, &label("ADDED", Column::Added), cols.added, left);
+    let by = label("ADDED BY", Column::AddedBy);
+    put(frame, &by, cols.added_by, left);
     // Right-aligned, over counts that line up by their last digit, a
     // blank short of the column's edge.
     let plays = format!("{} ", label("PLAYS", Column::Plays));
@@ -1217,7 +1242,15 @@ fn render_row<F>(
     cells.text(frame, &track.album, cols.album, detail, left);
     let year = track.released.map(|date| date.year().to_string());
     cells.text(frame, &year.unwrap_or_default(), cols.year, detail, left);
+    // Who added it goes under the day, on the last line of the row.
+    let by = track.added_by.as_deref().unwrap_or_default();
+    let mut under = Cells {
+        x: cells.x,
+        ..Cells::new(area, cells.y + 1, area.height >= THUMB_ROWS)
+    };
+    under.text(frame, by, cols.added.saturating_sub(1), detail, left);
     cells.text(frame, added_day(track), cols.added, detail, left);
+    cells.text(frame, by, cols.added_by, detail, left);
     let plays = track.plays.map(grouped).unwrap_or_default();
     let plays = format!(
         "{plays:>w$} ",
@@ -1321,6 +1354,8 @@ mod tests {
             genred: false,
             released: false,
             dated,
+            named: false,
+            shared: false,
             liked: false,
             hearted: true,
             plays,
@@ -2569,6 +2604,7 @@ mod tests {
             ] {
                 let filled = Filled {
                     released: true,
+                    named: true,
                     ..filled(in_collection, dated, plays)
                 };
                 let c = columns(w, filled);
@@ -2579,6 +2615,7 @@ mod tests {
                     + c.album
                     + c.year
                     + c.added
+                    + c.added_by
                     + c.plays
                     + c.duration;
                 assert!(
@@ -2587,6 +2624,41 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn who_added_a_song_is_not_named_under_the_list_where_the_fold_cuts_its_row() {
+        let mut all = tracks(9);
+        for track in &mut all {
+            track.added = Some("2021-03-20".into());
+            track.added_by = Some("Sam".into());
+        }
+        let refs: Vec<&Track> = all.iter().collect();
+        let state = TrackListState::default();
+        let favourites = crate::shell::Kept::default();
+        let named = (4..16).map(|height| {
+            let buf = crate::shell::geometry::draw(140, height + 1, |f, area, palette| {
+                let list = TrackList {
+                    labels: Labels::TRACKS,
+                    tracks: &refs,
+                    state: &state,
+                    focused: true,
+                    playing: None,
+                    tier: super::super::nowplaying::Tier::Low,
+                    banner: None,
+                    chrome: Chrome::Bare,
+                    filtering: false,
+                    favourites: &favourites,
+                };
+                render(f, Rect { height, ..area }, palette, list, |_, _, _, _| {
+                    false
+                })
+            });
+            let under = crate::shell::geometry::row(&buf, height);
+            assert_eq!(under.trim(), "", "a list {height} rows high");
+            crate::shell::geometry::text(&buf).matches("Sam").count()
+        });
+        assert!(named.max() > Some(2), "one on each whole row");
     }
 
     #[test]
@@ -3075,6 +3147,7 @@ mod tests {
             Some(Column::Genre),
             Some(Column::Year),
             Some(Column::Added),
+            Some(Column::AddedBy),
             Some(Column::Liked),
             Some(Column::Plays),
             Some(Column::Duration),
@@ -3257,9 +3330,14 @@ mod tests {
         mixed[1].plays = Some(0);
         mixed[1].released = Some(music::ReleaseDate::Year(1999));
         mixed[0].genres = vec!["Jazz".into()];
-        // None of the three no column stands for: the list has to offer
-        // them.
-        let hidden = [Column::Genre, Column::Liked, Column::Random];
+        // None of those no column stands for: the list has to offer them,
+        // or several people to have added to it.
+        let hidden = [
+            Column::Genre,
+            Column::AddedBy,
+            Column::Liked,
+            Column::Random,
+        ];
         let every = Column::ALL.into_iter().filter(|c| !hidden.contains(c));
         let every: Vec<Column> = every.collect();
         assert_eq!(sortable(&mixed, 200), every);

@@ -1201,6 +1201,9 @@ pub(super) fn track(t: music::Track) -> Track {
         disc_number: (t.disc_number > 0).then_some(t.disc_number),
         album_artist: t.album_artist.to_string(),
         genres: t.genres,
+        added_by: (t.meta.added_by.as_ref())
+            .map(|by| by.name.clone())
+            .filter(|name| !name.is_empty()),
         plays: t.meta.playcount,
         service: None,
         musicbrainz: crate::domain::MusicBrainz {
@@ -3054,8 +3057,16 @@ impl Session {
     }
 
     async fn read_playlist(&self, uuid: &str) -> Result<Vec<Track>> {
-        let tracks = self.api.playlist_tracks(uuid).await.map_err(error)?;
-        Ok(self.tracks(tracks))
+        // Spotify gives the songs alone with the ids of the accounts that
+        // added them, and with their names as part of the playlist, where
+        // more than one account did.
+        let tracks = match self.service() {
+            Some(crate::config::ProviderKind::Spotify) => {
+                self.api.playlist(uuid).await.map(|read| read.tracks)
+            }
+            _ => self.api.playlist_tracks(uuid).await,
+        };
+        Ok(self.tracks(tracks.map_err(error)?))
     }
 
     /// Whether pages of `kind` are cheap enough to read while the cursor
@@ -5502,6 +5513,38 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(track(song).genres, genres);
+    }
+
+    #[test]
+    fn a_song_of_a_shared_playlist_says_who_put_it_there() {
+        let by = |name: Option<&str>| {
+            let mut song = music::Track::default();
+            let by = name.map(|name| music::Contributor {
+                name: name.into(),
+                ..music::Contributor::unnamed("sam")
+            });
+            song.meta.edit(|meta| meta.added_by = by.map(Arc::new));
+            track(song).added_by
+        };
+        assert_eq!(by(Some("Sam")).as_deref(), Some("Sam"));
+        assert_eq!((by(Some("")), by(None)), (None, None));
+    }
+
+    #[tokio::test]
+    async fn a_spotify_playlist_is_read_as_the_one_that_names_who_added_its_songs() {
+        for (service, by) in [("spotify", "Sam"), ("tidal", "account-1")] {
+            let mut song = a_track("1");
+            let account = Arc::new(music::Contributor::unnamed("account-1"));
+            song.meta.edit(|meta| meta.added_by = Some(account));
+            let shelf = Arc::new(crate::catalogue::Shelf {
+                service: Some(service),
+                tracks: [("pl".to_owned(), vec![song])].into(),
+                ..Default::default()
+            });
+            let session = super::Session::sample_with(shelf);
+            let read = session.playlist_tracks("pl").await.expect("read");
+            assert_eq!(read[0].added_by.as_deref(), Some(by), "{service}");
+        }
     }
 
     #[test]
