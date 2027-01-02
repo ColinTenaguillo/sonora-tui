@@ -1,0 +1,156 @@
+[
+ {
+  "feature": "reset",
+  "name": "moved up had not played",
+  "file": "src/playback/queue.rs",
+  "old": "        let own = |entry: &&Entry| entry.source == Source::Context;\n        let played = (0",
+  "new": "        let own = |_: &&Entry| true;\n        let played = (0"
+ },
+ {
+  "feature": "reset",
+  "name": "passed over",
+  "file": "src/playback/queue.rs",
+  "old": "                source: Source::Context,\n                passed_over: false,\n                ..here",
+  "new": "                source: Source::Context,\n                ..here"
+ },
+ {
+  "feature": "reset",
+  "name": "another list in a session",
+  "file": "src/playback/queue.rs",
+  "old": "            self.origin = None;\n            self.laid.clear();\n",
+  "new": "            self.origin = None;\n"
+ },
+ {
+  "feature": "reset",
+  "name": "dead ends",
+  "file": "src/playback/queue.rs",
+  "old": "        self.forget_dead_ends();\n        self.forget_recommendations();\n        if std::mem::take(&mut self.shuffled)",
+  "new": "        self.forget_recommendations();\n        if std::mem::take(&mut self.shuffled)"
+ },
+ {
+  "feature": "reset",
+  "name": "recommendations",
+  "file": "src/playback/queue.rs",
+  "old": "        self.forget_dead_ends();\n        self.forget_recommendations();\n        if std::mem::take(&mut self.shuffled)",
+  "new": "        self.forget_dead_ends();\n        if std::mem::take(&mut self.shuffled)"
+ },
+ {
+  "feature": "reset",
+  "name": "home",
+  "file": "src/playback/queue.rs",
+  "old": "        self.home.clear();\n        // What autoplay found",
+  "new": "        // What autoplay found"
+ },
+ {
+  "feature": "reset",
+  "name": "marks of those out",
+  "file": "src/playback/queue.rs",
+  "old": "self.list.iter_mut().chain(&mut self.laid)",
+  "new": "self.list.iter_mut()"
+ },
+ {
+  "feature": "reset",
+  "name": "one playing not filtered",
+  "file": "src/playback/queue.rs",
+  "old": "            .retain(|entry| here.contains(&entry.uid) || !named(entry));",
+  "new": "            .retain(|entry| here.is_empty() || !named(entry));"
+ },
+ {
+  "feature": "reset",
+  "name": "queued by hand is aside",
+  "file": "src/playback/queue.rs",
+  "old": "        let place = place.filter(|_| playing.source == Source::Context);\n",
+  "new": ""
+ },
+ {
+  "feature": "reset",
+  "name": "shuffled is in turn",
+  "file": "src/playback/queue.rs",
+  "old": "self.shuffled || !self.laid[..at]",
+  "new": "!self.laid[..at]"
+ },
+ {
+  "feature": "reset",
+  "name": "and not past the last played",
+  "file": "src/playback/queue.rs",
+  "old": "next.map_or(after, |next| next.min(after))",
+  "new": "next.unwrap_or(after)"
+ },
+ {
+  "feature": "rank",
+  "name": "cover of mine",
+  "file": "src/catalogue/session.rs",
+  "old": "[&found, &mine]);\n        Ok",
+  "new": "[&found, &found]);\n        Ok"
+ },
+ {
+  "feature": "rank",
+  "name": "rest each once",
+  "file": "src/catalogue/session.rs",
+  "old": ".filter(|row| listed.insert(id(row)))",
+  "new": ".filter(|row| !listed.contains(&id(row)))"
+ },
+ {
+  "feature": "rank",
+  "name": "rest of songs",
+  "file": "src/catalogue/session.rs",
+  "old": "and_the_rest(tracks, found.tracks.clone(), id)",
+  "new": "and_the_rest(tracks, Vec::new(), id)"
+ },
+ {
+  "feature": "rank",
+  "name": "aliases",
+  "file": "src/catalogue/session.rs",
+  "old": "song.id.iter().chain(&song.meta.aliases)",
+  "new": "song.id.iter()"
+ },
+ {
+  "feature": "best",
+  "name": "cursor follows",
+  "file": "src/shell/mod.rs",
+  "old": "let again = rows.iter().position(|row| Some(id(row)) == lit);",
+  "new": "let again = rows.iter().position(|row| Some(id(row)) == lit).filter(|_| false);"
+ },
+ {
+  "feature": "best",
+  "name": "own row again",
+  "file": "src/shell/searchview.rs",
+  "old": "let above = usize::from(results.best == Some(kind));",
+  "new": "let above = usize::from(false && results.best == Some(kind));"
+ },
+ {
+  "feature": "best",
+  "name": "never moved",
+  "file": "src/shell/mod.rs",
+  "old": "        if first {\n            self.top",
+  "new": "        if false && first {\n            self.top"
+ },
+ {
+  "feature": "best",
+  "name": "shade",
+  "file": "src/shell/searchview.rs",
+  "old": "    if focused {\n        // The whole of what Enter opens",
+  "new": "    if false && focused {\n        // The whole of what Enter opens"
+ },
+ {
+  "feature": "rank",
+  "name": "known by its other ids",
+  "file": "src/catalogue/session.rs",
+  "old": "            aliases.chain([id]).collect()\n",
+  "new": "            aliases.take(0).chain([id]).collect()\n"
+ },
+ {
+  "feature": "rank",
+  "name": "each found once",
+  "file": "src/catalogue/session.rs",
+  "old": "        listed.extend(ids);\n        new\n",
+  "new": "        new\n"
+ },
+ {
+  "feature": "best",
+  "name": "asked before carried",
+  "file": "src/shell/mod.rs",
+  "old": "        let best = searchview::best(now).and_then(|card| card.target);\n        if first {",
+  "new": "        let first = TopSection::present(shown).first().copied();\n        let first = first.is_none_or(|first| self.top == first && self.top_at_start());\n        let best = searchview::best(&self.results).and_then(|card| card.target);\n        let now = &self.results;\n        if first {"
+ }
+]
