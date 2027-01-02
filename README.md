@@ -713,7 +713,8 @@ On Linux, a volume mixer lists the stream under the song playing, as
 `L` opens them over the main pane, or in Zen beside the cover — in its place
 on a terminal under 80 columns wide. Synced lyrics follow the position, the
 line being sung in the middle, and three dots that light one by one where
-nothing is sung for five seconds or more; plain ones are a page to scroll.
+nothing is sung for five seconds or more, the end of the song included; plain
+ones are a page to scroll.
 Where the sheet tells two singers apart, the first is on the left and the one
 who answers on the right, and the backing vocals are under the line they are
 sung over, lit as they sing.
