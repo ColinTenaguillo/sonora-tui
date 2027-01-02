@@ -193,6 +193,7 @@ fn a_click_on_a_row_s_arrows_moves_along_it_and_on_see_all_opens_it_whole() {
     let mut app = with_a_long_row();
     click(&mut app, "›");
     click(&mut app, "›");
+    assert_eq!(app.home.rows[1].state.selected, 2);
     click(&mut app, "‹");
     assert_eq!((app.home.row, app.home.rows[1].state.selected), (1, 1));
     press(&mut app, KeyCode::Char('k'));
