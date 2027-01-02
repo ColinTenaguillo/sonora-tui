@@ -162,7 +162,7 @@ fn tracks_in_hand_are_not_read_again_for_the_hearts_among_them() {
     let mut app = signed_in(sidebar::Section::Tracks);
     app.update(Action::TracksLoaded {
         tracks: vec![song(1)],
-        favourites: Some(vec![(song(1).id, None)]),
+        favourites: Some(vec![(vec![song(1).id], None)]),
         asked: 1,
     });
     app.update(Action::GoToSection(sidebar::Section::Settings));

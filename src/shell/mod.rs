@@ -1619,6 +1619,9 @@ pub struct Hearts<T> {
     /// or it was given here. One taken back elsewhere keeps its own, which
     /// `since` leaves out.
     since: std::collections::HashMap<T, String>,
+    /// The ids of a favourite listed under several, by each of them: taken
+    /// back under one, its heart leaves them all.
+    same: std::collections::HashMap<T, Vec<T>>,
     /// Whether any listing was read.
     read: bool,
     /// Each change made here that no listing has shown yet.
@@ -1662,6 +1665,7 @@ impl<T> Default for Hearts<T> {
         Self {
             marked: Default::default(),
             since: Default::default(),
+            same: Default::default(),
             read: false,
             pending: Default::default(),
             seen: 0,
@@ -1693,6 +1697,15 @@ impl<T: Eq + std::hash::Hash + Clone> Hearts<T> {
     /// A follow, star or playlist made or deleted here: it stands until a
     /// listing shows it.
     fn mark(&mut self, id: T, on: bool) {
+        // One given is under that id alone until a listing says what others
+        // it goes by.
+        let same = self.same.get(&id).filter(|_| !on).cloned();
+        for id in same.unwrap_or_else(|| vec![id]) {
+            self.mark_one(id, on);
+        }
+    }
+
+    fn mark_one(&mut self, id: T, on: bool) {
         let since = crate::catalogue::Session::last_asked();
         let change = Change {
             on,
@@ -1715,16 +1728,24 @@ impl<T: Eq + std::hash::Hash + Clone> Hearts<T> {
         self.since.get(self.marked.get(id)?).map(String::as_str)
     }
 
-    /// A listing that tells when each was given, where its service does.
-    /// The days known stay: one given here may not be listed yet, or be
-    /// listed as it was before by a reading asked for earlier.
-    fn read_dated(&mut self, listed: Vec<(T, Option<String>)>, asked: u64) {
+    /// A listing that tells the ids each goes by and, where its service
+    /// does, when it was given. The days known stay: one given here may not
+    /// be listed yet, or be listed as it was before by a reading asked for
+    /// earlier.
+    fn read_dated(&mut self, listed: Vec<(Vec<T>, Option<String>)>, asked: u64) {
+        if !self.older(asked) {
+            let several = listed.iter().filter(|(ids, _)| ids.len() > 1);
+            let each = several.flat_map(|(ids, _)| ids.iter().map(|id| (id.clone(), ids.clone())));
+            self.same = each.collect();
+        }
         let pending = &self.pending;
         let newer = |id: &T| pending.get(id).is_none_or(|change| asked > change.since);
-        let dated = listed.iter().filter(|(id, _)| newer(id)).cloned();
-        self.since
-            .extend(dated.filter_map(|(id, day)| Some((id, day?))));
-        self.read(listed.into_iter().map(|(id, _)| id), asked);
+        for (ids, day) in &listed {
+            let Some(day) = day else { continue };
+            let ids = ids.iter().filter(|id| newer(id));
+            self.since.extend(ids.map(|id| (id.clone(), day.clone())));
+        }
+        self.read(listed.into_iter().flat_map(|(ids, _)| ids), asked);
     }
 
     /// A listing of the whole kind: the hearts, with each change made here
@@ -1737,13 +1758,18 @@ impl<T: Eq + std::hash::Hash + Clone> Hearts<T> {
         self.read = true;
         self.marked = listed.into_iter().collect();
         let marked = &mut self.marked;
-        self.pending.retain(|id, change| {
-            let stands = change.stands(marked.contains(id) == change.on, asked);
-            if stands {
-                Self::lay(marked, id.clone(), change.on);
-            }
-            stands
-        });
+        self.pending
+            .retain(|id, change| change.stands(marked.contains(id) == change.on, asked));
+        // What was taken back first, off every id it turns out to go by: one
+        // given since under one of them stays.
+        let (given, taken): (Vec<_>, Vec<_>) = self.pending.iter().partition(|(_, c)| c.on);
+        for (id, _) in taken {
+            let same = self.same.get(id).into_iter().flatten();
+            same.chain([id]).for_each(|id| {
+                marked.remove(id);
+            });
+        }
+        marked.extend(given.into_iter().map(|(id, _)| id.clone()));
     }
 
     /// Whether a reading asked for at `asked` is older than the listing

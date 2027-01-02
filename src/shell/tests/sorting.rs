@@ -167,7 +167,10 @@ fn playlist_of(titles: &[&str], liked: &[(u64, Option<&str>)]) -> App {
     app.state.cards = crate::state::CardLayout::List;
     app.playlists = vec![owned_playlist("road", "Road", true)];
     let loved = |(id, day): &(u64, Option<&str>)| {
-        (crate::domain::TrackId::from(*id), day.map(str::to_owned))
+        (
+            vec![crate::domain::TrackId::from(*id)],
+            day.map(str::to_owned),
+        )
     };
     app.update(Action::TracksLoaded {
         tracks: Vec::new(),
@@ -285,7 +288,7 @@ fn a_playlist_kept_in_the_order_it_was_liked_waits_for_the_hearts_to_be_read() {
     let day = Some("2024-01-02T00:00:00".to_owned());
     app.update(Action::TracksLoaded {
         tracks: Vec::new(),
-        favourites: Some(vec![(crate::domain::TrackId::from(3), day)]),
+        favourites: Some(vec![(vec![crate::domain::TrackId::from(3)], day)]),
         asked: crate::catalogue::Session::last_asked() + 1,
     });
     let screen = settled(&mut app);
@@ -298,7 +301,7 @@ fn a_kept_order_taken_up_once_the_hearts_are_read_leaves_the_cursor_on_its_track
     let newest = Sorting::new(Column::Liked, false);
     let liked = |id: crate::domain::TrackId| Action::TracksLoaded {
         tracks: Vec::new(),
-        favourites: Some(vec![(id, Some("2024-01-02T00:00:00".to_owned()))]),
+        favourites: Some(vec![(vec![id], Some("2024-01-02T00:00:00".to_owned()))]),
         asked: crate::catalogue::Session::last_asked() + 1,
     };
     let mut app = signed_in(sidebar::Section::Playlists);
@@ -418,7 +421,7 @@ fn an_album_can_be_mixed_but_not_an_artists_songs_nor_what_a_search_found() {
             request: open_request(&app),
             page: Box::new(page),
         });
-        app.change_hearts(|hearts| hearts.read_dated(vec![(first, day())], u64::MAX));
+        app.change_hearts(|hearts| hearts.read_dated(vec![(vec![first], day())], u64::MAX));
         drawn(&mut app);
         let sorts = app.artist.tracks.sortable();
         for column in [Column::Liked, Column::Random] {
@@ -478,7 +481,7 @@ fn a_list_is_put_in_the_order_of_its_genres_where_one_of_its_songs_has_any() {
 fn a_heart_given_here_keeps_its_day_until_a_listing_tells_its_own() {
     let a = || crate::domain::TrackId::from("a");
     let day = "2021-03-20T13:45:07";
-    let listed = |day: Option<&str>| vec![(a(), day.map(str::to_owned))];
+    let listed = |day: Option<&str>| vec![(vec![a()], day.map(str::to_owned))];
     let asked = || crate::catalogue::Session::last_asked() + 1;
     let mut hearts = Kept::default();
     hearts.mark(a(), true);
@@ -514,6 +517,41 @@ fn a_heart_given_here_keeps_its_day_until_a_listing_tells_its_own() {
     hearts.read_dated(listed(None), asked());
     assert!(hearts.contains(&a()));
     assert_eq!(hearts.since(&a()), None, "its day went with it");
+}
+
+#[test]
+fn a_heart_given_to_a_video_is_its_song_s_too_and_leaves_both_at_once() {
+    let [song, video] = ["song", "video"].map(crate::domain::TrackId::from);
+    let day = || Some("2024-01-02T00:00:00".to_owned());
+    let asked = || crate::catalogue::Session::last_asked() + 1;
+    for taken_back in [&song, &video] {
+        let mut hearts = Kept::default();
+        hearts.mark(video.clone(), true);
+        assert!(hearts.contains(&video) && !hearts.contains(&song));
+        hearts.read_dated(vec![(vec![song.clone(), video.clone()], day())], asked());
+        for id in [&song, &video] {
+            assert!(hearts.contains(id), "{id:?}");
+            assert_eq!(hearts.since(id), day().as_deref(), "{id:?}");
+        }
+        hearts.mark(taken_back.clone(), false);
+        assert!(!hearts.contains(&song) && !hearts.contains(&video));
+        // Given again, the service has that one alone.
+        hearts.mark(taken_back.clone(), true);
+        hearts.read_dated(vec![(vec![taken_back.clone()], day())], asked());
+        assert_eq!(hearts.len(), 1);
+        assert!(hearts.contains(taken_back));
+    }
+    // Taken back before the listing that says what it goes by is in.
+    let mut hearts = Kept::default();
+    let (both, before) = (vec![(vec![song.clone(), video.clone()], day())], asked());
+    hearts.mark(video.clone(), true);
+    hearts.mark(video.clone(), false);
+    hearts.read_dated(both.clone(), before - 1);
+    assert!(hearts.is_empty(), "{:?}", *hearts);
+    // And one of the two given since.
+    hearts.mark(song.clone(), true);
+    hearts.read_dated(both, before - 1);
+    assert!(hearts.contains(&song) && !hearts.contains(&video));
 }
 
 /// Tracks, newest first kept for it, drawn first at `width` and then at

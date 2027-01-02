@@ -12902,7 +12902,7 @@ mod tests {
         // A reading asked for since has the last word, a star given
         // elsewhere included.
         let asked = session.ask();
-        let starred = Some(vec![(crate::domain::TrackId::from("2"), None)]);
+        let starred = Some(vec![(vec![crate::domain::TrackId::from("2")], None)]);
         let mut tracks = looped.app.tracks.clone();
         let mut third = tracks[0].clone();
         (third.id, third.title) = (crate::domain::TrackId::from("3"), "Song 3".into());

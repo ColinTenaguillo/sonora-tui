@@ -1970,9 +1970,26 @@ pub fn unix_now() -> i64 {
     now.unwrap_or_default().as_secs() as i64
 }
 
-/// A favourite, and when it was liked, as `iso_time` writes it, where the
-/// service tells.
-pub type Loved = (TrackId, Option<String>);
+/// A favourite: the ids it goes by, its own first, and when it was liked,
+/// as `iso_time` writes it, where the service tells.
+pub type Loved = (Vec<TrackId>, Option<String>);
+
+/// The favourites `saved` lists, with their days where they are `dated`.
+/// YouTube Music lists a liked video as the song it is of: the video has
+/// its heart too. An id listed for itself is that one's alone.
+fn loved(saved: &[music::Track], dated: bool) -> Vec<Loved> {
+    let listed: HashSet<_> = saved.iter().filter_map(|t| t.id.as_ref()).collect();
+    let others = |t: &music::Track| {
+        let others = t.meta.aliases.iter().filter(|id| !listed.contains(id));
+        others.map(|id| track_id(id.clone())).collect::<Vec<_>>()
+    };
+    let each = saved.iter().map(|t| {
+        let mut ids = vec![track_id(t.id.clone().unwrap_or_default())];
+        ids.extend(others(t));
+        (ids, t.added_at.filter(|_| dated).map(iso_time))
+    });
+    each.collect()
+}
 
 /// `YYYY-MM-DDTHH:MM:SS` in UTC from unix seconds. The ADDED column shows
 /// the day and sorts to the second, as Sonora does, or the songs liked on
@@ -2899,13 +2916,11 @@ impl Session {
         // day its file reached the library.
         use crate::config::ProviderKind::{Jellyfin, Plex};
         let dated = !matches!(self.service(), Some(Jellyfin | Plex));
-        let loved = |t: &Track| (t.id.clone(), t.added.clone().filter(|_| dated));
-        let loved = |tracks: &[Track]| tracks.iter().map(loved).collect();
         if !self.whole() {
             let saved = read_and_kept(&self.saved.songs, self.api.saved_tracks());
-            let saved = self.tracks(saved.await.map_err(error)?);
-            let favourites = Some(loved(&saved));
-            return Ok((saved, favourites));
+            let saved = saved.await.map_err(error)?;
+            let favourites = Some(loved(&saved, dated));
+            return Ok((self.tracks(saved), favourites));
         }
         // The two song walks one after the other: on Apple Music each goes
         // through the whole library, and both at once can run into its rate
@@ -2913,7 +2928,7 @@ impl Session {
         let all = self.api.all_tracks().await.map_err(error)?;
         let all = self.tracks(all);
         let saved = match self.api.saved_tracks().await.map_err(error) {
-            Ok(saved) => Some(loved(&self.tracks(saved))),
+            Ok(saved) => Some(loved(&saved, dated)),
             Err(Error::Unauthorized) => return Err(Error::Unauthorized),
             Err(e) => {
                 tracing::warn!("no favourite tracks: {e}");
@@ -5394,7 +5409,7 @@ mod tests {
             }));
             let (_, loved) = wait(client.favourite_tracks()).expect("the stars");
             let day = Some("2021-03-20T13:45:07".to_owned());
-            assert_eq!(loved, Some(vec![(TrackId::from("a"), day)]));
+            assert_eq!(loved, Some(vec![(vec![TrackId::from("a")], day)]));
         }
         // What these date it by is the day its file reached the library.
         for service in ["jellyfin", "plex"] {
@@ -5405,7 +5420,35 @@ mod tests {
                 ..Default::default()
             }));
             let (_, loved) = wait(client.favourite_tracks()).expect("the stars");
-            assert_eq!(loved, Some(vec![(TrackId::from("a"), None)]), "{service}");
+            let day = None::<String>;
+            let listed = Some(vec![(vec![TrackId::from("a")], day)]);
+            assert_eq!(loved, listed, "{service}");
+        }
+    }
+
+    #[test]
+    fn a_favourite_goes_by_the_ids_it_was_liked_under_but_for_one_listed_for_itself() {
+        let song = |id: &str, aliases: &[&str]| {
+            let mut song = music::Track {
+                id: Some(id.into()),
+                ..Default::default()
+            };
+            let aliases = aliases.iter().map(|id| (*id).into()).collect();
+            song.meta.edit(|meta| meta.aliases = aliases);
+            song
+        };
+        let saved = vec![song("song", &["video", "other"]), song("other", &[])];
+        for all_tracks in [None, Some(Vec::new())] {
+            let client = Session::sample_with(Arc::new(crate::catalogue::Shelf {
+                saved_tracks: Some(saved.clone()),
+                all_tracks,
+                ..Default::default()
+            }));
+            let (_, loved) = wait(client.favourite_tracks()).expect("the stars");
+            let ids = loved.into_iter().flatten().map(|(ids, _)| ids);
+            let named = |ids: &[&str]| ids.iter().map(|id| TrackId::from(*id)).collect();
+            let expected: [Vec<TrackId>; 2] = [named(&["song", "video"]), named(&["other"])];
+            assert!(ids.eq(expected));
         }
     }
 
