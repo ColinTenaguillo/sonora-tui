@@ -1034,29 +1034,28 @@ impl SearchState {
         self.top_scroll = 0;
     }
 
-    /// More of the same search landed over the rows `shown`. The place
-    /// reached in a kind stands where its rows begin with the ones shown,
-    /// so it still names the same row; elsewhere it starts over. A place
-    /// the keys never moved from the first section drawn follows that
-    /// section as new ones land above it.
+    /// More of the same search landed over the rows `shown`: what fits the
+    /// words better may land among them, so the cursor stays on its row
+    /// wherever that is now. A place the keys never moved from the first
+    /// section drawn follows that section as new ones land above it.
     fn carry_place(&mut self, shown: &crate::search::Results) {
-        let now = &self.results;
-        if !begins_with(&now.tracks, &shown.tracks, |t| &t.id.0) {
-            self.tracks = tracklist::TrackListState::default();
-        }
-        if !begins_with(&now.albums, &shown.albums, |a| &a.id) {
-            self.albums = grid::GridState::default();
-            self.top_albums = carousel::CarouselState::default();
-        }
-        if !begins_with(&now.artists, &shown.artists, |a| &a.id) {
-            self.artists = grid::GridState::default();
-            self.top_artists = carousel::CarouselState::default();
-        }
-        if !begins_with(&now.playlists, &shown.playlists, |p| &p.uuid) {
-            self.playlists = grid::GridState::default();
-        }
+        // Asked before the places are carried: a row moves up to the first
+        // as the ones above it go, and the keys were on it all the same.
         let first = searchview::TopSection::present(shown).first().copied();
-        if first.is_none_or(|first| self.top == first && self.top_at_start()) {
+        let first = first.is_none_or(|first| self.top == first && self.top_at_start());
+        let now = &self.results;
+        let drawn = |tracks| tracklist::visible(tracks, &self.tracks, &Default::default());
+        let (before, after) = (drawn(&shown.tracks), drawn(&now.tracks));
+        self.tracks.selected = found_again(self.tracks.selected, &before, &after, |t| &t.id.0);
+        for at in [&mut self.albums.selected, &mut self.top_albums.selected] {
+            *at = found_again(*at, &shown.albums, &now.albums, |a| &a.id);
+        }
+        for at in [&mut self.artists.selected, &mut self.top_artists.selected] {
+            *at = found_again(*at, &shown.artists, &now.artists, |a| &a.id);
+        }
+        let list = &mut self.playlists.selected;
+        *list = found_again(*list, &shown.playlists, &now.playlists, |p| &p.uuid);
+        if first {
             let present = searchview::TopSection::present(&self.results);
             self.top = present.first().copied().unwrap_or_default();
         }
@@ -2137,10 +2136,13 @@ fn page_name(section: sidebar::Section) -> &'static str {
     }
 }
 
-/// Whether `rows` begin with the rows `shown`, told apart by `id`: a
-/// place among those shown then names the same row in `rows`.
-fn begins_with<T>(rows: &[T], shown: &[T], id: impl Fn(&T) -> &String) -> bool {
-    rows.len() >= shown.len() && shown.iter().zip(rows).all(|(a, b)| id(a) == id(b))
+/// Where the row `at` of those `shown` is among `rows`, told apart by `id`.
+/// On the first, where the keys start, it is on the first: what lands above
+/// fits better. So it is where the row is gone.
+fn found_again<T>(at: usize, shown: &[T], rows: &[T], id: impl Fn(&T) -> &String) -> usize {
+    let lit = shown.get(at).filter(|_| at > 0).map(&id);
+    let again = rows.iter().position(|row| Some(id(row)) == lit);
+    again.unwrap_or(0)
 }
 
 /// The words a search box asks for, without the spaces typed around them:

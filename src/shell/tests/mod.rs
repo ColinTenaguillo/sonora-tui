@@ -386,8 +386,9 @@ fn some_results() -> crate::search::Results {
     crate::search::Results {
         query: "daft punk".into(),
         tracks: (0..6)
-            .map(|i| {
-                crate::domain::Track::sample(
+            .map(|i| crate::domain::Track {
+                id: crate::domain::TrackId::from(i + 1),
+                ..crate::domain::Track::sample(
                     &format!("Track {i}"),
                     "Daft Punk",
                     std::time::Duration::from_secs(200),

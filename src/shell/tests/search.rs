@@ -1873,8 +1873,7 @@ fn keys_pressed_while_a_search_lands_keep_their_place_in_the_rows_already_shown(
     // The albums land; the artists drawn are the same ones.
     app.update(Action::SearchPreview(Box::new(some_results())));
     assert_eq!(lit(&app).as_deref(), Some("Artist 1"));
-    // An artist lands ahead of them: each place behind it would name
-    // another, so the place in the artists starts over.
+    // An artist lands ahead of them, and the place is a card further on.
     let mut ahead = some_results();
     ahead.artists.insert(
         0,
@@ -1886,7 +1885,7 @@ fn keys_pressed_while_a_search_lands_keep_their_place_in_the_rows_already_shown(
         },
     );
     app.update(Action::SearchPreview(Box::new(ahead.clone())));
-    assert_eq!(lit(&app).as_deref(), Some("Artist X"));
+    assert_eq!(lit(&app).as_deref(), Some("Artist 1"));
     // In the tracks too, through the whole answer.
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Char('j'));
@@ -1895,13 +1894,13 @@ fn keys_pressed_while_a_search_lands_keep_their_place_in_the_rows_already_shown(
     app.update(Action::SearchLoaded(Box::new(ahead.clone())));
     assert_eq!(lit_track(&app).as_deref(), Some("Track 1"));
     // A track the answer no longer holds, as one deleted meanwhile.
-    ahead.tracks.pop();
+    ahead.tracks.remove(1);
     app.update(Action::SearchLoaded(Box::new(ahead)));
     assert_eq!(lit_track(&app).as_deref(), Some("Track 0"));
 }
 
 #[test]
-fn a_place_stands_while_its_rows_only_grow_and_starts_over_once_one_lands_ahead() {
+fn a_place_stays_on_its_row_as_others_land_around_it_and_on_the_first_where_it_was() {
     let mut app = signed_in(sidebar::Section::Music);
     app.update(Action::BeginSearch);
     for c in "daft punk".chars() {
@@ -1938,15 +1937,36 @@ fn a_place_stands_while_its_rows_only_grow_and_starts_over_once_one_lands_ahead(
     app.update(Action::SearchPreview(Box::new(whole.clone())));
     let tracks = searchview::TopSection::Tracks;
     assert_eq!(places(&app), (tracks, [1, 2, 3], [1, 2], 3));
-    // A row lands ahead of the ones shown in every kind: each place starts
-    // over, in the section it was in.
-    let mut ahead = whole;
-    ahead.tracks.rotate_right(1);
-    ahead.albums.rotate_right(1);
-    ahead.artists.rotate_right(1);
-    ahead.playlists.rotate_right(1);
-    app.update(Action::SearchLoaded(Box::new(ahead)));
-    assert_eq!(places(&app), (tracks, [0, 0, 0], [0, 0], 0));
+    // A row lands ahead of the ones shown in every kind: each place is a
+    // row further, on the one it was on.
+    let turn = |results: &mut crate::search::Results, by: usize| {
+        results.tracks.rotate_right(by);
+        results.albums.rotate_right(by);
+        results.artists.rotate_right(by);
+        results.playlists.rotate_right(by);
+    };
+    turn(&mut whole, 1);
+    app.update(Action::SearchPreview(Box::new(whole.clone())));
+    assert_eq!(places(&app), (tracks, [2, 3, 4], [2, 3], 4));
+    // Sorted by O, it is on its song there as well.
+    let state = app.search.as_mut().unwrap();
+    state.tracks.sort = Some(tracklist::Column::Title);
+    let lit = |app: &App| app.selected_track().map(|track| track.title);
+    let was = lit(&app);
+    turn(&mut whole, 1);
+    app.update(Action::SearchPreview(Box::new(whole.clone())));
+    assert_eq!(lit(&app), was);
+    app.search.as_mut().unwrap().tracks.sort = None;
+    // One on the first row is on the first still, which now fits better,
+    // and one whose row is gone goes back there.
+    let state = app.search.as_mut().unwrap();
+    (state.tracks.selected, state.albums.selected) = (0, 0);
+    turn(&mut whole, 1);
+    whole.artists.clear();
+    whole.playlists.truncate(1);
+    app.update(Action::SearchLoaded(Box::new(whole)));
+    let (_, rows, cards, artist) = places(&app);
+    assert_eq!((rows, cards[0], artist), ([0, 0, 0], 0, 0));
 }
 
 #[test]
@@ -1967,7 +1987,8 @@ fn a_place_the_keys_left_on_the_first_section_follows_the_sections_landing_above
         results
     };
     // What landed first, the row the keys took the place to in Top
-    // results, and the section it is in once the rest has landed.
+    // results, and the section it is in once the rest has landed, which
+    // brings that row to the top of its own.
     let cases = [
         ("playlists", None, Artists),
         ("tracks", None, Artists),
@@ -1982,7 +2003,11 @@ fn a_place_the_keys_left_on_the_first_section_follows_the_sections_landing_above
             key(&mut app, KeyCode::Char(c));
         }
         press(&mut app, KeyCode::Enter);
-        app.update(Action::SearchPreview(Box::new(only(first))));
+        let mut landed = only(first);
+        let by = (landed.tracks.len().min(1), landed.albums.len().min(1));
+        landed.tracks.rotate_right(by.0);
+        landed.albums.rotate_right(by.1);
+        app.update(Action::SearchPreview(Box::new(landed)));
         let state = app.search.as_mut().unwrap();
         if let Some(row) = moved {
             state.tracks.selected = row;

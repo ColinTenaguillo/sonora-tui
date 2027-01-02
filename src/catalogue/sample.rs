@@ -89,6 +89,9 @@ pub struct Shelf {
     /// on a server or a folder of files: a shelf with these makes the
     /// session one of those.
     pub all_tracks: Option<Vec<Track>>,
+    /// Those are a library picked out of a bigger catalogue, as on Apple
+    /// Music, rather than all there is.
+    pub picked: bool,
     /// The albums starred, as stars given and taken leave them; none, and
     /// asking for them fails.
     pub saved_albums: Option<std::sync::Mutex<Vec<Album>>>,
@@ -402,6 +405,7 @@ impl Sample {
         let waves = shelf.as_ref().is_some_and(|s| !s.waveforms.is_empty());
         let arrival = shelf.as_ref().and_then(|s| s.arrival);
         let own_stations = shelf.as_ref().is_some_and(|s| s.own_stations);
+        let picked = shelf.as_ref().is_some_and(|s| s.picked);
         let user = shelf.as_ref().map(|s| s.user.clone());
         let accounts = shelf.as_ref().is_some_and(|s| !s.accounts.is_empty());
         let own_page = shelf.as_ref().and_then(|s| s.own_page.clone());
@@ -455,6 +459,7 @@ impl Sample {
             api,
             playback: Arc::new(Sample::default()),
             shape: match whole {
+                true if picked => Shape::Catalog(Catalog::Editable),
                 true => Shape::Catalog(Catalog::Fixed),
                 false => Shape::Saved,
             },
