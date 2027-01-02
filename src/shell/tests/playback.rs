@@ -5445,6 +5445,51 @@ fn list_playing(n: usize, from: music::connect::Collection) -> App {
     app
 }
 
+#[test]
+fn o_in_the_queue_puts_the_album_back_in_its_order_and_the_cursor_stays_on_its_song() {
+    let mut app = list_playing(4, music::connect::Collection::Album("a".into()));
+    app.queue.play_next(some_tracks(&["By hand"]).remove(0));
+    let press_o = |app: &mut App| {
+        let key = key(app, KeyCode::Char('O'));
+        key.and_then(|action| app.update(action))
+    };
+    let titles = |app: &App| -> Vec<String> {
+        let entries = app.queue.entries().into_iter();
+        entries.map(|(track, _)| track.title.clone()).collect()
+    };
+    key(&mut app, KeyCode::Char('Q')).and_then(|action| app.update(action));
+    let listed = ["Song 0", "Song 1", "Song 2", "Song 3"];
+    assert_eq!(app.showing(), Showing::Queue);
+    press_o(&mut app);
+    assert_eq!(titles(&app), listed);
+    app.status = None;
+    press_o(&mut app);
+    let said = app.status.take().unwrap_or_default();
+    assert!(said.contains("nothing to put back"), "{said:?}");
+
+    // The third song moved up, picked, and the cursor on it.
+    app.queue_list.selected = 2;
+    for press in ['<', 'v'] {
+        key(&mut app, KeyCode::Char(press)).and_then(|action| app.update(action));
+    }
+    app.queue_list.selected = 1;
+    assert_eq!(titles(&app)[1], "Song 2");
+    assert!(press_o(&mut app).is_none());
+    assert_eq!(titles(&app), listed);
+    assert_eq!(app.queue_list.selected, 2, "on the song it was on");
+    assert!(!app.queue_list.has_picks());
+    let said = app.status.take().unwrap_or_default();
+    assert!(said.contains("as it was started"), "{said:?}");
+
+    // On one that leaves, it is on the song playing.
+    let found = some_tracks(&["Found"]);
+    app.queue.append_autoplay(found);
+    app.queue.jump_to(1);
+    app.queue_list.selected = app.queue.len() - 1;
+    press_o(&mut app);
+    assert_eq!(app.queue_list.selected, 1);
+}
+
 fn press_z(app: &mut App) -> Option<Action> {
     let z = key(app, KeyCode::Char('z')).expect("z is shuffle");
     app.update(z)
