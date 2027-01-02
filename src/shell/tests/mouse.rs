@@ -199,3 +199,35 @@ fn a_click_on_a_row_s_arrows_moves_along_it_and_on_see_all_opens_it_whole() {
     click(&mut app, "See all");
     assert_eq!(app.open.as_ref().map(|o| o.title.as_str()), Some("Mixes"));
 }
+
+#[test]
+fn a_click_on_see_all_or_an_arrow_of_a_row_of_an_artist_page_does_nothing() {
+    let mut app = with_artist_open();
+    // Enough of the second row for it to have arrows.
+    let page = app.artist.page.as_mut().expect("the page");
+    page.similar = vec![page.similar[0].clone(); 12];
+    app.artist.section = artistview::Section::Albums.index();
+    // The list the page was opened from, out of sight under it.
+    app.artists = (0..3)
+        .map(|n| crate::library::Artist {
+            id: n.to_string(),
+            name: format!("Followed {n}"),
+            picture: None,
+        })
+        .collect();
+    let buf = geometry::draw(100, 80, |f, _, _| draw(f, &mut app));
+    let row = geometry::find(&buf, "Fans Also Like")
+        .expect("the second row of cards")
+        .row;
+    let line = geometry::row(&buf, row);
+    let mut click = |text| {
+        let until = line.find(text).expect(text);
+        let x = line[..until].chars().count() as u16;
+        app.update(Action::Click(ratatui::layout::Position::new(x, row)))
+    };
+    let clicked = click("See all");
+    assert!(clicked.is_none(), "{clicked:?}");
+    click("\u{203a}");
+    let hidden = app.grid_state_mut(sidebar::Section::Profiles).selected;
+    assert_eq!(hidden, 0, "the arrow moved the list under the page");
+}
