@@ -141,6 +141,8 @@ fn sample_app(section: Section) -> App {
         cover: None,
         track_count: 10,
         explicit: false,
+        released: None,
+        added: None,
     })
     .collect();
 
@@ -164,6 +166,7 @@ fn sample_app(section: Section) -> App {
         id: (i as u64).to_string(),
         name: (*name).into(),
         picture: None,
+        added: None,
     })
     .collect();
 

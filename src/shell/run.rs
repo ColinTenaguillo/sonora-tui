@@ -4531,12 +4531,11 @@ async fn load_favourite_ids(
     t: tokio::sync::mpsc::UnboundedSender<Action>,
 ) {
     let ids = client.favourite_ids().await;
-    let count = |listed: &Option<Vec<String>>| listed.as_ref().map(Vec::len);
     tracing::info!(
         "loaded favourite ids: {:?} albums, {:?} playlists, {:?} artists",
-        count(&ids.albums),
-        count(&ids.playlists),
-        count(&ids.artists)
+        ids.albums.as_ref().map(Vec::len),
+        ids.playlists.as_ref().map(Vec::len),
+        ids.artists.as_ref().map(Vec::len)
     );
     let _ = t.send(from_session(&client, Action::FavouriteIdsLoaded(ids)));
 }
@@ -9740,6 +9739,8 @@ mod tests {
                 cover: None,
                 track_count: 1,
                 explicit: false,
+                released: None,
+                added: None,
             },
             day: today,
             kind: "Album",
@@ -9753,6 +9754,7 @@ mod tests {
                     id: format!("a{n}"),
                     name: format!("Artist {n}"),
                     picture: None,
+                    added: None,
                 },
                 releases: (0..if n == 0 { listed } else { 0 }).map(release).collect(),
                 older: older && n == 0,
@@ -9872,6 +9874,8 @@ mod tests {
                 cover: None,
                 track_count: 1,
                 explicit: false,
+                released: None,
+                added: None,
             },
             day: on,
             kind: "Album",
@@ -9881,6 +9885,7 @@ mod tests {
                 id: "nina".into(),
                 name: "Nina".into(),
                 picture: None,
+                added: None,
             },
             releases: vec![record("Soon", day(30)), record("Older", day(-400))],
             older: false,
@@ -9946,6 +9951,7 @@ mod tests {
                 id: id.into(),
                 name: id.into(),
                 picture: None,
+                added: None,
             },
             releases,
             older: false,

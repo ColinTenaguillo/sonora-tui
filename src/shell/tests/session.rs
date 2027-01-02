@@ -2317,7 +2317,7 @@ fn a_reading_the_last_session_asked_for_lands_on_nothing() {
         let asked = sample_session().ask();
         app.update(ended);
         app.update(Action::FavouriteIdsLoaded(crate::library::FavouriteIds {
-            artists: Some(vec!["42".into()]),
+            artists: Some(vec![("42".into(), None)]),
             asked,
             ..Default::default()
         }));
@@ -2834,6 +2834,8 @@ fn with_a_black_cover(app: &mut App) {
         cover: Some("u".into()),
         track_count: 1,
         explicit: false,
+        released: None,
+        added: None,
     }];
 }
 
@@ -2898,6 +2900,7 @@ fn the_page_goes_dark_behind_the_release_question_and_comes_back_after() {
         id: "1".to_string(),
         name: "An Artist".into(),
         picture: None,
+        added: None,
     }];
     let blocks = |app: &mut App| geometry::text(&cells(app)).matches('█').count();
     assert!(blocks(&mut artists) > 0, "the shape of a missing picture");

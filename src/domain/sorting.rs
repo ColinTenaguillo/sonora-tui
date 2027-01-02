@@ -1,5 +1,6 @@
 //! How a track list is ordered, in Sonora's terms: by which column, which
-//! way round, and for which list the sort is kept.
+//! way round, and for which list the sort is kept. The sections of cards
+//! have columns of their own.
 
 /// A column the rows can be ordered by, in the order the sort key walks
 /// them, under the name Sonora keeps a sort by.
@@ -24,6 +25,57 @@ pub enum Column {
     Random,
 }
 
+/// What a list or a section can be ordered by.
+pub trait SortBy: Copy {
+    /// Whether O orders by it highest first, as Sonora's first click on a
+    /// column does.
+    fn descends(self) -> bool;
+}
+
+impl SortBy for Column {
+    /// The day added reads best newest first, and so does the day liked.
+    fn descends(self) -> bool {
+        matches!(self, Column::Added | Column::Liked)
+    }
+}
+
+/// What Albums, Profiles and Playlists can be ordered by, in the order the
+/// sort key walks them, under the name Sonora keeps a sort by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CardColumn {
+    Name,
+    Artists,
+    Owner,
+    Year,
+    #[serde(rename = "added-at")]
+    Added,
+    #[serde(rename = "liked-at")]
+    Liked,
+    /// When a playlist was last changed.
+    Modified,
+    /// How many tracks it holds.
+    Tracks,
+    Random,
+}
+
+/// A section of cards a sort is kept for, under Sonora's name for it.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum CardList {
+    Albums,
+    Artists,
+    Playlists,
+}
+
+impl SortBy for CardColumn {
+    fn descends(self) -> bool {
+        matches!(self, CardColumn::Added | CardColumn::Liked)
+    }
+}
+
 impl Column {
     /// Every column, in the order the sort key walks them.
     pub const ALL: [Column; 10] = [
@@ -38,13 +90,6 @@ impl Column {
         Column::Duration,
         Column::Random,
     ];
-
-    /// Whether O orders by it highest first, as Sonora's first click on a
-    /// column does: the day added reads best newest first, and so does the
-    /// day liked.
-    pub fn descends(self) -> bool {
-        matches!(self, Column::Added | Column::Liked)
-    }
 }
 
 /// Which way round a sort goes.
@@ -57,15 +102,15 @@ pub enum Order {
 
 /// A list's sort as it is kept: by which column, which way round.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Sorting {
-    pub column: Column,
+pub struct Sorting<C = Column> {
+    pub column: C,
     pub order: Order,
 }
 
-impl Sorting {
+impl<C: SortBy> Sorting<C> {
     /// The sort by `column` the way O first orders it, or the other way
     /// round once I has `reversed` it.
-    pub fn new(column: Column, reversed: bool) -> Sorting {
+    pub fn new(column: C, reversed: bool) -> Self {
         let order = match column.descends() != reversed {
             true => Order::Descending,
             false => Order::Ascending,

@@ -626,6 +626,8 @@ fn a_feed_that_arrives_over_the_rows_of_the_collection_opens_with_what_was_playe
         cover: None,
         track_count: 1,
         explicit: false,
+        released: None,
+        added: None,
     }];
     app.refresh_collection_home();
     assert!(drawn(&mut app).contains("Favourite albums"));
@@ -693,6 +695,7 @@ fn new_releases_say_on_their_page_that_they_load_why_they_cannot_or_that_there_a
             id: id.into(),
             name: id.into(),
             picture: None,
+            added: None,
         },
         releases: Vec::new(),
         older: false,
@@ -1412,6 +1415,7 @@ fn escape_goes_back_one_view_at_a_time() {
         id: (1).to_string(),
         name: "A Profile".into(),
         picture: None,
+        added: None,
     }];
 
     // Into the profile.
@@ -1958,11 +1962,14 @@ fn a_page_read_again_keeps_each_row_on_its_card_and_explore_comes_back_refreshed
         cover: None,
         track_count: 5,
         explicit: false,
+        released: None,
+        added: None,
     }]));
     app.update(Action::ArtistsLoaded(vec![crate::library::Artist {
         id: "7".into(),
         name: "Daft Punk".into(),
         picture: None,
+        added: None,
     }]));
     press(&mut app, KeyCode::Char('j'));
     press(&mut app, KeyCode::Char('j'));
@@ -2077,6 +2084,7 @@ fn an_empty_home_is_built_from_the_collection_as_it_loads() {
         takes_tracks: false,
         smart: false,
         public: Some(true),
+        modified: None,
     }]));
     app.update(Action::AlbumsLoaded(vec![crate::library::Album {
         id: "a1".into(),
@@ -2087,6 +2095,8 @@ fn an_empty_home_is_built_from_the_collection_as_it_loads() {
         cover: None,
         track_count: 5,
         explicit: false,
+        released: None,
+        added: None,
     }]));
     let headings: Vec<&str> = app.home.rows.iter().map(|r| r.heading.as_str()).collect();
     assert_eq!(headings, ["Playlists", "Favourite albums"]);

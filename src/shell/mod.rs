@@ -82,7 +82,7 @@ use crossterm::event::{Event, EventStream, KeyCode, KeyEvent};
 use futures::StreamExt as _;
 use ratatui::widgets::Paragraph;
 
-use crate::domain::sorting::SortKey;
+use crate::domain::sorting::{CardColumn, CardList, Order, SortKey, Sorting};
 
 pub use draw::draw;
 pub use run::{close_runtime, let_output_go, run, Exit, LAST_WAIT};
@@ -1593,11 +1593,15 @@ impl Favourites {
     /// The marks as the service listed them, kind by kind; a kind it could
     /// not list keeps the ones it had.
     fn read(&mut self, ids: crate::library::FavouriteIds) {
+        // Each goes by one id alone.
+        let alone = |(id, day)| (vec![id], day);
         if let Some(artists) = ids.artists {
-            self.artists.read(artists, ids.asked);
+            let artists = artists.into_iter().map(alone).collect();
+            self.artists.read_dated(artists, ids.asked);
         }
         if let Some(albums) = ids.albums {
-            self.albums.read(albums, ids.asked);
+            let albums = albums.into_iter().map(alone).collect();
+            self.albums.read_dated(albums, ids.asked);
         }
         if let Some(playlists) = ids.playlists {
             self.playlists.read(playlists, ids.asked);
@@ -1721,6 +1725,11 @@ impl<T: Eq + std::hash::Hash + Clone> Hearts<T> {
             self.since.insert(id.clone(), now);
         }
         Self::lay(&mut self.marked, id, on);
+    }
+
+    /// Whether it is known of any when it was given its heart.
+    fn dated(&self) -> bool {
+        self.marked.iter().any(|id| self.since.contains_key(id))
     }
 
     /// When `id` was given its heart, where that is known.
@@ -2236,6 +2245,28 @@ fn copies(list: &[&crate::domain::Track], id: &crate::domain::TrackId) -> usize 
 
 /// The favourite tracks, as a list of tracks reads them.
 type Kept = Hearts<crate::domain::TrackId>;
+
+/// What a card is ordered by: one kind to a column, so two are compared by
+/// what they say.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum CardKey {
+    /// Folded, as the filter reads it.
+    Text(String),
+    Day(Option<String>),
+    /// The year, then the day within it where the service tells more.
+    Year(Option<String>, Option<(u32, Option<u8>, Option<u8>)>),
+    Number(u64),
+}
+
+/// The section whose sort is kept for `section`, where it has one.
+fn card_list(section: sidebar::Section) -> Option<CardList> {
+    match section {
+        sidebar::Section::Albums => Some(CardList::Albums),
+        sidebar::Section::Profiles => Some(CardList::Artists),
+        sidebar::Section::Playlists => Some(CardList::Playlists),
+        _ => None,
+    }
+}
 
 /// The track under the cursor of `list` over `tracks`, as they are shown.
 fn lit_in(
@@ -2940,6 +2971,9 @@ pub struct App {
     /// The sections `*` keeps to some of their cards: Playlists to those the
     /// service fills from rules, Albums and Profiles to the favourites.
     pub sieved: std::collections::HashSet<sidebar::Section>,
+    /// What a card's place in a random order is made with, as a track list's
+    /// `seed` is. Another is made when `I` asks for it.
+    pub dealt: std::hash::RandomState,
     /// Which list is open over the pane, if one is.
     pub list: Option<List>,
     /// Where in the queue the user is. The selection is set to what is
@@ -2990,7 +3024,14 @@ impl App {
     /// Those of them the filter box keeps: what is drawn, in the order the
     /// selection counts.
     fn kept_items(&self, section: sidebar::Section) -> Vec<grid::Item<'_>> {
-        grid::kept(self.grid_items(section), &self.grid_state(section).filter)
+        let sorted = self.in_a_sort(section);
+        let filter = &self.grid_state(section).filter;
+        grid::kept(self.grid_items(section), filter, sorted)
+    }
+
+    /// Whether the cards on screen are in a sort of the listener's.
+    fn in_a_sort(&self, section: sidebar::Section) -> bool {
+        !self.opened_grid() && self.section_sort(section).is_some()
     }
 
     /// Whether what is open over the section is drawn as a grid: a row of
@@ -3071,8 +3112,18 @@ impl App {
         Some(items.iter().map(grid::Item::card).collect())
     }
 
-    /// What the grid of `section` lists, whatever is open over it.
+    /// What the grid of `section` lists, whatever is open over it, in the
+    /// sort it was left in.
     fn section_items(&self, section: sidebar::Section) -> Vec<grid::Item<'_>> {
+        let mut items = self.section_cards(section);
+        if let Some(sorting) = self.section_sort(section) {
+            self.sort_cards(&mut items, sorting);
+        }
+        items
+    }
+
+    /// The same as the service lists them, those pinned first.
+    fn section_cards(&self, section: sidebar::Section) -> Vec<grid::Item<'_>> {
         use grid::Item;
         match section {
             sidebar::Section::Playlists => {
@@ -3165,6 +3216,110 @@ impl App {
             &self.artists,
             |a, pin| matches!(pin, Favourable::Artist(id) if *id == a.id),
         )
+    }
+
+    /// What the cards of `section` can be ordered by: as in Sonora, less what
+    /// the service says of none of them. At random, or by who owns it, only
+    /// where Sonora has it.
+    fn card_columns(&self, section: sidebar::Section) -> Vec<CardColumn> {
+        use CardColumn::{Added, Artists, Liked, Modified, Name, Owner, Random, Tracks, Year};
+        // On any other service what is listed is what was liked, and the day
+        // it was added says when.
+        let whole = self.session.as_ref().is_some_and(|s| s.whole());
+        let (albums, artists, playlists) = (&self.albums, &self.artists, &self.playlists);
+        let columns = match section {
+            sidebar::Section::Albums if !albums.is_empty() => vec![
+                (Name, true),
+                (Artists, true),
+                (Year, albums.iter().any(|a| a.year.is_some())),
+                (Added, albums.iter().any(|a| a.added.is_some())),
+                (Liked, whole && self.favourites.albums.dated()),
+                (Tracks, albums.iter().any(|a| a.track_count > 0)),
+                (Random, true),
+            ],
+            sidebar::Section::Profiles if !artists.is_empty() => vec![
+                (Name, true),
+                (Added, artists.iter().any(|a| a.added.is_some())),
+                (Liked, whole && self.favourites.artists.dated()),
+                (Random, true),
+            ],
+            sidebar::Section::Playlists if !playlists.is_empty() => vec![
+                (Name, true),
+                (Owner, playlists.iter().any(|p| !p.creator.is_empty())),
+                (Modified, playlists.iter().any(|p| p.modified.is_some())),
+                (Tracks, playlists.iter().any(|p| p.track_count > 0)),
+            ],
+            _ => Vec::new(),
+        };
+        let offered = columns.into_iter().filter(|(_, offered)| *offered);
+        offered.map(|(column, _)| column).collect()
+    }
+
+    /// The sort `section` is in: the one it was left in, where its cards can
+    /// be ordered so on this service.
+    pub fn section_sort(&self, section: sidebar::Section) -> Option<Sorting<CardColumn>> {
+        let kept = self.state.cards_sort(card_list(section)?)?;
+        let offered = self.card_columns(section);
+        offered.contains(&kept.column).then_some(kept)
+    }
+
+    /// Put `items` in the order `sorting` asks for, under the folders and what
+    /// is pinned. Only its name orders a folder, which has nothing else the
+    /// columns say, as in Sonora; the pins stay in the order they were given.
+    fn sort_cards(&self, items: &mut [grid::Item<'_>], sorting: Sorting<CardColumn>) {
+        use grid::Item;
+        let folder = |item: &Item| matches!(item, Item::Folder(..));
+        let pinned = |item: &Item| match item {
+            Item::Playlist(_, pinned) | Item::Album(_, pinned) | Item::Artist(_, pinned) => *pinned,
+            _ => false,
+        };
+        let folders = items.partition_point(folder);
+        let pins = items[folders..].partition_point(pinned);
+        let (folders, rest) = items.split_at_mut(folders);
+        let rows = match sorting.column {
+            CardColumn::Name => vec![folders, &mut rest[pins..]],
+            _ => vec![&mut rest[pins..]],
+        };
+        for rows in rows {
+            match sorting.order {
+                Order::Ascending => rows.sort_by_cached_key(|i| self.card_key(i, sorting.column)),
+                Order::Descending => {
+                    rows.sort_by_cached_key(|i| std::cmp::Reverse(self.card_key(i, sorting.column)))
+                }
+            }
+        }
+    }
+
+    /// What `item` is ordered by in `column`.
+    fn card_key(&self, item: &grid::Item<'_>, column: CardColumn) -> CardKey {
+        use grid::Item::{Album, Artist, Folder, Playlist};
+        let text = |text: &str| CardKey::Text(fuzzy::fold(text));
+        let day = |day: Option<&str>| CardKey::Day(day.map(str::to_owned));
+        let dealt = |id: &str| {
+            use std::hash::BuildHasher;
+            CardKey::Number(self.dealt.hash_one(id))
+        };
+        match (item, column) {
+            (Folder(f, _), _) => text(&f.name),
+            (Playlist(p, _), CardColumn::Name) => text(&p.title),
+            (Playlist(p, _), CardColumn::Owner) => text(&p.creator),
+            (Playlist(p, _), CardColumn::Modified) => day(p.modified.as_deref()),
+            (Playlist(p, _), CardColumn::Tracks) => CardKey::Number(p.track_count.into()),
+            (Album(a, _), CardColumn::Name) => text(&a.title),
+            (Album(a, _), CardColumn::Artists) => text(&a.artist),
+            (Album(a, _), CardColumn::Year) => {
+                CardKey::Year(a.year.clone(), a.released.map(music::ReleaseDate::parts))
+            }
+            (Album(a, _), CardColumn::Added) => day(a.added.as_deref()),
+            (Album(a, _), CardColumn::Liked) => day(self.favourites.albums.since(&a.id)),
+            (Album(a, _), CardColumn::Tracks) => CardKey::Number(a.track_count.into()),
+            (Album(a, _), CardColumn::Random) => dealt(&a.id),
+            (Artist(a, _), CardColumn::Name) => text(&a.name),
+            (Artist(a, _), CardColumn::Added) => day(a.added.as_deref()),
+            (Artist(a, _), CardColumn::Liked) => day(self.favourites.artists.since(&a.id)),
+            (Artist(a, _), CardColumn::Random) => dealt(&a.id),
+            _ => CardKey::Number(0),
+        }
     }
 
     /// What of `listed` the section shows: all of it, or what `hearted` keeps
@@ -7858,6 +8013,8 @@ impl App {
     /// it keeps, as for an artist's singles, so that it is over the whole
     /// list and not the pages read so far.
     fn more_people(&mut self) -> Option<Action> {
+        // Asked at every turn of the loop, over any view.
+        self.open_people()?;
         let held = self.kept_items(self.sidebar.section()).len();
         let at = self.open_grid.selected;
         let open = self.open.as_mut()?;
@@ -8364,7 +8521,12 @@ impl App {
     }
 
     fn on_favourite_ids(&mut self, ids: crate::library::FavouriteIds) -> Option<Action> {
-        self.keep_lit(|app| app.favourites.read(ids));
+        // A section sorted or kept by its hearts has none to go by until they
+        // are read: what its cursor is on meanwhile is not what was lit.
+        match self.favourites.albums.read {
+            true => self.keep_lit(|app| app.favourites.read(ids)),
+            false => self.favourites.read(ids),
+        }
         None
     }
 
@@ -8614,9 +8776,10 @@ impl App {
         let listed = sections.map(|section| self.cards_by_id(section));
         let filed = self.opened_folder_cards();
         change(self);
-        for (section, before) in sections.into_iter().zip(&listed) {
-            let now = self.cards_by_id(section);
-            self.section_grid(section).follow(before, &now);
+        for (section, (before, was_sorted)) in sections.into_iter().zip(&listed) {
+            let (now, sorted) = self.cards_by_id(section);
+            let lists = [(before.as_slice(), *was_sorted), (now.as_slice(), sorted)];
+            self.section_grid(section).follow_in(lists);
         }
         if let (Some(before), Some(now)) = (filed, self.opened_folder_cards()) {
             self.open_grid.follow(&before, &now);
@@ -8625,8 +8788,9 @@ impl App {
 
     /// The cards the grid of `section` lists, a radio station's pointing at
     /// the station by its id: the track it plays changes with the name, the
-    /// address and the logo `m` gives it, and two may have one address.
-    fn cards_by_id(&self, section: sidebar::Section) -> Vec<carousel::Card> {
+    /// address and the logo `m` gives it, and two may have one address. With
+    /// whether the listener has them sorted.
+    fn cards_by_id(&self, section: sidebar::Section) -> (Vec<carousel::Card>, bool) {
         let items = self.section_items(section);
         let mut cards: Vec<_> = items.iter().map(grid::Item::card).collect();
         if section == sidebar::Section::Radio {
@@ -8634,7 +8798,7 @@ impl App {
                 card.target = Some(carousel::Target::Station(station.id.clone()));
             }
         }
-        cards
+        (cards, self.section_sort(section).is_some())
     }
 
     /// The service's answer to a change of pin, said, and the pins as it
@@ -9215,14 +9379,17 @@ impl App {
         if self.favourites.playlists.contains(&uuid) == deleted {
             self.favourites.playlists.mark(uuid.clone(), !deleted);
         }
-        if let Some(p) = self.playlists.iter_mut().find(|p| p.uuid == uuid) {
-            p.track_count = p.track_count.saturating_add_signed(count_delta);
-            // The length added up before the edit is no longer this
-            // playlist's; reopening adds it up again.
-            if count_delta != 0 {
-                p.duration = None;
+        // Playlists may be sorted by it.
+        self.keep_lit(|app| {
+            if let Some(p) = app.playlists.iter_mut().find(|p| p.uuid == uuid) {
+                p.track_count = p.track_count.saturating_add_signed(count_delta);
+                // The length added up before the edit is no longer this
+                // playlist's; reopening adds it up again.
+                if count_delta != 0 {
+                    p.duration = None;
+                }
             }
-        }
+        });
         if deleted {
             // Nor is it a station of the home page's from here on.
             let gone = |card: &carousel::Card| match &card.target {
@@ -12752,6 +12919,12 @@ impl App {
     }
 
     fn sort_key(&mut self, reverse: bool) -> Option<Action> {
+        if let Showing::Section(section) = self.showing() {
+            if let Some(list) = card_list(section) {
+                self.sort_section(section, list, reverse);
+                return None;
+            }
+        }
         // Read before the search can hide what it is over: a sort of the
         // results is theirs alone, as in Sonora.
         let kept_as = match self.showing() {
@@ -12776,6 +12949,33 @@ impl App {
             self.save_state();
         }
         None
+    }
+
+    /// O and I on Albums, Profiles and Playlists: as on a track list, the
+    /// next column, back to the service's order after the last, or the other
+    /// way round; from that order I goes by the name, Z to A.
+    fn sort_section(&mut self, section: sidebar::Section, list: CardList, reverse: bool) {
+        let columns = self.card_columns(section);
+        // The cards of a session that ended stay, under the sign-in screen.
+        if columns.is_empty() || self.session.is_none() {
+            return;
+        }
+        let sorting = self.section_sort(section);
+        let next = match (reverse, sorting) {
+            (true, Some(s)) if s.column == CardColumn::Random => {
+                self.dealt = Default::default();
+                sorting
+            }
+            (true, Some(s)) => Some(Sorting::new(s.column, !s.reversed())),
+            (true, None) => Some(Sorting::new(CardColumn::Name, true)),
+            (false, _) => {
+                let at = sorting.and_then(|s| columns.iter().position(|c| *c == s.column));
+                let next = columns.get(at.map_or(0, |at| at + 1));
+                next.map(|column| Sorting::new(*column, sorting.is_some_and(|s| s.reversed())))
+            }
+        };
+        self.state.keep_cards_sort(list, next);
+        self.save_state();
     }
 
     /// The list the main track list's sort is kept for, Sonora's: each
@@ -14138,10 +14338,10 @@ fn cards_without(
     filter: &str,
     at: &mut usize,
 ) {
-    let before = grid::filter(cards, filter).into_iter().take(*at);
+    let before = grid::filter(cards, filter, false).into_iter().take(*at);
     let gone = before.filter(|card| stands_for(card, id)).count();
     cards.retain(|card| !stands_for(card, id));
-    let last = grid::filter(cards, filter).len().saturating_sub(1);
+    let last = grid::filter(cards, filter, false).len().saturating_sub(1);
     *at = (*at - gone).min(last);
 }
 

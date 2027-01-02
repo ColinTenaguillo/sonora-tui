@@ -74,6 +74,8 @@ fn no_key_moves_the_selection_off_the_main_pane() {
             cover: None,
             track_count: 1,
             explicit: false,
+            released: None,
+            added: None,
         })
         .collect();
     // The movement keys and Tab. J and K are left out on purpose: they
@@ -304,6 +306,8 @@ fn c_and_a_on_a_new_release_on_the_home_page_open_the_album_and_its_artist() {
             cover: None,
             track_count: 13,
             explicit: false,
+            released: None,
+            added: None,
         },
         day: jiff::civil::date(2026, 12, 4),
         kind: "Album",
@@ -1142,6 +1146,7 @@ fn e_on_an_album_or_a_playlist_queues_all_its_tracks_and_shift_e_after_the_rest(
         id: "7".into(),
         name: "Daft Punk".into(),
         picture: None,
+        added: None,
     }];
     assert!(key(&mut app, KeyCode::Char('e')).is_none());
 }

@@ -496,13 +496,13 @@ fn draw_grid(
     let items = app.grid_items(section);
     let any = !items.is_empty();
     let state = app.grid_state(section);
-    let visible = grid::kept(items, &state.filter);
+    let visible = grid::kept(items, &state.filter, app.in_a_sort(section));
     if visible.is_empty() {
         draw_empty_grid(frame, app, section, area, any);
     }
     let opened_heading = app.opened_heading();
     let (heading, hint) = match opened {
-        true => (opened_heading.as_str(), "Filter"),
+        true => (opened_heading, "Filter"),
         false => section_heading(app, section),
     };
     let liked = liked(&app.favourites);
@@ -518,7 +518,7 @@ fn draw_grid(
             grid::Grid {
                 filtering: app.filtering,
                 chrome: grid::Chrome::Full,
-                heading,
+                heading: &heading,
                 filter_hint: hint,
                 cards: &visible,
                 state,
@@ -560,10 +560,11 @@ fn draw_empty_grid(
     notice(frame, area, top, &app.palette, lines);
 }
 
-/// A collection section's heading and its filter box's hint.
-fn section_heading(app: &App, section: sidebar::Section) -> (&'static str, &'static str) {
+/// A collection section's heading, with what `*` keeps it to and the sort O
+/// left it in, and its filter box's hint.
+fn section_heading(app: &App, section: sidebar::Section) -> (String, &'static str) {
     let kept = app.sieved.contains(&section);
-    match section {
+    let (heading, hint) = match section {
         sidebar::Section::Playlists if kept => ("Playlists · smart only", "Filter playlists"),
         sidebar::Section::Albums if kept => ("Albums · favourites only", "Filter albums"),
         sidebar::Section::Profiles if kept => ("Profiles · favourites only", "Filter profiles"),
@@ -572,7 +573,27 @@ fn section_heading(app: &App, section: sidebar::Section) -> (&'static str, &'sta
         sidebar::Section::Radio => ("Radio", "Filter stations"),
         sidebar::Section::Releases => ("New releases", "Filter releases"),
         _ => ("Profiles", "Filter profiles"),
-    }
+    };
+    let sorted = app.section_sort(section).map(|sorting| {
+        let column = match sorting.column {
+            CardColumn::Name => "by name",
+            CardColumn::Artists => "by artist",
+            CardColumn::Owner => "by owner",
+            CardColumn::Year => "by year",
+            CardColumn::Added => "by date added",
+            CardColumn::Liked => "by date liked",
+            CardColumn::Modified => "by last change",
+            CardColumn::Tracks => "by number of tracks",
+            // No order has no way round.
+            CardColumn::Random => return " · at random".to_owned(),
+        };
+        let way = match sorting.order {
+            Order::Ascending => '▲',
+            Order::Descending => '▼',
+        };
+        format!(" · {column} {way}")
+    });
+    (heading.to_owned() + &sorted.unwrap_or_default(), hint)
 }
 
 /// The Albums or Playlists view as a list: the rows every track list
@@ -615,7 +636,7 @@ fn draw_records(
         frame,
         area,
         &app.palette,
-        heading,
+        &heading,
         hint,
         &state.filter,
         app.filtering,

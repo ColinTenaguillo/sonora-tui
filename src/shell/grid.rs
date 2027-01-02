@@ -182,8 +182,12 @@ impl GridState {
     /// cards the filter keeps. When there is none now, as in a list emptied
     /// to be read again, that card is looked for among the next to come.
     pub fn follow(&mut self, before: &[Card], now: &[Card]) {
-        let before = filter(before, &self.filter);
-        let now = filter(now, &self.filter);
+        self.follow_in([(before, false), (now, false)]);
+    }
+
+    /// The same of two lists, each with whether the listener has sorted it.
+    pub fn follow_in(&mut self, lists: [(&[Card], bool); 2]) {
+        let [before, now] = lists.map(|(cards, sorted)| filter(cards, &self.filter, sorted));
         let away = self.away.take();
         let lit = before
             .get(self.selected)
@@ -198,9 +202,10 @@ impl GridState {
 
 /// The cards the filter box keeps: title or subtitle, matched as
 /// [`super::fuzzy::rank`] matches -- without case or accents, a word at
-/// a time.
-pub fn filter<'a>(cards: &'a [Card], needle: &str) -> Vec<&'a Card> {
-    filter_indices(cards, needle)
+/// a time. The best match is first, unless they are `sorted`: they stay in
+/// that order then, as the tracks of a list do.
+pub fn filter<'a>(cards: &'a [Card], needle: &str, sorted: bool) -> Vec<&'a Card> {
+    filter_indices(cards, needle, sorted)
         .into_iter()
         .map(|i| &cards[i])
         .collect()
@@ -208,12 +213,12 @@ pub fn filter<'a>(cards: &'a [Card], needle: &str) -> Vec<&'a Card> {
 
 /// The `items` the filter box keeps, in its order. It reads their cards, so
 /// one is made of each while there is text in the box, and none without.
-pub fn kept<'a>(items: Vec<Item<'a>>, needle: &str) -> Vec<Item<'a>> {
+pub fn kept<'a>(items: Vec<Item<'a>>, needle: &str, sorted: bool) -> Vec<Item<'a>> {
     if needle.trim().is_empty() {
         return items;
     }
     let cards: Vec<Card> = items.iter().map(Item::card).collect();
-    filter_indices(&cards, needle)
+    filter_indices(&cards, needle, sorted)
         .into_iter()
         .map(|i| items[i].clone())
         .collect()
@@ -222,15 +227,17 @@ pub fn kept<'a>(items: Vec<Item<'a>>, needle: &str) -> Vec<Item<'a>> {
 /// The positions in `cards` that a filter keeps, in order. Callers that need
 /// to map a selection back to the item behind it use this rather than
 /// searching the filtered list.
-fn filter_indices(cards: &[Card], needle: &str) -> Vec<usize> {
-    super::fuzzy::ranked(cards.iter().enumerate(), needle, |c| {
+fn filter_indices(cards: &[Card], needle: &str, sorted: bool) -> Vec<usize> {
+    let ranked = super::fuzzy::ranked(cards.iter().enumerate(), needle, |c| {
         let mut fields = vec![c.title.as_str(), c.subtitle.as_str()];
         fields.extend(c.inside.iter().map(String::as_str));
         fields
-    })
-    .into_iter()
-    .map(|(i, _)| i)
-    .collect()
+    });
+    let mut kept: Vec<usize> = ranked.into_iter().map(|(i, _)| i).collect();
+    if sorted {
+        kept.sort_unstable();
+    }
+    kept
 }
 
 pub use super::layout::Chrome;
@@ -477,6 +484,8 @@ mod tests {
                 cover: None,
                 track_count: 14,
                 explicit: false,
+                released: None,
+                added: None,
             },
             day: jiff::civil::date(2026, 12, 4),
             kind: "Album",
@@ -838,11 +847,23 @@ mod tests {
         c[2].title = "Chill".into();
 
         // "Coco" is c[0]'s title and c[2]'s subtitle, so it matches both.
-        assert_eq!(filter(&c, "coco").len(), 2);
-        assert_eq!(filter(&c, "SUMMER").len(), 1, "matching must ignore case");
-        assert_eq!(filter(&c, "tidal").len(), 1, "the subtitle counts too");
-        assert_eq!(filter(&c, "").len(), 3, "an empty filter keeps everything");
-        assert_eq!(filter(&c, "zzzz").len(), 0);
+        assert_eq!(filter(&c, "coco", false).len(), 2);
+        assert_eq!(
+            filter(&c, "SUMMER", false).len(),
+            1,
+            "matching must ignore case"
+        );
+        assert_eq!(
+            filter(&c, "tidal", false).len(),
+            1,
+            "the subtitle counts too"
+        );
+        assert_eq!(
+            filter(&c, "", false).len(),
+            3,
+            "an empty filter keeps everything"
+        );
+        assert_eq!(filter(&c, "zzzz", false).len(), 0);
     }
 
     #[test]
