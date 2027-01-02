@@ -86,16 +86,18 @@ pub enum TopSection {
     Tracks,
     Artists,
     Albums,
+    Playlists,
 }
 
 impl TopSection {
     /// Every section, in the order they are drawn and declared, which is
     /// the place each has in an array of them.
-    pub const ALL: [TopSection; 4] = [
+    pub const ALL: [TopSection; 5] = [
         TopSection::Best,
         TopSection::Tracks,
         TopSection::Artists,
         TopSection::Albums,
+        TopSection::Playlists,
     ];
 
     /// The sections drawn: those this result set has something for.
@@ -115,6 +117,7 @@ impl TopSection {
             TopSection::Tracks => "Tracks",
             TopSection::Artists => "Artists",
             TopSection::Albums => "Albums",
+            TopSection::Playlists => "Playlists",
         }
     }
 
@@ -125,6 +128,7 @@ impl TopSection {
             TopSection::Tracks => Some(Tab::Tracks),
             TopSection::Artists => Some(Tab::Artists),
             TopSection::Albums => Some(Tab::Albums),
+            TopSection::Playlists => Some(Tab::Playlists),
         }
     }
 }
@@ -145,6 +149,7 @@ pub fn cards(results: &Results, section: TopSection) -> Vec<grid::Item<'_>> {
         TopSection::Best | TopSection::Tracks => return Vec::new(),
         TopSection::Artists => (Kind::Artist, Tab::Artists),
         TopSection::Albums => (Kind::Album, Tab::Albums),
+        TopSection::Playlists => (Kind::Playlist, Tab::Playlists),
     };
     let found = items(results, tab).into_iter();
     found.skip(above(results, kind)).collect()
@@ -380,14 +385,15 @@ const SECTION_GAP: u16 = 1;
 /// the tracks from theirs: with one, a terminal of 24 rows has no room for a
 /// whole track under the best match.
 fn section_rows(results: &Results, section: TopSection) -> u16 {
-    let card = |lines| artistview::HEADER_ROWS + carousel::card_height(lines);
     match section {
         TopSection::Best => artistview::HEADER_ROWS + BEST_ROWS,
         TopSection::Tracks => {
             1 + track_rows(results, Tab::Top).len() as u16 * tracklist::ROW_HEIGHT
         }
-        TopSection::Artists => card(card_lines(Tab::Artists)),
-        TopSection::Albums => card(card_lines(Tab::Albums)),
+        section => {
+            let lines = section.listed_in().map_or(2, card_lines);
+            artistview::HEADER_ROWS + carousel::card_height(lines)
+        }
     }
 }
 
@@ -541,8 +547,8 @@ fn render_top_tracks<F>(
 
 /// Top results: a section of each kind, stacked.
 ///
-/// What fits best leads, then the tracks, a row of artists and one of
-/// albums, in the order of Sonora's page. Drawn as the artist page draws its
+/// What fits best leads, then the tracks, and a row each of artists, albums
+/// and playlists, in the order of Sonora's page. Drawn as the artist page draws its
 /// sections: each a carousel or a track list, the one at the foot cut by the
 /// pane's edge, and the page scrolling by section so the selection stays on
 /// screen. Each section used to be budgeted into one screen instead, which
@@ -559,8 +565,6 @@ fn render_top<F>(
 {
     let results = view.results;
     let present = TopSection::present(results);
-    // Nothing of a kind this tab draws reads as on any other tab, whatever
-    // the others found: Top draws no row of playlists.
     if present.is_empty() {
         render_empty(frame, area, palette, results, view.pending);
         return;
@@ -964,7 +968,7 @@ mod tests {
         }
         let buf = draw_at(0, 70);
         let text = geometry::text(&buf);
-        let rows = ["Tracks", "Artists", "Albums"]
+        let rows = ["Tracks", "Artists", "Albums", "Playlists"]
             .map(|name| section_at(&buf, name).map(|heading| heading.row));
         assert!(rows[0].is_some() && rows.is_sorted(), "{rows:?}:\n{text}");
         // One clear row between the last line of one and the next heading.
@@ -987,9 +991,9 @@ mod tests {
         // drawn: a row of cards down to its last line of text, the tracks
         // down to the last of them.
         let r = results();
-        let last_lines = ["Track 4", "Artist 0", "2001"];
-        for scroll in 0..3 {
-            for body in 1..50 {
+        let last_lines = ["Track 4", "Artist 0", "2001", "30 tracks"];
+        for scroll in 0..4 {
+            for body in 1..60 {
                 let buf = draw_top(100, HEADER_ROWS + body, scroll);
                 let text = geometry::text(&buf);
                 let drawn = last_lines.iter().skip(scroll);
@@ -1170,10 +1174,15 @@ mod tests {
         // there is to see under each: for the tracks the line of a title, and
         // for the others a row of the covers. From the foot
         // of the page up, as each ends where the one below it starts.
-        let sections = [("Albums", 1), ("Artists", 1), ("Tracks", 1)];
-        for scroll in 0..3 {
+        let sections = [
+            ("Playlists", 1),
+            ("Albums", 1),
+            ("Artists", 1),
+            ("Tracks", 1),
+        ];
+        for scroll in 0..4 {
             let mut shown = std::collections::HashSet::new();
-            for height in HEADER_ROWS + 1..60 {
+            for height in HEADER_ROWS + 1..70 {
                 let buf = draw_scrolled(height, scroll);
                 let mut end = height;
                 for (name, least) in sections {
@@ -1192,7 +1201,7 @@ mod tests {
                     end = heading.row;
                 }
             }
-            assert_eq!(shown.len(), 3 - scroll, "at scroll {scroll}: {shown:?}");
+            assert_eq!(shown.len(), 4 - scroll, "at scroll {scroll}: {shown:?}");
         }
     }
 

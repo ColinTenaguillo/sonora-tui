@@ -34,7 +34,7 @@ fn the_best_match_stands_above_the_rows_and_not_again_in_its_own() {
         (Kind::Playlist, "Best playlist", "Playlist · "),
     ] {
         let mut app = searched(led_by(kind));
-        let screen = drawn_sized(&mut app, 120, 70);
+        let screen = drawn_sized(&mut app, 120, 90);
         let line = |text: &str| screen.lines().position(|line| line.contains(text));
         let best = line("Best match").expect("the heading");
         let under: Vec<_> = screen.lines().skip(best).take(6).collect();
@@ -194,9 +194,10 @@ fn j_and_k_walk_through_the_best_match_and_h_and_l_stay_on_it() {
     // The best album is the one above: its row starts with the next.
     assert_eq!(walk('j'), on(TopSection::Albums, "Album 1"));
     assert_eq!(walk('l'), on(TopSection::Albums, "Album 2"));
+    assert_eq!(walk('j'), on(TopSection::Playlists, "Best playlist"));
     // The last row of all: no further.
-    assert_eq!(walk('j'), on(TopSection::Albums, "Album 2"));
-    for _ in 0..6 {
+    assert_eq!(walk('j'), on(TopSection::Playlists, "Best playlist"));
+    for _ in 0..7 {
         walk('k');
     }
     assert_eq!(walk('k'), on(TopSection::Best, "Best album"));
@@ -381,9 +382,9 @@ fn half_a_screen_down_or_up_top_results_goes_no_further_than_the_next_section() 
         app.update(action);
         top(&app)
     };
-    let down = [(); 4].map(|()| half('d'));
-    use TopSection::{Albums, Artists, Best, Tracks};
-    assert_eq!(down, [Tracks, Artists, Albums, Albums]);
-    let up = [(); 3].map(|()| half('u'));
-    assert_eq!(up, [Artists, Tracks, Best]);
+    let down = [(); 5].map(|()| half('d'));
+    use TopSection::{Albums, Artists, Best, Playlists, Tracks};
+    assert_eq!(down, [Tracks, Artists, Albums, Playlists, Playlists]);
+    let up = [(); 4].map(|()| half('u'));
+    assert_eq!(up, [Albums, Artists, Tracks, Best]);
 }

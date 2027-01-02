@@ -583,8 +583,10 @@ fn moving_down_top_results_walks_out_of_one_section_into_the_next() {
     }
     assert_eq!(step(Action::TrackNext), TopSection::Artists);
     assert_eq!(step(Action::TrackNext), TopSection::Albums);
+    assert_eq!(step(Action::TrackNext), TopSection::Playlists);
 
     // Back up through them, onto the last track.
+    assert_eq!(step(Action::TrackPrevious), TopSection::Albums);
     assert_eq!(step(Action::TrackPrevious), TopSection::Artists);
     assert_eq!(step(Action::TrackPrevious), TopSection::Tracks);
     let lit = app.selected_track().map(|track| track.title);
@@ -606,7 +608,11 @@ fn moving_into_top_results_scrolls_each_section_into_a_short_window() {
         lit_track(&screen).is_some_and(|l| l.contains("Track 4")),
         "{screen}"
     );
-    for (section, name) in [("Artists", "Artist 0"), ("Albums", "2001")] {
+    for (section, name) in [
+        ("Artists", "Artist 0"),
+        ("Albums", "2001"),
+        ("Playlists", "10 tracks"),
+    ] {
         press(&mut app, KeyCode::Char('j'));
         let screen = drawn(&mut app);
         assert!(heading_drawn(&screen, section), "{section}:\n{screen}");
@@ -742,14 +748,15 @@ fn found_only_playlists() -> App {
 }
 
 #[test]
-fn a_search_that_found_only_playlists_says_nothing_found_on_top_results() {
-    // Top results draws no playlists, and with nothing else found it said
-    // the pane was too short, in a pane of any height, where any other tab
-    // with nothing of its kind says nothing was found.
+fn a_search_that_found_only_playlists_shows_them_on_top_results() {
     let mut app = found_only_playlists();
     let screen = drawn_at(&mut app, 50);
-    assert!(!screen.contains("Pane too short"), "{screen}");
-    assert!(screen.contains("Nothing found"), "{screen}");
+    assert!(!screen.contains("Nothing found"), "{screen}");
+    assert!(heading_drawn(&screen, "Playlists"), "{screen}");
+    assert!(screen.contains("Playlist 0"), "{screen}");
+    press(&mut app, KeyCode::Char('l'));
+    let opens = app.selected_collection();
+    assert_eq!(opens, Some(Collection::Playlist("u1".into())));
 }
 
 #[test]
@@ -802,7 +809,12 @@ fn see_all_on_a_top_results_row_opens_that_kinds_tab() {
     // The row's heading offers it when there is more than the row shows,
     // and the whole of what was found is on the kind's own tab.
     use searchview::Tab;
-    for (down, tab) in [(0, Tab::Tracks), (5, Tab::Artists), (6, Tab::Albums)] {
+    for (down, tab) in [
+        (0, Tab::Tracks),
+        (5, Tab::Artists),
+        (6, Tab::Albums),
+        (7, Tab::Playlists),
+    ] {
         let mut app = searched();
         for _ in 0..down {
             press(&mut app, KeyCode::Char('j'));
@@ -1847,7 +1859,7 @@ fn a_place_stays_on_its_row_as_others_land_around_it_and_on_the_first_where_it_w
 
 #[test]
 fn a_place_the_keys_left_on_the_first_section_follows_the_sections_landing_above_it() {
-    use searchview::TopSection::{Albums, Tracks};
+    use searchview::TopSection::{Albums, Playlists, Tracks};
     let only = |kind: &str| {
         let mut results = some_results();
         if kind != "tracks" {
@@ -1866,6 +1878,7 @@ fn a_place_the_keys_left_on_the_first_section_follows_the_sections_landing_above
     // results, and the section it is in once the rest has landed.
     let cases = [
         ("playlists", None, Tracks),
+        ("playlists", Some(1), Playlists),
         ("tracks", None, Tracks),
         ("tracks", Some(1), Tracks),
         ("albums", None, Tracks),
@@ -1882,7 +1895,8 @@ fn a_place_the_keys_left_on_the_first_section_follows_the_sections_landing_above
         let state = app.search.as_mut().unwrap();
         if let Some(row) = moved {
             state.top_tracks.selected = row;
-            state.top_rows[searchview::TopSection::Albums as usize].selected = row;
+            state.top_rows[Albums as usize].selected = row;
+            state.top_rows[Playlists as usize].selected = row;
         }
         app.update(Action::SearchPreview(Box::new(some_results())));
         let top = app.search.as_ref().unwrap().top;

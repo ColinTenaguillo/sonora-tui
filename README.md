@@ -57,7 +57,8 @@ in the terminal, over [sonora](https://github.com/sonorahq/sonora)'s `music` cra
   playlist the cursor rests on is read ahead, so Enter opens it at once,
   and a search shows each kind it finds as it lands, what your library
   holds among it, then the best match of all above the rest, with the five
-  best tracks right under it, then the artists and the albums
+  best tracks right under it, then the artists, the albums and the
+  playlists
 - An album's page as Sonora's: what kind of release it is, who it is by,
   the day it came out, how many songs it has and how long they run, its
   copyright or label, then its songs, its other versions, an explicit one
