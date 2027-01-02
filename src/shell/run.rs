@@ -2781,7 +2781,9 @@ fn check_session_server(typed: String, action_tx: &tokio::sync::mpsc::UnboundedS
 
 /// A link to `target`, asked of the service off the loop: its server may
 /// make one, which takes a request, as sono.rs does for one that opens
-/// `anywhere`.
+/// `anywhere`. sono.rs is then asked for that page, as Sonora asks it: it
+/// looks the song up on every service, and has it ready for whoever opens
+/// the link.
 fn share(
     app: &App,
     target: &crate::domain::Target,
@@ -2794,11 +2796,15 @@ fn share(
         let (client, tx) = (std::sync::Arc::clone(session), action_tx.clone());
         let (target, title, anywhere) = (target.clone(), title.to_owned(), anywhere.clone());
         tokio::spawn(async move {
-            let link = match anywhere {
-                Some(artist) => client.universal_link(&target, &title, &artist).await,
+            let link = match &anywhere {
+                Some(artist) => client.universal_link(&target, &title, artist).await,
                 None => client.share_link(&target).await,
             };
+            let page = anywhere.and_then(|_| link.as_ref().ok().cloned());
             let _ = tx.send(shared(&client, request, title, link));
+            if let Some(page) = page {
+                music::universal::warm(page).await;
+            }
         });
     }
 }
