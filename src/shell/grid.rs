@@ -338,6 +338,8 @@ pub fn render<F>(
             continue;
         };
         let card = item.card();
+        let spot = super::mouse::Spot::Card { row: None, card: i };
+        super::mouse::mark(card_area, spot);
         render_card(
             frame,
             card_area,

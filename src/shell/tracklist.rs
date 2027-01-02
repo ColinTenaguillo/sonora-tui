@@ -930,15 +930,17 @@ fn render_rows<F>(
     for (i, track) in tracks.iter().enumerate().skip(offset).take(visible) {
         // Every row `fit` counts starts above the bottom.
         let y = area.y + (i - offset) as u16 * ROW_HEIGHT;
+        let row = Rect {
+            x: area.x,
+            y,
+            width: area.width,
+            // The last may be cut by the bottom.
+            height: ROW_HEIGHT.min(bottom - y),
+        };
+        super::mouse::mark(row, super::mouse::Spot::Row(i));
         render_row(
             frame,
-            Rect {
-                x: area.x,
-                y,
-                width: area.width,
-                // The last may be cut by the bottom.
-                height: ROW_HEIGHT.min(bottom - y),
-            },
+            row,
             palette,
             cols,
             track,

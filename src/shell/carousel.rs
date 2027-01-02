@@ -383,18 +383,14 @@ pub fn render_pills_wrapped(
         }
         let y = area.y + line as u16 * (PILL_HEIGHT + LINE_GAP);
         let x = area.x + x;
-        render_pill(
-            frame,
-            Rect {
-                x,
-                y,
-                width: w.min(area.x + area.width - x),
-                height: 1,
-            },
-            palette,
-            &card.title,
-            selected == Some(i),
-        );
+        let pill = Rect {
+            x,
+            y,
+            width: w.min(area.x + area.width - x),
+            height: 1,
+        };
+        super::mouse::mark(pill, super::mouse::Spot::Card { row: None, card: i });
+        render_pill(frame, pill, palette, &card.title, selected == Some(i));
     }
 }
 
@@ -652,6 +648,7 @@ pub fn render<F>(
             width,
             height: row.height.min(CARD_HEIGHT),
         };
+        super::mouse::mark(card_area, super::mouse::Spot::Card { row: None, card: i });
         render_card(
             frame,
             card_area,
@@ -728,16 +725,33 @@ pub(crate) fn render_heading(
     };
     frame.render_widget(Paragraph::new(Line::styled(heading, style)), area);
     if !hint.is_empty() && area.width > hint_width + 2 {
-        frame.render_widget(
-            Paragraph::new(Line::styled(hint, palette.subtitle())),
-            Rect {
-                x: area.x + area.width - hint_width,
-                y: area.y,
-                width: hint_width,
-                height: 1,
-            },
-        );
+        let at = Rect {
+            x: area.x + area.width - hint_width,
+            y: area.y,
+            width: hint_width,
+            height: 1,
+        };
+        mark_hint(at, scrolls);
+        frame.render_widget(Paragraph::new(Line::styled(hint, palette.subtitle())), at);
     }
+}
+
+/// The arrows of a hint drawn `at`, when the row `scrolls`, and its "See
+/// all" at its end.
+fn mark_hint(at: Rect, scrolls: bool) {
+    use super::mouse::{mark, Spot};
+    if scrolls {
+        for (x, right) in [(at.x, false), (at.x + 2, true)] {
+            mark(Rect { x, width: 1, ..at }, Spot::Step { row: None, right });
+        }
+    }
+    let all = "See all".len() as u16;
+    let rest = Rect {
+        x: at.right() - all,
+        width: all,
+        ..at
+    };
+    mark(rest, Spot::SeeAll { row: None });
 }
 
 pub(crate) fn render_card<F>(

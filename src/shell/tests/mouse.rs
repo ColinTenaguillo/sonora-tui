@@ -3,7 +3,12 @@ use super::*;
 /// Draw `app` as a frame of the loop does, and click the first cell of
 /// `text` on it.
 fn click_at(app: &mut App, text: &str) -> Option<Action> {
-    let buf = geometry::draw(100, 30, |f, _, _| draw(f, app));
+    click_on(app, text, 30)
+}
+
+/// As [`click_at`], on a screen `height` rows tall.
+fn click_on(app: &mut App, text: &str, height: u16) -> Option<Action> {
+    let buf = geometry::draw(100, height, |f, _, _| draw(f, app));
     let shown = geometry::text(&buf);
     let at = geometry::find(&buf, text).unwrap_or_else(|| panic!("no {text} in\n{shown}"));
     app.update(Action::Click(ratatui::layout::Position::new(
@@ -109,4 +114,88 @@ fn a_box_or_a_pane_over_the_page_keeps_the_clicks_from_what_is_under_it() {
         let shuffled = matches!(clicked, Some(Action::ToggleShuffle));
         assert_eq!(shuffled, bar, "{opens}: {clicked:?}\n{shown}");
     }
+}
+
+#[test]
+fn a_click_selects_a_row_of_a_track_list_and_a_second_click_plays_it() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.tracks = some_tracks(&["One", "Two", "Three"]);
+    assert!(click_at(&mut app, "Three").is_none());
+    assert_eq!(app.tracklist.selected, 2);
+    let played = click_at(&mut app, "Three");
+    assert!(
+        matches!(played, Some(Action::ActivateSelection)),
+        "{played:?}"
+    );
+}
+
+#[test]
+fn a_second_click_on_a_row_of_the_queue_jumps_to_it() {
+    let mut app = playing();
+    press(&mut app, KeyCode::Char('Q'));
+    assert!(click_at(&mut app, "Two").is_none());
+    let jumped = click_at(&mut app, "Two");
+    assert!(matches!(jumped, Some(Action::JumpInQueue(1))), "{jumped:?}");
+}
+
+#[test]
+fn a_click_on_a_row_lets_go_of_the_filter_box_and_keeps_its_text() {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.tracks = some_tracks(&["One", "Two", "Three"]);
+    press(&mut app, KeyCode::Char('/'));
+    for c in "thr".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    assert!(app.filtering);
+    click_at(&mut app, "Three");
+    assert!(!app.filtering, "the box let go");
+    assert_eq!(app.filter_text(), "thr");
+    assert_eq!(app.tracklist.selected, 0, "the only one kept");
+}
+
+#[test]
+fn a_click_on_a_card_of_a_grid_opens_it() {
+    let mut app = with_albums(3);
+    click(&mut app, "Album 2");
+    assert_eq!(app.open.as_ref().map(|o| o.title.as_str()), Some("Album 2"));
+}
+
+/// The home page with a row of one card, then one of twelve, too many for
+/// the pane: it has arrows and a "See all".
+fn with_a_long_row() -> App {
+    let mut app = signed_in(sidebar::Section::Music);
+    let mut home = super::navigation::rows_of(&["Quick picks", "Mixes"]);
+    home.rows[1].cards = (0..12)
+        .map(|n| {
+            let mut card = carousel::Card::new(format!("Mix {n}"), "Someone");
+            card.target = Some(carousel::Target::Album(format!("mix-{n}")));
+            card
+        })
+        .collect();
+    app.update(Action::HomeLoaded(home));
+    app
+}
+
+#[test]
+fn a_click_on_a_card_of_a_row_of_the_home_page_opens_it() {
+    let mut app = with_a_long_row();
+    // Tall enough for the second row's titles.
+    let mut next = click_on(&mut app, "Mix 2", 40);
+    while let Some(action) = next {
+        next = app.update(action);
+    }
+    assert_eq!(app.home.row, 1);
+    assert_eq!(app.open.as_ref().map(|o| o.title.as_str()), Some("Mix 2"));
+}
+
+#[test]
+fn a_click_on_a_row_s_arrows_moves_along_it_and_on_see_all_opens_it_whole() {
+    let mut app = with_a_long_row();
+    click(&mut app, "›");
+    click(&mut app, "›");
+    click(&mut app, "‹");
+    assert_eq!((app.home.row, app.home.rows[1].state.selected), (1, 1));
+    press(&mut app, KeyCode::Char('k'));
+    click(&mut app, "See all");
+    assert_eq!(app.open.as_ref().map(|o| o.title.as_str()), Some("Mixes"));
 }

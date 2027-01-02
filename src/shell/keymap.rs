@@ -120,7 +120,7 @@ impl Keymap {
     /// The key that does in this config what `default` does in the app: the
     /// one bound to its action, or itself, or the arrow that does the same.
     /// None where another action took it and left it none.
-    fn pressed_for(&self, default: KeyCode) -> Option<KeyCode> {
+    pub fn pressed_for(&self, default: KeyCode) -> Option<KeyCode> {
         let bound = self.to_default.iter().find(|(_, d)| **d == default);
         let own = (self.resolve(default) == default).then_some(default);
         let arrow = || ARROWS.iter().find(|(key, ..)| *key == default);

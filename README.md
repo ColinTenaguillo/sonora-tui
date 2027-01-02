@@ -548,7 +548,10 @@ Press `?` in the app for the full list.
 
 A click on a nav entry goes to it. On the bar, a click on shuffle, play or
 repeat does what its key does, and one along the progress bar plays the song
-from there. The wheel scrolls as `↓` and `↑` do. While the app has the
+from there. A click on a row of a list selects it, and one on the row
+already selected plays or opens it, as `Enter` does; a click on a card
+opens it, and on a row of the home page `‹` and `›` move along it and
+See all opens it whole. The wheel scrolls as `↓` and `↑` do. While the app has the
 mouse, the terminal selects text with Shift held (Option in iTerm2); on the
 sign-in screen the mouse is left to the terminal, so a drag copies the
 address to authorise at.
