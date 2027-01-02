@@ -139,18 +139,32 @@ fn a_second_click_on_a_row_of_the_queue_jumps_to_it() {
 }
 
 #[test]
+fn a_second_click_on_a_row_of_the_history_plays_it() {
+    let mut app = playing();
+    app.queue
+        .restore_history(some_tracks(&["Earlier", "Before"]));
+    press(&mut app, KeyCode::Char('H'));
+    assert!(click_at(&mut app, "Before").is_none());
+    assert_eq!(app.history_list.selected, 1);
+    assert!(click_at(&mut app, "Before").is_some());
+}
+
+#[test]
 fn a_click_on_a_row_lets_go_of_the_filter_box_and_keeps_its_text() {
     let mut app = signed_in(sidebar::Section::Tracks);
     app.tracks = some_tracks(&["One", "Two", "Three"]);
     press(&mut app, KeyCode::Char('/'));
-    for c in "thr".chars() {
+    for c in "t".chars() {
         press(&mut app, KeyCode::Char(c));
     }
     assert!(app.filtering);
-    click_at(&mut app, "Three");
+    assert!(click_at(&mut app, "Three").is_none());
     assert!(!app.filtering, "the box let go");
-    assert_eq!(app.filter_text(), "thr");
-    assert_eq!(app.tracklist.selected, 0, "the only one kept");
+    assert_eq!(app.filter_text(), "t");
+    assert_eq!(
+        app.tracklist.selected, 2,
+        "not the one lit: picked, not played"
+    );
 }
 
 #[test]
@@ -231,4 +245,105 @@ fn a_click_on_see_all_or_an_arrow_of_a_row_of_an_artist_page_does_nothing() {
     click("\u{203a}");
     let hidden = app.grid_state_mut(sidebar::Section::Profiles).selected;
     assert_eq!(hidden, 0, "the arrow moved the list under the page");
+}
+
+#[test]
+fn a_click_on_a_track_of_an_artist_page_leaves_the_list_under_it_alone() {
+    let mut app = with_artist_open();
+    // The keys are on a row of cards, so the page counts as a grid.
+    app.artist.section = artistview::Section::Albums.index();
+    for _ in 0..2 {
+        let clicked = click_on(&mut app, "Aerodynamic", 60);
+        assert!(clicked.is_none(), "{clicked:?}");
+    }
+    let hidden = app.grid_state_mut(sidebar::Section::Profiles).selected;
+    assert_eq!(hidden, 0);
+}
+
+#[test]
+fn a_click_on_a_card_of_an_artist_page_does_not_open_the_lit_one() {
+    let mut app = with_artist_open();
+    app.artist.section = artistview::Section::Albums.index();
+    let clicked = click_on(&mut app, "Similar 1", 80);
+    assert!(clicked.is_none(), "{clicked:?}");
+    let hidden = app.grid_state_mut(sidebar::Section::Profiles).selected;
+    assert_eq!(hidden, 0);
+}
+
+#[test]
+fn a_click_read_against_a_frame_of_records_since_left_picks_none_of_them() {
+    use crate::state::CardLayout;
+    for layout in [CardLayout::Grid, CardLayout::List] {
+        let mut app = with_albums(3);
+        app.state.cards = layout;
+        let buf = geometry::draw(100, 30, |f, _, _| draw(f, &mut app));
+        let spot = |text| {
+            let at = geometry::find(&buf, text).expect(text);
+            ratatui::layout::Position::new(at.start, at.row)
+        };
+        let (first, third) = (spot("Album 0"), spot("Album 2"));
+        let mut next = app.update(Action::Click(first));
+        while let Some(action) = next {
+            next = app.update(action);
+        }
+        assert!(app.open.is_some(), "{layout:?}: the first opened");
+        // No frame drawn since: the spots are still those of the albums.
+        let clicked = app.update(Action::Click(third));
+        assert!(clicked.is_none(), "{layout:?}: {clicked:?}");
+        assert_eq!(app.album_grid.selected, 0, "{layout:?}");
+    }
+}
+
+#[test]
+fn a_click_on_a_row_of_the_home_page_since_gone_leaves_the_cursor_on_the_page() {
+    let mut app = with_a_long_row();
+    let buf = geometry::draw(100, 30, |f, _, _| draw(f, &mut app));
+    let all = geometry::find(&buf, "See all").expect("the second row's");
+    app.home.rows.pop();
+    let at = ratatui::layout::Position::new(all.start, all.row);
+    assert!(app.update(Action::Click(at)).is_none());
+    assert_eq!(app.home.row, 0);
+}
+
+/// What a click on each cell of a heading 20 wide does, drawn with "See
+/// all" when there is `more` and arrows when it `scrolls`.
+fn clickable(width: u16, more: bool, scrolls: bool) -> String {
+    crate::shell::mouse::take();
+    geometry::draw(30, 1, |f, area, p| {
+        let area = ratatui::layout::Rect { width, ..area };
+        carousel::render_heading(f, area, p, "Mixes", false, more, scrolls);
+    });
+    let spots = crate::shell::mouse::take();
+    (0..30)
+        .map(|x| match spots.at(ratatui::layout::Position::new(x, 0)) {
+            Some((_, crate::shell::mouse::Spot::Step { right: false, .. })) => '<',
+            Some((_, crate::shell::mouse::Spot::Step { right: true, .. })) => '>',
+            Some((_, crate::shell::mouse::Spot::SeeAll { .. })) => 'A',
+            _ => '.',
+        })
+        .collect()
+}
+
+#[test]
+fn a_heading_takes_clicks_on_its_arrows_and_see_all_and_nowhere_else() {
+    assert_eq!(clickable(20, true, true), "........<.>..AAAAAAA..........");
+    assert_eq!(clickable(20, true, false), ".............AAAAAAA..........");
+    assert_eq!(clickable(20, false, false), ".".repeat(30));
+    // The hint is left out where it would run into the heading.
+    assert_eq!(clickable(14, true, true), ".".repeat(30));
+    assert_eq!(clickable(15, true, true), "...<.>..AAAAAAA...............");
+}
+
+#[test]
+fn a_pill_cut_off_by_the_pane_takes_no_click_past_it() {
+    let card = carousel::Card::new("A title far longer than the pane", "");
+    crate::shell::mouse::take();
+    geometry::draw(30, 1, |f, _, p| {
+        let area = ratatui::layout::Rect::new(2, 0, 8, 1);
+        carousel::render_pills_wrapped(f, area, p, &[&card], None);
+    });
+    let spots = crate::shell::mouse::take();
+    let on = |x| spots.at(ratatui::layout::Position::new(x, 0)).is_some();
+    assert!(on(9), "its last cell in the pane");
+    assert!(!on(10), "past the pane");
 }
