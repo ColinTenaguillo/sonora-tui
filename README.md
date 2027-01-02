@@ -633,7 +633,8 @@ album's.
 
 The keyboard's media keys work too — play/pause, next, previous — and they
 reach the app whether or not the terminal has focus, since the desktop
-delivers them rather than the terminal.
+delivers them rather than the terminal. The desktop's player can also move
+the song to another place, and on Linux set the volume, shuffle and repeat.
 
 ## Settings
 

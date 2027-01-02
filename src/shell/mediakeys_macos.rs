@@ -19,7 +19,7 @@ use mediaplayer::remote_commands::{
 };
 use mediaplayer::Artwork;
 
-use super::mediakeys::{jumped, State, StateReceiver};
+use super::mediakeys::{jumped, Asked, State, StateReceiver};
 use super::Action;
 
 /// Run `app` with a Core Foundation run loop on the main thread.
@@ -83,6 +83,20 @@ fn command_when(
     }
 }
 
+/// The place in the track the Control Center's slider was let go at.
+fn move_to(
+    actions: tokio::sync::mpsc::UnboundedSender<Action>,
+) -> impl FnMut(CommandEvent) -> HandlerStatus + Send + 'static {
+    move |event| {
+        let at = event.position.map(Duration::try_from_secs_f64);
+        let Some(Ok(at)) = at else {
+            return HandlerStatus::CommandFailed;
+        };
+        let _ = actions.send(Action::Asked(Asked::To(at)));
+        HandlerStatus::Success
+    }
+}
+
 /// Register for the media keys, and keep the Control Center told what is
 /// playing.
 ///
@@ -96,7 +110,8 @@ pub fn spawn(actions: tokio::sync::mpsc::UnboundedSender<Action>, state: StateRe
         center.on_play(command_when(actions.clone(), state.clone(), false)),
         center.on_pause(command_when(actions.clone(), state.clone(), true)),
         center.on_next_track(command(actions.clone(), Action::QueueNext)),
-        center.on_previous_track(command(actions, Action::QueuePrevious)),
+        center.on_previous_track(command(actions.clone(), Action::QueuePrevious)),
+        center.on_change_playback_position(move_to(actions)),
     ]
     .into_iter()
     .collect();
@@ -207,12 +222,15 @@ impl Cover {
 /// nothing plays.
 fn announce(center: &NowPlayingInfoCenter, state: &State, art: Option<&Artwork>) {
     // The Control Center greys out what is not enabled, and nothing else
-    // enables these two.
+    // enables these.
     let commands = RemoteCommandCenter::shared();
     commands.next_track_command().set_enabled(state.can_next);
     commands
         .previous_track_command()
         .set_enabled(state.can_previous);
+    commands
+        .change_playback_position_command()
+        .set_enabled(state.can_seek);
     let Some(track) = state.track.as_ref() else {
         center.clear();
         center.set_playback_state(PlaybackState::Stopped);
@@ -267,6 +285,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_control_center_s_slider_moves_the_song_to_where_it_is_let_go() {
+        let (actions, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let mut slide = move_to(actions);
+        let mut at = |position| {
+            slide(CommandEvent {
+                position,
+                ..event(Command::ChangePlaybackPosition)
+            })
+        };
+        assert_eq!(at(Some(61.5)), HandlerStatus::Success);
+        match heard.try_recv() {
+            Ok(Action::Asked(Asked::To(to))) => assert_eq!(to, Duration::from_millis(61_500)),
+            other => panic!("{other:?}"),
+        }
+        // No place at all: nothing to do, and the system is told.
+        for none in [None, Some(f64::NAN), Some(-1.0)] {
+            assert_eq!(at(none), HandlerStatus::CommandFailed, "{none:?}");
+        }
+        assert!(heard.try_recv().is_err());
+    }
+
     type Shown = std::collections::BTreeMap<String, Value>;
 
     /// What the Control Center reads. Never dropped: dropping a center
@@ -314,6 +354,7 @@ mod tests {
             track: Some(a_track(format!("file://{}", cover.display()))),
             playing: true,
             can_previous: true,
+            can_seek: true,
             ..State::default()
         };
         let _ = states.send(playing.clone());
@@ -332,6 +373,8 @@ mod tests {
         let commands = RemoteCommandCenter::shared();
         assert!(commands.previous_track_command().is_enabled());
         assert!(!commands.next_track_command().is_enabled());
+        let slider = commands.change_playback_position_command();
+        assert!(slider.is_enabled());
 
         // Paused, the cover stays: the one read for the track, not read
         // again, its file being gone by now.
@@ -339,6 +382,7 @@ mod tests {
             playing: false,
             can_next: true,
             can_previous: false,
+            can_seek: false,
             ..playing
         };
         let _ = states.send(paused);
@@ -348,6 +392,7 @@ mod tests {
         assert!(told.contains_key(constants::ARTWORK), "{told:?}");
         assert!(!commands.previous_track_command().is_enabled());
         assert!(commands.next_track_command().is_enabled());
+        assert!(!slider.is_enabled());
 
         // Stopped, it is gone.
         let _ = states.send(State::default());

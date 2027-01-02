@@ -165,9 +165,10 @@ libc = "0.2"
 windows = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_WindowsAndMessaging"] }
 
 # The OS media keys. MPRIS is a D-Bus interface, so it is Linux-only by
-# definition; macOS has its own below.
+# definition; macOS has its own below. On the app's own runtime: by default
+# the bus calls from a thread that has none for a timeout to run on.
 [target.'cfg(target_os = "linux")'.dependencies]
-mpris-server = "0.11"
+mpris-server = { version = "0.11", features = ["tokio"] }
 
 # Only to drive the MPRIS interface from the test suite, as a desktop would.
 [target.'cfg(target_os = "linux")'.dev-dependencies]

@@ -5600,3 +5600,92 @@ fn another_app_s_word_of_smart_shuffle_turns_it_on_here() {
     app.update(asked(Shuffle::Off));
     assert!(!app.queue.shuffled());
 }
+
+/// What `app` is led to by what the desktop's player asks.
+fn desktop_asks(app: &mut App, asked: mediakeys::Asked) -> Option<Action> {
+    app.update(Action::Asked(asked))
+}
+
+/// A track of a hundred seconds playing, thirty in, of a queue of six.
+fn thirty_seconds_in() -> App {
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.tracks = some_tracks(&["One", "Two", "Three", "Four", "Five", "Six"]);
+    app.queue = crate::playback::Queue::new(app.tracks.clone(), 0);
+    app.now_playing.track = Some(app.tracks[0].clone());
+    app.now_playing.position = std::time::Duration::from_secs(30);
+    app
+}
+
+#[test]
+fn the_desktop_s_player_moves_the_song_within_its_length_and_a_station_nowhere() {
+    use mediakeys::Asked::{Ahead, Back, To};
+    let secs = std::time::Duration::from_secs;
+    let to = |app: &mut App, place| match desktop_asks(app, place) {
+        Some(Action::PlayFrom(at)) => Some(at.as_secs()),
+        _ => None,
+    };
+    let mut app = thirty_seconds_in();
+    assert_eq!(to(&mut app, Ahead(secs(12))), Some(42));
+    assert_eq!(to(&mut app, Back(secs(12))), Some(18));
+    assert_eq!(to(&mut app, Back(secs(31))), Some(0), "not before it");
+    assert_eq!(to(&mut app, To(secs(70))), Some(70));
+    let past = [Ahead(std::time::Duration::MAX), To(secs(500))];
+    for place in past {
+        assert_eq!(to(&mut app, place), Some(99), "not past its end");
+    }
+
+    let playing = app.now_playing.track.as_mut().expect("a track");
+    playing.id = crate::domain::TrackId::from("station:https://radio.test/live");
+    assert_eq!(to(&mut app, To(secs(70))), None, "a live stream");
+}
+
+#[test]
+fn the_desktop_s_player_sets_the_volume_heard_and_kept() {
+    let name = format!("sonora-tui-volume-{}.toml", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    let mut app = signed_in(sidebar::Section::Tracks);
+    app.config_path = Some(path.clone());
+    for (level, heard) in [(0.4, 0.4), (0.333_333, 0.33), (1.5, 1.0), (-1.0, 0.0)] {
+        match desktop_asks(&mut app, mediakeys::Asked::Volume(level)) {
+            Some(Action::SetVolume(set)) => assert_eq!(set, heard, "{level}"),
+            other => panic!("{level}: {other:?}"),
+        }
+        let kept = std::fs::read_to_string(&path).expect("the settings");
+        assert!(kept.contains(&format!("volume = {heard:?}")), "{kept}");
+    }
+    // The same again, near enough, is neither sent nor written.
+    std::fs::remove_file(&path).expect("removed");
+    for level in [0.0, 0.004, f64::NAN] {
+        let none = desktop_asks(&mut app, mediakeys::Asked::Volume(level));
+        assert!(none.is_none(), "{level}: {none:?}");
+        assert_eq!(app.config.audio.volume, 0.0, "{level}");
+        assert!(!path.exists(), "{level}");
+    }
+}
+
+#[test]
+fn the_desktop_s_player_sets_shuffle_and_repeat_to_what_it_asks() {
+    use crate::playback::Repeat;
+    let mut app = list_playing(8, music::connect::Collection::Playlist("p".into()));
+    for repeat in [Repeat::One, Repeat::All, Repeat::Off, Repeat::All] {
+        desktop_asks(&mut app, mediakeys::Asked::Repeat(repeat));
+        assert_eq!(app.queue.repeat, repeat);
+    }
+    let coming = |app: &App| -> Vec<String> {
+        let tracks = app.queue.coming();
+        tracks.map(|t| t.title.clone()).collect()
+    };
+    let listed = coming(&app);
+    desktop_asks(&mut app, mediakeys::Asked::Shuffle(true));
+    assert_shuffle_and_repeat_lit(&mut app, "asked by the desktop");
+    // Asked again, it is not dealt again: smart shuffle is one too, and
+    // stays.
+    app.queue.set_smart(true);
+    let dealt = coming(&app);
+    desktop_asks(&mut app, mediakeys::Asked::Shuffle(true));
+    assert_eq!(coming(&app), dealt);
+    assert!(app.queue.mixes(), "smart still");
+    desktop_asks(&mut app, mediakeys::Asked::Shuffle(false));
+    assert!(!app.queue.shuffled());
+    assert_eq!(coming(&app), listed, "the list's own order back");
+}
