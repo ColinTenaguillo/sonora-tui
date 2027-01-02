@@ -306,7 +306,8 @@ pub struct DiscordConfig {
     pub hide_details: bool,
     /// The small picture on the cover.
     pub badge: DiscordBadge,
-    /// Whether a button opens the song on the service it came from.
+    /// Whether a button opens the song on sono.rs, where whoever presses it
+    /// picks their own service.
     pub service_button: bool,
     /// Whether a button opens sonora-tui's page.
     pub app_button: bool,

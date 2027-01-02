@@ -467,7 +467,7 @@ fn a_file_is_named_and_badged_as_the_listeners_own_whatever_the_service() {
 }
 
 #[test]
-fn the_listen_on_button_opens_the_song_on_its_service_and_a_file_gets_none() {
+fn the_song_s_button_opens_it_on_sono_rs_and_a_file_gets_none() {
     let buttons = |id: &str| {
         let (mut app, presence) = playing(public(), id, "https://i.scdn.co/image/kind");
         app.tell_presence();
@@ -478,8 +478,9 @@ fn the_listen_on_button_opens_the_song_on_its_service_and_a_file_gets_none() {
     };
     let song = buttons("t-1");
     assert_eq!(song.len(), 2, "{song:?}");
-    assert_eq!(song[0].label, "Listen on Sample");
-    assert_eq!(song[0].url, "https://sample.test/track/t-1");
+    assert_eq!(song[0].label, "Open on sono.rs");
+    let page = "https://sono.rs/t?url=https%3A%2F%2Fsample.test%2Ftrack%2Ft-1";
+    assert_eq!(song[0].url, page);
     let file = buttons("local:/music/So What.flac");
     assert_eq!(file.len(), 1, "the application's alone: {file:?}");
 }
@@ -492,7 +493,8 @@ fn a_song_playing_on_after_another_service_is_signed_in_to_keeps_its_own_button(
         other => panic!("{other:?}"),
     };
     app.tell_presence();
-    let page = Some("https://sample.test/track/t-1".to_owned());
+    let page = "https://sono.rs/t?url=https%3A%2F%2Fsample.test%2Ftrack%2Ft-1";
+    let page = Some(page.to_owned());
     assert_eq!(listen(&presence), page);
     app.session = Some(crate::catalogue::Session::sample_sharing(true, false));
     app.presence_shown = None;
